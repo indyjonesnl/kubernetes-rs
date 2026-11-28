@@ -11,6 +11,7 @@ mod auth_unauthorized_status;
 mod authentication_metrics_test;
 mod authentication_metrics_wiring;
 mod body_limit_mw;
+mod component_timeout;
 mod controllerrevision_request_decode;
 mod cors_filter;
 mod filter_latency;

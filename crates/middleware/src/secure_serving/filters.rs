@@ -367,6 +367,19 @@ pub fn build_handler_chain(
     authz: Option<Arc<dyn Authorizer>>,
     authn: Option<Arc<dyn RequestAuthenticator>>,
 ) -> Router {
+    build_handler_chain_with_timeout(handler, authz, authn, None)
+}
+
+/// [`build_handler_chain`] with `WithRequestDeadline` and
+/// `WithTimeoutForNonLongRunningRequests` (`DefaultBuildHandlerChain`,
+/// config.go:1065-1071) between cache-control and authentication, when `timeout`
+/// is given.
+pub fn build_handler_chain_with_timeout(
+    handler: Router,
+    authz: Option<Arc<dyn Authorizer>>,
+    authn: Option<Arc<dyn RequestAuthenticator>>,
+    timeout: Option<Arc<crate::request_timeout::RequestTimeoutConfig>>,
+) -> Router {
     let mut handler = handler;
     if let Some(authz) = authz {
         handler = handler.layer(from_fn(move |req, next| {
@@ -383,6 +396,11 @@ pub fn build_handler_chain(
         tracing::warn!("Authentication is disabled");
     }
     // WithRequestInfo is implicit: see the module docs.
+    if let Some(cfg) = timeout {
+        handler = handler.layer(from_fn(move |req, next| {
+            crate::request_timeout::request_timeout_middleware(cfg.clone(), req, next)
+        }));
+    }
     handler = handler.layer(from_fn(cache_control_middleware));
     // WithHTTPLogging is not ported.
     handler.layer(from_fn(panic_recovery_middleware))

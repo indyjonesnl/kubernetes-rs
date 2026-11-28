@@ -8,6 +8,7 @@ pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
 pub mod request_header;
+pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;

@@ -27,6 +27,7 @@ mod rbac_allowlist_test;
 mod sched_unit;
 mod scheduler_metrics;
 mod scheduler_metrics_cache;
+mod scheduler_metrics_queue;
 mod scheduler_preemption_test;
 mod scheduler_test;
 mod score_plugins;

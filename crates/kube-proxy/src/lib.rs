@@ -52,6 +52,15 @@ pub struct KubeProxyConfig {
     pub nodeport_addresses: Vec<String>,
     /// `--iptables-localhost-nodeports` (`iptables.localhostNodePorts`, default true).
     pub localhost_nodeports: bool,
+    /// `--detect-local-mode` (KubeProxyConfiguration.DetectLocalMode); empty means
+    /// no local-traffic detection (`LocalModeUnspecified`).
+    pub detect_local_mode: String,
+    /// `DetectLocal.ClusterCIDRs` (`--cluster-cidr` upstream; `--pod-cidr` here).
+    pub detect_local_cluster_cidrs: Vec<String>,
+    /// `--pod-bridge-interface` (DetectLocal.BridgeInterface).
+    pub pod_bridge_interface: String,
+    /// `--pod-interface-name-prefix` (DetectLocal.InterfaceNamePrefix).
+    pub pod_interface_name_prefix: String,
 }
 
 impl Default for KubeProxyConfig {
@@ -65,6 +74,10 @@ impl Default for KubeProxyConfig {
             metrics_bind_address: serve_metrics::default_metrics_bind_address(""),
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
+            detect_local_mode: String::new(),
+            detect_local_cluster_cidrs: Vec::new(),
+            pod_bridge_interface: String::new(),
+            pod_interface_name_prefix: String::new(),
         }
     }
 }
@@ -104,6 +117,39 @@ pub async fn run_with_api_and_diagnostics(
     run_proxy(Arc::new(ApiStorage::new(client)), config, diagnostics).await
 }
 
+/// Port of the `watchPodCIDRs` wait in `newNodeManager`
+/// (pkg/proxy/node.go:100-117): poll until the node has `spec.podCIDRs`, else
+/// fail with the same two timeout errors.
+async fn wait_for_node_pod_cidrs<S: Storage + Send + Sync>(
+    storage: &S,
+    node_name: &str,
+    poll_interval: std::time::Duration,
+    timeout: std::time::Duration,
+) -> anyhow::Result<Vec<String>> {
+    use kubernetes_rs_common::resources::Node;
+    let key = format!("/registry/nodes/{node_name}");
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut exists;
+    loop {
+        let node = storage.get::<Node>(&key).await.ok();
+        exists = node.is_some();
+        if let Some(spec) = node.and_then(|n| n.spec) {
+            if let Some(cidrs) = spec.pod_cidrs.filter(|c| !c.is_empty()) {
+                return Ok(cidrs);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(poll_interval).await;
+    }
+    if exists {
+        anyhow::bail!("timeout waiting for PodCIDR allocation on node {node_name:?}")
+    } else {
+        anyhow::bail!("timeout waiting for node {node_name:?} to exist")
+    }
+}
+
 /// The kube-proxy sync loop, generic over the storage seam so the same iptables
 /// logic runs against either a real `StorageBackend` or [`ApiStorage`].
 async fn run_proxy<S: Storage + Send + Sync + 'static>(
@@ -133,6 +179,27 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         }
     }
 
+    // server_linux.go:getLocalDetectors; NodeCIDR needs the node's podCIDRs, which
+    // NewNodeManager waits for (node.go:100-117, 1s poll, 5m timeout).
+    let node_pod_cidrs = if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {
+        wait_for_node_pod_cidrs(
+            storage.as_ref(),
+            &config.node_name,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(300),
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let (local_detector_v4, _local_detector_v6) = iptables::get_local_detectors(
+        &config.detect_local_mode,
+        &config.detect_local_cluster_cidrs,
+        &node_pod_cidrs,
+        &config.pod_bridge_interface,
+        &config.pod_interface_name_prefix,
+    );
+
     let kube_proxy = Arc::new(tokio::sync::Mutex::new(
         KubeProxy::new_with_nodeport_addresses(
             Arc::clone(&storage),
@@ -141,7 +208,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             config.node_name.clone(),
             &config.nodeport_addresses,
             config.localhost_nodeports,
-        )?,
+        )?
+        .with_local_detector(local_detector_v4),
     ));
 
     // newProxyServer's configz registration is fatal on duplicate names and

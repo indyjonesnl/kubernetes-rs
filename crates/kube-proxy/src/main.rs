@@ -126,6 +126,19 @@ struct Args {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     iptables_localhost_nodeports: bool,
 
+    /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
+    /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
+    #[arg(long, default_value = "")]
+    detect_local_mode: String,
+
+    /// Bridge interface name for `--detect-local-mode=BridgeInterface`.
+    #[arg(long, default_value = "")]
+    pod_bridge_interface: String,
+
+    /// Interface name prefix for `--detect-local-mode=InterfaceNamePrefix`.
+    #[arg(long, default_value = "")]
+    pod_interface_name_prefix: String,
+
     /// Exit after a diagnostic listener bind failure (options.go:120).
     #[arg(long)]
     bind_address_hard_fail: bool,
@@ -156,6 +169,9 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.nodeport_addresses = cfg.node_port_addresses.clone();
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
+    args.detect_local_mode = cfg.detect_local_mode.clone();
+    args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
+    args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
     if !cfg.cluster_cidr.is_empty() {
         args.cluster_cidr = cfg.cluster_cidr.clone();
     }
@@ -237,6 +253,15 @@ async fn main() -> Result<()> {
         ),
         nodeport_addresses: args.nodeport_addresses.clone(),
         localhost_nodeports: args.iptables_localhost_nodeports,
+        detect_local_mode: args.detect_local_mode.clone(),
+        detect_local_cluster_cidrs: args
+            .pod_cidr
+            .split(',')
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect(),
+        pod_bridge_interface: args.pod_bridge_interface.clone(),
+        pod_interface_name_prefix: args.pod_interface_name_prefix.clone(),
     };
 
     let diagnostics = kubernetes_rs_kube_proxy::serve_metrics::DiagnosticsOptions {

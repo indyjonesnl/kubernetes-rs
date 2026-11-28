@@ -436,6 +436,9 @@ pub struct IptablesManager {
     nodeport_range: String,
     /// Track per-endpoint chains (KUBE-SEP-*) so we can clean them up on flush
     sep_chains: std::sync::Mutex<Vec<String>>,
+    /// `proxier.localDetector` (iptables/proxier.go:167): matches traffic from
+    /// local pods; the no-op detector until [`Self::with_local_detector`].
+    local_detector: crate::localdetector::DetectLocal,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
     /// Detected container bridge interface name (e.g., "podman1", "br-abcdef")
@@ -496,6 +499,17 @@ impl IptablesManager {
         self
     }
 
+    /// Install the local-traffic detector (`getLocalDetectors`' result for this
+    /// manager's family, server_linux.go:383).
+    pub fn with_local_detector(mut self, detector: crate::localdetector::DetectLocal) -> Self {
+        self.set_local_detector(detector);
+        self
+    }
+
+    pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
+        self.local_detector = detector;
+    }
+
     /// Replace the host interface lookup (tests).
     pub fn with_network_interfacer(
         mut self,
@@ -552,6 +566,7 @@ impl IptablesManager {
             cluster_cidr: DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
+            local_detector: crate::localdetector::new_no_op_local_detector(),
             recent_available,
             bridge_iface: None,
             bridge_cidr: None,
@@ -629,6 +644,7 @@ impl IptablesManager {
             cluster_cidr,
             nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
+            local_detector: crate::localdetector::new_no_op_local_detector(),
             recent_available,
             bridge_iface,
             bridge_cidr,
@@ -2261,6 +2277,24 @@ impl IptablesManager {
                         s.parse::<u16>().ok()
                     }
                 });
+                // iptables/proxier.go:1195-1205: with a local detector,
+                // masquerade off-cluster traffic to a service VIP so a static
+                // route for the Service range can bridge into the Service from
+                // any node. (`masqueradeAll` is not implemented here.)
+                use crate::localdetector::LocalTrafficDetector;
+                if self.local_detector.is_implemented() {
+                    rules.push_str(&format!(
+                        "-A {} -d {}/{} -p {} --dport {} {} -j {}\n",
+                        self.services_chain,
+                        cluster_ip,
+                        mask,
+                        proto,
+                        port,
+                        self.local_detector.if_not_local().join(" "),
+                        MARK_MASQ_CHAIN
+                    ));
+                }
+
                 let endpoints = matching_endpoints(service, svc_port, family, endpointslice_map);
 
                 if endpoints.is_empty() {
@@ -2822,6 +2856,63 @@ impl Drop for IptablesManager {
     fn drop(&mut self) {
         // Best effort cleanup
         let _ = self.cleanup();
+    }
+}
+
+/// `getLocalDetectors` (cmd/kube-proxy/app/server_linux.go:383): the local
+/// traffic detectors `(IPv4, IPv6)` for the configured `--detect-local-mode`.
+/// `cluster_cidrs` are `DetectLocal.ClusterCIDRs`, `node_pod_cidrs` the node's
+/// `spec.podCIDRs`. The first CIDR of each family wins (`MapCIDRsByIPFamily`).
+pub fn get_local_detectors(
+    mode: &str,
+    cluster_cidrs: &[String],
+    node_pod_cidrs: &[String],
+    bridge_interface: &str,
+    interface_name_prefix: &str,
+) -> (
+    crate::localdetector::DetectLocal,
+    crate::localdetector::DetectLocal,
+) {
+    use crate::config::{
+        LOCAL_MODE_BRIDGE_INTERFACE, LOCAL_MODE_CLUSTER_CIDR, LOCAL_MODE_INTERFACE_NAME_PREFIX,
+        LOCAL_MODE_NODE_CIDR,
+    };
+    use crate::localdetector::*;
+    let by_cidr = |cidrs: &[String]| {
+        let (mut v4, mut v6) = (new_no_op_local_detector(), new_no_op_local_detector());
+        let (mut seen4, mut seen6) = (false, false);
+        for c in cidrs {
+            let Some(net) = crate::service_map::parse_cidr_sloppy(c) else {
+                continue;
+            };
+            // NewDetectLocalByCIDR keeps the configured string verbatim.
+            let text = c.as_str();
+            match net.addr {
+                std::net::IpAddr::V4(_) if !seen4 => {
+                    seen4 = true;
+                    v4 = new_detect_local_by_cidr(text);
+                }
+                std::net::IpAddr::V6(_) if !seen6 => {
+                    seen6 = true;
+                    v6 = new_detect_local_by_cidr(text);
+                }
+                _ => {}
+            }
+        }
+        (v4, v6)
+    };
+    match mode {
+        LOCAL_MODE_CLUSTER_CIDR => by_cidr(cluster_cidrs),
+        LOCAL_MODE_NODE_CIDR => by_cidr(node_pod_cidrs),
+        LOCAL_MODE_BRIDGE_INTERFACE => {
+            let d = new_detect_local_by_bridge_interface(bridge_interface);
+            (d.clone(), d)
+        }
+        LOCAL_MODE_INTERFACE_NAME_PREFIX => {
+            let d = new_detect_local_by_interface_name_prefix(interface_name_prefix);
+            (d.clone(), d)
+        }
+        _ => (new_no_op_local_detector(), new_no_op_local_detector()),
     }
 }
 

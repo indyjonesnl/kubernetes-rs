@@ -752,6 +752,7 @@ async fn async_main() -> Result<()> {
                 kubernetes_rs_kube_proxy::serve_metrics::default_metrics_bind_address(""),
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
+            ..Default::default()
         };
         tokio::spawn(async move {
             if let Err(e) = kubernetes_rs_kube_proxy::run(proxy_storage, proxy_config).await {

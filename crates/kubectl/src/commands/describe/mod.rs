@@ -1,5 +1,6 @@
 pub mod core_a;
 pub mod events;
+pub mod network;
 pub mod rbac_hpa;
 pub mod workloads;
 

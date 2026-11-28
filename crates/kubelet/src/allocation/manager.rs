@@ -18,7 +18,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::qos::{get_pod_qos, QoSClass};
+use kubernetes_rs_common::quantity::Quantity;
+use kubernetes_rs_common::quota::{self, ResourceList};
+use kubernetes_rs_common::resources::{Container, Pod};
 use kubernetes_rs_common::types::ResourceRequirements as PodRR;
 
 use super::state::{
@@ -26,6 +29,7 @@ use super::state::{
     StateMemory,
 };
 use crate::cri_runtime::runtime::is_restartable_init_container;
+use crate::lifecycle_predicate::{PodAdmitAttributes, PodAdmitResult};
 
 /// `allocatedPodsStateFile`.
 pub const ALLOCATED_PODS_STATE_FILE: &str = "allocated_pods_state";
@@ -190,10 +194,44 @@ pub fn update_pod_from_allocation(
     }
 }
 
-/// The state-backed part of upstream's `manager`.
+/// `lifecycle.PodAdmitHandler`.
+pub trait PodAdmitHandler: Send + Sync {
+    fn admit(&self, attrs: &PodAdmitAttributes<'_>) -> PodAdmitResult;
+}
+
+/// `cpumanager.PolicyStatic`.
+pub const CPU_MANAGER_POLICY_STATIC: &str = "static";
+/// `memorymanager.PolicyTypeStatic`.
+pub const MEMORY_MANAGER_POLICY_STATIC: &str = "Static";
+/// `v1.PodReasonInfeasible` / `v1.PodReasonDeferred`.
+pub const POD_REASON_INFEASIBLE: &str = "Infeasible";
+pub const POD_REASON_DEFERRED: &str = "Deferred";
+
+/// What `canResizePod` reads from `cm.NodeConfig` (`CPUManagerPolicy`,
+/// `MemoryManagerPolicy`), `nodeAllocatableAbsolute` and the feature gates
+/// `InPlacePodVerticalScalingExclusiveCPUs`,
+/// `InPlacePodVerticalScalingExclusiveMemory` and `MemoryManager`.
+#[derive(Debug, Clone, Default)]
+pub struct ResizeConfig {
+    pub cpu_manager_policy: String,
+    pub memory_manager_policy: String,
+    /// `nodeAllocatableAbsolute`.
+    pub node_allocatable_absolute: ResourceList,
+    pub in_place_pod_vertical_scaling_exclusive_cpus: bool,
+    pub in_place_pod_vertical_scaling_exclusive_memory: bool,
+    pub memory_manager: bool,
+}
+
+/// The state-backed part of upstream's `manager`, with `AddPod` and
+/// `canAdmitPod` / `canResizePod`.
 pub struct Manager {
     allocated: Arc<dyn State>,
     gates: Gates,
+    /// `allocationMutex`: serialises `AddPod`.
+    allocation_mutex: std::sync::Mutex<()>,
+    /// `admitHandlers`.
+    admit_handlers: Vec<Arc<dyn PodAdmitHandler>>,
+    resize: ResizeConfig,
 }
 
 impl Manager {
@@ -213,15 +251,32 @@ impl Manager {
                 ),
             }
         };
-        Self { allocated, gates }
+        Self::with_state(allocated, gates)
+    }
+
+    fn with_state(allocated: Arc<dyn State>, gates: Gates) -> Self {
+        Self {
+            allocated,
+            gates,
+            allocation_mutex: std::sync::Mutex::new(()),
+            admit_handlers: Vec::new(),
+            resize: ResizeConfig::default(),
+        }
     }
 
     /// `NewInMemoryManager`'s state: nothing persisted.
     pub fn new_in_memory(gates: Gates) -> Self {
-        Self {
-            allocated: Arc::new(StateMemory::new(None)),
-            gates,
-        }
+        Self::with_state(Arc::new(StateMemory::new(None)), gates)
+    }
+
+    /// `AddPodAdmitHandlers`.
+    pub fn add_pod_admit_handlers(&mut self, handlers: Vec<Arc<dyn PodAdmitHandler>>) {
+        self.admit_handlers = handlers;
+    }
+
+    /// Sets the node configuration `canResizePod` reads.
+    pub fn set_resize_config(&mut self, config: ResizeConfig) {
+        self.resize = config;
     }
 
     /// `GetContainerResourceAllocation`.
@@ -268,5 +323,234 @@ impl Manager {
     /// `RemoveOrphanedPods`.
     pub fn remove_orphaned_pods(&self, remaining_pods: &HashSet<String>) {
         self.allocated.remove_orphaned_pods(remaining_pods);
+    }
+
+    /// `AddPod` (allocation_manager.go:527-551): tests pod admissibility
+    /// against the allocated resources (the checkpoint is the source of truth
+    /// for cpu and memory after a kubelet restart) and, when admitted,
+    /// checkpoints the pod's resources. Returns `(admit, reason, message)`.
+    pub fn add_pod(&self, active_pods: &[Pod], pod: &Pod) -> (bool, String, String) {
+        let _guard = self
+            .allocation_mutex
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pod = if self.gates.in_place_pod_vertical_scaling {
+            self.update_pod_from_allocation(pod).0
+        } else {
+            pod.clone()
+        };
+        let allocated_pods = self.get_allocated_pods(active_pods);
+        let (ok, reason, message) = self.can_admit_pod(&allocated_pods, &pod);
+        if ok && self.gates.in_place_pod_vertical_scaling {
+            // Checkpoint the resource values at which the Pod has been admitted or resized.
+            if let Err(e) = self.set_allocated_resources(&pod) {
+                tracing::error!(pod = %pod.metadata.name, error = %e, "SetPodAllocation failed");
+            }
+        }
+        (ok, reason, message)
+    }
+
+    /// `getAllocatedPods` (:752-763): the active pods with their allocated
+    /// resources (unchanged without InPlacePodVerticalScaling).
+    pub fn get_allocated_pods(&self, active_pods: &[Pod]) -> Vec<Pod> {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return active_pods.to_vec();
+        }
+        active_pods
+            .iter()
+            .map(|p| self.update_pod_from_allocation(p).0)
+            .collect()
+    }
+
+    /// `canAdmitPod` (:668-686): the pod is rejected when any admit handler
+    /// rejects it. `allocated_pods` are the pods already admitted, with their
+    /// allocated resources; the pod being evaluated is filtered out.
+    pub fn can_admit_pod(&self, allocated_pods: &[Pod], pod: &Pod) -> (bool, String, String) {
+        let others: Vec<Pod> = allocated_pods
+            .iter()
+            .filter(|p| p.metadata.uid != pod.metadata.uid)
+            .cloned()
+            .collect();
+        let attrs = PodAdmitAttributes {
+            pod,
+            other_pods: &others,
+        };
+        for handler in &self.admit_handlers {
+            let result = handler.admit(&attrs);
+            if !result.admit {
+                tracing::info!(
+                    pod_uid = %pod.metadata.uid, pod = %pod.metadata.name,
+                    reason = %result.reason, message = %result.message,
+                    "Pod admission denied"
+                );
+                return (false, result.reason, result.message);
+            }
+        }
+        (true, String::new(), String::new())
+    }
+
+    /// `canResizePod` (:688-735): whether the requested resize is currently
+    /// feasible. `pod` holds the desired (pre-allocated) spec. Returns
+    /// `(fits, reason, message)`.
+    pub fn can_resize_pod(&self, allocated_pods: &[Pod], pod: &Pod) -> (bool, String, String) {
+        if get_pod_qos(pod) == QoSClass::Guaranteed {
+            if !self.resize.in_place_pod_vertical_scaling_exclusive_cpus
+                && self.resize.cpu_manager_policy == CPU_MANAGER_POLICY_STATIC
+                && self.guaranteed_pod_resource_resize_required(pod, "cpu")
+            {
+                let msg = format!(
+                    "Resize is infeasible for Guaranteed Pods alongside CPU Manager policy \"{CPU_MANAGER_POLICY_STATIC}\""
+                );
+                tracing::debug!(pod = %pod.metadata.name, "{msg}");
+                return (false, POD_REASON_INFEASIBLE.into(), msg);
+            }
+            if self.resize.memory_manager
+                && !self.resize.in_place_pod_vertical_scaling_exclusive_memory
+                && self.resize.memory_manager_policy == MEMORY_MANAGER_POLICY_STATIC
+                && self.guaranteed_pod_resource_resize_required(pod, "memory")
+            {
+                let msg = format!(
+                    "Resize is infeasible for Guaranteed Pods alongside Memory Manager policy \"{MEMORY_MANAGER_POLICY_STATIC}\""
+                );
+                tracing::debug!(pod = %pod.metadata.name, "{msg}");
+                return (false, POD_REASON_INFEASIBLE.into(), msg);
+            }
+        }
+
+        let available = |name: &str, milli: bool| -> i128 {
+            self.resize
+                .node_allocatable_absolute
+                .get(name)
+                .map(|q| if milli { q.milli_value() } else { q.value() })
+                .unwrap_or(0)
+        };
+        let cpu_available = available("cpu", true);
+        let mem_available = available("memory", false);
+        let cpu_requests = get_resource_request(pod, "cpu");
+        let mem_requests = get_resource_request(pod, "memory");
+        if cpu_requests > cpu_available || mem_requests > mem_available {
+            let msg = if mem_requests > mem_available {
+                format!("memory, requested: {mem_requests}, capacity: {mem_available}")
+            } else {
+                format!("cpu, requested: {cpu_requests}, capacity: {cpu_available}")
+            };
+            let msg = format!("Node didn't have enough capacity: {msg}");
+            tracing::debug!(pod = %pod.metadata.name, "{msg}");
+            return (false, POD_REASON_INFEASIBLE.into(), msg);
+        }
+
+        let (ok, fail_reason, fail_message) = self.can_admit_pod(allocated_pods, pod);
+        if !ok {
+            tracing::debug!(
+                pod = %pod.metadata.name, reason = %fail_reason, message = %fail_message,
+                "Resize cannot be accommodated"
+            );
+            return (false, POD_REASON_DEFERRED.into(), fail_message);
+        }
+        (true, String::new(), String::new())
+    }
+
+    /// `guaranteedPodResourceResizeRequired` (:737-750): whether a resizable
+    /// container's requested `resource_name` differs from its allocation. For
+    /// Guaranteed pods requests equal limits, so requests are sufficient.
+    fn guaranteed_pod_resource_resize_required(&self, pod: &Pod, resource_name: &str) -> bool {
+        let Some(spec) = &pod.spec else {
+            return false;
+        };
+        let init = spec.init_containers.iter().flatten().map(|c| (c, true));
+        let regular = spec.containers.iter().map(|c| (c, false));
+        for (container, is_init) in init.chain(regular) {
+            if !is_resizable_container(container, is_init) {
+                continue;
+            }
+            let requested = request_quantity(container.resources.as_ref(), resource_name);
+            let allocated = self
+                .get_container_resource_allocation(&pod.metadata.uid, &container.name)
+                .map(|rr| request_quantity(Some(&rr), resource_name))
+                .unwrap_or_else(zero_quantity);
+            if !requested.value_eq(&allocated) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn zero_quantity() -> Quantity {
+    Quantity::from_value(0, kubernetes_rs_common::quantity::Format::DecimalSI)
+}
+
+/// `Resources.Requests[name]`, the zero Quantity when absent.
+fn request_quantity(rr: Option<&PodRR>, name: &str) -> Quantity {
+    rr.and_then(|r| r.requests.as_ref())
+        .and_then(|m| m.get(name))
+        .and_then(|v| Quantity::parse(v.trim()).ok())
+        .unwrap_or_else(zero_quantity)
+}
+
+/// `IsResizableContainer` (:765-773): regular containers and restartable
+/// (sidecar) init containers.
+pub fn is_resizable_container(container: &Container, is_init_container: bool) -> bool {
+    if is_init_container {
+        is_restartable_init_container(container)
+    } else {
+        true
+    }
+}
+
+/// `GetResourceRequest` (pkg/api/v1/resource/helpers.go:63-76) over
+/// `GetResourceRequestQuantity` (:32-61): pod requests without overhead
+/// (pod-level resources replace the container-level ones when set), overhead
+/// added when the total is non-zero; cpu in milli-units, everything else in
+/// units; `pods` is always 1.
+pub fn get_resource_request(pod: &Pod, resource_name: &str) -> i128 {
+    if resource_name == "pods" {
+        return 1;
+    }
+    let spec = pod.spec.as_ref();
+    let pod_level = spec
+        .and_then(|s| s.resources.as_ref())
+        .filter(|_| {
+            kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::PodLevelResources,
+            )
+        })
+        .filter(|r| {
+            r.requests
+                .iter()
+                .chain(r.limits.iter())
+                .flat_map(|m| m.keys())
+                .any(|k| quota::is_supported_pod_level_resource(k))
+        });
+    let requests = match pod_level {
+        Some(r) => r
+            .requests
+            .as_ref()
+            .map(quota::parse_resource_list)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| quota::is_supported_pod_level_resource(k))
+            .collect::<ResourceList>(),
+        None => quota::aggregate_container_resources(pod, true),
+    };
+    let mut quantity = requests
+        .get(resource_name)
+        .cloned()
+        .unwrap_or_else(zero_quantity);
+    if let Some(overhead) = spec
+        .and_then(|s| s.overhead.as_ref())
+        .and_then(|o| o.get(resource_name))
+        .and_then(|v| Quantity::parse(v.trim()).ok())
+    {
+        if !quantity.is_zero() {
+            if let Some(sum) = quantity.add(&overhead) {
+                quantity = sum;
+            }
+        }
+    }
+    if resource_name == "cpu" {
+        quantity.milli_value()
+    } else {
+        quantity.value()
     }
 }

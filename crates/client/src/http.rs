@@ -680,12 +680,17 @@ impl ApiClient {
 
         let status = response.status();
 
+        // `Request.Watch` non-200 -> `transformResponse` -> `StatusError`
+        // (rest/request.go:Watch, :1489-1511): a typed Status error, so
+        // callers can match is_gone / is_forbidden / is_expired etc.
         if !status.is_success() {
+            let retry_after = retry_after_seconds(&response);
             let body = response.text().await.unwrap_or_default();
-            return Err(GetError::Other(anyhow::anyhow!(
-                "Watch request failed with status {}: {}",
+            return Err(GetError::Other(format_status_error(
                 status,
-                body
+                &reqwest::Method::GET,
+                &body,
+                retry_after,
             )));
         }
 

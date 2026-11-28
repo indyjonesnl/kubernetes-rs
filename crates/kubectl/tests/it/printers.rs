@@ -2,6 +2,7 @@
 //! TestJSONInput, TestKubernetes, TestEmptyRange, TestNestedRanges,
 //! TestFilterPartialMatchesSometimesMissingAnnotations) for the executor.
 
+mod custom_columns;
 mod table;
 
 mod jsonpath {

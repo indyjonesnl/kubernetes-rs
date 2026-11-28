@@ -1,6 +1,7 @@
 pub mod core_a;
 pub mod events;
 pub mod rbac_hpa;
+pub mod storage;
 pub mod workloads;
 
 use anyhow::Result;

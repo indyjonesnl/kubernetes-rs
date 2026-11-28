@@ -68,6 +68,12 @@ impl<S: Storage> KubeProxy<S> {
         })
     }
 
+    /// Install the local-traffic detector for this proxier's (IPv4) family.
+    pub fn with_local_detector(mut self, detector: crate::localdetector::DetectLocal) -> Self {
+        self.iptables.set_local_detector(detector);
+        self
+    }
+
     /// Install the healthCheckNodePort server (`NewServiceHealthServer`,
     /// iptables/proxier.go:267).
     pub fn set_service_health_server(&mut self, server: Arc<dyn ServiceHealthServer>) {

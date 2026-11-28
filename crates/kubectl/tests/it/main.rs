@@ -14,6 +14,7 @@ mod config_flags_tests;
 mod create_subcommand_flags;
 mod describe_core_a;
 mod describe_events_tests;
+mod describe_rbac_hpa;
 mod describe_tests;
 mod describe_workloads;
 mod drain_tests;

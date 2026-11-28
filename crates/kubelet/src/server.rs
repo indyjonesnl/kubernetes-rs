@@ -832,9 +832,13 @@ pub fn build_server_router(
                 get(crate::streaming_server::handle_portforward_uid)
                     .post(crate::streaming_server::handle_portforward_uid),
             )
-            .route(
-                "/containerLogs/:namespace/:pod/:container",
-                get(crate::streaming_server::handle_container_logs),
+            .merge(
+                axum::Router::new()
+                    .route(
+                        "/containerLogs/:namespace/:pod/:container",
+                        get(crate::streaming_server::handle_container_logs),
+                    )
+                    .with_state(run_state.clone()),
             )
             .merge(running_pods_router(state))
             .merge(crate::streaming_server::run_router(

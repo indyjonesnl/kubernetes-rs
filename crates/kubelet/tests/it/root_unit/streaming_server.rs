@@ -482,3 +482,198 @@ mod pod_log_query_bool_tests {
         }
     }
 }
+
+/// `validateContainerLogStatus` (kubelet_pods.go:1526) and the
+/// `getContainerLogs` pre-checks (server.go:739).
+mod container_logs_previous_tests {
+    use axum::http::{Method, Request};
+    use kubernetes_rs_common::resources::{Pod, PodStatus};
+    use kubernetes_rs_kubelet::server::ServerState;
+    use kubernetes_rs_kubelet::streaming_server::*;
+    use kubernetes_rs_storage::{Storage, StorageBackend};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    fn status(v: serde_json::Value) -> PodStatus {
+        serde_json::from_value(serde_json::json!({ "containerStatuses": [v] })).unwrap()
+    }
+
+    fn check(v: serde_json::Value, previous: bool) -> Result<String, String> {
+        validate_container_log_status("p", &status(v), "c", previous)
+    }
+
+    #[test]
+    fn container_logs_previous_flag_parsed() {
+        assert!(LogParams::from_query("previous=true").previous);
+        assert!(!LogParams::from_query("tailLines=3").previous);
+    }
+
+    #[test]
+    fn container_logs_previous_container_not_available() {
+        let s: PodStatus = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(
+            validate_container_log_status("p", &s, "c", false).unwrap_err(),
+            r#"container "c" in pod "p" is not available"#
+        );
+        // Init and ephemeral statuses are searched too.
+        let s: PodStatus = serde_json::from_value(serde_json::json!({
+            "initContainerStatuses": [{"name": "c", "state": {"running": {}}, "containerID": "containerd://i"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            validate_container_log_status("p", &s, "c", false).unwrap(),
+            "i"
+        );
+    }
+
+    #[test]
+    fn container_logs_previous_picks_running_over_last_termination() {
+        let v = serde_json::json!({
+            "name": "c", "containerID": "containerd://cur",
+            "state": {"running": {}},
+            "lastState": {"terminated": {"containerID": "containerd://old"}}
+        });
+        assert_eq!(check(v.clone(), false).unwrap(), "cur");
+        assert_eq!(check(v, true).unwrap(), "old");
+    }
+
+    #[test]
+    fn container_logs_previous_without_termination_errors() {
+        let v = serde_json::json!({"name": "c", "state": {"running": {}}, "containerID": "containerd://cur"});
+        assert_eq!(
+            check(v, true).unwrap_err(),
+            r#"previous terminated container "c" in pod "p" not found"#
+        );
+        let v = serde_json::json!({"name": "c", "lastState": {"terminated": {}}});
+        assert!(check(v, true).is_err());
+    }
+
+    #[test]
+    fn container_logs_previous_terminated_states() {
+        let t = serde_json::json!({"name": "c", "state": {"terminated": {"containerID": "containerd://t"}}});
+        assert_eq!(check(t, false).unwrap(), "t");
+        // terminated.ContainerID empty: fall back to lastState.
+        let t = serde_json::json!({"name": "c", "state": {"terminated": {}},
+            "lastState": {"terminated": {"containerID": "containerd://l"}}});
+        assert_eq!(check(t, false).unwrap(), "l");
+        let t = serde_json::json!({"name": "c", "state": {"terminated": {}}});
+        assert_eq!(
+            check(t, false).unwrap_err(),
+            r#"container "c" in pod "p" is terminated"#
+        );
+        // Waiting with a last termination: the last termination's logs.
+        let t = serde_json::json!({"name": "c", "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            "lastState": {"terminated": {"containerID": "containerd://l"}}});
+        assert_eq!(check(t, false).unwrap(), "l");
+        let t = serde_json::json!({"name": "c", "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+            "lastState": {"terminated": {}}});
+        assert_eq!(
+            check(t, false).unwrap_err(),
+            r#"container "c" in pod "p" is terminated"#
+        );
+    }
+
+    #[test]
+    fn container_logs_previous_waiting_reasons() {
+        let w = |r: &str| serde_json::json!({"name": "c", "state": {"waiting": {"reason": r}}});
+        assert_eq!(
+            check(w("ErrImagePull"), false).unwrap_err(),
+            r#"container "c" in pod "p" is waiting to start: image can't be pulled"#
+        );
+        assert_eq!(
+            check(w("ImagePullBackOff"), false).unwrap_err(),
+            r#"container "c" in pod "p" is waiting to start: trying and failing to pull image"#
+        );
+        assert_eq!(
+            check(w("ContainerCreating"), false).unwrap_err(),
+            r#"container "c" in pod "p" is waiting to start: ContainerCreating"#
+        );
+        assert_eq!(
+            check(serde_json::json!({"name": "c"}), false).unwrap_err(),
+            r#"container "c" in pod "p" is waiting to start - no logs yet"#
+        );
+    }
+
+    async fn app(pod_status: Option<serde_json::Value>) -> axum::Router {
+        let storage = Arc::new(StorageBackend::new_memory());
+        let mut v = serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "ns", "uid": "u1"},
+            "spec": {"nodeName": "n", "containers": [{"name": "main", "image": "x"}]}
+        });
+        if let Some(s) = pod_status {
+            v["status"] = s;
+        }
+        let pod: Pod = serde_json::from_value(v).unwrap();
+        storage
+            .create(
+                &kubernetes_rs_storage::build_key("pods", Some("ns"), "p"),
+                &pod,
+            )
+            .await
+            .unwrap();
+        let state = RunState {
+            server: ServerState {
+                node_name: "n".into(),
+                storage,
+                kubelet: None,
+            },
+            checkpoints_dir: "/tmp/checkpoints".into(),
+        };
+        axum::Router::new()
+            .route(
+                "/containerLogs/:namespace/:pod/:container",
+                axum::routing::get(handle_container_logs),
+            )
+            .with_state(state)
+    }
+
+    async fn get(app: &axum::Router, path: &str) -> (u16, String) {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(path)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let s = resp.status().as_u16();
+        let b = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (s, String::from_utf8_lossy(&b).into_owned())
+    }
+
+    #[tokio::test]
+    async fn container_logs_previous_handler_status_codes() {
+        let app = app(Some(serde_json::json!({"containerStatuses": [
+            {"name": "main", "state": {"waiting": {"reason": "ContainerCreating"}}}
+        ]})))
+        .await;
+        assert_eq!(
+            get(&app, "/containerLogs/ns/nope/main").await,
+            (404, r#"pod "nope" does not exist"#.to_string())
+        );
+        assert_eq!(
+            get(&app, "/containerLogs/ns/p/other").await,
+            (404, r#"container "other" not found in pod "p""#.to_string())
+        );
+        assert_eq!(
+            get(&app, "/containerLogs/ns/p/main").await,
+            (
+                400,
+                r#"container "main" in pod "p" is waiting to start: ContainerCreating"#.to_string()
+            )
+        );
+        assert_eq!(
+            get(&app, "/containerLogs/ns/p/main?previous=true").await,
+            (
+                400,
+                r#"previous terminated container "main" in pod "p" not found"#.to_string()
+            )
+        );
+    }
+}

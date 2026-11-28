@@ -156,6 +156,9 @@ pub struct LogParams {
     /// both at once ("at most one of `sinceTime` or `sinceSeconds` may be
     /// specified"), so `since_time` wins here when both arrive.
     pub since_seconds: Option<i64>,
+    /// Return the logs of the last terminated container instead of the
+    /// current one (`PodLogOptions.Previous`, `kubectl logs -p`).
+    pub previous: bool,
 }
 
 impl LogParams {
@@ -171,6 +174,7 @@ impl LogParams {
         let mut timestamps = false;
         let mut since_time: Option<String> = None;
         let mut since_seconds: Option<i64> = None;
+        let mut previous = false;
 
         for pair in query.split('&') {
             let (key, value) = if let Some(pos) = pair.find('=') {
@@ -184,6 +188,7 @@ impl LogParams {
                 "limitBytes" => limit_bytes = value.parse().ok(),
                 "follow" => follow = is_true(&value),
                 "timestamps" => timestamps = is_true(&value),
+                "previous" => previous = is_true(&value),
                 "sinceTime" if !value.is_empty() => {
                     since_time = Some(value);
                 }
@@ -198,8 +203,90 @@ impl LogParams {
             timestamps,
             since_time,
             since_seconds,
+            previous,
         }
     }
+}
+
+/// `ParseContainerID` (pkg/kubelet/container/runtime.go): the `<id>` of a
+/// `<type>://<id>` container id; empty for anything else.
+fn parse_container_id(raw: &str) -> String {
+    let parts: Vec<&str> = raw.trim_matches('"').split("://").collect();
+    if parts.len() == 2 {
+        parts[1].to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// `(*Kubelet).validateContainerLogStatus` (pkg/kubelet/kubelet_pods.go:1526):
+/// the id of the container to read logs from, chosen by container state. With
+/// `previous` only the last termination counts; otherwise a running container
+/// is preferred over a previous termination. The error strings are upstream's
+/// and are returned to the client as a 400 (server.go `getContainerLogs`).
+pub fn validate_container_log_status(
+    pod_name: &str,
+    status: &kubernetes_rs_common::resources::PodStatus,
+    container: &str,
+    previous: bool,
+) -> Result<String, String> {
+    use kubernetes_rs_common::resources::ContainerStatus;
+    // `podutil.GetContainerStatus` over statuses, then init, then ephemeral.
+    fn find<'a>(list: &'a Option<Vec<ContainerStatus>>, name: &str) -> Option<&'a ContainerStatus> {
+        list.as_deref()
+            .and_then(|l| l.iter().find(|c| c.name == name))
+    }
+    let Some(cs) = find(&status.container_statuses, container)
+        .or_else(|| find(&status.init_container_statuses, container))
+        .or_else(|| find(&status.ephemeral_container_statuses, container))
+    else {
+        return Err(format!(
+            "container {container:?} in pod {pod_name:?} is not available"
+        ));
+    };
+    let state = cs.state.as_ref();
+    let last_terminated = cs.last_state.as_ref().and_then(|s| s.terminated.as_ref());
+    let last_id = last_terminated
+        .and_then(|t| t.container_id.as_deref())
+        .unwrap_or("");
+    let terminated_msg = || format!("container {container:?} in pod {pod_name:?} is terminated");
+    let raw = if previous {
+        if last_id.is_empty() {
+            return Err(format!(
+                "previous terminated container {container:?} in pod {pod_name:?} not found"
+            ));
+        }
+        last_id.to_string()
+    } else if state.is_some_and(|s| s.running.is_some()) {
+        cs.container_id.clone().unwrap_or_default()
+    } else if let Some(t) = state.and_then(|s| s.terminated.as_ref()) {
+        // When the next container did not start, terminated.ContainerID is
+        // empty, so fall back to the last termination.
+        match t.container_id.as_deref().unwrap_or("") {
+            "" if !last_id.is_empty() => last_id.to_string(),
+            "" => return Err(terminated_msg()),
+            id => id.to_string(),
+        }
+    } else if last_terminated.is_some() {
+        if last_id.is_empty() {
+            return Err(terminated_msg());
+        }
+        last_id.to_string()
+    } else if let Some(w) = state.and_then(|s| s.waiting.as_ref()) {
+        let waiting = |why: &str| {
+            format!("container {container:?} in pod {pod_name:?} is waiting to start: {why}")
+        };
+        return Err(match w.reason.as_deref().unwrap_or("") {
+            "ErrImagePull" => waiting("image can't be pulled"),
+            "ImagePullBackOff" => waiting("trying and failing to pull image"),
+            reason => waiting(reason),
+        });
+    } else {
+        return Err(format!(
+            "container {container:?} in pod {pod_name:?} is waiting to start - no logs yet"
+        ));
+    };
+    Ok(parse_container_id(&raw))
 }
 
 /// Map [`LogParams`] to [`kubernetes_rs_cri::stream::LogReadOptions`].
@@ -599,11 +686,54 @@ pub async fn handle_portforward_uid(
 /// and pushes new lines as they are written; otherwise the current log
 /// contents are returned in one shot.
 pub async fn handle_container_logs(
+    axum::extract::State(state): axum::extract::State<RunState>,
     Path(p): Path<ExecPath3>,
     req: axum::extract::Request,
 ) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = LogParams::from_query(&query);
+
+    // server.go getContainerLogs: GetPodByName -> 404, GetContainerSpec -> 404.
+    let Some(pod) = get_pod_by_name(&state, &p.namespace, &p.pod).await else {
+        return write_error(
+            StatusCode::NOT_FOUND,
+            format!("pod {:?} does not exist", p.pod),
+        );
+    };
+    let has_container = pod.spec.as_ref().is_some_and(|s| {
+        s.containers.iter().any(|c| c.name == p.container)
+            || s.init_containers
+                .iter()
+                .flatten()
+                .any(|c| c.name == p.container)
+            || s.ephemeral_containers
+                .iter()
+                .flatten()
+                .any(|c| c.name == p.container)
+    });
+    if !has_container {
+        return write_error(
+            StatusCode::NOT_FOUND,
+            format!("container {:?} not found in pod {:?}", p.container, p.pod),
+        );
+    }
+    // GetKubeletContainerLogs: validateContainerLogStatus, errors are 400.
+    let pod_status = pod.status.clone().unwrap_or_default();
+    let container_id = match validate_container_log_status(
+        &pod.metadata.name,
+        &pod_status,
+        &p.container,
+        params.previous,
+    ) {
+        Ok(id) if !id.is_empty() => id,
+        Ok(_) => {
+            return write_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid container ID for container {:?}", p.container),
+            )
+        }
+        Err(e) => return write_error(StatusCode::BAD_REQUEST, e),
+    };
 
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
@@ -614,29 +744,6 @@ pub async fn handle_container_logs(
     };
 
     let pod = pod_for_resolve(&p.namespace, &p.pod, "");
-    let container_id =
-        match kubernetes_rs_cri::stream::resolve_container_id(&mut cri, &pod, &p.container).await {
-            Ok(Some(id)) => id,
-            Ok(None) => {
-                warn!(
-                    "handle_container_logs: container not found: ns={} pod={} container={}",
-                    p.namespace, p.pod, p.container
-                );
-                return (
-                    StatusCode::NOT_FOUND,
-                    format!(
-                        "container {:?} not found in pod {:?} (namespace {:?})",
-                        p.container, p.pod, p.namespace
-                    ),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                warn!("handle_container_logs: resolve_container_id failed: {e}");
-                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-            }
-        };
-
     let log_path =
         match kubernetes_rs_cri::stream::resolve_log_path(&mut cri, &pod, &container_id).await {
             Ok(Some(p)) => p,

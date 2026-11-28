@@ -314,6 +314,26 @@ pub fn record_storage_list_metrics(
         .inc_by(num_returned as u64);
 }
 
+/// `recordDecodeError` (etcd3/store.go:1124): `RecordDecodeError` for the
+/// group/resource of a storage key (the store knows its `GroupResource`
+/// upstream; here it is derived from the key).
+pub fn record_decode_error_for_key(key: &str) {
+    let (group, resource) = group_resource_from_key(key);
+    record_decode_error(group, &resource);
+}
+
+/// `RecordStorageListMetrics` for the list of a storage prefix, recorded
+/// even on error (the `defer` in `GetList`, etcd3/store.go:773-779).
+pub fn record_list_for_key(
+    prefix: &str,
+    num_fetched: usize,
+    num_evald: usize,
+    num_returned: usize,
+) {
+    let (group, resource) = group_resource_from_key(prefix);
+    record_storage_list_metrics(group, &resource, num_fetched, num_evald, num_returned);
+}
+
 /// The `(group, resource)` pairs observed. Upstream starts one observer per
 /// registered `genericregistry.Store`; this server has no store registry, so
 /// the built-in resources are listed here. Custom resources are not observed

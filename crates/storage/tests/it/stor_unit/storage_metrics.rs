@@ -195,3 +195,30 @@ async fn storage_metrics_timed_records_request() {
     assert_eq!(sample("etcd_requests_total", &l("get")), Some(3.0));
     assert_eq!(sample("etcd_request_errors_total", &l("get")), Some(1.0));
 }
+
+/// `recordDecodeError` (etcd3/store.go:1124) and the `GetList` deferred
+/// `RecordStorageListMetrics` (store.go:773-779) take their labels from the
+/// storage key.
+#[test]
+fn storage_metrics_key_labelled_decode_error_and_list() {
+    record_decode_error_for_key("/registry/deployments/ns/d");
+    let gr = [("group", "apps"), ("resource", "deployments")];
+    assert_eq!(
+        sample("apiserver_storage_decode_errors_total", &gr),
+        Some(1.0)
+    );
+    record_list_for_key("/registry/deployments/", 5, 4, 3);
+    assert_eq!(sample("apiserver_storage_list_total", &gr), Some(1.0));
+    assert_eq!(
+        sample("apiserver_storage_list_fetched_objects_total", &gr),
+        Some(5.0)
+    );
+    assert_eq!(
+        sample("apiserver_storage_list_evaluated_objects_total", &gr),
+        Some(4.0)
+    );
+    assert_eq!(
+        sample("apiserver_storage_list_returned_objects_total", &gr),
+        Some(3.0)
+    );
+}

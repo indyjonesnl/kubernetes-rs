@@ -918,10 +918,22 @@ impl CachedTokenAuthenticator {
 
     /// `doAuthenticateToken` (cached_token_authenticator.go:~ 130-215).
     async fn do_authenticate_token(&self, token: &str) -> Arc<CacheRecord> {
+        // `stats.authenticating` (:131); the `authentication_token_cache_*`
+        // metrics are in `crate::authentication_metrics`.
+        let done_authenticating = crate::authentication_metrics::token_cache_authenticating();
         let key = self.inner.key_func(token);
         if let Some(r) = self.inner.get(&key) {
+            // Record cache hit.
+            done_authenticating(true);
             return r;
         }
+        // Record cache miss: `defer doneBlocking()` is registered before
+        // `defer doneAuthenticating(false)`, so the miss is recorded first and
+        // the blocked gauge drops second (`MissRecorder` field order).
+        let _miss = MissRecorder {
+            done_authenticating: Some(Box::new(done_authenticating)),
+            _blocking: crate::authentication_metrics::token_cache_blocking(),
+        };
         let lookup = {
             let mut g = self.inner.inflight.lock().unwrap();
             match g.get(&key) {
@@ -946,11 +958,49 @@ impl CachedTokenAuthenticator {
     }
 }
 
+/// `defer doneBlocking(); defer doneAuthenticating(false)`: on drop (return or
+/// cancellation) record the cache miss, then lower `active_fetch_count{blocked}`.
+struct MissRecorder {
+    done_authenticating: Option<Box<dyn FnOnce(bool) + Send>>,
+    _blocking: crate::authentication_metrics::BlockingGuard,
+}
+
+impl Drop for MissRecorder {
+    fn drop(&mut self) {
+        if let Some(done) = self.done_authenticating.take() {
+            done(false);
+        }
+    }
+}
+
+/// `defer doneFetching(record.err == nil)` of the `DoChan` body; an abandoned
+/// lookup (the shared future dropped) counts as a failed fetch.
+struct FetchRecorder {
+    done_fetching: Option<Box<dyn FnOnce(bool) + Send>>,
+    ok: bool,
+}
+
+impl Drop for FetchRecorder {
+    fn drop(&mut self) {
+        if let Some(done) = self.done_fetching.take() {
+            done(self.ok);
+        }
+    }
+}
+
 /// The `DoChan` body: re-check the cache, call the wrapped authenticator
 /// (crashes become `errAuthnCrash`), and store the record.
 async fn lookup(inner: &Arc<CacheInner>, key: &str, token: &str) -> Arc<CacheRecord> {
+    // `stats.fetching` (:166).
+    let mut fetch = FetchRecorder {
+        done_fetching: Some(Box::new(
+            crate::authentication_metrics::token_cache_fetching(),
+        )),
+        ok: false,
+    };
     // Check again for a cached record. We may have raced with a fetch.
     if let Some(r) = inner.get(key) {
+        fetch.ok = true;
         return r;
     }
     let call = std::panic::AssertUnwindSafe(tokio::time::timeout(
@@ -967,6 +1017,7 @@ async fn lookup(inner: &Arc<CacheInner>, key: &str, token: &str) -> Arc<CacheRec
         }
     };
     let record = Arc::new(CacheRecord { result });
+    fetch.ok = record.result.is_ok();
     if !inner.cache_errs && record.result.is_err() {
         return record;
     }

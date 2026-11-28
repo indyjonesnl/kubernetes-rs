@@ -1,10 +1,15 @@
 use anyhow::{Context, Result};
 use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service, ServiceType};
 use kubernetes_rs_storage::Storage;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::{debug, error, info};
 
+use crate::conntrack::{
+    clean_stale_entries, new_conntracker, service_conntrack_infos, ConntrackInterface,
+    IpFamily as ConntrackFamily, ServiceConntrackInfo,
+};
 use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
 use crate::svc_maps::{health_check_node_ports, local_ready_endpoints};
@@ -27,7 +32,19 @@ pub struct KubeProxy<S: Storage> {
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
     /// the diagnostics listeners are set up.
     service_health_server: Option<Arc<dyn ServiceHealthServer>>,
+    /// `proxier.conntrack` (iptables/proxier.go): the conntrack table
+    /// interface. `None` disables stale-entry cleanup.
+    conntrack: Option<SharedConntrack>,
+    /// Serving UDP endpoints per service port at the last cleanup, to decide
+    /// `ConntrackCleanupRequired` (see [`Self::reconcile_conntrack`]).
+    last_udp_endpoints: Option<UdpEndpoints>,
 }
+
+/// A conntrack interface shared with the blocking task that runs the netlink
+/// round trips.
+type SharedConntrack = Arc<std::sync::Mutex<Box<dyn ConntrackInterface + Send>>>;
+/// `(cluster IP, port)` of a UDP service port -> its endpoints.
+type UdpEndpoints = BTreeMap<(IpAddr, u16), BTreeSet<(IpAddr, u16, bool)>>;
 
 impl<S: Storage> KubeProxy<S> {
     pub fn new(
@@ -65,6 +82,8 @@ impl<S: Storage> KubeProxy<S> {
             node_name,
             last_sync_hash: 0,
             service_health_server: None,
+            conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
+            last_udp_endpoints: None,
         })
     }
 
@@ -72,6 +91,53 @@ impl<S: Storage> KubeProxy<S> {
     pub fn with_local_detector(mut self, detector: crate::localdetector::DetectLocal) -> Self {
         self.iptables.set_local_detector(detector);
         self
+    }
+
+    /// Replace the conntrack interface (`proxier.conntrack`), e.g. with a fake.
+    pub fn set_conntrack(&mut self, ct: Box<dyn ConntrackInterface + Send>) {
+        self.conntrack = Some(Arc::new(std::sync::Mutex::new(ct)));
+    }
+
+    /// The end of `syncProxyRules` (iptables/proxier.go:1536-1539): when any
+    /// UDP service port changed endpoints, clear the stale conntrack entries
+    /// of UDP Services.
+    ///
+    /// `endpointUpdateResult.ConntrackCleanupRequired`
+    /// (endpointschangetracker.go:212-230) is derived from the change tracker;
+    /// this proxier re-lists every sync, so it is derived by comparing the UDP
+    /// service ports' endpoints with those of the previous cleanup instead
+    /// (the first sync counts as a change, as every endpoint is new then).
+    async fn reconcile_conntrack(&mut self, services: &[Service], slices: &[EndpointSlice]) {
+        let Some(ct) = self.conntrack.clone() else {
+            return;
+        };
+        let infos = service_conntrack_infos(services, slices, ConntrackFamily::IPv4);
+        let current: UdpEndpoints = infos
+            .iter()
+            .filter(|i| i.protocol == "UDP")
+            .map(|i| {
+                (
+                    (i.cluster_ip, i.port),
+                    i.endpoints
+                        .iter()
+                        .map(|e| (e.ip, e.port, e.serving))
+                        .collect(),
+                )
+            })
+            .collect();
+        if self.last_udp_endpoints.as_ref() == Some(&current) {
+            return;
+        }
+        self.last_udp_endpoints = Some(current);
+        let run = move |infos: Vec<ServiceConntrackInfo>| {
+            // A poisoned lock only means an earlier cleanup panicked.
+            let mut ct = ct.lock().unwrap_or_else(|e| e.into_inner());
+            clean_stale_entries(ct.as_mut(), ConntrackFamily::IPv4, &infos)
+        };
+        // The netlink round trips block; keep them off the async workers.
+        if let Err(e) = tokio::task::spawn_blocking(move || run(infos)).await {
+            error!("conntrack cleanup task failed: {e}");
+        }
     }
 
     /// Install the healthCheckNodePort server (`NewServiceHealthServer`,
@@ -351,6 +417,10 @@ impl<S: Storage> KubeProxy<S> {
 
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
         self.sync_service_health(&services, &all_endpointslices);
+
+        // iptables/proxier.go:1536-1539.
+        self.reconcile_conntrack(&services, &all_endpointslices)
+            .await;
 
         debug!("Kube-proxy sync completed");
         Ok(())

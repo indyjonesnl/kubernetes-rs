@@ -15,6 +15,7 @@ mod conformance_network_endpointslices_dns_headless;
 mod conformance_network_hostport_protocols;
 mod conformance_network_services_proxy;
 mod conntrack_cleanup;
+mod conntrack_netlink;
 mod conntrack_sysctl;
 mod endpoints_change_tracker;
 mod endpointslice_cache_test;

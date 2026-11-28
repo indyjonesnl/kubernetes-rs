@@ -43,6 +43,8 @@ url = "2.5"
 miniz_oxide = "0.8"
 crc = "3.4"
 futures = { workspace = true }
+# Raw nfnetlink socket for the conntrack backend (conntrack.rs).
+libc = "0.2"
 
 [dev-dependencies]
 tower = { workspace = true }

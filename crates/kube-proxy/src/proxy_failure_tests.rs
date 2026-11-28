@@ -48,6 +48,8 @@ async fn failed_sync_is_not_cached() {
         node_name: "n".into(),
         last_sync_hash: 0,
         service_health_server: None,
+        conntrack: None,
+        last_udp_endpoints: None,
     };
     assert!(
         proxy.sync().await.is_err(),

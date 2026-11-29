@@ -28,6 +28,10 @@ pub struct ApiServerState {
     pub unfiltered_authorizer: Arc<dyn Authorizer>,
     pub metrics: Arc<MetricsRegistry>,
     pub skip_auth: bool,
+    /// `--anonymous-auth` (authentication.go:359, :600): when false,
+    /// unauthenticated requests are rejected with 401 instead of being
+    /// admitted as `system:anonymous`. Defaults to true (upstream default).
+    pub anonymous_enabled: bool,
     /// The ClusterIP allocator of the primary (IPv4) family: IPAddress
     /// objects out of the ServiceCIDRs.
     pub cluster_ip_allocators: Arc<ClusterIpAllocators<StorageBackend>>,
@@ -126,6 +130,7 @@ impl ApiServerState {
             unfiltered_authorizer: authorizer,
             metrics,
             skip_auth,
+            anonymous_enabled: true,
             cluster_ip_allocators,
             node_port_allocator,
             node_port_registry,
@@ -138,6 +143,15 @@ impl ApiServerState {
             crd_controllers: Default::default(),
             custom_metrics_mapper,
         }
+    }
+
+    /// Set `--anonymous-auth`, the flag that decides whether unauthenticated
+    /// requests are admitted as `system:anonymous` (authentication.go:359,
+    /// :600). `true` (the default, upstream's default) admits anonymous;
+    /// `false` rejects them with 401.
+    pub fn with_anonymous_enabled(mut self, enabled: bool) -> Self {
+        self.anonymous_enabled = enabled;
+        self
     }
 
     /// Share `controllers` with the post-start hook that resyncs them, so

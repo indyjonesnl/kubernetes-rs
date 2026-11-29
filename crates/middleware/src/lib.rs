@@ -274,6 +274,19 @@ pub struct PeerCertificates(pub Arc<Vec<Vec<u8>>>);
 pub fn user_from_client_cert_der(der_chain: &[Vec<u8>]) -> Option<UserInfo> {
     let leaf = der_chain.first()?;
     let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
+    // `clientCertificateExpirationHistogram` (x509.go:183-184): record the
+    // leaf's remaining lifetime before anything else reads the cert. Upstream
+    // observes before `Verify`; here the chain is rustls-verified at the TLS
+    // layer, so the only faithful analog of "the chain is present" is a leaf
+    // that parses -- an unparseable leaf is not observable. Signed, so an
+    // already-expired leaf records a negative value as upstream does.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    crate::authentication_metrics::observe_client_certificate_expiration(
+        (cert.validity().not_after.timestamp() - now) as f64,
+    );
     let common_name = cert
         .subject()
         .iter_common_name()

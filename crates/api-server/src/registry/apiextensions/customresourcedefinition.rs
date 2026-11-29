@@ -9,9 +9,13 @@
 //! - The deprecated top-level `spec.validation` schema that
 //!   `getUnrecognizedFormatsInCRD` (strategy.go:203-206) also checks:
 //!   `CustomResourceDefinitionSpec` is v1-only and has no such field.
-//! - `dropDisabledFields` (strategy.go:322-341): every gate it consults is
-//!   GA or default-on except `CRDObservedGenerationTracking`, whose fields
-//!   [`CustomResourceDefinitionStatus`] does not have.
+//! - Two halves of `dropDisabledFields` (strategy.go:325-341): the
+//!   `CustomResourceFieldSelectors` half (`dropSelectableFields` +
+//!   `specHasSelectableFields`) and the `CRDObservedGenerationTracking` half
+//!   (`dropObservedGeneration` + `observedGenerationTrackingInUse`) are not
+//!   modelled. The ratcheting half is modelled ([`drop_disabled_fields`]);
+//!   the deprecated top-level `spec.validation` schema is not modelled either
+//!   (v1-only spec).
 //! - The structural-schema half of `validateCustomResourceDefinitionSpec`
 //!   and CEL cost estimation: `handlers::cel_validation` keeps its own,
 //!   weaker, rule checks, reported here as field errors.
@@ -25,11 +29,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::resources::{
-    CustomResourceDefinition, JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
-    JSONSchemaPropsOrStringArray,
+    CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
+    JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
 use kubernetes_rs_common::validation::crd::{
-    is_crd_condition_true, validate_custom_resource_definition,
+    is_crd_condition_true, schema_has, validate_custom_resource_definition,
     validate_custom_resource_definition_update, validate_update_custom_resource_definition_status,
     CUSTOM_RESOURCE_CLEANUP_FINALIZER,
 };
@@ -62,6 +66,82 @@ fn is_stored_version(crd: &CustomResourceDefinition, version: &str) -> bool {
         .as_ref()
         .and_then(|s| s.stored_versions.as_ref())
         .is_some_and(|v| v.iter().any(|s| s == version))
+}
+
+/// `dropOptionalOldSelfField` (strategy.go:343-361): removes `optionalOldSelf`
+/// from every rule in `schema` and recurses into exactly the sub-schemas
+/// upstream visits — additional properties, properties, and items (both the
+/// single-schema and the JSON-schema-list forms).
+fn drop_optional_old_self_field(schema: &mut JSONSchemaProps) {
+    if let Some(rules) = schema.x_kubernetes_validations.as_mut() {
+        for rule in rules.iter_mut() {
+            if let serde_json::Value::Object(map) = rule {
+                map.remove("optionalOldSelf");
+            }
+        }
+    }
+    if let Some(or_bool) = schema.additional_properties.as_mut() {
+        if let JSONSchemaPropsOrBool::Schema(inner) = or_bool.as_mut() {
+            drop_optional_old_self_field(inner);
+        }
+    }
+    if let Some(properties) = schema.properties.as_mut() {
+        for sub in properties.values_mut() {
+            drop_optional_old_self_field(sub);
+        }
+    }
+    if let Some(items) = schema.items.as_mut() {
+        match items.as_mut() {
+            JSONSchemaPropsOrArray::Schema(inner) => drop_optional_old_self_field(inner),
+            JSONSchemaPropsOrArray::Schemas(schemas) => {
+                for inner in schemas.iter_mut() {
+                    drop_optional_old_self_field(inner);
+                }
+            }
+        }
+    }
+}
+
+/// `specHasOptionalOldSelf` (strategy.go:365-368), per-version only: the
+/// v1-only spec has no deprecated top-level `spec.validation` schema.
+fn spec_has_optional_old_self(spec: &CustomResourceDefinitionSpec) -> bool {
+    spec.versions.iter().any(|v| {
+        v.schema
+            .as_ref()
+            .and_then(|s| s.open_apiv3_schema.as_ref())
+            .is_some_and(|s| {
+                schema_has(s, &|s| {
+                    s.x_kubernetes_validations.as_ref().is_some_and(|rules| {
+                        rules.iter().any(|r| r.get("optionalOldSelf").is_some())
+                    })
+                })
+            })
+    })
+}
+
+/// `dropDisabledFields` (strategy.go:325-341), the `CRDValidationRatcheting`
+/// half only: when the gate is off and (on update) the stored CRD does not
+/// use `optionalOldSelf`, it is dropped from every version schema.
+fn drop_disabled_fields(
+    new_crd: &mut CustomResourceDefinition,
+    old_crd: Option<&CustomResourceDefinition>,
+) {
+    let ratcheting_enabled =
+        kubernetes_rs_common::feature_gates::gate_enabled("CRDValidationRatcheting")
+            .unwrap_or(false);
+    if ratcheting_enabled {
+        return;
+    }
+    if let Some(old) = old_crd {
+        if spec_has_optional_old_self(&old.spec) {
+            return;
+        }
+    }
+    for v in &mut new_crd.spec.versions {
+        if let Some(schema) = v.schema.as_mut().and_then(|s| s.open_apiv3_schema.as_mut()) {
+            drop_optional_old_self_field(schema);
+        }
+    }
 }
 
 /// The storage-version step both `PrepareForCreate` (strategy.go:77-84) and
@@ -287,6 +367,7 @@ impl RestCreateStrategy<CustomResourceDefinition> for Strategy {
         obj.status = Some(Default::default());
         obj.metadata.generation = Some(1);
         record_storage_version(obj);
+        drop_disabled_fields(obj, None);
     }
 
     /// `Validate` (strategy.go:120-122).
@@ -329,6 +410,7 @@ impl RestUpdateStrategy<CustomResourceDefinition> for Strategy {
             obj.metadata.generation = Some(old.metadata.generation.unwrap_or(0) + 1);
         }
         record_storage_version(obj);
+        drop_disabled_fields(obj, Some(old));
     }
 
     /// `ValidateUpdate` (strategy.go:160-162).

@@ -21,11 +21,13 @@
 //!
 //! Deliberate reductions, each tracked in the issue: Go cipher suites that
 //! rustls does not implement (CBC, RC4, 3DES, RSA key exchange) and
-//! `VersionTLS10`/`VersionTLS11` are rejected with an error; SNI certificates,
-//! `--permit-port-sharing` and
-//! `--permit-address-sharing` are not offered.
+//! `VersionTLS10`/`VersionTLS11` are rejected with an error;
+//! `--permit-port-sharing` and `--permit-address-sharing` are not offered.
+//! SNI certificates are offered: the names map from
+//! [`super::sni`] is resolved per connection.
 
 use super::authn::CaContent;
+use super::sni::{NamedCertKey, NamedCertResolver};
 use crate::request_header::{FrontProxyConnection, RequestHeaderConfig};
 use axum::Extension;
 use axum::Router;
@@ -255,6 +257,10 @@ pub struct SecureServingInfo {
     /// The union of every client CA (`ClientCA`): the TLS layer requests a
     /// client certificate and lists these as acceptable CAs.
     pub client_cas: Vec<Arc<CaContent>>,
+    /// SNI certificates (`SNICertKeys`): the serving path serves these per
+    /// client name. Empty means the SNI machinery is off and the serving
+    /// certificate is the only certificate.
+    pub sni_cert_keys: Vec<NamedCertKey>,
 }
 
 impl SecureServingInfo {
@@ -272,6 +278,10 @@ impl SecureServingInfo {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         if let Some(c) = &self.cert {
             c.fingerprint(&mut h);
+        }
+        for nck in &self.sni_cert_keys {
+            std::fs::read(&nck.cert_file).ok().hash(&mut h);
+            std::fs::read(&nck.key_file).ok().hash(&mut h);
         }
         for ca in &self.client_cas {
             ca.current_pem().hash(&mut h);
@@ -354,6 +364,7 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
         provider.cipher_suites = suites;
     }
     let algorithms = provider.signature_verification_algorithms;
+    let provider_for_certs = provider.clone();
     let versions: &[&'static rustls::SupportedProtocolVersion] = match info.min_tls_version {
         TlsVersion::Tls12 => &[&rustls::version::TLS12, &rustls::version::TLS13],
         TlsVersion::Tls13 => &[&rustls::version::TLS13],
@@ -379,14 +390,42 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
         }
         builder.with_client_cert_verifier(Arc::new(RequestClientCertVerifier { hints, algorithms }))
     };
-    let cert = info
-        .cert
-        .as_ref()
-        .ok_or_else(|| "no serving certificate configured".to_string())?;
-    let (certs, key) = cert.load()?;
-    let mut config = builder
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("invalid serving certificate: {e}"))?;
+    let mut config = if info.sni_cert_keys.is_empty() {
+        let cert = info
+            .cert
+            .as_ref()
+            .ok_or_else(|| "no serving certificate configured".to_string())?;
+        let (certs, key) = cert.load()?;
+        builder
+            .with_single_cert(certs, key)
+            .map_err(|e| format!("invalid serving certificate: {e}"))?
+    } else {
+        // `BuildNamedCertificates` (named_certificates.go): the serving
+        // certificate (when set) is the default, followed by the SNI
+        // certificates appended in order.
+        let mut default_cert = None;
+        if let Some(cert) = info.cert.as_ref() {
+            let (certs, key) = cert.load()?;
+            default_cert = Some(Arc::new(
+                rustls::sign::CertifiedKey::from_der(certs, key, &provider_for_certs)
+                    .map_err(|e| format!("invalid serving certificate: {e}"))?,
+            ));
+        }
+        let mut sni_certs = Vec::new();
+        for (i, nck) in info.sni_cert_keys.iter().enumerate() {
+            let (certs, key) = nck.load().map_err(|e| {
+                format!("unable to build named certificate map: invalid SNI cert keypair [{i}/{:?}]: {e}", nck.name())
+            })?;
+            let certified = rustls::sign::CertifiedKey::from_der(certs, key, &provider_for_certs)
+                .map_err(|e| {
+                    format!("unable to build named certificate map: invalid SNI cert keypair [{i}/{:?}]: {e}", nck.name())
+                })?;
+            sni_certs.push((nck.clone(), Arc::new(certified)));
+        }
+        let resolver = NamedCertResolver::build(default_cert, &sni_certs)
+            .map_err(|e| format!("unable to build named certificate map: {e}"))?;
+        builder.with_cert_resolver(Arc::new(resolver))
+    };
     // enable HTTP2 for go's 1.7 HTTP Server
     config.alpn_protocols = if info.disable_http2 {
         tracing::info!("Forcing use of http/1.1 only");

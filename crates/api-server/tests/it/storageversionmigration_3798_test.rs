@@ -281,10 +281,8 @@ async fn openapi_is_published_only_when_gate_is_on() {
     let api = TestApiServer::new();
     let (_, index) = api.get("/openapi/v3").await;
     for p in [GV, GROUP] {
-        assert_eq!(
-            index["paths"][p]["serverRelativeURL"],
-            format!("/openapi/v3/{p}")
-        );
+        let url = index["paths"][p]["serverRelativeURL"].as_str().unwrap();
+        assert!(url.starts_with(&format!("/openapi/v3/{p}?hash=")), "{url}");
     }
     let (code, doc) = api.get(&format!("/openapi/v3/{GV}")).await;
     assert_eq!(code, StatusCode::OK);

@@ -52,6 +52,7 @@ mod sync_locks;
 mod sync_loop_monitor;
 mod sysctl;
 mod token_manager;
+mod topology;
 mod userns;
 mod volume_ownership;
 mod volumes;

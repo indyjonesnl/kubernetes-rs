@@ -59,6 +59,7 @@ pub mod sync_locks;
 pub mod sync_loop_monitor;
 pub mod sysctl;
 pub mod token_manager;
+pub mod topology;
 pub mod userns;
 pub mod volume_manager;
 pub mod volume_ownership;

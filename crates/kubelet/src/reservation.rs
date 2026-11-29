@@ -1,0 +1,87 @@
+//! Node-allocatable reservation derived from the eviction manager's hard
+//! thresholds (`hardEvictionReservation`, `pkg/kubelet/cm/helpers.go:42-64`).
+//!
+//! Upstream subtracts this from node capacity to compute the allocatable pool
+//! advertised by the kubelet (`pkg/kubelet/nodestatus/setters.go:304-316`).
+//! The reservation is read once per status sync from
+//! [`EvictionManager::thresholds`] and applied per capacity key:
+//!
+//! - `memory.available` (hard) reserves `memory`;
+//! - `nodefs.available` (hard) reserves `ephemeral-storage`.
+//!
+//! Every other signal is ignored — upstream's reservation only covers the two
+//! resources above (inodes/imagefs/pid are not reserved).
+//!
+//! Simplifications against upstream `GetNodeAllocatableReservation`
+//! (pkg/kubelet/cm/node_container_manager_linux.go:278-297):
+//!
+//! - `--system-reserved` / `--kube-reserved` are not implemented yet (PR #4733
+//!   covers that config), so only the eviction reservation is computed here.
+//! - The operator filter (`OpLessThan`) is implicit: this kubelet only
+//!   carries hard thresholds, which upstream expresses as LessThan-style
+//!   thresholds with an empty grace period.
+
+use crate::eviction::{EvictionSignal, EvictionThreshold, EvictionValue};
+use kubernetes_rs_common::quantity::{Format, Quantity};
+use std::collections::HashMap;
+
+/// Resource name of total memory (upstream `v1.ResourceMemory`).
+pub const MEMORY_RESOURCE: &str = "memory";
+/// Resource name of ephemeral-storage (upstream `v1.ResourceEphemeralStorage`).
+pub const EPHEMERAL_STORAGE_RESOURCE: &str = "ephemeral-storage";
+
+/// Port of `evictionapi.GetThresholdQuantity`
+/// (`pkg/kubelet/eviction/api/types.go:111-117`). An explicit quantity is used
+/// verbatim; a percentage is `capacity * percentage`, with `percentage` a
+/// FRACTION (0.10 == 10%). The Rust [`EvictionValue::Percentage`] stores the
+/// whole percent number (10.0 == 10%), so the value is divided by 100 to
+/// match upstream.
+fn threshold_quantity(value: &EvictionValue, capacity: &Quantity) -> Quantity {
+    match value {
+        EvictionValue::Absolute(bytes) => Quantity::from_value(*bytes as i64, Format::BinarySI),
+        EvictionValue::Percentage(pct) => {
+            // Upstream stores the percentage as `float32`
+            // (eviction/api/types.go ThresholdValue) — round-trip through
+            // f32 to replicate its exact fraction (0.05 is 0.05000000074...
+            // there, not 0.05).
+            let fraction = (*pct / 100.0) as f32 as f64;
+            let bytes = (capacity.value() as f64 * fraction) as i64;
+            Quantity::from_value(bytes, Format::BinarySI)
+        }
+    }
+}
+
+/// Hard-eviction reservation for `memory` and `ephemeral-storage`, port of
+/// `hardEvictionReservation` (`pkg/kubelet/cm/helpers.go:42-64`).
+///
+/// `thresholds` is the eviction manager's [`EvictionThreshold`] list; only
+/// `hard` values are considered. `capacity` maps resource name → capacity
+/// string (same map as `status.capacity`). Only non-zero reservations are
+/// returned — mirroring the `!value.IsZero()` filter in
+/// `GetNodeAllocatableReservation` before the reservation reaches the node.
+pub fn hard_eviction_reservation(
+    thresholds: &[EvictionThreshold],
+    capacity: &HashMap<String, String>,
+) -> HashMap<String, Quantity> {
+    let mut out = HashMap::new();
+    for threshold in thresholds {
+        let Some(threshold_value) = threshold.hard.as_ref() else {
+            continue;
+        };
+        let resource = match threshold.signal {
+            EvictionSignal::MemoryAvailable => MEMORY_RESOURCE,
+            EvictionSignal::NodeFsAvailable => EPHEMERAL_STORAGE_RESOURCE,
+            _ => continue,
+        };
+        let capacity_value = capacity
+            .get(resource)
+            .and_then(|s| Quantity::parse(s).ok())
+            .unwrap_or_else(|| Quantity::from_value(0, Format::BinarySI));
+        let value = threshold_quantity(threshold_value, &capacity_value);
+        if value.is_zero() {
+            continue;
+        }
+        out.insert(resource.to_string(), value);
+    }
+    out
+}

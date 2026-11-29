@@ -62,6 +62,7 @@ mod pluginmanager_unit;
 mod pod_overhead_test;
 mod pods_endpoint_test;
 mod qos_policy;
+mod reservation_test;
 mod root_unit;
 mod runtime_prestop_exit_test;
 mod sandbox_lookup_isolation;

@@ -1667,19 +1667,34 @@ mod tests {
             allocatable: resources(&[("example.com/extended", "1"), ("cpu", "1")]),
             ..Default::default()
         };
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[("cpu", "2"), ("pods", "110")])
         );
-        assert!(!kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            !kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
 
         status
             .capacity
             .as_mut()
             .unwrap()
             .insert("scheduling.k8s.io/foo".into(), "5".into());
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[

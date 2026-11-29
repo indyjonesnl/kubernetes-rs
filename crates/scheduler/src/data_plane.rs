@@ -417,6 +417,69 @@ impl VolumeReflectors {
 type PodReflector = Arc<Reflector<Pod, fn(&Pod) -> String>>;
 type NodeReflector = Arc<Reflector<Node, fn(&Node) -> String>>;
 
+/// Storage-mode pod/node listers over one [`StorageListWatch`] each (#3794):
+/// the storage-mode counterpart of the api-server pods/nodes reflectors, so a
+/// scheduling cycle never re-lists the cluster. client-go builds both listers
+/// from the one shared informer factory (`cmd/kube-scheduler/app/server.go:271-285`),
+/// and the scheduler reads from the factories' caches (`nodeLister.List`,
+/// `podLister.Pods(ns).List`); storage mode has no api-server, so the list+watch
+/// source is the in-process store itself.
+pub struct StorageListers {
+    pub(crate) pods: PodReflector,
+    pub(crate) nodes: NodeReflector,
+}
+
+impl StorageListers {
+    /// Build the pods and nodes reflectors over the store. The same
+    /// list+watch pattern as the volume informers (`StorageListWatch`); the
+    /// scheduler's run loop starts them and `wait_for_cache_sync` before it
+    /// enters its first cycle.
+    pub fn for_storage<S: Storage + Send + Sync + 'static>(storage: &Arc<S>) -> Self {
+        use kubernetes_rs_storage::build_prefix;
+        Self {
+            pods: Arc::new(Reflector::new(
+                Arc::new(StorageListWatch::new(
+                    Arc::clone(storage),
+                    build_prefix("pods", None),
+                )),
+                pod_store_key as fn(&Pod) -> String,
+            )),
+            nodes: Arc::new(Reflector::new(
+                Arc::new(StorageListWatch::new(
+                    Arc::clone(storage),
+                    build_prefix("nodes", None),
+                )),
+                node_store_key as fn(&Node) -> String,
+            )),
+        }
+    }
+
+    /// Start every reflector's list+watch loop.
+    pub fn spawn(&self) {
+        let pods = Arc::clone(&self.pods);
+        let nodes = Arc::clone(&self.nodes);
+        tokio::spawn(async move { pods.run().await });
+        tokio::spawn(async move { nodes.run().await });
+    }
+
+    pub async fn wait_for_cache_sync(&self) {
+        tokio::join!(
+            self.pods.wait_for_cache_sync(),
+            self.nodes.wait_for_cache_sync(),
+        );
+    }
+
+    /// The pods store's current contents (what the cycle reads from).
+    pub fn pods(&self) -> Vec<Pod> {
+        self.pods.store().items()
+    }
+
+    /// The nodes store's current contents (what the cycle reads from).
+    pub fn nodes(&self) -> Vec<Node> {
+        self.nodes.store().items()
+    }
+}
+
 impl ApiBackend {
     /// `cc.InformerFactory.WaitForCacheSync` (cmd/kube-scheduler/app/server.go:278):
     /// block until every informer the scheduler reads has completed its
@@ -482,26 +545,35 @@ pub enum DataPlane<S: Storage + Send + Sync + 'static> {
 }
 
 impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
-    /// List every pod in the cluster. Storage: `list(/registry/pods)`. API:
-    /// snapshot of the pods reflector store.
-    pub async fn list_pods(&self) -> Result<Vec<Pod>> {
+    /// List every pod in the cluster. Storage (with informers running, #3794):
+    /// the pods reflector store snapshot. Storage (no informers, e.g. a cycle
+    /// driven directly): `list(/registry/pods)`. API: snapshot of the pods
+    /// reflector store.
+    pub async fn list_pods(&self, listers: Option<&StorageListers>) -> Result<Vec<Pod>> {
         match self {
-            DataPlane::Storage(s) => {
-                s.list(&kubernetes_rs_storage::build_prefix("pods", None))
-                    .await
-            }
+            DataPlane::Storage(s) => match listers {
+                Some(l) => Ok(l.pods()),
+                None => {
+                    s.list(&kubernetes_rs_storage::build_prefix("pods", None))
+                        .await
+                }
+            },
             DataPlane::Api(a) => Ok(a.pods.store().items()),
         }
     }
 
-    /// List every node. Storage: `list(/registry/nodes)`. API: nodes reflector
-    /// store snapshot.
-    pub async fn list_nodes(&self) -> Result<Vec<Node>> {
+    /// List every node. Storage (with informers running, #3794): the nodes
+    /// reflector store snapshot. Storage (no informers, e.g. a cycle driven
+    /// directly): `list(/registry/nodes)`. API: nodes reflector store snapshot.
+    pub async fn list_nodes(&self, listers: Option<&StorageListers>) -> Result<Vec<Node>> {
         match self {
-            DataPlane::Storage(s) => {
-                s.list(&kubernetes_rs_storage::build_prefix("nodes", None))
-                    .await
-            }
+            DataPlane::Storage(s) => match listers {
+                Some(l) => Ok(l.nodes()),
+                None => {
+                    s.list(&kubernetes_rs_storage::build_prefix("nodes", None))
+                        .await
+                }
+            },
             DataPlane::Api(a) => Ok(a.nodes.store().items()),
         }
     }

@@ -409,7 +409,15 @@ impl<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> BinderEnv
         });
     }
     async fn node(&self, name: &str) -> Result<Node, String> {
-        let nodes = self.data.list_nodes().await.map_err(|e| e.to_string())?;
+        // Fresh read from the backend, not the informer store: the binder
+        // refreshes every poll, and the node it consults is the one the
+        // pod is being bound to right now — a stale informer entry must not
+        // stand in for it (#3794).
+        let nodes = self
+            .data
+            .list_nodes(None)
+            .await
+            .map_err(|e| e.to_string())?;
         nodes
             .into_iter()
             .find(|n| n.metadata.name == name)

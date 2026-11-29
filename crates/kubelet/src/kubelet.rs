@@ -7176,6 +7176,12 @@ impl Kubelet {
                 }
             }
         }
+        // The host-IP block of `generateAPIPodStatus`
+        // (kubelet_pods.go:2005-2040): sets HostIP/HostIPs, lets hostNetwork
+        // pods inherit the node IPs as PodIPs, and records
+        // `HostIPsIPFamilyMismatch`. Done before the change-detection gate so
+        // a host-IP-only delta still lands the status.
+        self.apply_host_ips_to_pod(&mut p).await;
         if !pod_status_equal(&original, &p) {
             let _ = self.storage.update_status(&key, &p).await;
         }

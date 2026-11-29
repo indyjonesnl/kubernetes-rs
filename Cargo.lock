@@ -2688,6 +2688,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-controller-manager",
  "kubernetes-rs-storage",
+ "libc",
  "mimalloc",
  "miniz_oxide 0.8.9",
  "prometheus",

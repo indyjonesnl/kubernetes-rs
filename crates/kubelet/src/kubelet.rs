@@ -6540,7 +6540,7 @@ impl Kubelet {
             .to_string()
     }
 
-    async fn update_pod_status(
+    pub async fn update_pod_status(
         &self,
         pod: &Pod,
         phase: Phase,
@@ -6598,6 +6598,13 @@ impl Kubelet {
             chrono::Utc::now(),
         );
         new_pod.status = Some(crate::pod_status::generate_api_pod_status(&new_pod, input));
+
+        // The host-IP block of `generateAPIPodStatus`
+        // (kubelet_pods.go:2005-2040): sets HostIP/HostIPs, lets hostNetwork
+        // pods inherit the node IPs as PodIPs, and records
+        // `HostIPsIPFamilyMismatch`. Done before the change-detection gate so
+        // a host-IP-only delta still lands the status.
+        self.apply_host_ips_to_pod(&mut new_pod).await;
 
         // Gate the write so a no-op call doesn't emit a MODIFIED watch event.
         if !pod_status_equal(&original, &new_pod) {

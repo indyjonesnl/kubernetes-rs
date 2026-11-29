@@ -1990,6 +1990,32 @@ mod tests {
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
     }
 
+    /// #3901: `update_pod_status` (the failure-path status write used by
+    /// start-error / liveness-restart fallback / resync) goes through the
+    /// host-IP block of `generateAPIPodStatus` (kubelet_pods.go:2005-2040):
+    /// a hostNetwork pod inherits the node IPs as PodIPs and gets HostIP/HostIPs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn update_pod_status_applies_host_ips_to_host_network_pod() {
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage.clone(), "node-hn", &["10.1.1.1"], false).await;
+        let pod = host_network_pod_for_3687("hn-update");
+        let key = "/registry/pods/default/hn-update";
+        storage.create(key, &pod).await.unwrap();
+
+        k.update_pod_status(&pod, Phase::Failed, Some("Error"), Some("boom"))
+            .await
+            .unwrap();
+
+        let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
+        assert_eq!(st.phase, Some(Phase::Failed));
+        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
+    }
+
     #[test]
     fn build_init_failure_status_populates_conditions_without_prior_status() {
         let pod = Pod {

@@ -8,6 +8,7 @@ mod secure_serving;
 mod secure_serving__authn;
 mod secure_serving__authz;
 mod secure_serving__filters;
+mod secure_serving__http_logging;
 mod secure_serving__options;
 mod secure_serving__serve;
 mod secure_serving__webhook;

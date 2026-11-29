@@ -1,0 +1,21 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods",
+      "system-reserved",
+      "system-reserved-compressible"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: both \"system-reserved\" and \"system-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)"
+  ]
+}

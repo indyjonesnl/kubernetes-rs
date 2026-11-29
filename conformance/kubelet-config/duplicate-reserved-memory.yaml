@@ -1,0 +1,9 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+reservedMemory:
+- numaNode: 0
+  limits:
+    memory: 1Gi
+- numaNode: 0
+  limits:
+    memory: 2Gi

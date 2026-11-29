@@ -1,0 +1,19 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: unable to parse reservedSystemCPUs (--reserved-cpus) 5-1, error: invalid range \"5-1\" (5 > 1)"
+  ]
+}

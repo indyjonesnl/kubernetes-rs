@@ -1,0 +1,19 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "bogus",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: topologyManagerPolicy (--topology-manager-policy) \"bogus\" must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]"
+  ]
+}

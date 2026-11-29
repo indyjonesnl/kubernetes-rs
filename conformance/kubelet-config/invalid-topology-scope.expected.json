@@ -1,0 +1,19 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "bogus"
+  },
+  "errors": [
+    "invalid configuration: topologyManagerScope (--topology-manager-scope) \"bogus\" must be one of: \"container\", or \"pod\""
+  ]
+}

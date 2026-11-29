@@ -1,0 +1,19 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "/sys/fs/cgroup/system",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified"
+  ]
+}

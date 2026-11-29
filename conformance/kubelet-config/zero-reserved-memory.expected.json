@@ -1,0 +1,19 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: reserved memory may not be zero for NUMA node 0 and resource \"memory\""
+  ]
+}

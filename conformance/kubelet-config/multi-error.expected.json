@@ -1,0 +1,21 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "/sys/fs/cgroup/system",
+    "topologyManagerPolicy": "bogus",
+    "topologyManagerScope": "bogus"
+  },
+  "errors": [
+    "invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified",
+    "invalid configuration: topologyManagerPolicy (--topology-manager-policy) \"bogus\" must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
+    "invalid configuration: topologyManagerScope (--topology-manager-scope) \"bogus\" must be one of: \"container\", or \"pod\""
+  ]
+}

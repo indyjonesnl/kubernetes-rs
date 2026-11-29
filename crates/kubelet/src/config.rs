@@ -917,17 +917,25 @@ impl KubeletConfiguration {
             );
         }
 
+        match self.validation_errors().as_slice() {
+            [] => Ok(()),
+            [only] => anyhow::bail!("{only}"),
+            // utilerrors.NewAggregate formats multiple errors as "[a, b]".
+            all => anyhow::bail!("[{}]", all.join(", ")),
+        }
+    }
+
+    /// Every validation failure, accumulated like upstream's
+    /// `ValidateKubeletConfiguration` (`allErrors`), in upstream order.
+    pub fn validation_errors(&self) -> Vec<String> {
+        let mut errs: Vec<String> = Vec::new();
         // ValidateKubeletConfiguration (validation.go:355-361).
         if self.system_log_query_enabled() {
             if !node_log_query_gate_enabled() {
-                anyhow::bail!(
-                    "invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery"
-                );
+                errs.push("invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery".to_string());
             }
             if !self.system_log_handler_enabled() {
-                anyhow::bail!(
-                    "invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery"
-                );
+                errs.push("invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery".to_string());
             }
         }
 
@@ -973,10 +981,10 @@ impl KubeletConfiguration {
         if let Some(level) = &self.log_level {
             match level.to_lowercase().as_str() {
                 "trace" | "debug" | "info" | "warn" | "error" => {}
-                _ => anyhow::bail!(
+                _ => errs.push(format!(
                     "Invalid logLevel: {}. Must be one of: trace, debug, info, warn, error",
                     level
-                ),
+                )),
             }
         }
 
@@ -993,16 +1001,14 @@ impl KubeletConfiguration {
             if let Some(d) = period {
                 let ms = d.as_millis();
                 if !(1000..=300_000).contains(&ms) {
-                    anyhow::bail!(
+                    errs.push(format!(
                         "invalid configuration: CrashLoopBackOff.MaxContainerRestartPeriod (got: {} seconds) must be set between 1s and 300s",
                         d.as_secs_f64()
-                    );
+                    ));
                 }
             }
         } else if period.is_some() {
-            anyhow::bail!(
-                "invalid configuration: FeatureGate KubeletCrashLoopBackOffMax not enabled, CrashLoopBackOff.MaxContainerRestartPeriod must not be set"
-            );
+            errs.push("invalid configuration: FeatureGate KubeletCrashLoopBackOffMax not enabled, CrashLoopBackOff.MaxContainerRestartPeriod must not be set".to_string());
         }
 
         // validation.go:87-103 (`ValidateKubeletConfiguration`). The
@@ -1011,50 +1017,52 @@ impl KubeletConfiguration {
         let high = self.effective_image_gc_high_threshold_percent();
         let low = self.effective_image_gc_low_threshold_percent();
         if !(0..=100).contains(&high) {
-            anyhow::bail!(
+            errs.push(format!(
                 "invalid configuration: imageGCHighThresholdPercent (--image-gc-high-threshold) {high} must be between 0 and 100, inclusive"
-            );
+            ));
         }
         if !(0..=100).contains(&low) {
-            anyhow::bail!(
+            errs.push(format!(
                 "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be between 0 and 100, inclusive"
-            );
+            ));
         }
         if low >= high {
-            anyhow::bail!(
+            errs.push(format!(
                 "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
-            );
+            ));
         }
         // validation.go:363-373.
         let log = self.effective_container_log_config();
         if log.max_workers < 1 {
-            anyhow::bail!(
+            errs.push(
                 "invalid configuration: containerLogMaxWorkers must be greater than or equal to 1"
+                    .to_string(),
             );
         }
         if self
             .container_log_monitor_interval
             .is_some_and(|d| d.as_secs_f64() < 3.0)
         {
-            anyhow::bail!("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s");
+            errs.push("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s".to_string());
         }
         if log.max_files <= 1 {
-            anyhow::bail!("invalid configuration: containerLogMaxFiles must be greater than 1");
+            errs.push(
+                "invalid configuration: containerLogMaxFiles must be greater than 1".to_string(),
+            );
         }
         let max_age = self.effective_image_maximum_gc_age();
         if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
-            anyhow::bail!(
+            errs.push(format!(
                 "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
                 kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
                 kubernetes_rs_common::go_duration::format_go_duration(
                     self.effective_image_minimum_gc_age().as_nanos() as i64
                 )
-            );
+            ));
         }
 
         // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
-        // Known difference: upstream accumulates every error into one
-        // aggregate; this validator returns the first failure only.
+        // Like upstream, every failure is accumulated and reported together.
         // systemCgroups requires cgroupRoot (validation.go:69-71).
         if self
             .system_cgroups
@@ -1062,26 +1070,24 @@ impl KubeletConfiguration {
             .is_some_and(|v| !v.is_empty())
             && self.cgroup_root.as_deref().is_none_or(str::is_empty)
         {
-            anyhow::bail!(
-                "invalid configuration: systemCgroups was specified and cgroupRoot was not specified"
-            );
+            errs.push("invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified".to_string());
         }
         // topologyManagerPolicy enum (validation.go:169-177).
         match self.effective_topology_manager_policy() {
             "none" | "best-effort" | "restricted" | "single-numa-node" => {}
-            other => anyhow::bail!(
-                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: \"none\", \"best-effort\", \"restricted\", \"single-numa-node\"",
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
                 other
-            ),
+            )),
         }
 
         // topologyManagerScope enum (validation.go:179-185).
         match self.effective_topology_manager_scope() {
             "container" | "pod" => {}
-            other => anyhow::bail!(
-                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", \"pod\"",
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", or \"pod\"",
                 other
-            ),
+            )),
         }
 
         // enforceNodeAllocatable (validation.go:236-282).
@@ -1093,60 +1099,50 @@ impl KubeletConfiguration {
         if reserved_keys.contains("system-reserved")
             && reserved_keys.contains("system-reserved-compressible")
         {
-            anyhow::bail!(
-                "invalid configuration: both \"system-reserved\" and \"system-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)"
-            );
+            errs.push("invalid configuration: both \"system-reserved\" and \"system-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
         }
         if reserved_keys.contains("kube-reserved")
             && reserved_keys.contains("kube-reserved-compressible")
         {
-            anyhow::bail!(
-                "invalid configuration: both \"kube-reserved\" and \"kube-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)"
-            );
+            errs.push("invalid configuration: both \"kube-reserved\" and \"kube-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
         }
         let mut seen: std::collections::HashSet<&str> = Default::default();
         for val in &enforce {
             if !seen.insert(val.as_str()) {
-                anyhow::bail!(
+                errs.push(format!(
                     "invalid configuration: duplicated enforcements {:?} in enforceNodeAllocatable (--enforce-node-allocatable)",
                     val
-                );
+                ));
             }
             match val.as_str() {
                 "pods" => {}
                 "system-reserved" | "system-reserved-compressible" => {
                     if self.system_reserved_cgroup.as_deref().unwrap_or("").is_empty() {
-                        anyhow::bail!(
-                            "invalid configuration: systemReservedCgroup (--system-reserved-cgroup) must be specified when \"system-reserved\" or \"system-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)"
-                        );
+                        errs.push("invalid configuration: systemReservedCgroup (--system-reserved-cgroup) must be specified when \"system-reserved\" or \"system-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
                     }
                 }
                 "kube-reserved" | "kube-reserved-compressible" => {
                     if self.kube_reserved_cgroup.as_deref().unwrap_or("").is_empty() {
-                        anyhow::bail!(
-                            "invalid configuration: kubeReservedCgroup (--kube-reserved-cgroup) must be specified when \"kube-reserved\" or \"kube-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)"
-                        );
+                        errs.push("invalid configuration: kubeReservedCgroup (--kube-reserved-cgroup) must be specified when \"kube-reserved\" or \"kube-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
                     }
                 }
                 "none" => {
                     if enforce.len() > 1 {
-                        anyhow::bail!(
-                            "invalid configuration: enforceNodeAllocatable (--enforce-node-allocatable) may not contain additional enforcements when \"none\" is specified"
-                        );
+                        errs.push("invalid configuration: enforceNodeAllocatable (--enforce-node-allocatable) may not contain additional enforcements when \"none\" is specified".to_string());
                     }
                     // Skip all further checks when this is explicitly "none".
                     continue;
                 }
-                other => anyhow::bail!(
+                other => errs.push(format!(
                     "invalid configuration: option {:?} specified for enforceNodeAllocatable (--enforce-node-allocatable). Valid options are \"pods\", \"system-reserved\", \"system-reserved-compressible\", \"kube-reserved\", \"kube-reserved-compressible\" or \"none\"",
                     other
-                ),
+                )),
             }
             if !self.effective_cgroups_per_qos() {
-                anyhow::bail!(
+                errs.push(format!(
                     "invalid configuration: cgroupsPerQOS (--cgroups-per-qos) must be set to true when \"{}\" contained in enforceNodeAllocatable (--enforce-node-allocatable)",
                     val
-                );
+                ));
             }
         }
 
@@ -1165,16 +1161,14 @@ impl KubeletConfiguration {
                     .unwrap_or("")
                     .is_empty()
             {
-                anyhow::bail!(
-                    "invalid configuration: can't use reservedSystemCPUs (--reserved-cpus) with systemReservedCgroup (--system-reserved-cgroup) or kubeReservedCgroup (--kube-reserved-cgroup)"
-                );
+                errs.push("invalid configuration: can't use reservedSystemCPUs (--reserved-cpus) with systemReservedCgroup (--system-reserved-cgroup) or kubeReservedCgroup (--kube-reserved-cgroup)".to_string());
             }
             if let Err(e) = crate::cpuset::parse(reserved_cpus) {
-                anyhow::bail!(
+                errs.push(format!(
                     "invalid configuration: unable to parse reservedSystemCPUs (--reserved-cpus) {}, error: {}",
                     reserved_cpus,
                     e
-                );
+                ));
             }
         }
 
@@ -1187,41 +1181,41 @@ impl KubeletConfiguration {
             };
             for (resource_name, raw_quantity) in limits {
                 if resource_name != "memory" && !resource_name.starts_with("hugepages-") {
-                    anyhow::bail!(
+                    errs.push(format!(
                         "invalid configuration: the limit type {:?} for NUMA node {} is not supported, only [memory, hugepages-<size>] is accepted",
                         resource_name,
                         reservation.numa_node
-                    );
+                    ));
                 }
-                let quantity = kubernetes_rs_common::quantity::Quantity::parse(raw_quantity)
-                    .map_err(|e| {
-                        anyhow::anyhow!(
+                let quantity = match kubernetes_rs_common::quantity::Quantity::parse(raw_quantity) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        errs.push(format!(
                             "invalid configuration: unable to parse reserved memory quantity {:?} for NUMA node {} and resource {:?}: {}",
-                            raw_quantity,
-                            reservation.numa_node,
-                            resource_name,
-                            e
-                        )
-                    })?;
+                            raw_quantity, reservation.numa_node, resource_name, e
+                        ));
+                        continue;
+                    }
+                };
                 if quantity.is_zero() {
-                    anyhow::bail!(
+                    errs.push(format!(
                         "invalid configuration: reserved memory may not be zero for NUMA node {} and resource {:?}",
                         reservation.numa_node,
                         resource_name
-                    );
+                    ));
                 }
                 let entry = seen_per_node.entry(reservation.numa_node).or_default();
                 if !entry.insert(resource_name.clone()) {
-                    anyhow::bail!(
+                    errs.push(format!(
                         "invalid configuration: the reserved memory has a duplicate value for NUMA node {} and resource {:?}",
                         reservation.numa_node,
                         resource_name
-                    );
+                    ));
                 }
             }
         }
 
-        Ok(())
+        errs
     }
 }
 

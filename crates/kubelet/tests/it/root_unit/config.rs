@@ -452,6 +452,25 @@ mod tests {
     }
 
     #[test]
+    fn test_validation_accumulates_all_errors() {
+        // Upstream returns an aggregate of every failure, not the first.
+        let config = KubeletConfiguration {
+            topology_manager_policy: Some("bogus".to_string()),
+            topology_manager_scope: Some("bogus".to_string()),
+            system_cgroups: Some("/system".to_string()),
+            ..Default::default()
+        };
+        let msg = config.validate().unwrap_err().to_string();
+        assert!(msg.starts_with('[') && msg.ends_with(']'), "{msg}");
+        assert!(msg.contains("topologyManagerPolicy"), "{msg}");
+        assert!(msg.contains("topologyManagerScope"), "{msg}");
+        assert!(
+            msg.contains("cgroupRoot (--cgroup-root) was not specified"),
+            "{msg}"
+        );
+    }
+
+    #[test]
     fn test_system_cgroups_requires_cgroup_root() {
         // validation.go:69-71.
         let config = KubeletConfiguration {
@@ -460,7 +479,8 @@ mod tests {
         };
         let err = config.validate().unwrap_err();
         assert!(
-            err.to_string().contains("cgroupRoot was not specified"),
+            err.to_string()
+                .contains("cgroupRoot (--cgroup-root) was not specified"),
             "{err}"
         );
 

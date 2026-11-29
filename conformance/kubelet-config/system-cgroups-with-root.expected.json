@@ -1,0 +1,17 @@
+{
+  "accepted": true,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "/",
+    "cgroupsPerQOS": true,
+    "cpuManagerPolicy": "none",
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "/sys/fs/cgroup/system",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": []
+}

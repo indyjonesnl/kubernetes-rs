@@ -15,6 +15,26 @@ pub struct ShutdownGracePeriodByPodPriority {
     pub shutdown_grace_period_seconds: i64,
 }
 
+/// `MemoryReservation` (pkg/kubelet/apis/config/types.go:793-796): the memory
+/// reservation of different types for each NUMA node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryReservation {
+    /// `numaNode` is the NUMA node id the reservation applies to.
+    #[serde(default)]
+    pub numa_node: i32,
+    /// `limits` is the per-resource list of reserved amounts. Values are
+    /// resource quantities ("1Gi", "100Mi") in the canonical form upstream
+    /// uses; invalid quantities are rejected at decode time.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_common::quantity::wire::serialize_opt_map",
+        deserialize_with = "kubernetes_rs_common::quantity::wire::deserialize_opt_map"
+    )]
+    pub limits: Option<std::collections::HashMap<String, String>>,
+}
+
 /// KubeletConfiguration contains the configuration for the Kubelet
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +315,96 @@ pub struct KubeletConfiguration {
     /// Serves `/debug/flags/v`; only honoured when `enableDebuggingHandlers` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_debug_flags_handler: Option<bool>,
+
+    /// `cpuManagerPolicy` (upstream default `"none"`, v1beta1/defaults.go:172-174).
+    /// Only `none` and `static` are defined by the CPU manager; the string is
+    /// kept verbatim until the manager consumes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_manager_policy: Option<String>,
+
+    /// `cpuManagerPolicyOptions` (`map[string]string`; no upstream default).
+    /// Requires the `CPUManagerPolicyOptions` feature gate, which the caller
+    /// is responsible for resolving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_manager_policy_options: Option<std::collections::HashMap<String, String>>,
+
+    /// `memoryManagerPolicy` (upstream default `"None"`, v1beta1/defaults.go:179-181).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_manager_policy: Option<String>,
+
+    /// `topologyManagerPolicy` (upstream default `"none"`,
+    /// v1beta1/defaults.go:182-184).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_manager_policy: Option<String>,
+
+    /// `topologyManagerScope` (upstream default `"container"`,
+    /// v1beta1/defaults.go:185-189).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_manager_scope: Option<String>,
+
+    /// `topologyManagerPolicyOptions` (`map[string]string`; no upstream default).
+    /// Requires both the `TopologyManager` and `TopologyManagerPolicyOptions`
+    /// feature gates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_manager_policy_options: Option<std::collections::HashMap<String, String>>,
+
+    /// `reservedSystemCPUs` (`string`, Linux cpuset format, e.g. `"0,1"`;
+    /// no upstream default). Conflicts with `systemReservedCgroup`/
+    /// `kubeReservedCgroup` (validation/validation.go:318-326).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "reservedSystemCPUs"
+    )]
+    pub reserved_system_cpus: Option<String>,
+
+    /// `reservedMemory` (`[]MemoryReservation`; no upstream default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_memory: Vec<MemoryReservation>,
+
+    /// `qosReserved` (`map[string]string`; no upstream default). Alpha-gated
+    /// (`QOSReserved`, types.go:278-279) — stored verbatim; values are
+    /// percentages like `"50%"`, parsed by `ParseQOSReserved` in the QoS
+    /// container manager when it lands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos_reserved: Option<std::collections::HashMap<String, String>>,
+
+    /// `enforceNodeAllocatable` (`[]string`; upstream default `["pods"]`,
+    /// v1beta1/defaults.go:52-53,272-273).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforce_node_allocatable: Option<Vec<String>>,
+
+    /// `systemReservedCgroup` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_reserved_cgroup: Option<String>,
+
+    /// `kubeReservedCgroup` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kube_reserved_cgroup: Option<String>,
+
+    /// `systemCgroups` (`string`; no upstream default). Validated together
+    /// with `cgroupRoot` once that is ported; upstream requires
+    /// `systemCgroups` <= `cgroupRoot` (validation/validation.go:132-136).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_cgroups: Option<String>,
+
+    /// `kubeletCgroups` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kubelet_cgroups: Option<String>,
+
+    /// `cgroupsPerQOS` (`bool`; upstream default `true`,
+    /// v1beta1/defaults.go:167-169).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cgroupsPerQOS"
+    )]
+    pub cgroups_per_qos: Option<bool>,
+
+    /// `cgroupDriver` (`string`; upstream default `"cgroupfs"`,
+    /// v1beta1/defaults.go:170-172).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_driver: Option<String>,
 }
 
 /// `utilfeature.DefaultFeatureGate.Enabled(features.NodeLogQuery)`.
@@ -331,6 +441,61 @@ impl KubeletConfiguration {
     /// `*obj.EnableDebugFlagsHandler` after `SetDefaults_KubeletConfiguration`.
     pub fn debug_flags_handler_enabled(&self) -> bool {
         self.enable_debug_flags_handler.unwrap_or(true)
+    }
+
+    /// `cpuManagerPolicy` with the upstream default applied (`"none"`,
+    /// v1beta1/defaults.go:172-174).
+    pub fn effective_cpu_manager_policy(&self) -> &str {
+        self.cpu_manager_policy.as_deref().unwrap_or("none")
+    }
+
+    /// `memoryManagerPolicy` with the upstream default applied (`"None"`,
+    /// v1beta1/defaults.go:179-181). Note the capitalization: upstream's
+    /// `NoneMemoryManagerPolicy` is `"None"`, not `"none"`.
+    pub fn effective_memory_manager_policy(&self) -> &str {
+        self.memory_manager_policy.as_deref().unwrap_or("None")
+    }
+
+    /// `topologyManagerPolicy` with the upstream default applied (`"none"`,
+    /// v1beta1/defaults.go:182-184).
+    pub fn effective_topology_manager_policy(&self) -> &str {
+        self.topology_manager_policy.as_deref().unwrap_or("none")
+    }
+
+    /// `topologyManagerScope` with the upstream default applied (`"container"`,
+    /// v1beta1/defaults.go:185-189).
+    pub fn effective_topology_manager_scope(&self) -> &str {
+        self.topology_manager_scope
+            .as_deref()
+            .unwrap_or("container")
+    }
+
+    /// `cgroupsPerQOS` with the upstream default applied (`true`,
+    /// v1beta1/defaults.go:167-169).
+    pub fn effective_cgroups_per_qos(&self) -> bool {
+        self.cgroups_per_qos.unwrap_or(true)
+    }
+
+    /// `cgroupDriver` with the upstream default applied (`"cgroupfs"`,
+    /// v1beta1/defaults.go:170-172).
+    pub fn effective_cgroup_driver(&self) -> &str {
+        self.cgroup_driver.as_deref().unwrap_or("cgroupfs")
+    }
+
+    /// `enforceNodeAllocatable` with the upstream default applied (`["pods"]`,
+    /// v1beta1/defaults.go:52-53,272-273). An explicit empty list is kept
+    /// verbatim — upstream defaults only apply to a nil slice.
+    pub fn effective_enforce_node_allocatable(&self) -> Vec<String> {
+        match &self.enforce_node_allocatable {
+            Some(list) => list.clone(),
+            None => vec!["pods".to_string()],
+        }
+    }
+
+    /// `cgroupRoot` is not yet ported; kept for forward compatibility.
+    /// upstream requires `systemCgroups` <= `cgroupRoot` (validation/validation.go:132-136).
+    pub fn system_cgroups(&self) -> Option<&str> {
+        self.system_cgroups.as_deref()
     }
 }
 
@@ -493,6 +658,22 @@ impl Default for KubeletConfiguration {
             enable_debug_flags_handler: None,
             enable_system_log_handler: None,
             enable_system_log_query: None,
+            cpu_manager_policy: None,
+            cpu_manager_policy_options: None,
+            memory_manager_policy: None,
+            topology_manager_policy: None,
+            topology_manager_scope: None,
+            topology_manager_policy_options: None,
+            reserved_system_cpus: None,
+            reserved_memory: Vec::new(),
+            qos_reserved: None,
+            enforce_node_allocatable: None,
+            system_reserved_cgroup: None,
+            kube_reserved_cgroup: None,
+            system_cgroups: None,
+            kubelet_cgroups: None,
+            cgroups_per_qos: None,
+            cgroup_driver: None,
         }
     }
 }
@@ -854,6 +1035,162 @@ impl KubeletConfiguration {
                     self.effective_image_minimum_gc_age().as_nanos() as i64
                 )
             );
+        }
+
+        // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
+        // topologyManagerPolicy enum (validation.go:169-177).
+        match self.effective_topology_manager_policy() {
+            "none" | "best-effort" | "restricted" | "single-numa-node" => {}
+            other => anyhow::bail!(
+                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: \"none\", \"best-effort\", \"restricted\", \"single-numa-node\"",
+                other
+            ),
+        }
+
+        // topologyManagerScope enum (validation.go:179-185).
+        match self.effective_topology_manager_scope() {
+            "container" | "pod" => {}
+            other => anyhow::bail!(
+                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", \"pod\"",
+                other
+            ),
+        }
+
+        // enforceNodeAllocatable (validation.go:236-282).
+        let enforce = self.effective_enforce_node_allocatable();
+        let mut reserved_keys: std::collections::HashSet<&str> = Default::default();
+        for val in &enforce {
+            reserved_keys.insert(val.as_str());
+        }
+        if reserved_keys.contains("system-reserved")
+            && reserved_keys.contains("system-reserved-compressible")
+        {
+            anyhow::bail!(
+                "invalid configuration: both \"system-reserved\" and \"system-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)"
+            );
+        }
+        if reserved_keys.contains("kube-reserved")
+            && reserved_keys.contains("kube-reserved-compressible")
+        {
+            anyhow::bail!(
+                "invalid configuration: both \"kube-reserved\" and \"kube-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)"
+            );
+        }
+        let mut seen: std::collections::HashSet<&str> = Default::default();
+        for val in &enforce {
+            if !seen.insert(val.as_str()) {
+                anyhow::bail!(
+                    "invalid configuration: duplicated enforcements {:?} in enforceNodeAllocatable (--enforce-node-allocatable)",
+                    val
+                );
+            }
+            match val.as_str() {
+                "pods" => {}
+                "system-reserved" | "system-reserved-compressible" => {
+                    if self.system_reserved_cgroup.as_deref().unwrap_or("").is_empty() {
+                        anyhow::bail!(
+                            "invalid configuration: systemReservedCgroup (--system-reserved-cgroup) must be specified when \"system-reserved\" or \"system-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)"
+                        );
+                    }
+                }
+                "kube-reserved" | "kube-reserved-compressible" => {
+                    if self.kube_reserved_cgroup.as_deref().unwrap_or("").is_empty() {
+                        anyhow::bail!(
+                            "invalid configuration: kubeReservedCgroup (--kube-reserved-cgroup) must be specified when \"kube-reserved\" or \"kube-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)"
+                        );
+                    }
+                }
+                "none" => {
+                    if enforce.len() > 1 {
+                        anyhow::bail!(
+                            "invalid configuration: enforceNodeAllocatable (--enforce-node-allocatable) may not contain additional enforcements when \"none\" is specified"
+                        );
+                    }
+                    // Skip all further checks when this is explicitly "none".
+                    continue;
+                }
+                other => anyhow::bail!(
+                    "invalid configuration: option {:?} specified for enforceNodeAllocatable (--enforce-node-allocatable). Valid options are \"pods\", \"system-reserved\", \"system-reserved-compressible\", \"kube-reserved\", \"kube-reserved-compressible\" or \"none\"",
+                    other
+                ),
+            }
+            if !self.effective_cgroups_per_qos() {
+                anyhow::bail!(
+                    "invalid configuration: cgroupsPerQOS (--cgroups-per-qos) must be set to true when \"{}\" contained in enforceNodeAllocatable (--enforce-node-allocatable)",
+                    val
+                );
+            }
+        }
+
+        // reservedSystemCPUs (validation.go:318-326).
+        let reserved_cpus = self.reserved_system_cpus.as_deref().unwrap_or("");
+        if !reserved_cpus.is_empty() {
+            // --reserved-cpus does not support --system-reserved-cgroup or --kube-reserved-cgroup
+            if !self
+                .system_reserved_cgroup
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+                || !self
+                    .kube_reserved_cgroup
+                    .as_deref()
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                anyhow::bail!(
+                    "invalid configuration: can't use reservedSystemCPUs (--reserved-cpus) with systemReservedCgroup (--system-reserved-cgroup) or kubeReservedCgroup (--kube-reserved-cgroup)"
+                );
+            }
+            if let Err(e) = crate::cpuset::parse(reserved_cpus) {
+                anyhow::bail!(
+                    "invalid configuration: unable to parse reservedSystemCPUs (--reserved-cpus) {}, error: {}",
+                    reserved_cpus,
+                    e
+                );
+            }
+        }
+
+        // reservedMemory (validation_reserved_memory.go:28-57).
+        let mut seen_per_node: std::collections::HashMap<i32, std::collections::HashSet<String>> =
+            Default::default();
+        for reservation in &self.reserved_memory {
+            let Some(limits) = reservation.limits.as_ref() else {
+                continue;
+            };
+            for (resource_name, raw_quantity) in limits {
+                if resource_name != "memory" && !resource_name.starts_with("hugepages-") {
+                    anyhow::bail!(
+                        "invalid configuration: the limit type {:?} for NUMA node {} is not supported, only [memory, hugepages-<size>] is accepted",
+                        resource_name,
+                        reservation.numa_node
+                    );
+                }
+                let quantity = kubernetes_rs_common::quantity::Quantity::parse(raw_quantity)
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "invalid configuration: unable to parse reserved memory quantity {:?} for NUMA node {} and resource {:?}: {}",
+                            raw_quantity,
+                            reservation.numa_node,
+                            resource_name,
+                            e
+                        )
+                    })?;
+                if quantity.is_zero() {
+                    anyhow::bail!(
+                        "invalid configuration: reserved memory may not be zero for NUMA node {} and resource {:?}",
+                        reservation.numa_node,
+                        resource_name
+                    );
+                }
+                let entry = seen_per_node.entry(reservation.numa_node).or_default();
+                if !entry.insert(resource_name.clone()) {
+                    anyhow::bail!(
+                        "invalid configuration: the reserved memory has a duplicate value for NUMA node {} and resource {:?}",
+                        reservation.numa_node,
+                        resource_name
+                    );
+                }
+            }
         }
 
         Ok(())

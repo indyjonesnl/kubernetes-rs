@@ -408,4 +408,401 @@ mod tests {
         );
         assert!(result.is_err());
     }
+
+    // --- Resource management fields (upstream: pkg/kubelet/apis/config/validation/validation.go) ---
+
+    #[test]
+    fn test_resource_management_defaults_and_effective_accessors() {
+        let config = KubeletConfiguration::default();
+        assert_eq!(config.effective_cpu_manager_policy(), "none");
+        assert_eq!(config.effective_memory_manager_policy(), "None");
+        assert_eq!(config.effective_topology_manager_policy(), "none");
+        assert_eq!(config.effective_topology_manager_scope(), "container");
+        assert!(config.effective_cgroups_per_qos());
+        assert_eq!(config.effective_cgroup_driver(), "cgroupfs");
+        assert_eq!(
+            config.effective_enforce_node_allocatable(),
+            vec!["pods".to_string()]
+        );
+        assert!(config.reserved_memory.is_empty());
+        assert_eq!(config.topology_manager_policy_options, None);
+        assert_eq!(config.cpu_manager_policy_options, None);
+        assert_eq!(config.qos_reserved, None);
+        assert_eq!(config.reserved_system_cpus, None);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_resource_management_topology_policy_and_scope_enum_validation() {
+        let config = KubeletConfiguration {
+            topology_manager_policy: Some("bogus".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("topologyManagerPolicy"), "{err}");
+
+        let config = KubeletConfiguration {
+            topology_manager_scope: Some("bogus".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("topologyManagerScope"), "{err}");
+
+        for policy in ["none", "best-effort", "restricted", "single-numa-node"] {
+            let config = KubeletConfiguration {
+                topology_manager_policy: Some(policy.to_string()),
+                ..Default::default()
+            };
+            assert!(config.validate().is_ok(), "policy {policy}");
+        }
+        for scope in ["container", "pod"] {
+            let config = KubeletConfiguration {
+                topology_manager_scope: Some(scope.to_string()),
+                ..Default::default()
+            };
+            assert!(config.validate().is_ok(), "scope {scope}");
+        }
+    }
+
+    #[test]
+    fn test_enforce_node_allocatable_validation() {
+        // Valid composite.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec![
+                "pods".to_string(),
+                "system-reserved".to_string(),
+                "kube-reserved".to_string(),
+            ]),
+            system_reserved_cgroup: Some("/sys/fs/cgroup/system".to_string()),
+            kube_reserved_cgroup: Some("/sys/fs/cgroup/kube".to_string()),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+
+        // system-reserved + system-reserved-compressible conflict.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec![
+                "system-reserved".to_string(),
+                "system-reserved-compressible".to_string(),
+            ]),
+            system_reserved_cgroup: Some("/sys/fs/cgroup/system".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be specified together"),
+            "{err}"
+        );
+
+        // kube-reserved + kube-reserved-compressible conflict.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec![
+                "kube-reserved".to_string(),
+                "kube-reserved-compressible".to_string(),
+            ]),
+            kube_reserved_cgroup: Some("/sys/fs/cgroup/kube".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be specified together"),
+            "{err}"
+        );
+
+        // Duplicated enforcement.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec!["pods".to_string(), "pods".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("duplicated enforcements"), "{err}");
+
+        // Unknown option.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec!["nonsense".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("option"), "{err}");
+
+        // "none" combined with other enforcements.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec!["none".to_string(), "pods".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("may not contain additional enforcements"),
+            "{err}"
+        );
+
+        // system-reserved requires systemReservedCgroup.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec!["system-reserved".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("systemReservedCgroup"), "{err}");
+
+        // kube-reserved requires kubeReservedCgroup.
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec!["kube-reserved".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("kubeReservedCgroup"), "{err}");
+
+        // cgroupsPerQOS must be true when pods enforced.
+        let config = KubeletConfiguration {
+            cgroups_per_qos: Some(false),
+            enforce_node_allocatable: Some(vec!["pods".to_string()]),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("cgroupsPerQOS"), "{err}");
+
+        // "none" alone passes even with cgroupsPerQOS false.
+        let config = KubeletConfiguration {
+            cgroups_per_qos: Some(false),
+            enforce_node_allocatable: Some(vec!["none".to_string()]),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+
+        // Explicit empty list is kept verbatim and passes (no defaults applied).
+        let config = KubeletConfiguration {
+            enforce_node_allocatable: Some(vec![]),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.effective_enforce_node_allocatable(),
+            Vec::<String>::new()
+        );
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_reserved_system_cpus_validation() {
+        // Valid single values and ranges pass.
+        for cpus in ["0", "0-4", "0,1,4-6", "1-1", ""] {
+            let config = KubeletConfiguration {
+                reserved_system_cpus: Some(cpus.to_string()),
+                ..Default::default()
+            };
+            assert!(config.validate().is_ok(), "cpus {cpus:?}");
+        }
+
+        // Invalid cpuset string.
+        let config = KubeletConfiguration {
+            reserved_system_cpus: Some("abc".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("reservedSystemCPUs"), "{err}");
+
+        // Inverted range.
+        let config = KubeletConfiguration {
+            reserved_system_cpus: Some("4-2".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("reservedSystemCPUs"), "{err}");
+
+        // ReservedSystemCPUs conflicts with systemReservedCgroup.
+        let config = KubeletConfiguration {
+            reserved_system_cpus: Some("0-1".to_string()),
+            system_reserved_cgroup: Some("/sys/fs/cgroup/system".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("reservedSystemCPUs"), "{err}");
+
+        // ReservedSystemCPUs conflicts with kubeReservedCgroup.
+        let config = KubeletConfiguration {
+            reserved_system_cpus: Some("0-1".to_string()),
+            kube_reserved_cgroup: Some("/sys/fs/cgroup/kube".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("reservedSystemCPUs"), "{err}");
+    }
+
+    #[test]
+    fn test_reserved_memory_validation() {
+        use kubernetes_rs_kubelet::config::MemoryReservation;
+
+        // Valid reservation passes.
+        let config = KubeletConfiguration {
+            reserved_memory: vec![MemoryReservation {
+                numa_node: 0,
+                limits: Some(std::collections::HashMap::from([
+                    ("memory".to_string(), "1Gi".to_string()),
+                    ("hugepages-1Gi".to_string(), "4Gi".to_string()),
+                ])),
+            }],
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+
+        // Unsupported resource type.
+        let config = KubeletConfiguration {
+            reserved_memory: vec![MemoryReservation {
+                numa_node: 0,
+                limits: Some(std::collections::HashMap::from([(
+                    "cpu".to_string(),
+                    "1Gi".to_string(),
+                )])),
+            }],
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("not supported"), "{err}");
+
+        // Zero value.
+        let config = KubeletConfiguration {
+            reserved_memory: vec![MemoryReservation {
+                numa_node: 0,
+                limits: Some(std::collections::HashMap::from([(
+                    "memory".to_string(),
+                    "0".to_string(),
+                )])),
+            }],
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("may not be zero"), "{err}");
+
+        // Duplicate per-NUMA-node resource.
+        let config = KubeletConfiguration {
+            reserved_memory: vec![
+                MemoryReservation {
+                    numa_node: 0,
+                    limits: Some(std::collections::HashMap::from([(
+                        "memory".to_string(),
+                        "1Gi".to_string(),
+                    )])),
+                },
+                MemoryReservation {
+                    numa_node: 0,
+                    limits: Some(std::collections::HashMap::from([(
+                        "memory".to_string(),
+                        "2Gi".to_string(),
+                    )])),
+                },
+            ],
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+
+        // Distinct NUMA nodes with the same resource are fine.
+        let config = KubeletConfiguration {
+            reserved_memory: vec![
+                MemoryReservation {
+                    numa_node: 0,
+                    limits: Some(std::collections::HashMap::from([(
+                        "memory".to_string(),
+                        "1Gi".to_string(),
+                    )])),
+                },
+                MemoryReservation {
+                    numa_node: 1,
+                    limits: Some(std::collections::HashMap::from([(
+                        "memory".to_string(),
+                        "1Gi".to_string(),
+                    )])),
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_resource_management_yaml_roundtrip() {
+        let yaml = "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
+                    cpuManagerPolicy: static\n\
+                    cpuManagerPolicyOptions:\n  enforceCpuManagerPolicy: static\n\
+                    memoryManagerPolicy: Static\n\
+                    topologyManagerPolicy: restricted\n\
+                    topologyManagerScope: pod\n\
+                    topologyManagerPolicyOptions:\n  enforceInterestingNodes: \"true\"\n\
+                    reservedSystemCPUs: \"0-4\"\n\
+                    reservedMemory:\n  - numaNode: 0\n    limits:\n      memory: 1024Mi\n      hugepages-1Gi: 4Gi\n\
+                    qosReserved:\n  memory: \"50%\"\n\
+                    enforceNodeAllocatable:\n  - pods\n\
+                    kubeletCgroups: /sys/fs/cgroup/kubelet\n\
+                    systemCgroups: /sys/fs/cgroup/system\n\
+                    cgroupsPerQOS: true\n\
+                    cgroupDriver: cgroupfs\n";
+        let config: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.cpu_manager_policy.as_deref(), Some("static"));
+        assert_eq!(
+            config.cpu_manager_policy_options.as_ref().unwrap()["enforceCpuManagerPolicy"],
+            "static"
+        );
+        assert_eq!(config.memory_manager_policy.as_deref(), Some("Static"));
+        assert_eq!(
+            config.topology_manager_policy.as_deref(),
+            Some("restricted")
+        );
+        assert_eq!(config.topology_manager_scope.as_deref(), Some("pod"));
+        assert_eq!(
+            config.topology_manager_policy_options.as_ref().unwrap()["enforceInterestingNodes"],
+            "true"
+        );
+        assert_eq!(config.reserved_system_cpus.as_deref(), Some("0-4"));
+        assert_eq!(config.qos_reserved.as_ref().unwrap()["memory"], "50%");
+        assert_eq!(
+            config.effective_enforce_node_allocatable(),
+            vec!["pods".to_string()]
+        );
+        assert_eq!(
+            config.kubelet_cgroups.as_deref(),
+            Some("/sys/fs/cgroup/kubelet")
+        );
+        assert_eq!(
+            config.system_cgroups.as_deref(),
+            Some("/sys/fs/cgroup/system")
+        );
+        assert_eq!(config.cgroups_per_qos, Some(true));
+        assert_eq!(config.cgroup_driver.as_deref(), Some("cgroupfs"));
+        assert_eq!(config.reserved_memory.len(), 1);
+        assert_eq!(config.reserved_memory[0].numa_node, 0);
+        assert_eq!(
+            config.reserved_memory[0].limits.as_ref().unwrap()["memory"],
+            "1024Mi"
+        );
+        assert!(config.validate().is_ok());
+
+        let serialized = serde_yaml::to_string(&config).unwrap();
+        assert!(
+            serialized.contains("reservedSystemCPUs: 0-4"),
+            "{serialized}"
+        );
+        assert!(serialized.contains("cgroupsPerQOS: true"), "{serialized}");
+        // Canonicalization: 1024Mi re-encodes as 1Gi.
+        assert!(serialized.contains("memory: 1Gi"), "{serialized}");
+
+        let round_tripped: KubeletConfiguration = serde_yaml::from_str(&serialized).unwrap();
+        assert_eq!(
+            round_tripped.reserved_memory[0].limits.as_ref().unwrap()["memory"],
+            "1Gi"
+        );
+        assert!(round_tripped.validate().is_ok());
+    }
+
+    #[test]
+    fn test_qos_reserved_stored_verbatim_no_validation() {
+        // QoSReserved is Alpha-gated and upstream does not validate it.
+        let config = KubeletConfiguration {
+            qos_reserved: Some(std::collections::HashMap::from([(
+                "memory".to_string(),
+                "not-a-number".to_string(),
+            )])),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
 }

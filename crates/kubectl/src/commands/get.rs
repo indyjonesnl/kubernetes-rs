@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures::StreamExt;
-use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::{
     CronJob, DaemonSet, Deployment, Job, Namespace, Node, PersistentVolume, PersistentVolumeClaim,
     Pod, Service, StatefulSet,
@@ -259,10 +259,10 @@ async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Res
         format!("{}{}&watch=true", api_path, query)
     };
 
-    let response = client.get_stream(&watch_path).await.map_err(|e| match e {
-        GetError::NotFound(_) => anyhow::anyhow!("Resource not found"),
-        GetError::Other(e) => e,
-    })?;
+    let response = client
+        .get_stream(&watch_path)
+        .await
+        .map_err(crate::ops::map_get_error)?;
 
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
@@ -551,25 +551,15 @@ async fn execute_with_mapping(
                     None
                 };
                 let path = crate::ops::build_path(mapping, ns, Some(n));
-                client.get_raw_with_accept(&path, TABLE_ACCEPT).await
+                client
+                    .get_with_accept(&path, TABLE_ACCEPT)
+                    .await
+                    .map_err(crate::ops::map_get_error)
             } else {
                 get_value(client, mapping, namespace, n).await
             }
         };
-        let value = single.await.map_err(|e| {
-            // Mirror kubectl's "Error from server (NotFound)" message when the
-            // underlying error string contains "not found".
-            let s = e.to_string();
-            if s.to_lowercase().contains("not found") {
-                anyhow::anyhow!(
-                    "Error from server (NotFound): {} \"{}\" not found",
-                    mapping.kind.to_lowercase() + "s",
-                    n
-                )
-            } else {
-                e
-            }
-        })?;
+        let value = single.await?;
         // selectors are not forwarded to single-item by-name GETs (they don't
         // apply).
         if leading_separator {

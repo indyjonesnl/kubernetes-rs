@@ -616,9 +616,25 @@ impl ApiClient {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, GetError> {
+        self.get_with_accept(path, "").await
+    }
+
+    /// Like [`get`](Self::get), but forwards an `Accept` header (e.g. the
+    /// `meta.k8s.io` Table negotiation for human-readable `kubectl get`).
+    /// The same typed `GetError` mapping applies: 404 →
+    /// `GetError::NotFound(ApiStatusError)`, other non-2xx →
+    /// `GetError::Other(...)`.
+    pub async fn get_with_accept<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        accept: &str,
+    ) -> Result<T, GetError> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self.client.get(&url);
+        if !accept.is_empty() {
+            request = request.header("Accept", accept);
+        }
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);

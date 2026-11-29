@@ -1,7 +1,19 @@
 use crate::discovery::ResourceMapping;
 use anyhow::{Context, Result};
-use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
+
+/// Render a typed `GetError` the way upstream kubectl surfaces server
+/// failures: an `ApiStatusError` (a body-decoded `Status` with a reason,
+/// or the `NewGenericServerResponse` fallback) renders as
+/// `Error from server (<reason>): <message>`. The legacy `Resource not found`
+/// string is dropped in favor of the server's own message.
+pub fn map_get_error(err: GetError) -> anyhow::Error {
+    match err {
+        GetError::NotFound(status) => anyhow::Error::new(status),
+        GetError::Other(e) => e,
+    }
+}
 
 /// Build the API path for a resource. When `name` is `None` the collection
 /// path is returned; otherwise the item path. For cluster-scoped resources the
@@ -90,10 +102,7 @@ pub async fn get_value(
         None
     };
     let path = build_path(m, ns.as_deref(), Some(name));
-    client
-        .get::<Value>(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    client.get::<Value>(&path).await.map_err(map_get_error)
 }
 
 /// Build the collection path for a LIST. When `all_namespaces` is true for a
@@ -152,10 +161,7 @@ pub async fn list_value(
     query: &str,
 ) -> Result<Vec<Value>> {
     let path = format!("{}{}", list_path(m, namespace, all_namespaces), query);
-    let list: Value = client
-        .get::<Value>(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let list: Value = client.get::<Value>(&path).await.map_err(map_get_error)?;
     Ok(list
         .get("items")
         .and_then(|i| i.as_array())
@@ -176,8 +182,9 @@ pub async fn list_table(
 ) -> Result<Value> {
     let path = format!("{}{}", list_path(m, namespace, all_namespaces), query);
     client
-        .get_raw_with_accept(&path, crate::printers::table::TABLE_ACCEPT)
+        .get_with_accept(&path, crate::printers::table::TABLE_ACCEPT)
         .await
+        .map_err(map_get_error)
 }
 
 /// DELETE a single resource by name.
@@ -212,5 +219,49 @@ pub fn resource_label(m: &ResourceMapping, name: &str) -> String {
         format!("{}/{}", m.singular, name)
     } else {
         format!("{}.{}/{}", m.singular, m.group, name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kubernetes_rs_client::api_status::ApiStatusError;
+
+    fn status_err(reason: &str, message: &str) -> ApiStatusError {
+        ApiStatusError {
+            code: 404,
+            reason: reason.to_string(),
+            message: message.to_string(),
+            retry_after_seconds: None,
+            causes: Vec::new(),
+            cause_messages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn map_get_error_not_found_renders_server_status_and_keeps_it_typed() {
+        let status = status_err(
+            "NotFound",
+            "Error from server (NotFound): pods \"x\" not found",
+        );
+        let err = map_get_error(GetError::NotFound(status));
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): pods \"x\" not found"
+        );
+        // The typed status stays reachable for is_not_found / reason_and_code
+        // lookups (the legacy "Resource not found" string wrapped nothing).
+        assert!(err
+            .chain()
+            .any(|c| c.downcast_ref::<ApiStatusError>().is_some()));
+    }
+
+    #[test]
+    fn map_get_error_other_passes_through() {
+        let err = map_get_error(GetError::Other(anyhow::anyhow!("boom")));
+        assert_eq!(err.to_string(), "boom");
+        assert!(err
+            .chain()
+            .all(|c| c.downcast_ref::<ApiStatusError>().is_none()));
     }
 }

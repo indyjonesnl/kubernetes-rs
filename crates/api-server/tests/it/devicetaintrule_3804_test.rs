@@ -73,9 +73,10 @@ async fn openapi_v3_publishes_v1alpha3_under_the_gate() {
     let _g = with_feature(Feature::DRADeviceTaintRules, true);
     let api = TestApiServer::new();
     let (_, root) = api.get("/openapi/v3").await;
-    assert_eq!(
-        root["paths"][key]["serverRelativeURL"],
-        "/openapi/v3/apis/resource.k8s.io/v1alpha3"
+    let url = root["paths"][key]["serverRelativeURL"].as_str().unwrap();
+    assert!(
+        url.starts_with("/openapi/v3/apis/resource.k8s.io/v1alpha3?hash="),
+        "{url}"
     );
     let (code, doc) = api.get("/openapi/v3/apis/resource.k8s.io/v1alpha3").await;
     assert_eq!(code, StatusCode::OK);

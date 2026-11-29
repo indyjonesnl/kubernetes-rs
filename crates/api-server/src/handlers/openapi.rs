@@ -60,6 +60,13 @@ fn wants_v3_protobuf(headers: &HeaderMap) -> bool {
 /// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
 pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Response {
     let mut paths = local_root_paths(&state).await;
+    // `constructServerRelativeURL(gvName, result.Etag)` (handler.go:128-134):
+    // the entry carries the content hash of the document it points at.
+    for (key, entry) in paths.iter_mut() {
+        if let Some(doc) = local_document(&state, key).await {
+            *entry = serde_json::json!({"serverRelativeURL": construct_server_relative_url(key, &doc.1)});
+        }
+    }
     merge_aggregated_root_paths(&mut paths);
 
     let root = serde_json::json!({"paths": paths});
@@ -68,6 +75,69 @@ pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Respo
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(serde_json::to_vec(&root).unwrap_or_default()))
         .unwrap()
+}
+
+/// `constructServerRelativeURL` (handler.go:128-134): `/openapi/v3/<gv>?hash=<etag>`.
+pub fn construct_server_relative_url(gv: &str, etag: &str) -> String {
+    format!("/openapi/v3/{}?hash={}", gv.trim_matches('/'), etag)
+}
+
+/// A built `/openapi/v3/<gv>` document with its `computeETag`, cached under a
+/// fingerprint of its inputs (the CRDs that can contribute schemas), as
+/// handler3 recomputes the ETag only when the spec is updated.
+type DocCacheEntry = (u64, Arc<(serde_json::Value, String)>);
+
+fn doc_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, DocCacheEntry>> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, DocCacheEntry>>> =
+        OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The local `/openapi/v3/<gv>` document and its ETag (`computeETag` of the
+/// JSON), or `None` when this server does not serve it.
+async fn local_document(
+    state: &Arc<ApiServerState>,
+    gv: &str,
+) -> Option<Arc<(serde_json::Value, String)>> {
+    let gv = gv.trim_matches('/');
+    if !openapi_path_served(gv) {
+        return None;
+    }
+    let crds = state
+        .storage
+        .list::<serde_json::Value>(&build_prefix("customresourcedefinitions", None))
+        .await
+        .unwrap_or_default();
+    // Only the CRDs of the requested group are injected (all of them for the
+    // core group).
+    let (group, _) = parse_gv_path(gv);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&gv, &mut hasher);
+    for crd in &crds {
+        let g = crd
+            .pointer("/spec/group")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if group.is_empty() || g == group {
+            std::hash::Hash::hash(&crd.to_string(), &mut hasher);
+        }
+    }
+    let fingerprint = std::hash::Hasher::finish(&hasher);
+    if let Some((fp, doc)) = doc_cache().lock().unwrap().get(gv) {
+        if *fp == fingerprint {
+            return Some(doc.clone());
+        }
+    }
+    let doc = build_local_document(gv, &crds)?;
+    let json = serde_json::to_vec(&doc).unwrap_or_default();
+    let etag = crate::openapiv3_aggregator::compute_etag(&json);
+    let entry = Arc::new((doc, etag));
+    doc_cache()
+        .lock()
+        .unwrap()
+        .insert(gv.to_string(), (fingerprint, entry.clone()));
+    Some(entry)
 }
 
 /// The group-versions this server's own `/openapi/v3` root lists (built-in
@@ -258,6 +328,17 @@ fn serve_converted_group_version(
 ) -> Response {
     let json = serde_json::to_vec(doc).unwrap_or_default();
     let etag = crate::openapiv3_aggregator::compute_etag(&json);
+    serve_group_version_with_etag(gv, headers, query, doc, &etag)
+}
+
+/// [`serve_converted_group_version`] for a document whose ETag is known.
+fn serve_group_version_with_etag(
+    gv: &str,
+    headers: &HeaderMap,
+    query: Option<&str>,
+    doc: &serde_json::Value,
+    etag: &str,
+) -> Response {
     let quoted = format!("\"{etag}\"");
     let hash = query
         .into_iter()
@@ -351,11 +432,27 @@ pub async fn get_openapi_spec_path(
         return axum::response::IntoResponse::into_response(StatusCode::NOT_FOUND);
     }
 
-    // The group-level discovery documents are upstream's verbatim.
-    if let Some(doc) = upstream_group_docs().get(gv_path.trim_matches('/')) {
-        return openapi_v3_response(&headers, doc);
-    }
+    // handler3.HandleGroupVersion: the document, its content-hash ETag, the
+    // `?hash=` redirect and the immutable caching of a matching hash.
+    let Some(doc) = local_document(&state, gv_path.trim_matches('/')).await else {
+        return axum::response::IntoResponse::into_response(StatusCode::NOT_FOUND);
+    };
+    serve_group_version_with_etag(
+        gv_path.trim_matches('/'),
+        &headers,
+        request.uri.query(),
+        &doc.0,
+        &doc.1,
+    )
+}
 
+/// The `/openapi/v3/<gv>` document without the HTTP concerns.
+fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_json::Value> {
+    // The group-level discovery documents are upstream's verbatim.
+    if let Some(doc) = upstream_group_docs().get(gv) {
+        return Some(doc.clone());
+    }
+    let gv_path = gv;
     // Cache the static OpenAPI v3 spec — it doesn't change at runtime
     // (CRD definitions are in v2, not v3 for our implementation)
     use std::sync::OnceLock;
@@ -365,7 +462,7 @@ pub async fn get_openapi_spec_path(
 
     // Parse the requested group/version from the path.
     // Paths are like "api/v1" or "apis/apps/v1" or "apis/example.com/v1"
-    let (requested_group, requested_version) = parse_gv_path(&gv_path);
+    let (requested_group, requested_version) = parse_gv_path(gv_path);
 
     // kube-openapi's handler3 serves one document per group-version whose
     // `components.schemas` hold the generated definitions of its kinds
@@ -385,10 +482,6 @@ pub async fn get_openapi_spec_path(
     }
 
     // Query storage for CRDs matching this group/version and inject their schemas.
-    if let Ok(crds) = state
-        .storage
-        .list::<serde_json::Value>(&build_prefix("customresourcedefinitions", None))
-        .await
     {
         // Build a components/schemas map for CRD definitions
         let schemas = spec_json
@@ -410,7 +503,7 @@ pub async fn get_openapi_spec_path(
             }
         }
 
-        for crd in &crds {
+        for crd in crds {
             let group = crd
                 .pointer("/spec/group")
                 .and_then(|v| v.as_str())
@@ -548,7 +641,7 @@ pub async fn get_openapi_spec_path(
         rewrite_definition_refs_to_components(&mut spec_json);
     }
 
-    openapi_v3_response(&headers, &spec_json)
+    Some(spec_json)
 }
 
 /// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`

@@ -2877,6 +2877,7 @@ dependencies = [
  "kubernetes-rs-test-support",
  "mimalloc",
  "prometheus",
+ "rand 0.9.4",
  "reqwest",
  "rustls",
  "rustls-native-certs 0.8.3",

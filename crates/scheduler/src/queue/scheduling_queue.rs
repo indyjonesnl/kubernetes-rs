@@ -46,7 +46,7 @@ use super::events::*;
 use super::heap::Heap;
 use super::nominator::{NominatingInfo, Nominator, PodLister, PodRef};
 use crate::fwk::{Code, Status};
-use crate::metrics::{MetricRecorder, PendingPodsRecorder};
+use crate::metrics::{MetricAsyncRecorder, MetricRecorder, PendingPodsRecorder};
 use kubernetes_rs_common::resources::Pod;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -277,7 +277,18 @@ pub struct PriorityQueueOptions {
     /// `WithPodLister` (`:248-252`): lets the nominator drop deleted or
     /// already-bound pods. `None` skips that check (nil lister upstream).
     pub pod_lister: Option<PodLister>,
+    /// `WithMetricsRecorder` (`:297-302`).
+    pub metrics_recorder: Option<SharedMetricRecorder>,
+    /// `WithPluginMetricsSamplePercent` (`:304-309`); the zero value records
+    /// no PreEnqueue plugin durations.
+    pub plugin_metrics_sample_percent: i32,
 }
+
+/// The `*metrics.MetricAsyncRecorder` the queue shares between the
+/// `PriorityQueue` and its activeQ (`active_queue.go:92`). It is behind a
+/// lock because `ObserveInFlightEventsAsync` aggregates in place; the lock is
+/// always taken after the queue's own and never held across another.
+pub type SharedMetricRecorder = Arc<Mutex<MetricAsyncRecorder>>;
 
 impl Default for PriorityQueueOptions {
     /// `defaultPriorityQueueOptions` (`:318-323`).
@@ -290,6 +301,8 @@ impl Default for PriorityQueueOptions {
             pre_enqueue_plugin_map: HashMap::new(),
             queueing_hint_map: HashMap::new(),
             pod_lister: None,
+            metrics_recorder: None,
+            plugin_metrics_sample_percent: 0,
         }
     }
 }
@@ -391,9 +404,20 @@ pub struct Inner {
     pub closed: bool,
     /// The embedded `*nominator` (`scheduling_queue.go:164`).
     pub nominator: Nominator,
+    /// `activeQueue.metricsRecorder` (`active_queue.go:92`).
+    pub metrics_recorder: Option<SharedMetricRecorder>,
 }
 
 impl Inner {
+    /// `metricsRecorder.ObserveInFlightEventsAsync`.
+    fn observe_in_flight_events(&self, label: &str, value_to_add: f64, force_flush: bool) {
+        if let Some(r) = &self.metrics_recorder {
+            r.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .observe_in_flight_events_async(label, value_to_add, force_flush);
+        }
+    }
+
     /// `nominatedPodToInfo` (`:1371-1389`).
     fn nominated_pod_to_info(&self, np: &PodRef) -> Pod {
         let key = format!("{}/{}", np.namespace, np.name);
@@ -436,6 +460,10 @@ pub struct PriorityQueue {
     pub queueing_hint_map: QueueingHintMapPerProfile,
     /// `pluginToEventsMap` (`:192-193`).
     pub plugin_to_events_map: HashMap<String, Vec<ClusterEvent>>,
+    /// `metricsRecorder` (`:197`).
+    pub metrics_recorder: Option<SharedMetricRecorder>,
+    /// `pluginMetricsSamplePercent` (`:198-199`).
+    pub plugin_metrics_sample_percent: i32,
 }
 
 /// `buildEventMap` (`:391-403`).
@@ -521,6 +549,7 @@ impl PriorityQueue {
                 sched_cycle: 0,
                 closed: false,
                 nominator: Nominator::new(options.pod_lister),
+                metrics_recorder: options.metrics_recorder.clone(),
             }),
             cond: Notify::new(),
             clock: options.clock,
@@ -530,6 +559,8 @@ impl PriorityQueue {
             plugin_to_events_map: build_event_map(&options.queueing_hint_map),
             pre_enqueue_plugin_map: options.pre_enqueue_plugin_map,
             queueing_hint_map: options.queueing_hint_map,
+            metrics_recorder: options.metrics_recorder,
+            plugin_metrics_sample_percent: options.plugin_metrics_sample_percent,
         })
     }
 
@@ -659,7 +690,15 @@ impl PriorityQueue {
                     // skip if it's not hintfn from rejectorPlugins.
                     continue;
                 }
-                let hint = match (hintfn.queueing_hint_fn)(pod, old_obj, new_obj) {
+                let start = std::time::Instant::now();
+                let hint_result = (hintfn.queueing_hint_fn)(pod, old_obj, new_obj);
+                // `queueingHintToLabel` (`:545-559`).
+                let hint_label = match &hint_result {
+                    Err(_) => crate::metrics::QUEUEING_HINT_RESULT_ERROR,
+                    Ok(QueueingHint::Queue) => crate::metrics::QUEUEING_HINT_RESULT_QUEUE,
+                    Ok(QueueingHint::QueueSkip) => crate::metrics::QUEUEING_HINT_RESULT_QUEUE_SKIP,
+                };
+                let hint = match hint_result {
                     Ok(h) => h,
                     Err(err) => {
                         // Treat the event as Queue so the Pod cannot get
@@ -668,6 +707,16 @@ impl PriorityQueue {
                         QueueingHint::Queue
                     }
                 };
+                if let Some(r) = &self.metrics_recorder {
+                    r.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .observe_queueing_hint_duration_async(
+                            &hintfn.plugin_name,
+                            &event.label(),
+                            hint_label,
+                            crate::metrics::since_in_seconds(start),
+                        );
+                }
                 if hint == QueueingHint::QueueSkip {
                     continue;
                 }
@@ -698,6 +747,24 @@ impl PriorityQueue {
     /// `runPreEnqueuePlugins` (`:566-600`): runs the gating plugin first,
     /// then the rest; updates `GatingPlugin` and `UnschedulablePlugins`.
     fn run_pre_enqueue_plugins(&self, p_info: &mut QueuedPodInfo) {
+        let start = std::time::Instant::now();
+        // `rand.Intn(100) < p.pluginMetricsSamplePercent` (`:574`).
+        let should_record_metric = rand::random_range(0..100) < self.plugin_metrics_sample_percent;
+        self.run_pre_enqueue_plugins_sampled(p_info, should_record_metric);
+        // The deferred `FrameworkExtensionPointDuration` observation
+        // (`:569-571`). Upstream's `s` is shadowed inside the function and
+        // stays nil, so the status label is always `Success`.
+        crate::metrics::metrics()
+            .framework_extension_point_duration
+            .with_label_values(&[
+                "PreEnqueue",
+                Code::Success.as_str(),
+                pod_scheduler_name(&p_info.pod),
+            ])
+            .observe(crate::metrics::since_in_seconds(start));
+    }
+
+    fn run_pre_enqueue_plugins_sampled(&self, p_info: &mut QueuedPodInfo, should_record: bool) {
         let profile = pod_scheduler_name(&p_info.pod).to_string();
         let gating_plugin = p_info.gating_plugin.clone();
         let Some(plugins) = self.pre_enqueue_plugin_map.get(&profile) else {
@@ -708,7 +775,7 @@ impl PriorityQueue {
             // Run the gating plugin first
             if let Some(pl) = plugins.iter().find(|p| p.name() == gating_plugin) {
                 if !self
-                    .run_pre_enqueue_plugin(pl.as_ref(), p_info)
+                    .run_pre_enqueue_plugin(pl.as_ref(), p_info, should_record)
                     .is_success()
                 {
                     // No need to iterate other plugins
@@ -722,7 +789,7 @@ impl PriorityQueue {
                 continue;
             }
             if !self
-                .run_pre_enqueue_plugin(pl.as_ref(), p_info)
+                .run_pre_enqueue_plugin(pl.as_ref(), p_info, should_record)
                 .is_success()
             {
                 // No need to iterate other plugins
@@ -738,8 +805,22 @@ impl PriorityQueue {
         &self,
         pl: &dyn PreEnqueuePlugin,
         p_info: &mut QueuedPodInfo,
+        should_record_metric: bool,
     ) -> Status {
+        let start_time = std::time::Instant::now();
         let s = pl.pre_enqueue(&p_info.pod);
+        if should_record_metric {
+            if let Some(r) = &self.metrics_recorder {
+                r.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe_plugin_duration_async(
+                        "PreEnqueue",
+                        pl.name(),
+                        s.code().as_str(),
+                        crate::metrics::since_in_seconds(start_time),
+                    );
+            }
+        }
         if s.is_success() {
             // No need to change GatingPlugin; it's overwritten by the next
             // PreEnqueue plugin if they gate this pod, or it's overwritten
@@ -1538,6 +1619,7 @@ impl Inner {
             error!(pod = %pod_key(&p_info.pod), "The same pod is tracked in multiple places in the scheduler, and just discard it");
             return self.unlocked_pop();
         }
+        self.observe_in_flight_events(crate::metrics::POD_POPPED_IN_FLIGHT_EVENT, 1.0, false);
         let seq = self.next_seq;
         self.next_seq += 1;
         self.in_flight_events.push_back(InFlightEntry::Pod {
@@ -1592,6 +1674,7 @@ impl Inner {
             return false;
         }
         for ev in events {
+            self.observe_in_flight_events(&ev.label(), 1.0, false);
             let seq = self.next_seq;
             self.next_seq += 1;
             self.in_flight_events.push_back(InFlightEntry::Event {
@@ -1616,6 +1699,7 @@ impl Inner {
         if self.in_flight_pods.is_empty() {
             return false;
         }
+        self.observe_in_flight_events(&event.label(), 1.0, false);
         let seq = self.next_seq;
         self.next_seq += 1;
         self.in_flight_events.push_back(InFlightEntry::Event {
@@ -1641,12 +1725,26 @@ impl Inner {
         }
         // Remove events only referred to by this Pod: if it was at the head
         // of the list, everything up to the next pod is no longer needed.
+        let mut aggr_metrics_counter: HashMap<String, i64> = HashMap::new();
         while let Some(front) = self.in_flight_events.front() {
             if matches!(front, InFlightEntry::Pod { .. }) {
                 break;
             }
-            self.in_flight_events.pop_front();
+            if let Some(InFlightEntry::Event { event, .. }) = self.in_flight_events.pop_front() {
+                *aggr_metrics_counter.entry(event.event.label()).or_insert(0) -= 1;
+            }
         }
+        for (label, count) in aggr_metrics_counter {
+            self.observe_in_flight_events(&label, count as f64, false);
+        }
+        // If it's the last Pod in inFlightPods, force-flush the metrics:
+        // otherwise, in small clusters that do not get a new Pod often, they
+        // might not be flushed for a long time (`active_queue.go:489-493`).
+        self.observe_in_flight_events(
+            crate::metrics::POD_POPPED_IN_FLIGHT_EVENT,
+            -1.0,
+            self.in_flight_pods.is_empty(),
+        );
     }
 }
 

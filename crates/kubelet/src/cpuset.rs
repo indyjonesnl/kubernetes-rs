@@ -19,8 +19,9 @@ use std::fmt;
 /// A CPU set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cpuset {
-    /// Unique CPU IDs, sorted ascending.
-    elems: Vec<i32>,
+    /// Unique CPU IDs, sorted ascending. `isize` matches Go's platform `int`
+    /// (`strconv.Atoi`).
+    elems: Vec<isize>,
 }
 
 /// Error returned by [`parse`]. Carries the offending substring and the
@@ -55,12 +56,12 @@ impl Cpuset {
     }
 
     /// The set's CPUs in ascending order.
-    pub fn elements(&self) -> &[i32] {
+    pub fn elements(&self) -> &[isize] {
         &self.elems
     }
 
     /// True when the set contains `cpu`.
-    pub fn contains(&self, cpu: i32) -> bool {
+    pub fn contains(&self, cpu: isize) -> bool {
         self.elems.binary_search(&cpu).is_ok()
     }
 }
@@ -82,28 +83,27 @@ pub fn parse(s: &str) -> Result<Cpuset, ParseError> {
         return Ok(Cpuset::new());
     }
 
-    let mut elems = Vec::new();
+    // Map-backed set like upstream `result.add`: O(log N) insert, sorted.
+    let mut elems = std::collections::BTreeSet::new();
 
     // Split CPU list string: "0-5,34,46-48" => ["0-5", "34", "46-48"]
     for range_str in s.split(',') {
         let parts: Vec<&str> = range_str.splitn(2, '-').collect();
         if parts.len() == 1 {
             // Handle ranges that consist of only one element like "34".
-            let cpu: i32 = parts[0].parse().map_err(|_| ParseError {
+            let cpu: isize = parts[0].parse().map_err(|_| ParseError {
                 message: format!("invalid element {:?}: not a valid CPU number", parts[0]),
             })?;
-            if !elems.contains(&cpu) {
-                elems.push(cpu);
-            }
+            elems.insert(cpu);
         } else if parts.len() == 2 {
             // Handle multi-element ranges like "0-5".
-            let start: i32 = parts[0].parse().map_err(|_| ParseError {
+            let start: isize = parts[0].parse().map_err(|_| ParseError {
                 message: format!(
                     "invalid range {:?}: start of range is not a valid CPU number",
                     range_str
                 ),
             })?;
-            let end: i32 = parts[1].parse().map_err(|_| ParseError {
+            let end: isize = parts[1].parse().map_err(|_| ParseError {
                 message: format!(
                     "invalid range {:?}: end of range is not a valid CPU number",
                     range_str
@@ -116,17 +116,14 @@ pub fn parse(s: &str) -> Result<Cpuset, ParseError> {
             }
             // start == end is acceptable (1-1 -> 1)
             for cpu in start..=end {
-                if !elems.contains(&cpu) {
-                    elems.push(cpu);
-                }
+                elems.insert(cpu);
             }
         }
     }
 
-    elems.sort_unstable();
-    elems.dedup();
-
-    Ok(Cpuset { elems })
+    Ok(Cpuset {
+        elems: elems.into_iter().collect(),
+    })
 }
 
 #[cfg(test)]
@@ -195,5 +192,36 @@ mod tests {
     #[test]
     fn invalid_range_intermediate_element_is_an_error() {
         assert!(parse("1-2-3").is_err());
+    }
+
+    #[test]
+    fn ids_beyond_i32_are_accepted_like_go_int() {
+        let set = parse("4294967296,4294967297").unwrap();
+        assert_eq!(set.elements(), &[4294967296, 4294967297]);
+    }
+
+    #[test]
+    fn isize_overflow_is_an_error() {
+        assert!(parse("9223372036854775808").is_err());
+    }
+
+    #[test]
+    fn negative_and_whitespace_are_errors() {
+        assert!(parse("-1").is_err());
+        assert!(parse("0- 3").is_err());
+        assert!(parse(" 1").is_err());
+        assert!(parse("1,,2").is_err());
+        assert!(parse("1,").is_err());
+    }
+
+    #[test]
+    fn overlapping_ranges_merge() {
+        assert_eq!(parse("0-3,2-5").unwrap().elements(), &[0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn large_range_parses_fast() {
+        let set = parse("0-199999").unwrap();
+        assert_eq!(set.size(), 200_000);
     }
 }

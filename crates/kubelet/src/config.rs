@@ -382,11 +382,14 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kube_reserved_cgroup: Option<String>,
 
-    /// `systemCgroups` (`string`; no upstream default). Validated together
-    /// with `cgroupRoot` once that is ported; upstream requires
-    /// `systemCgroups` <= `cgroupRoot` (validation/validation.go:132-136).
+    /// `systemCgroups` (`string`; no upstream default). Requires `cgroupRoot`
+    /// (validation/validation.go:69-71).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_cgroups: Option<String>,
+
+    /// `cgroupRoot` (`string`; no upstream default; v1beta1/types.go:382).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_root: Option<String>,
 
     /// `kubeletCgroups` (`string`; no upstream default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -446,20 +449,29 @@ impl KubeletConfiguration {
     /// `cpuManagerPolicy` with the upstream default applied (`"none"`,
     /// v1beta1/defaults.go:172-174).
     pub fn effective_cpu_manager_policy(&self) -> &str {
-        self.cpu_manager_policy.as_deref().unwrap_or("none")
+        self.cpu_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("none")
     }
 
     /// `memoryManagerPolicy` with the upstream default applied (`"None"`,
     /// v1beta1/defaults.go:179-181). Note the capitalization: upstream's
     /// `NoneMemoryManagerPolicy` is `"None"`, not `"none"`.
     pub fn effective_memory_manager_policy(&self) -> &str {
-        self.memory_manager_policy.as_deref().unwrap_or("None")
+        self.memory_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("None")
     }
 
     /// `topologyManagerPolicy` with the upstream default applied (`"none"`,
     /// v1beta1/defaults.go:182-184).
     pub fn effective_topology_manager_policy(&self) -> &str {
-        self.topology_manager_policy.as_deref().unwrap_or("none")
+        self.topology_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("none")
     }
 
     /// `topologyManagerScope` with the upstream default applied (`"container"`,
@@ -467,6 +479,7 @@ impl KubeletConfiguration {
     pub fn effective_topology_manager_scope(&self) -> &str {
         self.topology_manager_scope
             .as_deref()
+            .filter(|v| !v.is_empty())
             .unwrap_or("container")
     }
 
@@ -479,7 +492,10 @@ impl KubeletConfiguration {
     /// `cgroupDriver` with the upstream default applied (`"cgroupfs"`,
     /// v1beta1/defaults.go:170-172).
     pub fn effective_cgroup_driver(&self) -> &str {
-        self.cgroup_driver.as_deref().unwrap_or("cgroupfs")
+        self.cgroup_driver
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("cgroupfs")
     }
 
     /// `enforceNodeAllocatable` with the upstream default applied (`["pods"]`,
@@ -492,8 +508,6 @@ impl KubeletConfiguration {
         }
     }
 
-    /// `cgroupRoot` is not yet ported; kept for forward compatibility.
-    /// upstream requires `systemCgroups` <= `cgroupRoot` (validation/validation.go:132-136).
     pub fn system_cgroups(&self) -> Option<&str> {
         self.system_cgroups.as_deref()
     }
@@ -671,6 +685,7 @@ impl Default for KubeletConfiguration {
             system_reserved_cgroup: None,
             kube_reserved_cgroup: None,
             system_cgroups: None,
+            cgroup_root: None,
             kubelet_cgroups: None,
             cgroups_per_qos: None,
             cgroup_driver: None,
@@ -1038,6 +1053,19 @@ impl KubeletConfiguration {
         }
 
         // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
+        // Known difference: upstream accumulates every error into one
+        // aggregate; this validator returns the first failure only.
+        // systemCgroups requires cgroupRoot (validation.go:69-71).
+        if self
+            .system_cgroups
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+            && self.cgroup_root.as_deref().is_none_or(str::is_empty)
+        {
+            anyhow::bail!(
+                "invalid configuration: systemCgroups was specified and cgroupRoot was not specified"
+            );
+        }
         // topologyManagerPolicy enum (validation.go:169-177).
         match self.effective_topology_manager_policy() {
             "none" | "best-effort" | "restricted" | "single-numa-node" => {}

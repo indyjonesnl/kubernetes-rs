@@ -433,6 +433,59 @@ mod tests {
     }
 
     #[test]
+    fn test_empty_strings_receive_upstream_defaults() {
+        // v1beta1/defaults.go: `== ""` checks, so Some("") defaults like None.
+        let config = KubeletConfiguration {
+            cpu_manager_policy: Some(String::new()),
+            memory_manager_policy: Some(String::new()),
+            topology_manager_policy: Some(String::new()),
+            topology_manager_scope: Some(String::new()),
+            cgroup_driver: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(config.effective_cpu_manager_policy(), "none");
+        assert_eq!(config.effective_memory_manager_policy(), "None");
+        assert_eq!(config.effective_topology_manager_policy(), "none");
+        assert_eq!(config.effective_topology_manager_scope(), "container");
+        assert_eq!(config.effective_cgroup_driver(), "cgroupfs");
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_system_cgroups_requires_cgroup_root() {
+        // validation.go:69-71.
+        let config = KubeletConfiguration {
+            system_cgroups: Some("/system".to_string()),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string().contains("cgroupRoot was not specified"),
+            "{err}"
+        );
+
+        let config = KubeletConfiguration {
+            system_cgroups: Some("/system".to_string()),
+            cgroup_root: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = KubeletConfiguration {
+            system_cgroups: Some("/system".to_string()),
+            cgroup_root: Some("/".to_string()),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+
+        let config = KubeletConfiguration {
+            system_cgroups: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn test_resource_management_topology_policy_and_scope_enum_validation() {
         let config = KubeletConfiguration {
             topology_manager_policy: Some("bogus".to_string()),
@@ -734,6 +787,7 @@ mod tests {
                     enforceNodeAllocatable:\n  - pods\n\
                     kubeletCgroups: /sys/fs/cgroup/kubelet\n\
                     systemCgroups: /sys/fs/cgroup/system\n\
+                    cgroupRoot: /\n\
                     cgroupsPerQOS: true\n\
                     cgroupDriver: cgroupfs\n";
         let config: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();

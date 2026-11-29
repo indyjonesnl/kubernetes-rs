@@ -4,7 +4,7 @@
 mod __parent {
     pub use axum::body::Body;
     pub use axum::extract::Request;
-    pub use axum::http::{Method, StatusCode};
+    pub use axum::http::{Method, StatusCode, Version};
     pub use axum::middleware::{from_fn, Next};
     pub use axum::response::Response;
     pub use axum::Router;
@@ -245,6 +245,113 @@ mod tests {
             assert_eq!(v, unauthorized_status());
             assert_eq!(hits.load(Ordering::SeqCst), 0);
         }
+    }
+
+    // TestUnauthenticatedHTTP2DOSMitigation: the `Connection: close`
+    // mitigation for HTTP/2.
+
+    fn get_req_version(path: &str, version: Version) -> Request {
+        Request::builder()
+            .method("GET")
+            .uri(path)
+            .version(version)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn get_req_http2(path: &str) -> Request {
+        get_req_version(path, Version::HTTP_2)
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_http2_request_is_closed() {
+        // authentication.go:133-142 — the failed handler closes the
+        // connection for ANY HTTP/2 request.
+        for authn in [
+            Arc::new(Authn(|_r: &mut AuthRequest<'_>| Ok(None))) as Arc<dyn RequestAuthenticator>,
+            Arc::new(Authn(|_r: &mut AuthRequest<'_>| Err("failure".to_string()))),
+        ] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+            let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(headers["connection"], "close");
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_http1_request_is_not_closed() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let authn: Arc<dyn RequestAuthenticator> =
+            Arc::new(Authn(|_r: &mut AuthRequest<'_>| Ok(None)));
+        let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+        let (status, headers, _body) = call(router, get_req("/metrics")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(headers.get("connection").is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn anonymous_http2_success_is_closed() {
+        // authentication.go:115-122 — anonymous users on HTTP/2 are
+        // limited to this request.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
+            Ok(Some(AuthResponse {
+                user: user(ANONYMOUS_USER),
+            }))
+        }));
+        let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["connection"], "close");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn anonymous_http2_success_via_unauthenticated_group_is_closed() {
+        // `isAnonymousUser` (authentication.go:131-138): any group member
+        // of `system:unauthenticated` is anonymous.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
+            let mut u = user("bob");
+            u.groups = vec![ALL_UNAUTHENTICATED.into()];
+            Ok(Some(AuthResponse { user: u }))
+        }));
+        let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["connection"], "close");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn authenticated_http2_success_is_not_closed() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
+            Ok(Some(AuthResponse { user: user("bob") }))
+        }));
+        let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get("connection").is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn anonymous_http1_success_is_not_closed() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
+            Ok(Some(AuthResponse {
+                user: user(ANONYMOUS_USER),
+            }))
+        }));
+        let router = build_handler_chain(app(hits.clone()), None, Some(authn));
+        let (status, headers, _body) = call(router, get_req("/metrics")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get("connection").is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     // TestAuthenticateRequestClearHeaders + authentication.go:90-97: the

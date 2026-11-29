@@ -7,11 +7,27 @@ use kubernetes_rs_kubelet::config::KubeletConfiguration;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Fixtures whose YAML the Rust config cannot represent yet. Each must still
+/// fail to deserialize: when one starts working, remove it from this list so
+/// the oracle comparison covers it.
+const KNOWN_DECODE_GAPS: &[(&str, &str)] = &[(
+    "image-maximum-gc-age-negative",
+    "durations are std::time::Duration (unsigned); upstream metav1.Duration is signed",
+)];
+
+/// Fixtures that decode but still differ from upstream. Each must still
+/// differ (the test asserts it) so a fix forces removal from this list.
+const KNOWN_DIVERGENCES: &[(&str, &str)] = &[(
+    "system-log-query-gate-on",
+    "no featureGates field: validation reads the process-global gate, not a per-config copy (validation.go:58-64)",
+)];
+
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kubelet-config")
 }
 
 fn actual_defaults(c: &KubeletConfiguration) -> Value {
+    let log = c.effective_container_log_config();
     json!({
         "cgroupDriver": c.effective_cgroup_driver(),
         "cgroupRoot": c.cgroup_root.clone().unwrap_or_default(),
@@ -22,6 +38,16 @@ fn actual_defaults(c: &KubeletConfiguration) -> Value {
         "systemCgroups": c.system_cgroups.clone().unwrap_or_default(),
         "topologyManagerPolicy": c.effective_topology_manager_policy(),
         "topologyManagerScope": c.effective_topology_manager_scope(),
+        "imageGCHighThresholdPercent": c.effective_image_gc_high_threshold_percent(),
+        "imageGCLowThresholdPercent": c.effective_image_gc_low_threshold_percent(),
+        "imageMinimumGCAgeNs": c.effective_image_minimum_gc_age().as_nanos() as i64,
+        "imageMaximumGCAgeNs": c.effective_image_maximum_gc_age().as_nanos() as i64,
+        "containerLogMaxWorkers": log.max_workers,
+        "containerLogMonitorIntervalNs": log.monitor_interval.as_nanos() as i64,
+        "containerLogMaxFiles": log.max_files,
+        "maxContainerRestartPeriodNs": c.effective_max_container_restart_period().as_nanos() as i64,
+        "enableSystemLogHandler": c.system_log_handler_enabled(),
+        "enableSystemLogQuery": c.system_log_query_enabled(),
     })
 }
 
@@ -38,13 +64,29 @@ fn kubelet_config_matches_upstream_oracle() {
     assert!(names.len() >= 10, "fixtures missing: {names:?}");
     let mut failures = Vec::new();
     for name in &names {
+        let before = failures.len();
         let yaml = std::fs::read_to_string(dir().join(format!("{name}.yaml"))).unwrap();
         let expected: Value = serde_json::from_str(
             &std::fs::read_to_string(dir().join(format!("{name}.expected.json")))
                 .unwrap_or_else(|_| panic!("{name}: run conformance/regen-kubelet-config.sh")),
         )
         .unwrap();
-        let config: KubeletConfiguration = serde_yaml::from_str(&yaml).unwrap();
+        let config: KubeletConfiguration = match serde_yaml::from_str(&yaml) {
+            Ok(c) => {
+                assert!(
+                    KNOWN_DECODE_GAPS.iter().all(|(n, _)| n != name),
+                    "{name} now decodes: remove it from KNOWN_DECODE_GAPS"
+                );
+                c
+            }
+            Err(e) => {
+                assert!(
+                    KNOWN_DECODE_GAPS.iter().any(|(n, _)| n == name),
+                    "{name}: unexpected decode error {e}"
+                );
+                continue;
+            }
+        };
         let errs = config.validation_errors();
         let want_errs: Vec<String> = expected["errors"]
             .as_array()
@@ -66,6 +108,13 @@ fn kubelet_config_matches_upstream_oracle() {
             failures.push(format!(
                 "{name}: errors\n  got  {errs:?}\n  want {want_errs:?}"
             ));
+        }
+        if KNOWN_DIVERGENCES.iter().any(|(n, _)| n == name) {
+            assert!(
+                failures.len() > before,
+                "{name} now matches upstream: remove it from KNOWN_DIVERGENCES"
+            );
+            failures.truncate(before);
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
@@ -116,7 +165,9 @@ fn kubelet_config_fixtures_roundtrip_semantically() {
             continue;
         }
         let yaml = std::fs::read_to_string(&p).unwrap();
-        let first: KubeletConfiguration = serde_yaml::from_str(&yaml).unwrap();
+        let Ok(first) = serde_yaml::from_str::<KubeletConfiguration>(&yaml) else {
+            continue; // KNOWN_DECODE_GAPS, asserted in the oracle test
+        };
         let again: KubeletConfiguration =
             serde_yaml::from_str(&serde_yaml::to_string(&first).unwrap()).unwrap();
         assert_eq!(

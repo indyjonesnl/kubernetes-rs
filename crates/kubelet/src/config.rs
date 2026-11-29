@@ -773,7 +773,10 @@ impl KubeletConfiguration {
 
     /// `containerLogMonitorInterval` with the upstream default applied (10s).
     pub fn effective_container_log_monitor_interval(&self) -> std::time::Duration {
-        nonzero_or(self.container_log_monitor_interval, 10)
+        // defaults.go:266-268: only a nil pointer defaults; an explicit 0s is kept
+        // (and rejected by validation).
+        self.container_log_monitor_interval
+            .unwrap_or(std::time::Duration::from_secs(10))
     }
 
     /// The container log manager inputs with the v1beta1 defaults applied
@@ -929,16 +932,6 @@ impl KubeletConfiguration {
     /// `ValidateKubeletConfiguration` (`allErrors`), in upstream order.
     pub fn validation_errors(&self) -> Vec<String> {
         let mut errs: Vec<String> = Vec::new();
-        // ValidateKubeletConfiguration (validation.go:355-361).
-        if self.system_log_query_enabled() {
-            if !node_log_query_gate_enabled() {
-                errs.push("invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery".to_string());
-            }
-            if !self.system_log_handler_enabled() {
-                errs.push("invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery".to_string());
-            }
-        }
-
         // Validate paths exist if specified
         if let Some(root_dir) = &self.root_dir {
             let path = PathBuf::from(root_dir);
@@ -988,6 +981,66 @@ impl KubeletConfiguration {
             }
         }
 
+        // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
+        // Like upstream, every failure is accumulated and reported together.
+        // systemCgroups requires cgroupRoot (validation.go:69-71).
+        if self
+            .system_cgroups
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+            && self.cgroup_root.as_deref().is_none_or(str::is_empty)
+        {
+            errs.push("invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified".to_string());
+        }
+        // validation.go:87-103 (`ValidateKubeletConfiguration`). The
+        // ImageMaximumGCAge gate is GA and locked on in 1.35, so the
+        // "feature gate is required" rule can not fire.
+        let high = self.effective_image_gc_high_threshold_percent();
+        let low = self.effective_image_gc_low_threshold_percent();
+        if !(0..=100).contains(&high) {
+            errs.push(format!(
+                "invalid configuration: imageGCHighThresholdPercent (--image-gc-high-threshold) {high} must be between 0 and 100, inclusive"
+            ));
+        }
+        if !(0..=100).contains(&low) {
+            errs.push(format!(
+                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be between 0 and 100, inclusive"
+            ));
+        }
+        if low >= high {
+            errs.push(format!(
+                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
+            ));
+        }
+        let max_age = self.effective_image_maximum_gc_age();
+        if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
+            errs.push(format!(
+                "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
+                kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
+                kubernetes_rs_common::go_duration::format_go_duration(
+                    self.effective_image_minimum_gc_age().as_nanos() as i64
+                )
+            ));
+        }
+
+        // topologyManagerPolicy enum (validation.go:169-177).
+        match self.effective_topology_manager_policy() {
+            "none" | "best-effort" | "restricted" | "single-numa-node" => {}
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
+                other
+            )),
+        }
+
+        // topologyManagerScope enum (validation.go:179-185).
+        match self.effective_topology_manager_scope() {
+            "container" | "pod" => {}
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", or \"pod\"",
+                other
+            )),
+        }
+
         // validation.go:219-228. KubeletCrashLoopBackOffMax is Beta/default-on in
         // 1.35 (kube_features.go:1429-1432); the nil case is the defaulted 300s
         // (defaults.go:311-315) so only a set value is range-checked.
@@ -1009,85 +1062,6 @@ impl KubeletConfiguration {
             }
         } else if period.is_some() {
             errs.push("invalid configuration: FeatureGate KubeletCrashLoopBackOffMax not enabled, CrashLoopBackOff.MaxContainerRestartPeriod must not be set".to_string());
-        }
-
-        // validation.go:87-103 (`ValidateKubeletConfiguration`). The
-        // ImageMaximumGCAge gate is GA and locked on in 1.35, so the
-        // "feature gate is required" rule can not fire.
-        let high = self.effective_image_gc_high_threshold_percent();
-        let low = self.effective_image_gc_low_threshold_percent();
-        if !(0..=100).contains(&high) {
-            errs.push(format!(
-                "invalid configuration: imageGCHighThresholdPercent (--image-gc-high-threshold) {high} must be between 0 and 100, inclusive"
-            ));
-        }
-        if !(0..=100).contains(&low) {
-            errs.push(format!(
-                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be between 0 and 100, inclusive"
-            ));
-        }
-        if low >= high {
-            errs.push(format!(
-                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
-            ));
-        }
-        // validation.go:363-373.
-        let log = self.effective_container_log_config();
-        if log.max_workers < 1 {
-            errs.push(
-                "invalid configuration: containerLogMaxWorkers must be greater than or equal to 1"
-                    .to_string(),
-            );
-        }
-        if self
-            .container_log_monitor_interval
-            .is_some_and(|d| d.as_secs_f64() < 3.0)
-        {
-            errs.push("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s".to_string());
-        }
-        if log.max_files <= 1 {
-            errs.push(
-                "invalid configuration: containerLogMaxFiles must be greater than 1".to_string(),
-            );
-        }
-        let max_age = self.effective_image_maximum_gc_age();
-        if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
-            errs.push(format!(
-                "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
-                kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
-                kubernetes_rs_common::go_duration::format_go_duration(
-                    self.effective_image_minimum_gc_age().as_nanos() as i64
-                )
-            ));
-        }
-
-        // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
-        // Like upstream, every failure is accumulated and reported together.
-        // systemCgroups requires cgroupRoot (validation.go:69-71).
-        if self
-            .system_cgroups
-            .as_deref()
-            .is_some_and(|v| !v.is_empty())
-            && self.cgroup_root.as_deref().is_none_or(str::is_empty)
-        {
-            errs.push("invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified".to_string());
-        }
-        // topologyManagerPolicy enum (validation.go:169-177).
-        match self.effective_topology_manager_policy() {
-            "none" | "best-effort" | "restricted" | "single-numa-node" => {}
-            other => errs.push(format!(
-                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
-                other
-            )),
-        }
-
-        // topologyManagerScope enum (validation.go:179-185).
-        match self.effective_topology_manager_scope() {
-            "container" | "pod" => {}
-            other => errs.push(format!(
-                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", or \"pod\"",
-                other
-            )),
         }
 
         // enforceNodeAllocatable (validation.go:236-282).
@@ -1215,6 +1189,35 @@ impl KubeletConfiguration {
             }
         }
 
+        // ValidateKubeletConfiguration (validation.go:355-361).
+        if self.system_log_query_enabled() {
+            if !node_log_query_gate_enabled() {
+                errs.push("invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery".to_string());
+            }
+            if !self.system_log_handler_enabled() {
+                errs.push("invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery".to_string());
+            }
+        }
+
+        // validation.go:363-373.
+        let log = self.effective_container_log_config();
+        if log.max_workers < 1 {
+            errs.push(
+                "invalid configuration: containerLogMaxWorkers must be greater than or equal to 1"
+                    .to_string(),
+            );
+        }
+        if self
+            .container_log_monitor_interval
+            .is_some_and(|d| d.as_secs_f64() < 3.0)
+        {
+            errs.push("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s".to_string());
+        }
+        if log.max_files <= 1 {
+            errs.push(
+                "invalid configuration: containerLogMaxFiles must be greater than 1".to_string(),
+            );
+        }
         errs
     }
 }

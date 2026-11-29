@@ -1,0 +1,9 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+imageGCHighThresholdPercent: 80
+imageGCLowThresholdPercent: 90
+imageMinimumGCAge: 2m
+imageMaximumGCAge: 1m
+containerLogMaxFiles: 1
+containerLogMonitorInterval: 1s
+topologyManagerPolicy: bogus

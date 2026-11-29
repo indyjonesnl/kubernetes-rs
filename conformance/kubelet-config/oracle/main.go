@@ -13,12 +13,12 @@ import (
 	"fmt"
 	"os"
 
-	"k8s.io/utils/cpuset"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/kubernetes/pkg/kubelet/apis/config/scheme"
 	"k8s.io/kubernetes/pkg/kubelet/apis/config/validation"
 	utilcodec "k8s.io/kubernetes/pkg/kubelet/kubeletconfig/util/codec"
+	"k8s.io/utils/cpuset"
 )
 
 type result struct {
@@ -83,15 +83,25 @@ func main() {
 			continue
 		}
 		r.Defaults = map[string]any{
-			"cpuManagerPolicy":       kc.CPUManagerPolicy,
-			"memoryManagerPolicy":    kc.MemoryManagerPolicy,
-			"topologyManagerPolicy":  kc.TopologyManagerPolicy,
-			"topologyManagerScope":   kc.TopologyManagerScope,
-			"cgroupDriver":           kc.CgroupDriver,
-			"cgroupsPerQOS":          kc.CgroupsPerQOS,
-			"enforceNodeAllocatable": kc.EnforceNodeAllocatable,
-			"cgroupRoot":             kc.CgroupRoot,
-			"systemCgroups":          kc.SystemCgroups,
+			"cpuManagerPolicy":              kc.CPUManagerPolicy,
+			"memoryManagerPolicy":           kc.MemoryManagerPolicy,
+			"topologyManagerPolicy":         kc.TopologyManagerPolicy,
+			"topologyManagerScope":          kc.TopologyManagerScope,
+			"cgroupDriver":                  kc.CgroupDriver,
+			"cgroupsPerQOS":                 kc.CgroupsPerQOS,
+			"enforceNodeAllocatable":        kc.EnforceNodeAllocatable,
+			"cgroupRoot":                    kc.CgroupRoot,
+			"systemCgroups":                 kc.SystemCgroups,
+			"imageGCHighThresholdPercent":   kc.ImageGCHighThresholdPercent,
+			"imageGCLowThresholdPercent":    kc.ImageGCLowThresholdPercent,
+			"imageMinimumGCAgeNs":           int64(kc.ImageMinimumGCAge.Duration),
+			"imageMaximumGCAgeNs":           int64(kc.ImageMaximumGCAge.Duration),
+			"containerLogMaxWorkers":        kc.ContainerLogMaxWorkers,
+			"containerLogMonitorIntervalNs": int64(kc.ContainerLogMonitorInterval.Duration),
+			"containerLogMaxFiles":          kc.ContainerLogMaxFiles,
+			"maxContainerRestartPeriodNs":   int64(kc.CrashLoopBackOff.MaxContainerRestartPeriod.Duration),
+			"enableSystemLogHandler":        kc.EnableSystemLogHandler,
+			"enableSystemLogQuery":          kc.EnableSystemLogQuery,
 		}
 		if verr := validation.ValidateKubeletConfiguration(kc, utilfeature.DefaultFeatureGate); verr != nil {
 			if agg, ok := verr.(utilerrors.Aggregate); ok {

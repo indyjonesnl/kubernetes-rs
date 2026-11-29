@@ -1,0 +1,29 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "containerLogMaxFiles": 5,
+    "containerLogMaxWorkers": 1,
+    "containerLogMonitorIntervalNs": 10000000000,
+    "cpuManagerPolicy": "none",
+    "enableSystemLogHandler": true,
+    "enableSystemLogQuery": false,
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "imageGCHighThresholdPercent": 85,
+    "imageGCLowThresholdPercent": 80,
+    "imageMaximumGCAgeNs": 0,
+    "imageMinimumGCAgeNs": 120000000000,
+    "maxContainerRestartPeriodNs": 600000000000,
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: CrashLoopBackOff.MaxContainerRestartPeriod (got: 600 seconds) must be set between 1s and 300s"
+  ]
+}

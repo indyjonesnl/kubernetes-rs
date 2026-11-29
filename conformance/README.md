@@ -20,3 +20,22 @@ Regenerate after adding a fixture or moving the upstream pin:
 Consumed by `crates/kubelet/tests/it/root_unit/kubelet_config_oracle.rs`, which
 needs no Go. To add a subsystem (topology manager, ...), add a fixture dir and
 extend the oracle the same way.
+
+## Known gaps (asserted, not hidden)
+
+`kubelet_config_oracle.rs` keeps two lists. An entry must still fail; when a
+fix lands the test tells you to delete it.
+
+- `KNOWN_DECODE_GAPS`: `image-maximum-gc-age-negative`. Config durations are
+  unsigned `std::time::Duration`; upstream `metav1.Duration` is signed.
+- `KNOWN_DIVERGENCES`: `system-log-query-gate-on`. No per-config `featureGates`
+  copy in validation (validation.go:58-64).
+
+Upstream rules in `ValidateKubeletConfiguration` that Rust does not implement
+yet (no fixtures until they are ported): nodeLeaseDurationSeconds, eventBurst,
+eventRecordQPS, healthzPort, cpuCFSQuotaPeriod, iptables bits, kubeAPI
+QPS/burst, nodeStatusMaxImages, maxOpenFiles, maxPods, oomScoreAdj,
+podsPerCore, port, readOnlyPort, registry QPS/burst, maxParallelImagePulls,
+serverTLSBootstrap, runOnce, taints, shutdown grace periods, memorySwap,
+hairpinMode, image pull credentials policy, tracing, memoryThrottlingFactor,
+podLogsDir, showHiddenMetricsForVersion.

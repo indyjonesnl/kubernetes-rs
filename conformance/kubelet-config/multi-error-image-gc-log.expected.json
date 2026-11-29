@@ -1,0 +1,33 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "containerLogMaxFiles": 1,
+    "containerLogMaxWorkers": 1,
+    "containerLogMonitorIntervalNs": 1000000000,
+    "cpuManagerPolicy": "none",
+    "enableSystemLogHandler": true,
+    "enableSystemLogQuery": false,
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "imageGCHighThresholdPercent": 80,
+    "imageGCLowThresholdPercent": 90,
+    "imageMaximumGCAgeNs": 60000000000,
+    "imageMinimumGCAgeNs": 120000000000,
+    "maxContainerRestartPeriodNs": 300000000000,
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "bogus",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) 90 must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) 80",
+    "invalid configuration: imageMaximumGCAge 1m0s must be greater than imageMinimumGCAge 2m0s",
+    "invalid configuration: topologyManagerPolicy (--topology-manager-policy) \"bogus\" must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
+    "invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s",
+    "invalid configuration: containerLogMaxFiles must be greater than 1"
+  ]
+}

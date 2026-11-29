@@ -1,0 +1,29 @@
+{
+  "accepted": false,
+  "defaults": {
+    "cgroupDriver": "cgroupfs",
+    "cgroupRoot": "",
+    "cgroupsPerQOS": true,
+    "containerLogMaxFiles": 5,
+    "containerLogMaxWorkers": 1,
+    "containerLogMonitorIntervalNs": 10000000000,
+    "cpuManagerPolicy": "none",
+    "enableSystemLogHandler": true,
+    "enableSystemLogQuery": false,
+    "enforceNodeAllocatable": [
+      "pods"
+    ],
+    "imageGCHighThresholdPercent": 85,
+    "imageGCLowThresholdPercent": 80,
+    "imageMaximumGCAgeNs": -60000000000,
+    "imageMinimumGCAgeNs": 120000000000,
+    "maxContainerRestartPeriodNs": 300000000000,
+    "memoryManagerPolicy": "None",
+    "systemCgroups": "",
+    "topologyManagerPolicy": "none",
+    "topologyManagerScope": "container"
+  },
+  "errors": [
+    "invalid configuration: imageMaximumGCAge -1m0s must not be negative"
+  ]
+}

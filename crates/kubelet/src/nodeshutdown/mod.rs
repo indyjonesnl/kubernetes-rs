@@ -145,6 +145,13 @@ impl std::fmt::Display for ContextError {
 }
 
 impl Context {
+    /// Time remaining until the deadline, or `None` if there is no deadline
+    /// (or the deadline has already passed).
+    pub fn deadline_remaining(&self) -> Option<Duration> {
+        self.deadline
+            .and_then(|d| d.checked_duration_since(Instant::now()))
+    }
+
     /// `context.WithTimeout(context.Background(), d)`.
     pub fn with_timeout(d: Duration) -> Arc<Context> {
         Arc::new(Context {

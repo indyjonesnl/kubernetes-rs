@@ -699,7 +699,16 @@ async fn main() -> Result<()> {
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
         .with_volume_stats_agg_period(volume_stats_agg_period)
-        .with_node_status_max_images(node_status_max_images),
+        .with_node_status_max_images(node_status_max_images)
+        .with_shutdown_grace_periods(
+            config_file.as_ref().and_then(|c| c.shutdown_grace_period),
+            config_file
+                .as_ref()
+                .and_then(|c| c.shutdown_grace_period_critical_pods),
+            config_file
+                .as_ref()
+                .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
+        ),
     );
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);

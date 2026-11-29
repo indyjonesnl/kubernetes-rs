@@ -5,8 +5,8 @@ use anyhow::Result;
 use kubernetes_rs_common::{
     resources::{
         ContainerState, ContainerStateRunning, ContainerStateTerminated, ContainerStateWaiting,
-        ContainerStatus, Node, NodeAddress, NodeSpec, NodeStatus, Pod, PodCondition, PodIP,
-        PodStatus,
+        ContainerStatus, Node, NodeAddress, NodeSpec, NodeStatus, ObjectReference, Pod,
+        PodCondition, PodIP, PodStatus,
     },
     types::Phase,
 };
@@ -17,6 +17,7 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -591,6 +592,24 @@ pub struct Kubelet {
     /// `getHostIPsAnyWay()` published for the CRI runtime's downward-API env
     /// resolution; empty = host IP unknown.
     pub host_ips: Arc<Mutex<Vec<String>>>,
+    /// Graceful node shutdown manager.
+    ///
+    /// Starts in `Kubelet::run` (before node registration, mirroring upstream's
+    /// `initializeRuntimeDependentModules`) with the real
+    /// `nodeshutdown::linux::new_manager`; until then it is the stub, whose
+    /// `admit` admits everything and `shutdown_status` is a no-op — matching
+    /// upstream's `managerStub` when the `GracefulNodeShutdown` gate is off or
+    /// the configuration is empty (nodeshutdown_manager.go:66-80, :88-94).
+    /// Public so tests can inject a fake.
+    pub shutdown_manager: std::sync::Mutex<Arc<dyn crate::nodeshutdown::Manager>>,
+    /// `KubeletConfiguration.shutdownGracePeriod` (`metav1.Duration`), verbatim.
+    pub shutdown_grace_period_requested: Option<Duration>,
+    /// `KubeletConfiguration.shutdownGracePeriodCriticalPods` (`metav1.Duration`).
+    pub shutdown_grace_period_critical_pods: Option<Duration>,
+    /// `KubeletConfiguration.shutdownGracePeriodByPodPriority`
+    /// (`[]ShutdownGracePeriodByPodPriority`).
+    pub shutdown_grace_period_by_pod_priority:
+        Option<Vec<crate::config::ShutdownGracePeriodByPodPriority>>,
 }
 
 // Kubelet needs Send+Sync for Arc<Kubelet> in spawned tasks
@@ -858,6 +877,83 @@ pub fn service_account_token_manager(
     )
 }
 
+/// The `volumeManager.WaitForAllPodsUnmount` shim. Upstream runs one
+/// goroutine per pod and waits for all of them (`volume_manager.go:513-535`);
+/// this runs the waits sequentially — a documented deviation — while keeping
+/// the per-pod timeout equal to the remaining time on the shutdown context
+/// (`nodeshutdown_manager.go:166-206`).
+struct VolumeUnmountShim {
+    handle: Handle,
+    volume_manager: Arc<crate::volume_manager::VolumeManager>,
+}
+
+impl crate::nodeshutdown::VolumeManager for VolumeUnmountShim {
+    fn wait_for_all_pods_unmount(
+        &self,
+        ctx: &crate::nodeshutdown::Context,
+        pods: &[Arc<Pod>],
+    ) -> Result<(), String> {
+        for pod in pods {
+            if let Some(err) = ctx.err() {
+                return Err(err.to_string());
+            }
+            let Some(remaining) = ctx.deadline_remaining() else {
+                return Err("context done".to_string());
+            };
+            let pod_clone = pod.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let vm = self.volume_manager.clone();
+            self.handle.spawn(async move {
+                let _ = vm.wait_for_unmount_within(&pod_clone, remaining).await;
+                let _ = tx.send(());
+            });
+            // Block until the spawned wait finishes (or the task is lost):
+            // the same first-wins `select` upstream gets from WaitForUnmount
+            // plus wg.Wait().
+            let _ = rx.recv();
+        }
+        if let Some(err) = ctx.err() {
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// A sync `EventRecorder` shim over the storage-backed recorder. Events are
+/// recorded fire-and-forget (the recorder API is async).
+struct StorageEventRecorder {
+    recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
+    node_name: String,
+    handle: Handle,
+}
+
+impl crate::nodeshutdown::EventRecorder for StorageEventRecorder {
+    fn event(&self, object: &ObjectReference, event_type: &str, reason: &str, message: &str) {
+        let recorder = self.recorder.clone();
+        let node_name = self.node_name.clone();
+        let object = object.clone();
+        let reason = reason.to_string();
+        let message = message.to_string();
+        let event_type_name = event_type.to_string();
+        self.handle.spawn(async move {
+            let etype = match event_type_name.as_str() {
+                "Warning" | "WarningEvent" => kubernetes_rs_common::resources::EventType::Warning,
+                "Normal" | "NormalEvent" => kubernetes_rs_common::resources::EventType::Normal,
+                _ => kubernetes_rs_common::resources::EventType::Normal,
+            };
+            let _ = crate::volume_plugins::util::node_expander::record_event(
+                &recorder,
+                &object,
+                Some(node_name.as_str()),
+                etype,
+                &reason,
+                &message,
+            )
+            .await;
+        });
+    }
+}
+
 impl Kubelet {
     /// Construct a Kubelet with upstream-default eviction config and
     /// `root_dir = /var/lib/kubelet`. Kept for library back-compat; the
@@ -1065,6 +1161,10 @@ impl Kubelet {
             node_ip_validator,
             observed_addresses: Mutex::new(None),
             host_ips,
+            shutdown_manager: std::sync::Mutex::new(Arc::new(crate::nodeshutdown::ManagerStub)),
+            shutdown_grace_period_requested: None,
+            shutdown_grace_period_critical_pods: None,
+            shutdown_grace_period_by_pod_priority: None,
         };
         kubelet.publish_host_ips();
         Ok(kubelet)
@@ -1278,6 +1378,21 @@ impl Kubelet {
         self
     }
 
+    /// Apply the graceful node shutdown configuration
+    /// (`KubeletConfiguration.shutdownGracePeriod*`, `types.go:798-804`).
+    /// Stored verbatim; the manager is built in [`Kubelet::start_shutdown_manager`].
+    pub fn with_shutdown_grace_periods(
+        mut self,
+        requested: Option<Duration>,
+        critical_pods: Option<Duration>,
+        by_pod_priority: Option<Vec<crate::config::ShutdownGracePeriodByPodPriority>>,
+    ) -> Self {
+        self.shutdown_grace_period_requested = requested;
+        self.shutdown_grace_period_critical_pods = critical_pods;
+        self.shutdown_grace_period_by_pod_priority = by_pod_priority;
+        self
+    }
+
     pub fn with_node_ip_validator(
         mut self,
         validator: impl Fn(std::net::IpAddr) -> Result<(), String> + Send + Sync + 'static,
@@ -1394,6 +1509,140 @@ impl Kubelet {
         true
     }
 
+    /// Build and start the graceful node shutdown manager
+    /// (`pkg/kubelet/kubelet.go:1092-1106` + `:1771`, `:1060`): mirrors upstream
+    /// `initializeRuntimeDependentModules`, which runs after the runtime is up
+    /// and before the node is registered. Failures are logged, not fatal —
+    /// upstream logs and continues (`kubelet.go:1771`).
+    ///
+    /// `start` spawns the D-Bus watch loop; the manager is a stub when the
+    /// `GracefulNodeShutdown` gate is off or the configuration is empty, which
+    /// keeps this a no-op on such nodes (nodeshutdown_manager.go:66-122).
+    fn start_shutdown_manager(self: &Arc<Self>) {
+        let handle = Handle::current();
+        let pod_cache = self.pod_cache.clone();
+        let node_name = self.node_name.clone();
+        let get_pods_func: crate::nodeshutdown::ActivePodsFunc = {
+            let node_name = node_name.clone();
+            Arc::new(move || {
+                crate::podcertificate::PodManager::get_pods(&*pod_cache)
+                    .into_iter()
+                    .filter(|p| {
+                        p.spec.as_ref().and_then(|s| s.node_name.as_deref())
+                            == Some(node_name.as_str())
+                            && p.metadata.deletion_timestamp.is_none()
+                            && !matches!(
+                                p.status.as_ref().and_then(|s| s.phase.as_ref()),
+                                Some(Phase::Succeeded) | Some(Phase::Failed)
+                            )
+                    })
+                    .collect()
+            })
+        };
+
+        let weak = Arc::downgrade(self);
+        let sync_handle = handle.clone();
+        let sync_node_status_func: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(k) = weak.upgrade() {
+                sync_handle.spawn(async move {
+                    let _ = k.update_node_status().await;
+                });
+            }
+        });
+
+        let runtime = self.runtime.clone();
+        let storage = self.storage.clone();
+        let handle2 = handle.clone();
+        let kill_pod_func: crate::nodeshutdown::KillPodFunc = Arc::new(
+            move |pod: &Pod,
+                  _is_evicted: bool,
+                  _grace_period: Option<i64>,
+                  status_mut: crate::nodeshutdown::PodStatusFn<'_>|
+                  -> Result<(), String> {
+                // `killPodNow` (pkg/kubelet/pod_workers.go:1683-1718) drives the
+                // pod worker to `SyncPodKill`; there is no pod-worker state
+                // machine here, so the honest equivalent is: stop and remove
+                // the pod's sandboxes via the CRI, then best-effort persist a
+                // status with the mutation applied (upstream persists the
+                // status through the worker; see the PR description).
+                let mut synthetic = PodStatus::default();
+                status_mut(&mut synthetic);
+                let pod_clone = pod.clone();
+                let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+                let runtime = runtime.clone();
+                let storage = storage.clone();
+                let kill_handle = handle2.clone();
+                kill_handle.spawn(async move {
+                    if let Err(e) = runtime.stop_and_remove_pod_for(&pod_clone).await {
+                        let _ = tx.send(Err(e.to_string()));
+                        return;
+                    }
+                    // Best-effort status persist: the synthetic status is
+                    // applied to the stored pod (same pattern as eviction's
+                    // kill path), keyed by build_key("pods", ns, name).
+                    let key = build_key(
+                        "pods",
+                        pod_clone.metadata.namespace.as_deref(),
+                        &pod_clone.metadata.name,
+                    );
+                    if let Ok(mut stored) = storage.get::<Pod>(&key).await {
+                        stored.status = Some(synthetic.clone());
+                        let _ = storage.update_status(&key, &stored).await;
+                    }
+                    let _ = tx.send(Ok(()));
+                });
+                rx.recv()
+                    .unwrap_or(Err("kill worker thread died".to_string()))
+            },
+        );
+
+        let volume_manager = Arc::new(VolumeUnmountShim {
+            handle: handle.clone(),
+            volume_manager: self.volume_manager.clone(),
+        });
+
+        let recorder = Arc::new(StorageEventRecorder {
+            recorder: self.node_event_recorder.clone(),
+            node_name: self.node_name.clone(),
+            handle: handle.clone(),
+        });
+
+        let cfg = crate::nodeshutdown::Config {
+            logger: Arc::new(crate::nodeshutdown::TracingLogger),
+            volume_manager: volume_manager.clone(),
+            recorder: recorder.clone(),
+            node_ref: ObjectReference {
+                api_version: Some("v1".to_string()),
+                kind: Some("Node".to_string()),
+                name: Some(self.node_name.clone()),
+                namespace: Some(String::new()),
+                ..Default::default()
+            },
+            get_pods_func,
+            kill_pod_func,
+            sync_node_status_func,
+            shutdown_grace_period_requested: self
+                .shutdown_grace_period_requested
+                .unwrap_or(Duration::ZERO),
+            shutdown_grace_period_critical_pods: self
+                .shutdown_grace_period_critical_pods
+                .unwrap_or(Duration::ZERO),
+            shutdown_grace_period_by_pod_priority: self
+                .shutdown_grace_period_by_pod_priority
+                .clone()
+                .unwrap_or_default(),
+            state_directory: self.eviction_root_dir.clone(),
+            clock: None,
+        };
+
+        let manager = crate::nodeshutdown::linux::new_manager(&cfg);
+        *self.shutdown_manager.lock().unwrap() = manager.clone();
+
+        if let Err(e) = manager.start() {
+            warn!("Failed to start node shutdown manager: {e}");
+        }
+    }
+
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         info!("Kubelet started for node: {}", self.node_name);
 
@@ -1440,6 +1689,12 @@ impl Kubelet {
                 }
             });
         }
+
+        // `kl.shutdownManager.Start()` (`kubelet.go:1771`): the manager is
+        // created and started here, after the runtime is up and before the
+        // node is registered, mirroring `initializeRuntimeDependentModules`.
+        // Failures are logged, not fatal.
+        self.start_shutdown_manager();
 
         // Register the node
         self.register_node().await?;
@@ -2031,14 +2286,20 @@ impl Kubelet {
 
     /// Errors gating NodeReady (setters.go:491 runtime + network + storage).
     pub fn ready_errors(&self) -> Vec<String> {
-        [
+        let mut errs = [
             self.runtime_state.runtime_errors(),
             self.runtime_state.network_errors(),
             self.runtime_state.storage_errors(),
         ]
         .into_iter()
         .flatten()
-        .collect()
+        .collect::<Vec<_>>();
+        // `nodestatus.ReadyCondition(..., shutdownManager.ShutdownStatus, ...)`
+        // (kubelet_node_status.go:694).
+        if let Err(e) = self.shutdown_manager.lock().unwrap().shutdown_status() {
+            errs.push(e);
+        }
+        errs
     }
 
     /// `initialNode` (kubelet_node_status.go:301-364): the Node the kubelet
@@ -3745,6 +4006,24 @@ impl Kubelet {
         // with the handler's reason and message.
         if matches!(current_phase, Phase::Pending) && !is_running {
             let result = self.can_admit_pod(pod).await;
+            if !result.admit {
+                info!(
+                    "Pod {}/{} rejected: {} {}",
+                    namespace, pod_name, result.reason, result.message
+                );
+                self.reject_pod(pod, &result.reason, &result.message).await;
+                return Ok(());
+            }
+        }
+        // K8s kubelet admission: the graceful node shutdown manager (registered
+        // last, after the lifecycle predicate handler — kubelet.go:1060,
+        // :1092-1106). Rejects every pod once the node is shutting down.
+        if matches!(current_phase, Phase::Pending) && !is_running {
+            let attrs = crate::nodeshutdown::PodAdmitAttributes {
+                pod: Arc::new(pod.clone()),
+                other_pods: Vec::new(),
+            };
+            let result = self.shutdown_manager.lock().unwrap().admit(Some(&attrs));
             if !result.admit {
                 info!(
                     "Pod {}/{} rejected: {} {}",

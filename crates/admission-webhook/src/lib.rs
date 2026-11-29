@@ -834,8 +834,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
         // Load all ValidatingWebhookConfigurations
         let configs: Vec<ValidatingWebhookConfiguration> = self
-            .storage
-            .list("/registry/validatingwebhookconfigurations/")
+            .list_webhook_configurations("/registry/validatingwebhookconfigurations/", |v| {
+                serde_json::from_value::<ValidatingWebhookConfiguration>(v)
+            })
             .await?;
 
         // Phase 1: Collect all matching webhooks with their resolved URLs and configs.
@@ -861,26 +862,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
                     // Check namespaceSelector
                     if let Some(ref ns_selector) = webhook.namespace_selector {
-                        if let Some(ns_name) = namespace {
-                            let ns_key =
-                                kubernetes_rs_storage::build_key("namespaces", None, ns_name);
+                        if let Some(ns_name) =
+                            namespace_selector_target(ns_selector, namespace, name, gvr)
+                        {
+                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is returned
+                            // (404 / internal error), never swallowed into "no labels".
                             let ns_labels = self
-                                .storage
-                                .get::<serde_json::Value>(&ns_key)
-                                .await
-                                .ok()
-                                .and_then(|v| {
-                                    v.pointer("/metadata/labels")
-                                        .and_then(|l| l.as_object())
-                                        .map(|obj| {
-                                            obj.iter()
-                                                .filter_map(|(k, v)| {
-                                                    v.as_str().map(|s| (k.clone(), s.to_string()))
-                                                })
-                                                .collect::<std::collections::HashMap<String, String>>()
-                                        })
-                                })
-                                .unwrap_or_default();
+                                .namespace_selector_labels(operation, gvr, ns_name, object.as_ref())
+                                .await?;
 
                             let matches = if let Some(ref match_labels) = ns_selector.match_labels {
                                 match_labels
@@ -1021,27 +1010,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     ));
                                 }
                             }
-                        }
-                    }
-
-                    // Skip webhooks whose service namespace no longer exists or is terminating
-                    if let Some(ref svc) = webhook.client_config.service {
-                        let ns_key =
-                            kubernetes_rs_storage::build_key("namespaces", None, &svc.namespace);
-                        let ns_gone = match self.storage.get::<serde_json::Value>(&ns_key).await {
-                            Err(_) => true,
-                            Ok(ns_val) => {
-                                ns_val.pointer("/status/phase").and_then(|p| p.as_str())
-                                    == Some("Terminating")
-                                    || ns_val
-                                        .get("metadata")
-                                        .and_then(|m| m.get("deletionTimestamp"))
-                                        .is_some()
-                            }
-                        };
-                        if ns_gone {
-                            warn!("Skipping validating webhook {} — service namespace {} no longer exists or is terminating", webhook.name, svc.namespace);
-                            continue;
                         }
                     }
 
@@ -1456,8 +1424,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
         // Load all MutatingWebhookConfigurations
         let configs: Vec<MutatingWebhookConfiguration> = self
-            .storage
-            .list("/registry/mutatingwebhookconfigurations/")
+            .list_webhook_configurations("/registry/mutatingwebhookconfigurations/", |v| {
+                serde_json::from_value::<MutatingWebhookConfiguration>(v)
+            })
             .await?;
 
         let mut all_patches = Vec::new();
@@ -1483,26 +1452,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
                     // Check namespaceSelector for mutating webhooks
                     if let Some(ref ns_selector) = webhook.namespace_selector {
-                        if let Some(ns_name) = namespace {
-                            let ns_key =
-                                kubernetes_rs_storage::build_key("namespaces", None, ns_name);
+                        if let Some(ns_name) =
+                            namespace_selector_target(ns_selector, namespace, name, gvr)
+                        {
+                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is returned
+                            // (404 / internal error), never swallowed into "no labels".
                             let ns_labels = self
-                                .storage
-                                .get::<serde_json::Value>(&ns_key)
-                                .await
-                                .ok()
-                                .and_then(|v| {
-                                    v.pointer("/metadata/labels")
-                                        .and_then(|l| l.as_object())
-                                        .map(|obj| {
-                                            obj.iter()
-                                                .filter_map(|(k, v)| {
-                                                    v.as_str().map(|s| (k.clone(), s.to_string()))
-                                                })
-                                                .collect::<std::collections::HashMap<String, String>>()
-                                        })
-                                })
-                                .unwrap_or_default();
+                                .namespace_selector_labels(operation, gvr, ns_name, object.as_ref())
+                                .await?;
                             let matches = ns_selector
                                 .match_labels
                                 .as_ref()
@@ -1626,30 +1583,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     ));
                                 }
                             }
-                        }
-                    }
-
-                    // Skip webhooks whose service no longer exists or namespace is terminating
-                    if let Some(ref svc) = webhook.client_config.service {
-                        let ns_key =
-                            kubernetes_rs_storage::build_key("namespaces", None, &svc.namespace);
-                        let ns_gone = match self.storage.get::<serde_json::Value>(&ns_key).await {
-                            Err(_) => true,
-                            Ok(ns_val) => {
-                                ns_val.pointer("/status/phase").and_then(|p| p.as_str())
-                                    == Some("Terminating")
-                                    || ns_val
-                                        .get("metadata")
-                                        .and_then(|m| m.get("deletionTimestamp"))
-                                        .is_some()
-                            }
-                        };
-                        if ns_gone {
-                            warn!(
-                                "Skipping webhook {} — service namespace {} no longer exists",
-                                webhook.name, svc.namespace
-                            );
-                            continue;
                         }
                     }
 
@@ -2036,6 +1969,69 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 &gvr.version,
                 object,
             );
+        }
+    }
+
+    /// Lists webhook configurations, decoding each item on its own: one
+    /// configuration that fails to decode is logged and skipped instead of
+    /// failing every admission request (the configuration manager
+    /// `configuration/validating_webhook_manager.go` `getConfiguration`
+    /// converts per object from the informer cache, which holds only
+    /// objects that decoded).
+    async fn list_webhook_configurations<T>(
+        &self,
+        prefix: &str,
+        decode: impl Fn(Value) -> serde_json::Result<T>,
+    ) -> Result<Vec<T>> {
+        let raw: Vec<Value> = self.storage.list(prefix).await?;
+        let mut out = Vec::with_capacity(raw.len());
+        for item in raw {
+            match decode(item.clone()) {
+                Ok(c) => out.push(c),
+                Err(e) => warn!(
+                    "Skipping undecodable webhook configuration {}: {e}",
+                    item.pointer("/metadata/name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("<unnamed>")
+                ),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `GetNamespaceLabels` (predicates/namespace/matcher.go:62-93). A
+    /// Namespace create/update takes the labels from the request object;
+    /// anything else reads the stored namespace. NotFound is returned as
+    /// NotFound (404, matcher.go:116-124) and any other storage error as an
+    /// internal error (matcher.go:125-127); the caller returns it, so the
+    /// request fails closed.
+    async fn namespace_selector_labels(
+        &self,
+        operation: &Operation,
+        gvr: &GroupVersionResource,
+        ns_name: &str,
+        object: Option<&Value>,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let labels_of = |v: &Value| -> std::collections::HashMap<String, String> {
+            v.pointer("/metadata/labels")
+                .and_then(|l| l.as_object())
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if gvr.resource == "namespaces"
+            && matches!(operation, Operation::Create | Operation::Update)
+        {
+            return Ok(object.map(labels_of).unwrap_or_default());
+        }
+        let key = kubernetes_rs_storage::build_key("namespaces", None, ns_name);
+        match self.storage.get::<Value>(&key).await {
+            Ok(ns) => Ok(labels_of(&ns)),
+            Err(e @ kubernetes_rs_common::Error::NotFound(_)) => Err(e),
+            Err(e) => Err(kubernetes_rs_common::Error::Internal(e.to_string())),
         }
     }
 
@@ -4900,6 +4896,206 @@ mod tests {
         );
     }
 
+    fn namespace_matcher_deny() -> AdmissionReviewResponse {
+        AdmissionReviewResponse {
+            uid: String::new(),
+            allowed: false,
+            status: Some(AdmissionStatus {
+                status: "Failure".into(),
+                message: Some("selector denied".into()),
+                reason: None,
+                code: Some(403),
+                metadata: None,
+            }),
+            patch: None,
+            patch_type: None,
+            audit_annotations: None,
+            warnings: None,
+        }
+    }
+
+    fn namespace_matcher_selector(
+    ) -> kubernetes_rs_common::resources::admission_webhook::LabelSelector {
+        kubernetes_rs_common::resources::admission_webhook::LabelSelector {
+            match_labels: Some(std::collections::HashMap::from([(
+                "env".to_string(),
+                "e2e".to_string(),
+            )])),
+            match_expressions: None,
+        }
+    }
+
+    async fn namespace_matcher_run(
+        manager: &AdmissionWebhookManager<MemoryStorage>,
+        gvr_resource: &str,
+        op: Operation,
+        namespace: Option<&str>,
+        name: &str,
+        object: Value,
+    ) -> Result<AdmissionResponse> {
+        let gvk = GroupVersionKind {
+            group: "".into(),
+            version: "v1".into(),
+            kind: "ConfigMap".into(),
+        };
+        let gvr = GroupVersionResource {
+            group: "".into(),
+            version: "v1".into(),
+            resource: gvr_resource.into(),
+        };
+        let user = UserInfo {
+            username: "alice".into(),
+            uid: "1".into(),
+            groups: vec![],
+        };
+        manager
+            .run_validating_webhooks(&op, &gvk, &gvr, namespace, name, Some(object), None, &user)
+            .await
+    }
+
+    /// predicates/namespace/matcher.go:116-124: a missing namespace is a 404
+    /// from MatchNamespaceSelector, which the dispatcher returns (the request
+    /// is rejected, not silently let past the webhook).
+    #[tokio::test]
+    async fn namespace_matcher_missing_namespace_is_not_found() {
+        let (url, handle) = spawn_webhook_server(namespace_matcher_deny()).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let mut config = make_validating_config("sel", &url, configmaps_rule());
+        config.webhooks.as_mut().unwrap()[0].namespace_selector =
+            Some(namespace_matcher_selector());
+        storage
+            .create("/registry/validatingwebhookconfigurations/sel", &config)
+            .await
+            .unwrap();
+        let manager = AdmissionWebhookManager::new(storage);
+        let r = namespace_matcher_run(
+            &manager,
+            "configmaps",
+            Operation::Create,
+            Some("ghost"),
+            "cm",
+            json!({"metadata": {"name": "cm", "namespace": "ghost"}}),
+        )
+        .await;
+        handle.abort();
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::NotFound(_))),
+            "got {r:?}"
+        );
+    }
+
+    /// An empty selector matches without any namespace lookup
+    /// (matcher.go:106-108), so a missing namespace is not an error.
+    #[tokio::test]
+    async fn namespace_matcher_empty_selector_skips_lookup() {
+        let (url, handle) = spawn_webhook_server(namespace_matcher_deny()).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let mut config = make_validating_config("sel", &url, configmaps_rule());
+        config.webhooks.as_mut().unwrap()[0].namespace_selector = Some(
+            kubernetes_rs_common::resources::admission_webhook::LabelSelector {
+                match_labels: None,
+                match_expressions: None,
+            },
+        );
+        storage
+            .create("/registry/validatingwebhookconfigurations/sel", &config)
+            .await
+            .unwrap();
+        let manager = AdmissionWebhookManager::new(storage);
+        let r = namespace_matcher_run(
+            &manager,
+            "configmaps",
+            Operation::Create,
+            Some("ghost"),
+            "cm",
+            json!({"metadata": {"name": "cm", "namespace": "ghost"}}),
+        )
+        .await;
+        handle.abort();
+        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+    }
+
+    /// matcher.go:70-79: a Namespace create reads the labels from the
+    /// request object, the stored namespace does not exist yet.
+    #[tokio::test]
+    async fn namespace_matcher_namespace_create_uses_object_labels() {
+        let (url, handle) = spawn_webhook_server(namespace_matcher_deny()).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let mut config = make_validating_config(
+            "sel",
+            &url,
+            Rwo {
+                operations: vec![OperationType::Create],
+                rule: Rule {
+                    api_groups: vec!["".to_string()],
+                    api_versions: vec!["v1".to_string()],
+                    resources: vec!["namespaces".to_string()],
+                    scope: None,
+                },
+            },
+        );
+        config.webhooks.as_mut().unwrap()[0].namespace_selector =
+            Some(namespace_matcher_selector());
+        storage
+            .create("/registry/validatingwebhookconfigurations/sel", &config)
+            .await
+            .unwrap();
+        let manager = AdmissionWebhookManager::new(storage);
+        let hit = namespace_matcher_run(
+            &manager,
+            "namespaces",
+            Operation::Create,
+            None,
+            "new-ns",
+            json!({"metadata": {"name": "new-ns", "labels": {"env": "e2e"}}}),
+        )
+        .await;
+        let miss = namespace_matcher_run(
+            &manager,
+            "namespaces",
+            Operation::Create,
+            None,
+            "other-ns",
+            json!({"metadata": {"name": "other-ns", "labels": {"env": "prod"}}}),
+        )
+        .await;
+        handle.abort();
+        assert!(matches!(hit, Ok(AdmissionResponse::Deny(_))), "got {hit:?}");
+        assert!(matches!(miss, Ok(AdmissionResponse::Allow)), "got {miss:?}");
+    }
+
+    /// One configuration that does not decode must not break admission for
+    /// every other webhook.
+    #[tokio::test]
+    async fn namespace_matcher_undecodable_sibling_config_is_skipped() {
+        let (url, handle) = spawn_webhook_server(namespace_matcher_deny()).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let config = make_validating_config("good", &url, configmaps_rule());
+        storage
+            .create("/registry/validatingwebhookconfigurations/good", &config)
+            .await
+            .unwrap();
+        storage
+            .create(
+                "/registry/validatingwebhookconfigurations/bad",
+                &json!({"metadata": {"name": "bad"}, "webhooks": "not-a-list"}),
+            )
+            .await
+            .unwrap();
+        let manager = AdmissionWebhookManager::new(storage);
+        let r = namespace_matcher_run(
+            &manager,
+            "configmaps",
+            Operation::Create,
+            Some("default"),
+            "cm",
+            json!({"metadata": {"name": "cm", "namespace": "default"}}),
+        )
+        .await;
+        handle.abort();
+        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+    }
+
     #[tokio::test]
     async fn test_validating_webhook_denies_pod_attach_subresource() {
         let deny_resp = AdmissionReviewResponse {
@@ -6632,5 +6828,30 @@ mod dispatcher_failure_policy_tests {
             "got {e}"
         );
         assert_eq!(fail_open("fp-panic-fail", "validating"), 0);
+    }
+}
+
+/// The namespace a webhook's `namespaceSelector` is evaluated against, or
+/// None when the selector does not apply (matcher.go:100-115): an empty
+/// selector matches everything without a lookup, and a cluster-scoped
+/// request other than a Namespace is never exempted.
+fn namespace_selector_target<'a>(
+    selector: &kubernetes_rs_common::resources::admission_webhook::LabelSelector,
+    namespace: Option<&'a str>,
+    name: &'a str,
+    gvr: &GroupVersionResource,
+) -> Option<&'a str> {
+    let empty = selector.match_labels.as_ref().is_none_or(|m| m.is_empty())
+        && selector
+            .match_expressions
+            .as_ref()
+            .is_none_or(|e| e.is_empty());
+    if empty {
+        return None;
+    }
+    match namespace.filter(|n| !n.is_empty()) {
+        Some(n) => Some(n),
+        None if gvr.resource == "namespaces" => Some(name),
+        None => None,
     }
 }

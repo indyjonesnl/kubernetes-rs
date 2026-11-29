@@ -12,7 +12,6 @@ use crate::conntrack::{
 };
 use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
-use crate::svc_maps::{health_check_node_ports, local_ready_endpoints};
 
 /// KubeProxy manages service networking through iptables rules.
 ///
@@ -154,14 +153,32 @@ impl<S: Storage> KubeProxy<S> {
         let Some(server) = &self.service_health_server else {
             return;
         };
-        if let Err(err) = server.sync_services(&health_check_node_ports(services, IpFamily::V4)) {
+        let family = IpFamily::V4;
+        let service_port_map = crate::service_map::service_port_map_from_services(services, family);
+        let healthcheck_ports = crate::service_map::health_check_node_ports(&service_port_map)
+            .into_iter()
+            .map(|(nsn, port)| {
+                (
+                    crate::service_health::NamespacedName::new(nsn.namespace, nsn.name),
+                    port,
+                )
+            })
+            .collect();
+        if let Err(err) = server.sync_services(&healthcheck_ports) {
             error!("Error syncing healthcheck services: {err}");
         }
-        if let Err(err) = server.sync_endpoints(&local_ready_endpoints(
-            slices,
-            &self.node_name,
-            IpFamily::V4,
-        )) {
+        let endpoints_map =
+            crate::endpointslice_cache::endpoints_map_from_slices(&self.node_name, "IPv4", slices);
+        let local = crate::endpoints_map::local_ready_endpoints(&endpoints_map)
+            .into_iter()
+            .map(|(nsn, count)| {
+                (
+                    crate::service_health::NamespacedName::new(nsn.namespace, nsn.name),
+                    count,
+                )
+            })
+            .collect();
+        if let Err(err) = server.sync_endpoints(&local) {
             error!("Error syncing healthcheck endpoints: {err}");
         }
     }

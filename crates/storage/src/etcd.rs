@@ -351,6 +351,37 @@ impl EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        // `GetList`: "Because these metrics are for understanding the costs of
+        // handling LIST requests, get them recorded even in error cases"
+        // (etcd3/store.go:773-779). This store applies no selector, so every
+        // evaluated object is returned.
+        let mut num_fetched = 0usize;
+        let mut num_evald = 0usize;
+        let mut returned = 0usize;
+        let r = self
+            .list_pages(
+                prefix,
+                revision,
+                &mut num_fetched,
+                &mut num_evald,
+                &mut returned,
+            )
+            .await;
+        crate::metrics::record_list_for_key(prefix, num_fetched, num_evald, returned);
+        r
+    }
+
+    async fn list_pages<T>(
+        &self,
+        prefix: &str,
+        revision: Option<i64>,
+        num_fetched: &mut usize,
+        num_evald: &mut usize,
+        returned: &mut usize,
+    ) -> Result<Vec<T>>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
         let mut client = kv_client(&self.client);
         let page_size = self.page_size;
         let range_end = prefix_range_end(prefix.as_bytes());
@@ -375,6 +406,7 @@ impl EtcdStorage {
                 })?;
 
             let kvs = resp.kvs();
+            *num_fetched += kvs.len();
             for kv in kvs {
                 let key_str = kv
                     .key_str()
@@ -396,8 +428,12 @@ impl EtcdStorage {
                 match decoded {
                     Ok(value) => {
                         results.push(value);
+                        *returned = results.len();
+                        *num_evald += 1;
                     }
                     Err(e) => {
+                        // `recordDecodeError` (store.go:847).
+                        crate::metrics::record_decode_error_for_key(key_str);
                         error!("Failed to deserialize value at {}: {}", key_str, e);
                         continue;
                     }
@@ -526,7 +562,11 @@ impl Storage for EtcdStorage {
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key, json.len(), mod_revision);
                 let json_with_rv = Self::inject_resource_version(json, mod_revision);
-                serde_json::from_str(&json_with_rv).map_err(Error::Serialization)
+                serde_json::from_str(&json_with_rv).map_err(|e| {
+                    // `recordDecodeError` (store.go:267).
+                    crate::metrics::record_decode_error_for_key(key);
+                    Error::Serialization(e)
+                })
             } else {
                 Err(Error::NotFound(key.to_string()))
             }

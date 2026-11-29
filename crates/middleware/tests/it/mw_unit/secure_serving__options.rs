@@ -140,6 +140,122 @@ mod tests {
         assert_eq!(o.http2_max_streams_per_connection, 42);
     }
 
+    // `--permit-port-sharing` / `--permit-address-sharing` (serving.go:213-220).
+    #[test]
+    fn permit_flags_parse_and_apply() {
+        let mut o = SecureServingOptions::new();
+        let cli = parse(&["--permit-port-sharing", "--permit-address-sharing=true"]);
+        cli.serving.apply_to_options(&mut o);
+        assert!(o.permit_port_sharing);
+        assert!(o.permit_address_sharing);
+
+        let cli = parse(&[
+            "--permit-port-sharing=false",
+            "--permit-address-sharing=false",
+        ]);
+        cli.serving.apply_to_options(&mut o);
+        assert!(!o.permit_port_sharing);
+        assert!(!o.permit_address_sharing);
+
+        // unset flags keep the defaults (serving.go: mark them default=false)
+        let mut o = SecureServingOptions::new();
+        parse(&[]).serving.apply_to_options(&mut o);
+        assert!(!o.permit_port_sharing);
+        assert!(!o.permit_address_sharing);
+    }
+
+    #[cfg(unix)]
+    fn free_loopback_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        port
+    }
+
+    // serving_unix_test.go TestCreateListenerSharePort: with SO_REUSEPORT both
+    // listeners bind the same port.
+    #[cfg(unix)]
+    #[test]
+    fn permit_port_sharing_allows_a_second_listener_on_the_same_port() {
+        let port = free_loopback_port();
+        let mut o1 = SecureServingOptions::new();
+        o1.bind_address = "127.0.0.1".parse().unwrap();
+        o1.bind_port = port as i32;
+        o1.permit_port_sharing = true;
+        let info1 = o1.apply_to().unwrap().unwrap();
+        let listener = info1.listener.local_addr().unwrap();
+        assert_eq!(listener.port(), port);
+
+        let mut o2 = SecureServingOptions::new();
+        o2.bind_address = "127.0.0.1".parse().unwrap();
+        o2.bind_port = port as i32;
+        o2.permit_port_sharing = true;
+        let info2 = o2.apply_to().unwrap().unwrap();
+        assert_eq!(info2.listener.local_addr().unwrap().port(), port);
+    }
+
+    // serving_unix_test.go TestCreateListenerPreventUpgrades: with the first
+    // listener bound without sharing, the second listener must fail even if it
+    // asks for port sharing.
+    #[cfg(unix)]
+    #[test]
+    fn second_listener_on_a_shared_port_without_sharing_fails() {
+        let port = free_loopback_port();
+        let mut o1 = SecureServingOptions::new();
+        o1.bind_address = "127.0.0.1".parse().unwrap();
+        o1.bind_port = port as i32;
+        let info1 = o1.apply_to().unwrap().unwrap();
+        assert_eq!(info1.listener.local_addr().unwrap().port(), port);
+
+        let mut o2 = SecureServingOptions::new();
+        o2.bind_address = "127.0.0.1".parse().unwrap();
+        o2.bind_port = port as i32;
+        o2.permit_port_sharing = true;
+        assert!(o2.apply_to().is_err());
+    }
+
+    // `net.ListenConfig.Listen` applies SO_REUSEADDR before the Control hooks,
+    // so enabling only port sharing must not drop it.
+    #[cfg(unix)]
+    #[test]
+    fn port_sharing_keeps_default_so_reuseaddr_and_sets_so_reuseport() {
+        let mut o = SecureServingOptions::new();
+        o.bind_address = "127.0.0.1".parse().unwrap();
+        o.bind_port = 0;
+        o.permit_port_sharing = true;
+        let info = o.apply_to().unwrap().unwrap();
+        let sock = socket2::SockRef::from(&info.listener);
+        assert!(sock.reuse_address().unwrap(), "SO_REUSEADDR");
+        assert!(sock.reuse_port().unwrap(), "SO_REUSEPORT");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn address_sharing_alone_does_not_set_so_reuseport() {
+        let mut o = SecureServingOptions::new();
+        o.bind_address = "127.0.0.1".parse().unwrap();
+        o.bind_port = 0;
+        o.permit_address_sharing = true;
+        let info = o.apply_to().unwrap().unwrap();
+        let sock = socket2::SockRef::from(&info.listener);
+        assert!(sock.reuse_address().unwrap(), "SO_REUSEADDR");
+        assert!(!sock.reuse_port().unwrap(), "SO_REUSEPORT");
+    }
+
+    // `maxListenerBacklog` reads /proc/sys/net/core/somaxconn (Go
+    // net/sock_linux.go), not a fixed 128.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listen_backlog_follows_somaxconn() {
+        use kubernetes_rs_middleware::secure_serving::options::max_listener_backlog;
+        let expected = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+            .ok()
+            .and_then(|c| c.trim().parse::<i32>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(128);
+        assert_eq!(max_listener_backlog(), expected);
+    }
+
     // pflag bool: `--x=false` is accepted.
     #[test]
     fn bool_flags_accept_explicit_false() {

@@ -21,10 +21,11 @@
 //!
 //! Deliberate reductions, each tracked in the issue: Go cipher suites that
 //! rustls does not implement (CBC, RC4, 3DES, RSA key exchange) and
-//! `VersionTLS10`/`VersionTLS11` are rejected with an error;
-//! `--permit-port-sharing` and `--permit-address-sharing` are not offered.
+//! `VersionTLS10`/`VersionTLS11` are rejected with an error.
 //! SNI certificates are offered: the names map from
 //! [`super::sni`] is resolved per connection.
+//! `--permit-port-sharing` / `--permit-address-sharing` are offered
+//! (see [`super::options`]).
 
 use super::authn::CaContent;
 use super::sni::{NamedCertKey, NamedCertResolver};

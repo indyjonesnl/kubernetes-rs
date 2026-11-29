@@ -564,6 +564,9 @@ pub fn total_scores(plugins: &[PluginScores], num_nodes: usize) -> Result<Vec<i6
 pub struct SortedNodeScores {
     names: Vec<String>,
     totals: Vec<i64>,
+    /// `NodePluginScores.Randomizer` (schedule_one.go:871-875): set for the
+    /// nodes an extender scored, it breaks ties between equal totals.
+    randomizers: Vec<i64>,
     /// The heap, as indexes into `names`/`totals`.
     heap: Vec<usize>,
 }
@@ -571,11 +574,19 @@ pub struct SortedNodeScores {
 impl SortedNodeScores {
     /// `newSortedNodeScores` (`:908-912`): `heap.Init` over the list.
     pub fn new(names: Vec<String>, totals: Vec<i64>) -> Self {
+        let randomizers = vec![0; totals.len()];
+        Self::with_randomizers(names, totals, randomizers)
+    }
+
+    /// [`Self::new`] with each node's `Randomizer`.
+    pub fn with_randomizers(names: Vec<String>, totals: Vec<i64>, randomizers: Vec<i64>) -> Self {
         debug_assert_eq!(names.len(), totals.len());
+        debug_assert_eq!(names.len(), randomizers.len());
         let mut s = Self {
             heap: (0..totals.len()).collect(),
             names,
             totals,
+            randomizers,
         };
         let n = s.heap.len();
         for i in (0..n / 2).rev() {
@@ -585,7 +596,10 @@ impl SortedNodeScores {
     }
 
     fn less(&self, i: usize, j: usize) -> bool {
-        self.totals[self.heap[i]] > self.totals[self.heap[j]]
+        // nodeScoreHeap.Less (schedule_one.go:929-932).
+        let (a, b) = (self.heap[i], self.heap[j]);
+        self.totals[a] > self.totals[b]
+            || (self.totals[a] == self.totals[b] && self.randomizers[a] > self.randomizers[b])
     }
 
     /// `heap.down`.

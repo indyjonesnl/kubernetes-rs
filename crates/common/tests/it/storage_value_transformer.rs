@@ -3,8 +3,8 @@
 //!   log-format tests depend on unported metrics/request-info, deferred)
 //! - `encrypt/aes/aes_test.go` (`TestGCMDataStable`, `TestGCMUnsafeNonceOverflow`,
 //!   `TestGCMUnsafeCompatibility`, `TestGCMLegacyDataCompatibility`,
-//!   `TestGCMUnsafeNonceGen`, `TestGCMNonce`, `TestGCMKeyRotation`; the CBC and
-//!   extended-nonce variants are deferred with their implementations)
+//!   `TestGCMUnsafeNonceGen`, `TestGCMNonce`, `TestGCMKeyRotation`, and
+//!   `TestExtendedNonceGCMLegacyDataCompatibility` (`new_hkdf_extended_nonce_gcm_transformer`))
 //! - `encrypt/identity` behaviour.
 
 use std::sync::atomic::AtomicU64;
@@ -14,6 +14,7 @@ use kubernetes_rs_common::storage_value::aes::{
     new_cipher, new_gcm_transformer, new_gcm_transformer_with_unique_key_unsafe,
     new_gcm_transformer_with_unique_key_unsafe_gen, NonceGenerator, GCM_NONCE_SIZE,
 };
+use kubernetes_rs_common::storage_value::aes_extended_nonce::new_hkdf_extended_nonce_gcm_transformer;
 use kubernetes_rs_common::storage_value::identity::new_encrypt_check_transformer;
 use kubernetes_rs_common::storage_value::{
     new_prefix_transformers, Context, DefaultContext, Error, PrefixTransformer, Read, Transformer,
@@ -530,4 +531,100 @@ fn test_prefix_aggregates_multiple_errors() {
         .transform_from_storage(b"k8s:enc:aescbc:v1:x", &DefaultContext::default())
         .unwrap_err();
     assert_eq!(e.to_string(), "a");
+}
+
+/// `TestExtendedNonceGCMLegacyDataCompatibility`: recorded output from
+/// `NewHKDFExtendedNonceGCMTransformerWithUniqueSeed` from
+/// `kubernetes/kubernetes#118828`. The legacy ciphertext carries the raw
+/// bytes below; the seed is its raw 32-byte key.
+#[test]
+fn test_extended_nonce_gcm_legacy_data_compatibility() {
+    let seed = [
+        0x5d, 0x40, 0x32, 0x3a, 0x82, 0x0f, 0xf9, 0x55, 0x61, 0x67, 0x5e, 0x3b, 0x95, 0xe8, 0x18,
+        0x67, 0xc5, 0xfd, 0xd5, 0x61, 0xd3, 0x5a, 0x88, 0xa2, 0xd0, 0x8b, 0x08, 0xaa, 0x9d, 0x4f,
+        0xcf, 0x5c,
+    ];
+    const LEGACY: [u8; 79] = [
+        0x24, 0x42, 0x75, 0x9e, 0x33, 0x94, 0x5f, 0xba, 0xd7, 0x09, 0xdb, 0x57, 0x7a, 0x0f, 0x03,
+        0x7f, 0xd8, 0xa7, 0x09, 0xfc, 0x76, 0x97, 0x9b, 0x89, 0x42, 0x20, 0x9d, 0xeb, 0xce, 0xcb,
+        0x9d, 0x57, 0xef, 0xe3, 0xd6, 0xff, 0x6a, 0x1e, 0xf6, 0xee, 0x9a, 0x50, 0x03, 0xb9, 0x83,
+        0x3b, 0x30, 0x43, 0xce, 0xc1, 0xe4, 0x7b, 0x35, 0x17, 0x5b, 0x15, 0x11, 0x07, 0xa8, 0xd2,
+        0x41, 0x6b, 0x0e, 0x29, 0x6b, 0xbf, 0x66, 0xb5, 0xd1, 0x02, 0xfc, 0xef, 0xdf, 0x9a, 0x78,
+        0xf2, 0x93, 0xd2, 0x71,
+    ];
+    let decrypt = new_hkdf_extended_nonce_gcm_transformer(&seed).unwrap();
+    let (again, _) = decrypt
+        .transform_from_storage(&LEGACY, &dctx("bamboo"))
+        .unwrap();
+    assert_eq!(again, b"pandas are the best");
+}
+
+/// Round-trip through the extended-nonce transformer: result is longer than
+/// the input by the info prefix + nonce + tag, and decrypts back. The read
+/// path hits the transformer cache populated by the write.
+#[test]
+fn test_extended_nonce_gcm_round_trip() {
+    let seed = [0x42u8; 32];
+    let t = new_hkdf_extended_nonce_gcm_transformer(&seed).unwrap();
+    let ctx = dctx("authenticated-data");
+    for len in [0usize, 1, 2, 8, 13, 16, 17, 128] {
+        let mut data = vec![0u8; len];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 7) as u8;
+        }
+        let sealed = t.transform_to_storage(&data, &ctx).unwrap();
+        // info (32) + nonce (12) + tag (16) + plaintext; 32+12+16 = 60 minimum
+        assert!(
+            sealed.len() >= 60,
+            "sealed data too short: {}",
+            sealed.len()
+        );
+        let (plain, stale) = t.transform_from_storage(&sealed, &ctx).unwrap();
+        assert_eq!(plain, data);
+        assert!(!stale);
+    }
+}
+
+/// Distinct ciphertexts on the same dataCtx: reads must not reuse a stale
+/// transformer from the cache.
+#[test]
+fn test_extended_nonce_gcm_cache_thrash() {
+    let seed = [0x42u8; 32];
+    let t = new_hkdf_extended_nonce_gcm_transformer(&seed).unwrap();
+    let ctx = dctx("thrash");
+    let sealed_a = t.transform_to_storage(b"alpha", &ctx).unwrap();
+    let sealed_b = t.transform_to_storage(b"beta", &ctx).unwrap();
+    let (plain_b, _) = t.transform_from_storage(&sealed_b, &ctx).unwrap();
+    assert_eq!(plain_b, b"beta");
+    // read A after B cached its transformer: info mismatch -> fresh derivation
+    let (plain_a, _) = t.transform_from_storage(&sealed_a, &ctx).unwrap();
+    assert_eq!(plain_a, b"alpha");
+}
+
+/// Seeds shorter than the 32-byte minimum are rejected.
+#[test]
+fn test_extended_nonce_gcm_seed_too_short() {
+    let seed = [0u8; 31];
+    let err = match new_hkdf_extended_nonce_gcm_transformer(&seed) {
+        Ok(_) => panic!("expected seed length error"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        err.message(),
+        "invalid seed length 31 used for key generation"
+    );
+}
+
+/// Stored data shorter than the 32-byte info prefix is rejected before any
+/// KDF work.
+#[test]
+fn test_extended_nonce_gcm_short_data() {
+    let seed = [0x42u8; 32];
+    let t = new_hkdf_extended_nonce_gcm_transformer(&seed).unwrap();
+    let ctx = dctx("short");
+    let err = t.transform_from_storage(&[0u8; 31], &ctx).unwrap_err();
+    assert_eq!(
+        err.message(),
+        "the stored data was shorter than the required size"
+    );
 }

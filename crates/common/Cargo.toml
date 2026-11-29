@@ -46,6 +46,7 @@ cron = "0.12"
 # controller resolves zones with, so create-validation and scheduling agree.
 chrono-tz = "0.10"
 sha2 = "0.10.9"
+hkdf = "0.12"
 reqwest = { workspace = true }
 cel.workspace = true
 kubernetes-rs-cel-checker = { path = "../cel-checker" }

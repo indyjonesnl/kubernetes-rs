@@ -4,8 +4,8 @@
 //!
 //! Not ported here (tracked as deferred in the PR):
 //! - `NewCBCTransformer` (same file) lives in [`super::aescbc`].
-//! - `aes_extended_nonce.go` / `cache.go` (HKDF extended-nonce GCM): needs
-//!   `hkdf` as a direct dependency.
+//! - `aes_extended_nonce.go` / `cache.go` (HKDF extended-nonce GCM) live in
+//!   [`super::aes_extended_nonce`].
 //! - `value.RecordDataKeyGeneration` in `GenerateKey` (metrics).
 
 use std::sync::atomic::{AtomicU64, Ordering};

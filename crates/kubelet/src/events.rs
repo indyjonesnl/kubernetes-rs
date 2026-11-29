@@ -11,7 +11,11 @@
 //! The reason strings here mirror `pkg/kubelet/events/event.go` exactly so the
 //! events match what conformance and tooling (Lens, `kubectl describe`) expect.
 
-use kubernetes_rs_common::resources::{EventType, ObjectReference, Pod};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kubernetes_rs_common::resources::{EventSource, EventType, ObjectReference, Pod};
+use kubernetes_rs_common::types::ResourceRequirements;
 use kubernetes_rs_storage::{EventRecorder, Storage};
 
 // --- Reason strings, verbatim from pkg/kubelet/events/event.go ---
@@ -114,4 +118,219 @@ pub async fn emit_lifecycle_event<S: Storage + ?Sized>(
     recorder
         .event(&involved, &source, event_type, reason, message)
         .await
+}
+
+// --- Pod resize events (pkg/kubelet/events/resize.go, release-1.35) ---
+
+/// ResizeDeferred (`pkg/kubelet/events/event.go:37-41`).
+pub const RESIZE_DEFERRED: &str = "ResizeDeferred";
+/// ResizeInfeasible.
+pub const RESIZE_INFEASIBLE: &str = "ResizeInfeasible";
+/// ResizeCompleted.
+pub const RESIZE_COMPLETED: &str = "ResizeCompleted";
+/// ResizeStarted.
+pub const RESIZE_STARTED: &str = "ResizeStarted";
+/// ResizeError.
+pub const RESIZE_ERROR: &str = "ResizeError";
+
+/// View of a container's resources for the resize summary. Field order and
+/// omission rules mirror upstream's `containerAllocation` / `v1.ResourceRequirements`:
+/// `resources` is always present (a struct is never omitempty), `limits` and
+/// `requests` are omitted when empty (Go's `omitempty` on a map omits empty
+/// maps), and `claims` is omitted when empty. Values are verbatim strings,
+/// not canonicalized quantities; map keys are sorted (BTreeMap iteration),
+/// as Go's `json.Marshal` sorts map keys.
+#[derive(Debug, serde::Serialize)]
+struct ResourceRequirementsView<'a> {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    limits: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    requests: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    claims: Vec<ResourceClaimView<'a>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ResourceClaimView<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<&'a str>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ContainerAllocationView<'a> {
+    name: &'a str,
+    resources: ResourceRequirementsView<'a>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct PodResourceSummary<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty", rename = "initContainers")]
+    init_containers: Vec<ContainerAllocationView<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty", rename = "containers")]
+    containers: Vec<ContainerAllocationView<'a>>,
+    generation: i64,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    error: &'a str,
+}
+
+fn resource_requirements_view<'a>(
+    resources: Option<&'a ResourceRequirements>,
+) -> ResourceRequirementsView<'a> {
+    let Some(r) = resources else {
+        return ResourceRequirementsView {
+            limits: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            claims: Vec::new(),
+        };
+    };
+    let limits: BTreeMap<&str, &str> = r
+        .limits
+        .iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let requests: BTreeMap<&str, &str> = r
+        .requests
+        .iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let claims: Vec<ResourceClaimView<'a>> = r
+        .claims
+        .iter()
+        .flatten()
+        .map(|c| ResourceClaimView {
+            name: c.name.as_str(),
+            request: c.request.as_deref(),
+        })
+        .collect();
+    ResourceRequirementsView {
+        limits,
+        requests,
+        claims,
+    }
+}
+
+/// `makeResourceSummaryFromSpec` (pkg/kubelet/events/resize.go): the desired
+/// resources from the podspec as a JSON string. Iterates init containers
+/// (no restartability filter, no ephemeral containers) then containers, via
+/// `podutil.ContainerIter(InitContainers|Containers)`.
+pub fn make_resource_summary_from_spec(
+    pod: &Pod,
+    generation: i64,
+    error_message: &str,
+) -> serde_json::Result<String> {
+    let mut init_containers = Vec::new();
+    let mut containers = Vec::new();
+    if let Some(spec) = pod.spec.as_ref() {
+        for c in spec.init_containers.iter().flatten() {
+            init_containers.push(ContainerAllocationView {
+                name: c.name.as_str(),
+                resources: resource_requirements_view(c.resources.as_ref()),
+            });
+        }
+        for c in spec.containers.iter() {
+            containers.push(ContainerAllocationView {
+                name: c.name.as_str(),
+                resources: resource_requirements_view(c.resources.as_ref()),
+            });
+        }
+    }
+    let summary = PodResourceSummary {
+        init_containers,
+        containers,
+        generation,
+        error: error_message,
+    };
+    serde_json::to_string(&summary)
+}
+
+fn pod_resize_message(pod: &Pod, generation: i64, error_message: &str, prefix: &str) -> String {
+    match make_resource_summary_from_spec(pod, generation, error_message) {
+        Ok(s) => format!("{prefix}: {s}"),
+        Err(_) => prefix.to_string(),
+    }
+}
+
+/// `PodResizeCompletedMsg` (pkg/kubelet/events/resize.go).
+pub fn pod_resize_completed_msg(pod: &Pod, generation: i64) -> String {
+    pod_resize_message(pod, generation, "", "Pod resize completed")
+}
+
+/// `PodResizeStartedMsg`.
+pub fn pod_resize_started_msg(pod: &Pod, generation: i64) -> String {
+    pod_resize_message(pod, generation, "", "Pod resize started")
+}
+
+/// `PodResizeErrorMsg`.
+pub fn pod_resize_error_msg(pod: &Pod, generation: i64, error_message: &str) -> String {
+    pod_resize_message(pod, generation, error_message, "Pod resize error")
+}
+
+/// `PodResizePendingMsg`.
+pub fn pod_resize_pending_msg(pod: &Pod, reason: &str, message: &str, generation: i64) -> String {
+    let prefix = format!("Pod resize {reason}");
+    pod_resize_message(pod, generation, message, &prefix)
+}
+
+/// Async sink for kubelet events. Decouples the allocation manager from the
+/// concrete [`EventRecorder`] so the manager stays unit-testable against an
+/// in-memory backend; production uses [`RecorderEventSink`].
+#[async_trait::async_trait]
+pub trait EventSink: Send + Sync {
+    async fn event(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+    ) -> kubernetes_rs_common::Result<()>;
+}
+
+/// [`EventSink`] adapter over the shared [`EventRecorder`].
+pub struct RecorderEventSink<S: Storage + ?Sized>(pub Arc<EventRecorder<S>>);
+
+#[async_trait::async_trait]
+impl<S: Storage + ?Sized> EventSink for RecorderEventSink<S> {
+    async fn event(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        self.0
+            .event(involved, source, event_type, reason, message)
+            .await
+    }
+}
+
+/// Emit a pod-scoped resize event through the sink. Errors are logged at
+/// debug level and ignored, mirroring upstream's fire-and-forget event
+/// recording.
+pub async fn emit_resize_event(
+    sink: &dyn EventSink,
+    pod: &Pod,
+    event_type: EventType,
+    reason: &str,
+    message: &str,
+) {
+    let involved = pod_object_reference(pod);
+    let source = EventSource {
+        component: KUBELET_COMPONENT.to_string(),
+        host: pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.node_name.clone())
+            .filter(|n| !n.is_empty()),
+    };
+    if let Err(e) = sink
+        .event(&involved, &source, event_type, reason, message)
+        .await
+    {
+        tracing::debug!(error = %e, reason = reason, "failed to emit resize event");
+    }
 }

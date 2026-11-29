@@ -7,29 +7,37 @@
 //! `updatePodFromAllocation`, `SetAllocatedResources` / `allocationFromPod`,
 //! `RemovePod` and `RemoveOrphanedPods` (:421-560).
 //!
-//! The rest of upstream's manager (admit handlers, `AddPod`, the pending
-//! resize queue and `handlePodResourcesResize`) and the kubelet.rs wiring are
-//! separate tasks (kubelet-P1-09c, -09d). Feature gates are read once at
-//! construction into [`Gates`] instead of from the process-wide gate on each
-//! call, so tests can pick them; production builds them with
-//! [`Gates::from_feature_gates`].
+//! The pending-resize queue and the resize flow: `PushPendingResize` /
+//! `HasPendingResizes` / `RetryPendingResizes` / `Run` and
+//! `handlePodResourcesResize` (:246-400, :563-648). These need injected
+//! collaborators — the status manager, the event sink, the pod-sync trigger,
+//! the active-pods provider, the UID lookup and a swap-behavior probe — so
+//! the kubelet.rs wiring (which supplies the real ones) is a separate task.
+//! Feature gates are read once at construction into [`Gates`] instead of
+//! from the process-wide gate on each call, so tests can pick them;
+//! production builds them with [`Gates::from_feature_gates`].
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 
 use kubernetes_rs_common::qos::{get_pod_qos, QoSClass};
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::quota::{self, ResourceList};
-use kubernetes_rs_common::resources::{Container, Pod};
+use kubernetes_rs_common::resources::pod::ContainerResizePolicy;
+use kubernetes_rs_common::resources::{Container, EventType, Pod};
 use kubernetes_rs_common::types::ResourceRequirements as PodRR;
 
+use super::resize_status::{conditions_lists_semantically_equal, ResizeConditionManager};
 use super::state::{
     NoopStateCheckpoint, PodResourceInfo, ResourceRequirements, State, StateCheckpoint, StateError,
     StateMemory,
 };
 use crate::cri_runtime::runtime::is_restartable_init_container;
-use crate::lifecycle_predicate::{PodAdmitAttributes, PodAdmitResult};
+use crate::events::{self, EventSink};
+use crate::lifecycle_predicate::{is_static_pod, PodAdmitAttributes, PodAdmitResult};
+use crate::podcertificate::tokio_util_cancel::Token;
 
 /// `allocatedPodsStateFile`.
 pub const ALLOCATED_PODS_STATE_FILE: &str = "allocated_pods_state";
@@ -207,6 +215,63 @@ pub const MEMORY_MANAGER_POLICY_STATIC: &str = "Static";
 pub const POD_REASON_INFEASIBLE: &str = "Infeasible";
 pub const POD_REASON_DEFERRED: &str = "Deferred";
 
+/// `initialRetryDelay` (allocation_manager.go:60).
+pub const INITIAL_RETRY_DELAY_SECS: u64 = 30;
+/// `retryDelay`.
+pub const RETRY_DELAY_SECS: u64 = 3 * 60;
+/// `TriggerReasonPodResized`: metric label for the `pod_resized` retry.
+pub const TRIGGER_REASON_POD_RESIZED: &str = "pod_resized";
+/// `TriggerReasonPodUpdated`.
+pub const TRIGGER_REASON_POD_UPDATED: &str = "pod_updated";
+/// `TriggerReasonPodsAdded`.
+pub const TRIGGER_REASON_PODS_ADDED: &str = "pods_added";
+/// `TriggerReasonPodsRemoved`.
+pub const TRIGGER_REASON_PODS_REMOVED: &str = "pods_removed";
+/// `triggerReasonPeriodic`.
+pub const TRIGGER_REASON_PERIODIC: &str = "periodic_retry";
+
+/// `kubetypes.SwapBehavior` (types/constants.go:34-39).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SwapBehavior {
+    /// No swap (or an unwired probe — see [`ResizeDeps`]).
+    #[default]
+    NoSwap,
+    LimitedSwap,
+}
+
+/// Optional callbacks injected into [`ResizeDeps`].
+type PodSyncFn = Option<Arc<dyn Fn(&Pod) + Send + Sync>>;
+type PodByUidFn = Option<Arc<dyn Fn(&str) -> Option<Pod> + Send + Sync>>;
+type SwapBehaviorFn = Option<Arc<dyn Fn(&Pod, &Container) -> SwapBehavior + Send + Sync>>;
+type ActivePodsFn = Option<Arc<dyn Fn() -> Vec<Pod> + Send + Sync>>;
+type SourcesReadyFn = Option<Arc<dyn Fn() -> bool + Send + Sync>>;
+
+/// The injected collaborators `handlePodResourcesResize` and
+/// `retryPendingResizes` drive. Everything is optional so that the manager can
+/// be built in tests; the caller (kubelet) wires the real ones. A missing
+/// dependency degrades the effect of the affected method (see each method's
+/// docs) rather than panicking.
+#[derive(Clone, Default)]
+pub struct ResizeDeps {
+    /// `statusManager` — required by `handlePodResourcesResize` and
+    /// `sortPendingResizes` (via the pending-condition times).
+    pub status_manager: Option<Arc<dyn ResizeConditionManager>>,
+    /// `recorder` — a sink for resize events.
+    pub recorder: Option<Arc<dyn EventSink>>,
+    /// `triggerPodSync` — called after a successful resize or when the resize
+    /// status changed, to flush the pod's status.
+    pub trigger_pod_sync: PodSyncFn,
+    /// `getActivePods` — required by `handlePodResourcesResize`.
+    pub get_active_pods: ActivePodsFn,
+    /// `getPodByUID` — required by the pending-resize queue methods.
+    pub get_pod_by_uid: PodByUidFn,
+    /// `sourcesReady.AllReady()` — when wired and false, the periodic retry
+    /// skips the pass entirely.
+    pub sources_ready: SourcesReadyFn,
+    /// `runtime.GetContainerSwapBehavior(pod, container)`.
+    pub swap_behavior: SwapBehaviorFn,
+}
+
 /// What `canResizePod` reads from `cm.NodeConfig` (`CPUManagerPolicy`,
 /// `MemoryManagerPolicy`), `nodeAllocatableAbsolute` and the feature gates
 /// `InPlacePodVerticalScalingExclusiveCPUs`,
@@ -228,10 +293,19 @@ pub struct Manager {
     allocated: Arc<dyn State>,
     gates: Gates,
     /// `allocationMutex`: serialises `AddPod`.
-    allocation_mutex: std::sync::Mutex<()>,
+    allocation_mutex: Mutex<()>,
     /// `admitHandlers`.
     admit_handlers: Vec<Arc<dyn PodAdmitHandler>>,
     resize: ResizeConfig,
+    /// `podsWithPendingResizes`: the pending-resize queue, kept sorted at
+    /// push time. Sorted via `sortPendingResizes`, which drops pods that
+    /// disappear.
+    pending_resizes: Mutex<Vec<String>>,
+    /// Injected collaborators (see [`ResizeDeps`]).
+    deps: Mutex<ResizeDeps>,
+    /// Guards against two retries running at once (upstream serialises with
+    /// `allocationMutex`, which we cannot hold across `.await`).
+    retry_in_progress: AtomicBool,
 }
 
 impl Manager {
@@ -258,9 +332,12 @@ impl Manager {
         Self {
             allocated,
             gates,
-            allocation_mutex: std::sync::Mutex::new(()),
+            allocation_mutex: Mutex::new(()),
             admit_handlers: Vec::new(),
             resize: ResizeConfig::default(),
+            pending_resizes: Mutex::new(Vec::new()),
+            deps: Mutex::new(ResizeDeps::default()),
+            retry_in_progress: AtomicBool::new(false),
         }
     }
 
@@ -277,6 +354,501 @@ impl Manager {
     /// Sets the node configuration `canResizePod` reads.
     pub fn set_resize_config(&mut self, config: ResizeConfig) {
         self.resize = config;
+    }
+
+    /// Injects the collaborators `handlePodResourcesResize` and
+    /// `retryPendingResizes` drive. Unwired fields degrade the affected
+    /// method (see docs on each method).
+    pub fn set_resize_dependencies(&mut self, deps: ResizeDeps) {
+        *self.deps.lock().unwrap_or_else(|e| e.into_inner()) = deps;
+    }
+
+    /// `PushPendingResize` (:290-300): queue the pod for later reevaluation.
+    /// Duplicates are dropped in place; the queue is re-sorted on every push.
+    pub fn push_pending_resize(&self, uid: &str) {
+        let mut guard = self
+            .pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.iter().any(|u| u == uid) {
+            return;
+        }
+        guard.push(uid.to_string());
+        self.sort_pending_resizes(&mut guard);
+    }
+
+    /// `HasPendingResizes` (:412).
+    pub fn has_pending_resizes(&self) -> bool {
+        !self
+            .pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// The current pending-resize queue, in sorted order.
+    ///
+    /// `#[doc(hidden)]` test accessors: mirror upstream's private-field
+    /// test access (`allocation_manager.go` tests read the field directly).
+    #[doc(hidden)]
+    pub fn pending_uids(&self) -> Vec<String> {
+        self.pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Drops every queued pending resize without re-sorting.
+    ///
+    /// Test-only, mirrors upstream's empty-queue test setups.
+    #[doc(hidden)]
+    pub fn clear_pending_resizes(&self) {
+        *self
+            .pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Vec::new();
+    }
+
+    /// `sortPendingResizes` (:302-365): resolve every queued UID against
+    /// `get_pod_by_uid` (dropping unknown pods), sort the pods by
+    /// increasing request growth, priority, QoS class and pending age, and
+    /// write the remaining UIDs back. Without a `get_pod_by_uid` there is
+    /// nothing to resolve against, so the queue is kept as-is.
+    fn sort_pending_resizes(&self, uids: &mut Vec<String>) {
+        let deps = self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(get_pod_by_uid) = deps.get_pod_by_uid.clone() else {
+            return;
+        };
+        let mut pods: Vec<Pod> = Vec::new();
+        for uid in uids.drain(..) {
+            match get_pod_by_uid(&uid) {
+                Some(pod) => pods.push(pod),
+                None => {
+                    tracing::debug!(pod_uid = %uid, "Pod not found; removing from pending resizes")
+                }
+            }
+        }
+        pods.sort_by(|first, second| {
+            let first_increasing = self.is_resize_increasing_requests(first);
+            let second_increasing = self.is_resize_increasing_requests(second);
+            // Non-increasing requests first (these resizes are expected to always succeed).
+            if !first_increasing {
+                return std::cmp::Ordering::Less;
+            }
+            if !second_increasing {
+                return std::cmp::Ordering::Greater;
+            }
+            // Second: higher PriorityClass first.
+            let first_priority = first.spec.as_ref().and_then(|s| s.priority).unwrap_or(0);
+            let second_priority = second.spec.as_ref().and_then(|s| s.priority).unwrap_or(0);
+            if first_priority > second_priority {
+                return std::cmp::Ordering::Less;
+            }
+            if second_priority > first_priority {
+                return std::cmp::Ordering::Greater;
+            }
+            // Third: Guaranteed first.
+            let first_qos = get_pod_qos(first);
+            let second_qos = get_pod_qos(second);
+            if first_qos == QoSClass::Guaranteed && second_qos != QoSClass::Guaranteed {
+                return std::cmp::Ordering::Less;
+            }
+            if second_qos == QoSClass::Guaranteed && first_qos != QoSClass::Guaranteed {
+                return std::cmp::Ordering::Greater;
+            }
+            // Last: the resize that has been pending longer sorts first.
+            let first_last = self.pending_last_transition_time(deps.status_manager.as_ref(), first);
+            let second_last =
+                self.pending_last_transition_time(deps.status_manager.as_ref(), second);
+            if first_last.is_none() {
+                return std::cmp::Ordering::Greater;
+            }
+            if second_last.is_none() {
+                return std::cmp::Ordering::Less;
+            }
+            let (Some(first_last), Some(second_last)) = (first_last, second_last) else {
+                unreachable!("both last-transition times checked non-nil above");
+            };
+            if first_last < second_last {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        });
+        *uids = pods.iter().map(|p| p.metadata.uid.clone()).collect();
+    }
+
+    /// The `pending` condition's `lastTransitionTime` for the pod — the
+    /// ordering key of `sortPendingResizes`' final tie-break.
+    fn pending_last_transition_time(
+        &self,
+        status_manager: Option<&Arc<dyn ResizeConditionManager>>,
+        pod: &Pod,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let status_manager = status_manager?;
+        status_manager
+            .get_pod_resize_conditions(&pod.metadata.uid)
+            .into_iter()
+            .find(|c| c.condition_type == super::resize_status::POD_RESIZE_PENDING)
+            .and_then(|c| c.last_transition_time)
+    }
+
+    /// `isResizeIncreasingRequests` (:376-386): whether any resource requests
+    /// grow relative to the allocation. Both sides go through
+    /// [`get_resource_request`], so they are compared on the same basis.
+    fn is_resize_increasing_requests(&self, pod: &Pod) -> bool {
+        let (allocated_pod, updated) = self.update_pod_from_allocation(pod);
+        if !updated {
+            return false;
+        }
+        get_resource_request(pod, "memory") > get_resource_request(&allocated_pod, "memory")
+            || get_resource_request(pod, "cpu") > get_resource_request(&allocated_pod, "cpu")
+    }
+
+    /// `IsInPlacePodVerticalScalingAllowed` (features_linux.go:29-36). The gate
+    /// is read from [`Gates`] at construction; the static-pod check rejects
+    /// static pods (annotation other than `api`, or absent).
+    fn is_in_place_pod_vertical_scaling_allowed(&self, pod: &Pod) -> (bool, String, String) {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return (
+                false,
+                "InPlacePodVerticalScaling is disabled".into(),
+                "feature_gate_off".into(),
+            );
+        }
+        if is_static_pod(pod) {
+            return (
+                false,
+                "In-place resize of static-pods is not supported".into(),
+                "static_pod".into(),
+            );
+        }
+        (true, String::new(), String::new())
+    }
+
+    /// `IsInPlacePodLevelResourcesVerticalScalingAllowed` (features_linux.go:39-46).
+    fn is_in_place_pod_level_resources_vertical_scaling_allowed(&self) -> (bool, String, String) {
+        if !self.gates.in_place_pod_level_resources_vertical_scaling {
+            return (
+                false,
+                "InPlacePodLevelResourcesVerticalScaling is disabled".into(),
+                "plr_feature_gate_off".into(),
+            );
+        }
+        (true, String::new(), String::new())
+    }
+
+    /// `disallowResizeForSwappableContainers` (:623-648): whether any container
+    /// whose memory request changes requires a swap behavior change.
+    fn disallow_resize_for_swappable_containers(
+        &self,
+        desired_pod: &Pod,
+        allocated_pod: &Pod,
+    ) -> (bool, String) {
+        if desired_pod.spec.is_none() || allocated_pod.spec.is_none() {
+            return (false, String::new());
+        }
+        let deps = self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut allocated_containers: std::collections::HashMap<String, Container> =
+            std::collections::HashMap::new();
+        if let Some(spec) = allocated_pod.spec.as_ref() {
+            for c in spec
+                .containers
+                .iter()
+                .chain(spec.init_containers.iter().flatten())
+            {
+                allocated_containers.insert(c.name.clone(), c.clone());
+            }
+        }
+        let Some(spec) = desired_pod.spec.as_ref() else {
+            return (false, String::new());
+        };
+        for desired_container in spec
+            .containers
+            .iter()
+            .chain(spec.init_containers.iter().flatten())
+        {
+            let Some(allocated_container) = allocated_containers.get(&desired_container.name)
+            else {
+                continue;
+            };
+            let orig_mem_request = request_quantity(desired_container.resources.as_ref(), "memory");
+            let new_mem_request =
+                request_quantity(allocated_container.resources.as_ref(), "memory");
+            if !orig_mem_request.value_eq(&new_mem_request)
+                && !Self::restartable_memory_resize_policy(
+                    allocated_container.resize_policy.as_ref(),
+                )
+            {
+                let (a_behavior, b_behavior) = match deps.swap_behavior.as_ref() {
+                    Some(probe) => (
+                        probe(desired_pod, desired_container),
+                        probe(allocated_pod, allocated_container),
+                    ),
+                    None => (SwapBehavior::NoSwap, SwapBehavior::NoSwap),
+                };
+                if a_behavior != SwapBehavior::NoSwap || b_behavior != SwapBehavior::NoSwap {
+                    return (
+                        true,
+                        "In-place resize of containers with swap is not supported.".to_string(),
+                    );
+                }
+            }
+        }
+        (false, String::new())
+    }
+
+    /// `restartableMemoryResizePolicy` (:629-633): the first memory resize
+    /// policy decides; a missing policy is not restartable.
+    fn restartable_memory_resize_policy(policies: Option<&Vec<ContainerResizePolicy>>) -> bool {
+        for policy in policies.into_iter().flatten() {
+            if policy.resource_name == "memory" {
+                return policy.restart_policy == "RestartContainer";
+            }
+        }
+        false
+    }
+
+    /// `handlePodResourcesResize` (:563-620): the single place that decides
+    /// whether a pending resize can proceed. Returns `(resizeAllocated, err)`;
+    /// `Err` is a genuine state/persistence failure (the pod stays queued).
+    /// Missing configuration is surfaced as `Err` rather than silently
+    /// succeeding.
+    pub async fn handle_pod_resources_resize(&self, pod: &Pod) -> Result<bool, String> {
+        let deps = self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let uid = pod.metadata.uid.as_str();
+        let generation = pod.metadata.generation.unwrap_or(0);
+
+        let status_manager = deps.status_manager.clone().ok_or_else(|| {
+            "allocation manager is not configured: status_manager is required".to_string()
+        })?;
+
+        let (allocated_pod, updated) = self.update_pod_from_allocation(pod);
+        if !updated {
+            // Desired resources == allocated resources; clear any pending condition.
+            status_manager.clear_pod_resize_pending_condition(uid);
+            return Ok(false);
+        }
+        let (allowed, msg, _reason) = self.is_in_place_pod_vertical_scaling_allowed(pod);
+        if !allowed {
+            status_manager.set_pod_resize_pending_condition(
+                uid,
+                POD_REASON_INFEASIBLE,
+                &msg,
+                generation,
+            );
+            return Ok(false);
+        }
+        let (swap_disallowed, swap_msg) =
+            self.disallow_resize_for_swappable_containers(pod, &allocated_pod);
+        if swap_disallowed {
+            status_manager.set_pod_resize_pending_condition(
+                uid,
+                POD_REASON_INFEASIBLE,
+                &swap_msg,
+                generation,
+            );
+            return Ok(false);
+        }
+        let desired_resources = pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.resources.as_ref())
+            .map(to_state_resources);
+        let allocated_resources = allocated_pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.resources.as_ref())
+            .map(to_state_resources);
+        if desired_resources != allocated_resources {
+            let (allowed, msg, _reason) =
+                self.is_in_place_pod_level_resources_vertical_scaling_allowed();
+            if !allowed {
+                status_manager.set_pod_resize_pending_condition(
+                    uid,
+                    POD_REASON_INFEASIBLE,
+                    &msg,
+                    generation,
+                );
+                return Ok(false);
+            }
+        }
+
+        let get_active_pods = deps.get_active_pods.clone().ok_or_else(|| {
+            "allocation manager is not configured: get_active_pods is required".to_string()
+        })?;
+
+        let allocated_pods = self.get_allocated_pods(&get_active_pods());
+        let (fit, reason, message) = self.can_resize_pod(&allocated_pods, pod);
+        if fit {
+            if let Err(e) = self.set_allocated_resources(pod) {
+                return Err(format!("SetAllocatedResources failed: {e}"));
+            }
+            status_manager.clear_pod_resize_pending_condition(uid);
+            status_manager.clear_pod_resize_in_progress_condition(uid);
+            status_manager.set_pod_resize_in_progress_condition(uid, "", "", generation);
+            let msg = events::pod_resize_started_msg(pod, generation);
+            if let Some(sink) = deps.recorder.clone() {
+                events::emit_resize_event(
+                    sink.as_ref(),
+                    pod,
+                    EventType::Normal,
+                    events::RESIZE_STARTED,
+                    &msg,
+                )
+                .await;
+            }
+            return Ok(true);
+        }
+
+        if !reason.is_empty()
+            && status_manager.set_pod_resize_pending_condition(uid, &reason, &message, generation)
+        {
+            let event_reason = if reason == POD_REASON_INFEASIBLE {
+                events::RESIZE_INFEASIBLE
+            } else {
+                events::RESIZE_DEFERRED
+            };
+            let msg = events::pod_resize_pending_msg(pod, &reason, &message, generation);
+            if let Some(sink) = deps.recorder.clone() {
+                events::emit_resize_event(
+                    sink.as_ref(),
+                    pod,
+                    EventType::Warning,
+                    event_reason,
+                    &msg,
+                )
+                .await;
+            }
+        }
+        Ok(false)
+    }
+
+    /// `retryPendingResizes` (:246-290): retry every queued resize. Returns
+    /// the successfully-resized pods. Skipped entirely when the sources are
+    /// not ready; unknown UIDs are dropped. UIDs pushed while a pass is in
+    /// flight are preserved.
+    pub async fn retry_pending_resizes(&self, trigger: &str) -> Vec<Pod> {
+        if self.retry_in_progress.swap(true, AtomicOrdering::SeqCst) {
+            return Vec::new();
+        }
+        let result = self.retry_pending_resizes_inner(trigger).await;
+        self.retry_in_progress.store(false, AtomicOrdering::SeqCst);
+        result
+    }
+
+    async fn retry_pending_resizes_inner(&self, trigger: &str) -> Vec<Pod> {
+        let deps = self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let sources_ready = deps.sources_ready.as_ref().map(|f| f()).unwrap_or(true);
+        if !sources_ready {
+            tracing::debug!("Skipping evaluation of pending resizes; sources are not ready");
+            return Vec::new();
+        }
+        let Some(get_pod_by_uid) = deps.get_pod_by_uid.clone() else {
+            tracing::warn!(
+                "allocation manager: get_pod_by_uid is not configured; skipping pending resizes"
+            );
+            return Vec::new();
+        };
+        let Some(status_manager) = deps.status_manager.clone() else {
+            tracing::warn!(
+                "allocation manager: status_manager is not configured; skipping pending resizes"
+            );
+            return Vec::new();
+        };
+
+        let uids: Vec<String> = self
+            .pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let snapshot: std::collections::HashSet<String> = uids.iter().cloned().collect();
+        let mut new_pending = Vec::new();
+        let mut successful = Vec::new();
+        for uid in &uids {
+            let Some(pod) = get_pod_by_uid(uid) else {
+                tracing::debug!(pod_uid = %uid, "Pod not found; removing from pending resizes");
+                continue;
+            };
+            let old_status = status_manager.get_pod_resize_conditions(uid);
+            let is_deferred = status_manager.is_pod_resize_deferred(uid);
+
+            let resize_allocated = match self.handle_pod_resources_resize(&pod).await {
+                Ok(allocated) => allocated,
+                Err(e) => {
+                    tracing::error!(pod_uid = %uid, error = %e, "Failed to handle pod resources resize");
+                    new_pending.push(uid.clone());
+                    continue;
+                }
+            };
+
+            if status_manager.is_pod_resize_deferred(uid) {
+                tracing::debug!(pod = %pod.metadata.name, "Pod resize is deferred; will reevaluate later");
+                new_pending.push(uid.clone());
+            } else if status_manager.is_pod_resize_infeasible(uid) {
+                tracing::debug!(pod = %pod.metadata.name, "Pod resize is infeasible");
+            } else {
+                tracing::debug!(pod = %pod.metadata.name, "Pod resize successfully allocated");
+                successful.push(pod.clone());
+                if is_deferred {
+                    // Metrics are intentionally not emitted here; see the PR
+                    // body. `trigger` is otherwise only used for that label.
+                    tracing::info!(trigger = trigger, pod = %pod.metadata.name, "Pod deferred resize accepted");
+                }
+            }
+
+            let new_status = status_manager.get_pod_resize_conditions(uid);
+            if resize_allocated || !conditions_lists_semantically_equal(&old_status, &new_status) {
+                if let Some(trigger_pod_sync) = deps.trigger_pod_sync.clone() {
+                    trigger_pod_sync(&pod);
+                }
+            }
+        }
+
+        let mut guard = self
+            .pending_resizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut final_pending = new_pending.clone();
+        // Preserve UIDs pushed while this pass was in flight; anything in the
+        // snapshot that was classified above is already reflected in new_pending.
+        for uid in guard.iter() {
+            if !snapshot.contains(uid) && !final_pending.contains(uid) {
+                final_pending.push(uid.clone());
+            }
+        }
+        self.sort_pending_resizes(&mut final_pending);
+        *guard = final_pending;
+        successful
+    }
+
+    /// `Run` (:190-200): periodically retries pending resizes. The ticker
+    /// interval is `INITIAL_RETRY_DELAY_SECS` until the sources are ready and
+    /// `RETRY_DELAY_SECS` afterwards — upstream resets the ticker each tick,
+    /// so we do the same with a local period. Warnings are logged at debug
+    /// level; metrics are intentionally not emitted.
+    pub async fn run(self: Arc<Self>, cancel: Token) {
+        let mut period = std::time::Duration::from_secs(INITIAL_RETRY_DELAY_SECS);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(period) => {
+                    for successful in self.retry_pending_resizes(TRIGGER_REASON_PERIODIC).await {
+                        tracing::info!(pod = %successful.metadata.name, "Successfully retried resize after timeout");
+                    }
+                    let ready = {
+                        let deps = self.deps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        deps.sources_ready.as_ref().map(|f| f()).unwrap_or(true)
+                    };
+                    period = std::time::Duration::from_secs(if ready {
+                        RETRY_DELAY_SECS
+                    } else {
+                        INITIAL_RETRY_DELAY_SECS
+                    });
+                }
+            }
+        }
     }
 
     /// `GetContainerResourceAllocation`.

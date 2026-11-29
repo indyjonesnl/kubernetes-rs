@@ -3,12 +3,13 @@
 //! Port of `serveMetrics` (cmd/kube-proxy/app/server.go:459-518) and the
 //! `MetricsBindAddress` default (pkg/proxy/apis/config/v1alpha1/defaults.go:52-56).
 //! Upstream `healthz.InstallHandler`, SLI reset, legacy metrics and configz
-//! are installed before statusz captures ListedPaths. Flagz and runtime
-//! profiling/debug flags are tracked in #3556 and #3557.
+//! are installed before statusz captures ListedPaths. Flagz is tracked in
+//! #3556.
 
 mod configz;
 mod exposition;
 mod health;
+mod profiling;
 
 pub use configz::ConfigRegistry;
 pub use exposition::{kube_proxy_metrics, register_metrics, KubeProxyMetrics};
@@ -155,6 +156,18 @@ pub fn metrics_router_with_flagz(
     configs: Arc<ConfigRegistry>,
     flagz_reader: Option<kubernetes_rs_common::flagz::NamedFlagSetsReader>,
 ) -> Router {
+    metrics_router_with_profiling(proxy_mode, configs, flagz_reader, false)
+}
+
+/// As [`metrics_router_with_flagz`] with the `enableProfiling` gate in
+/// serveMetrics (server.go:475-479): `/debug/pprof/` and `/debug/flags/v`
+/// are installed only when the flag is set, and both are unlisted.
+pub fn metrics_router_with_profiling(
+    proxy_mode: &str,
+    configs: Arc<ConfigRegistry>,
+    flagz_reader: Option<kubernetes_rs_common::flagz::NamedFlagSetsReader>,
+    enable_profiling: bool,
+) -> Router {
     exposition::initialize();
     exposition::register_metrics(proxy_mode);
     let proxy_mode = proxy_mode.to_owned();
@@ -213,6 +226,14 @@ pub fn metrics_router_with_flagz(
             }),
         )
         .with_state(configs);
+    // server.go:475-479: profiling and debug flags, only when enableProfiling.
+    // Installed before flagz and statusz, which capture ListedPaths (both are
+    // unlisted, so neither /debug/* path appears in the statusz Paths line).
+    let router = if enable_profiling {
+        profiling::install_debug_handlers(router, std::sync::Arc::new(profiling::glog_setter))
+    } else {
+        router
+    };
     // `if flagzReader != nil { flagz.Install(...) }` (server.go:483-485); the
     // ComponentFlagz gate lives where the reader is built (options.go:244).
     // Installed before statusz, so /flagz is in ListedPaths.
@@ -267,21 +288,27 @@ impl Default for DiagnosticsOptions {
 }
 
 /// `serveMetrics` (server.go:459-521): empty disables, otherwise retry every 5s.
-pub fn serve_metrics(bind_address: String, proxy_mode: &'static str) {
-    serve_metrics_with_errors(bind_address, proxy_mode, None);
+pub fn serve_metrics(bind_address: String, proxy_mode: &'static str, enable_profiling: bool) {
+    serve_metrics_with_errors(bind_address, proxy_mode, None, enable_profiling);
 }
 
 pub(crate) fn serve_metrics_with_errors(
     bind_address: String,
     proxy_mode: &'static str,
     errors: Option<tokio::sync::mpsc::UnboundedSender<anyhow::Error>>,
+    enable_profiling: bool,
 ) {
     if bind_address.is_empty() {
         return;
     }
     spawn_server(
         bind_address,
-        metrics_router(proxy_mode),
+        metrics_router_with_profiling(
+            proxy_mode,
+            config_registry(),
+            FLAGZ.get().cloned(),
+            enable_profiling,
+        ),
         "starting metrics server failed",
         errors,
     );
@@ -447,6 +474,191 @@ mod tests {
         assert_eq!(default_metrics_bind_address(""), "127.0.0.1:10249");
         assert_eq!(default_metrics_bind_address("0.0.0.0"), "0.0.0.0:10249");
         assert_eq!(default_metrics_bind_address("0.0.0.0:99"), "0.0.0.0:99");
+    }
+
+    async fn get_full(app: Router, path: &str) -> (u16, String, HeaderMap) {
+        let resp = app
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap(), headers)
+    }
+
+    async fn put(app: Router, path: &str, body: &str) -> (u16, String) {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(path)
+                    .header("Content-Type", "text/plain")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    fn profiling_router() -> Router {
+        metrics_router_with_profiling("iptables", config_registry(), None, true)
+    }
+
+    // server.go:475-479: without the flag, all /debug/* paths answer 404.
+    #[tokio::test]
+    async fn profiling_absent_by_default() {
+        for path in [
+            "/debug/pprof/",
+            "/debug/pprof",
+            "/debug/pprof/cmdline",
+            "/debug/flags/",
+            "/debug/flags",
+            "/debug/flags/v",
+        ] {
+            let (status, _) = get(metrics_router("iptables"), path, "text/plain").await;
+            assert_eq!(status, 404, "{path}");
+        }
+    }
+
+    // server.go:475-479 + profiling.go:25-38: index handler and 302 redirect.
+    #[tokio::test]
+    async fn profiling_pprof_index_and_redirect() {
+        let (status, body, _) = get_full(profiling_router(), "/debug/pprof/").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("cmdline"), "{body}");
+        assert!(body.contains("symbol"), "{body}");
+
+        let (status, _, headers) = get_full(profiling_router(), "/debug/pprof").await;
+        assert_eq!(status, 302, "{status}");
+        assert_eq!(
+            headers.get(axum::http::header::LOCATION).unwrap(),
+            "/debug/pprof/",
+        );
+    }
+
+    // profiling.go:46, symbols + cmdline (pprof.Cmdline / pprof.Symbol).
+    #[tokio::test]
+    async fn profiling_cmdline_and_symbol() {
+        let (status, body, headers) = get_full(profiling_router(), "/debug/pprof/cmdline").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            headers.get(axum::http::header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        let argv0 = std::env::args().next().unwrap();
+        assert!(body.contains(&argv0), "{body}");
+        // NUL-joined argv is single-line text.
+        let args: Vec<&str> = body.split('\0').collect();
+        assert_eq!(args.len(), std::env::args().count());
+
+        let (status, body, _) = get_full(profiling_router(), "/debug/pprof/symbol").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, "num_symbols: 0\n");
+    }
+
+    // profiling.go:40-45: profile/trace are 501, unknown names are 404,
+    // non-GET is 405.
+    #[tokio::test]
+    async fn profiling_unavailable_and_wrong_methods() {
+        let (status, _) = get(profiling_router(), "/debug/pprof/profile", "text/plain").await;
+        assert_eq!(status, 501);
+        let (status, _) = get(profiling_router(), "/debug/pprof/trace", "text/plain").await;
+        assert_eq!(status, 501);
+
+        let (status, body) = get(profiling_router(), "/debug/pprof/bogus", "text/plain").await;
+        assert_eq!(status, 404, "{body}");
+        assert_eq!(body, "Unknown profile\n");
+
+        let resp = profiling_router()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/debug/pprof/cmdline")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 405);
+    }
+
+    // flags.go:60-98: the index lists the single registered flag "v".
+    #[tokio::test]
+    async fn profiling_flags_index() {
+        for path in ["/debug/flags/", "/debug/flags"] {
+            let (status, body, headers) = get_full(profiling_router(), path).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                headers.get(axum::http::header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert!(body.contains("<title>/debug/flags/</title>"), "{body}");
+            assert!(body.contains("<tr>v<br>"), "{body}");
+        }
+    }
+
+    // server.go:490-492: the /debug/* handlers are unlisted, so they never
+    // appear in the statusz Paths line (they are not installed into the mux
+    // as static listed paths).
+    #[tokio::test]
+    #[serial]
+    async fn profiling_not_in_statusz_paths() {
+        let _g = with_feature(Feature::ComponentStatusz, true);
+        let (status, body, _) = get_full(profiling_router(), "/statusz").await;
+        assert_eq!(status, 200, "{body}");
+        let line = body
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("Paths"))
+            .unwrap_or_else(|| panic!("no Paths line: {body}"));
+        assert!(!line.contains("/debug/"), "{body}");
+        assert!(!line.contains("flags"), "{body}");
+    }
+
+    // flags.go:43-98 + logs.go:187-208: set the flag through an injected
+    // setter (mirrors kubelet's root_unit/server_debug.rs echo-setter seam).
+    #[tokio::test]
+    async fn debug_flags_set_via_echo_setter() {
+        let setter: super::profiling::StringFlagSetter = std::sync::Arc::new(|v: &str| {
+            super::profiling::parse_uint32(v)?;
+            Ok(format!("successfully set klog.logging.verbosity to {v}"))
+        });
+        let app = super::profiling::install_debug_handlers(Router::new(), setter);
+        // non-PUT -> 406
+        let (status, body) = get(app.clone(), "/debug/flags/v", "text/plain").await;
+        assert_eq!(status, 406, "{body}");
+        assert_eq!(body, "unsupported http method\n");
+        // PUT "4" -> 200
+        let (status, body) = put(app.clone(), "/debug/flags/v", "4").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, "successfully set klog.logging.verbosity to 4\n");
+        // PUT "abc" -> 400 invalid syntax
+        let (status, body) = put(app.clone(), "/debug/flags/v", "abc").await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body, "strconv.ParseUint: parsing \"abc\": invalid syntax\n");
+        // PUT "99999999999" -> 400 out of range (u32 max is 4294967295)
+        let (status, body) = put(app, "/debug/flags/v", "99999999999").await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("value out of range"), "{body}");
+    }
+
+    // flags.go:112-134: setter failure is 400 with the error text.
+    #[tokio::test]
+    async fn debug_flags_set_failure_is_400() {
+        let setter: super::profiling::StringFlagSetter =
+            std::sync::Arc::new(|_v: &str| Err("logging is not initialised".to_string()));
+        let app = super::profiling::install_debug_handlers(Router::new(), setter);
+        let (status, body) = put(app, "/debug/flags/v", "3").await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body, "logging is not initialised\n");
     }
 }
 

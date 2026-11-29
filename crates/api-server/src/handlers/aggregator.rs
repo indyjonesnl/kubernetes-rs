@@ -491,24 +491,38 @@ pub async fn forward_to_aggregator_with_dialer(
     if target.insecure_skip_tls_verify {
         client_builder = client_builder.danger_accept_invalid_certs(true);
     } else if let Some(ref pem) = target.ca_bundle {
-        match reqwest::tls::Certificate::from_pem(pem) {
-            Ok(cert) => {
-                client_builder = client_builder.add_root_certificate(cert);
+        // Fail closed (upstream `rootCertPool` + `tlsCache.get`): a caBundle
+        // that yields no usable certificates is a hard error, never a
+        // reason to accept a certificate. `Certificate::from_pem` does not
+        // validate under rustls (the PEM is stored as-is and parsed lazily at
+        // `build()` time, silently ignoring a bundle with no blocks), so the
+        // bundle is validated here with the same rule as `tls_client_config`.
+        match rustls_pemfile::certs(&mut pem.as_slice()).collect::<Result<Vec<_>, _>>() {
+            Ok(certs) if !certs.is_empty() => {}
+            Ok(_) => {
+                return service_unavailable_response(
+                    "aggregator client error: unable to load root certificates: no valid certificates found",
+                );
             }
             Err(e) => {
-                warn!(
-                    "APIService caBundle is not valid PEM: {} — falling back to insecure",
-                    e
-                );
-                client_builder = client_builder.danger_accept_invalid_certs(true);
+                return service_unavailable_response(&format!(
+                    "aggregator client error: unable to load root certificates: {e}"
+                ));
             }
         }
-    } else {
-        // No caBundle and not marked insecure — kube-aggregator would refuse,
-        // but we accept invalid certs to keep dev clusters functional. Real
-        // deployments should populate caBundle or set insecureSkipTLSVerify.
-        client_builder = client_builder.danger_accept_invalid_certs(true);
+        match reqwest::tls::Certificate::from_pem(pem) {
+            Ok(cert) => client_builder = client_builder.add_root_certificate(cert),
+            Err(e) => {
+                // Unreachable under rustls (the PEM was validated above);
+                // still fail closed rather than fall back.
+                return service_unavailable_response(&format!(
+                    "aggregator client error: unable to load root certificates: {e}"
+                ));
+            }
+        }
     }
+    // No caBundle and not insecure: reqwest's default verifier (host roots,
+    // matching `rootCertPool`'s empty-CAData path) is kept.
     // Present the front-proxy client cert so the backend's requestheader
     // authenticator trusts our X-Remote-* identity headers (upstream
     // --proxy-client-cert-file).
@@ -636,30 +650,28 @@ pub async fn legacy_api_proxy(
     }
 }
 
-/// The TLS config of the proxy transport for `target`, with the same trust
-/// fallbacks as the reqwest path above (an unusable caBundle falls back to
-/// insecure).
+/// The TLS config of the proxy transport for `target`.
+///
+/// `insecure_skip_tls_verify` selects the insecure config, as upstream's
+/// `InsecureSkipVerify`. Otherwise the `caBundle` alone is the root pool
+/// (or the host's roots when there is no bundle, matching `rootCertPool`'s
+/// empty-CAData path). An unusable/malformed `caBundle` is a hard error —
+/// the request fails rather than falling back to insecure
+/// (upstream `rootCertPool` + `tlsCache.get`, and the reqwest path below
+/// mirrors the same guarantee).
 pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rustls::ClientConfig> {
-    let ca = if target.insecure_skip_tls_verify {
-        None
-    } else {
-        target.ca_bundle.as_deref()
-    };
-    match crate::egress_http::tls_client_config(
-        ca,
-        ca.is_none(),
-        proxy_client_identity_pem().as_deref(),
-    ) {
-        Ok(t) => Ok(t),
-        Err(e) => {
-            warn!("APIService caBundle is not usable: {e} — falling back to insecure");
-            crate::egress_http::tls_client_config(
-                None,
-                true,
-                proxy_client_identity_pem().as_deref(),
-            )
-        }
+    if target.insecure_skip_tls_verify {
+        return crate::egress_http::tls_client_config(
+            None,
+            true,
+            proxy_client_identity_pem().as_deref(),
+        );
     }
+    crate::egress_http::tls_client_config(
+        target.ca_bundle.as_deref(),
+        false,
+        proxy_client_identity_pem().as_deref(),
+    )
 }
 
 /// The proxy transport with a selected dialer: the TLS config of the
@@ -773,13 +785,20 @@ pub fn build_aggregator_client(target: &AggregatorTarget) -> Option<reqwest::Cli
     if target.insecure_skip_tls_verify {
         b = b.danger_accept_invalid_certs(true);
     } else if let Some(pem) = target.ca_bundle.as_ref() {
-        match reqwest::tls::Certificate::from_pem(pem) {
-            Ok(cert) => b = b.add_root_certificate(cert),
-            Err(_) => b = b.danger_accept_invalid_certs(true),
+        // Fail closed (upstream `rootCertPool` + `tlsCache.get`): an unusable
+        // caBundle never falls back to insecure. `None` here means the
+        // caller skips this group (discovery) rather than proxying.
+        // The bundle is validated with the same rule as `tls_client_config`
+        // because `Certificate::from_pem` does not validate under rustls.
+        match rustls_pemfile::certs(&mut pem.as_slice()).collect::<Result<Vec<_>, _>>() {
+            Ok(certs) if !certs.is_empty() => {}
+            _ => return None,
         }
-    } else {
-        b = b.danger_accept_invalid_certs(true);
+        let cert = reqwest::tls::Certificate::from_pem(pem).ok()?;
+        b = b.add_root_certificate(cert);
     }
+    // No caBundle and not insecure: reqwest's default verifier (host roots,
+    // matching `rootCertPool`'s empty-CAData path) is kept.
     // Present the front-proxy client cert (upstream --proxy-client-cert-file)
     // so the backend trusts the X-Remote-* headers on discovery calls too.
     if let Some(identity) = proxy_client_identity() {
@@ -860,11 +879,19 @@ pub async fn aggregated_discovery_resources(
 fn decode_ca_bundle(s: &str) -> Option<Vec<u8>> {
     // caBundle in APIService spec is base64-encoded DER or PEM. Try base64
     // first, then fall back to the raw bytes (already-PEM).
+    // Upstream `rootCertPool` treats an empty CAData as "no bundle"
+    // (host roots), so an empty decoded payload is normalized to `None`.
     use base64::Engine;
-    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s) {
-        return Some(bytes);
+    let bytes = if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(s) {
+        decoded
+    } else {
+        s.as_bytes().to_vec()
+    };
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
     }
-    Some(s.as_bytes().to_vec())
 }
 
 /// Public test hook for [`decode_ca_bundle`]. Not part of the stable public

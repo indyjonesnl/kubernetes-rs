@@ -21,9 +21,13 @@
 //!
 //! Go-runtime differences and known gaps:
 //!
-//! - One connection per request: `transport.New` caches a pooled
-//!   `http.Transport`; here every proxied request dials (through the egress
-//!   selector's `Cluster` dialer, `proxyTransportDial`) and closes.
+//! - `transport.New` caches a pooled `http.Transport` per TLS config
+//!   (`tlsTransportCache`, client-go `transport/cache.go`); here the
+//!   per-config pooled `hyper_util` legacy client is cached in
+//!   `TRANSPORTS` (see `pooled_client`) through the egress selector's
+//!   `Cluster` dialer (`proxyTransportDial`). The cache is unbounded, like
+//!   the upstream `tlsTransportCache.transports` map, and failures to build
+//!   a transport are never cached.
 //! - The inbound `Authorization` header is dropped here. Upstream deletes it in
 //!   `WithAuthentication` once the request is authenticated
 //!   (`filters/authentication.go`), so it never reaches the proxy.

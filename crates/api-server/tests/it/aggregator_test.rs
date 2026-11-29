@@ -550,6 +550,41 @@ async fn forward_to_aggregator_returns_503_when_backend_down() {
     );
 }
 
+// ----- unusable caBundle fails closed -----------------------------------------
+
+/// Malformed caBundle (not PEM) with `insecureSkipTLSVerify` off must fail
+/// closed: the reqwest path returns 503, never an insecure client.
+#[tokio::test]
+async fn forward_to_aggregator_fails_closed_on_unusable_ca_bundle() {
+    let target = AggregatorTarget {
+        host: "127.0.0.1".to_string(),
+        port: 80,
+        insecure_skip_tls_verify: false,
+        ca_bundle: Some(b"### not a PEM ###".to_vec()),
+        scheme: "https",
+        server_name: None,
+    };
+    let auth = test_user("system:anonymous", &[], &[]);
+    let resp = forward_to_aggregator(
+        &target,
+        &auth,
+        Method::GET,
+        "/apis/wardle.example.com/v1alpha1",
+        &HeaderMap::new(),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body_str = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        body_str.contains("aggregator client error: unable to load root certificates"),
+        "unexpected body: {body_str}"
+    );
+}
+
 // ----- egress selector `Cluster` dial (#3466) --------------------------------
 
 /// A konnectivity-like proxier: records the address asked for and tunnels to
@@ -1125,5 +1160,35 @@ mod upgrade_aware_proxy {
             assert_eq!(resp.status(), 200);
         }
         assert!(cached_transport_count() >= before + 300);
+    }
+
+    // A malformed caBundle (not PEM) with insecureSkipTLSVerify off fails
+    // closed: the transport is never built, never cached, and every request
+    // fails with the same error. (Upstream `rootCertPool` + `tlsCache.get`:
+    // `transport.New` propagates the TLS config error and caches nothing.)
+    //
+    // Note: the global transport-cache count can't be asserted here because
+    // parallel tests in this binary insert transports into the same cache;
+    // the failure itself is observable in the response.
+    #[tokio::test]
+    async fn fails_closed_on_unusable_ca_bundle() {
+        let (addr, _seen) = backend("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        let mut t = target(addr);
+        t.insecure_skip_tls_verify = false;
+        t.ca_bundle = Some(b"### not a PEM ###".to_vec());
+        let user = test_user("alice", &["dev"], &[]).user;
+        for _ in 0..2 {
+            let req = Request::builder()
+                .uri("/apis/x.io/v1/things")
+                .body(Body::empty())
+                .unwrap();
+            let resp = serve_proxy_with(&t, &user, req, None, true).await;
+            assert_eq!(resp.status(), 503);
+            let body = body_string(resp).await;
+            assert!(
+                body.contains("error trying to reach service: aggregator client error"),
+                "unexpected body: {body}"
+            );
+        }
     }
 }

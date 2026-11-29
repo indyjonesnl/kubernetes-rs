@@ -16,8 +16,8 @@
 //!   `GetSystemUUID`, `IsCPUOnline`.
 //!
 //! Every path is read below a `root` so tests can fake `/proc`, `/sys` and
-//! `/etc`; production passes `/`. Wiring into `kubelet.rs` (which hardcodes
-//! 4 CPU / 8Gi / amd64 today) is the next task.
+//! `/etc`; production passes `/`. The kubelet wires this into
+//! NodeStatus via [`NodeCapacityInfo`] (see `Kubelet::node_capacity_info`).
 //!
 //! Simplifications against cadvisor: NUMA/cache/disk/network topology and the
 //! cloud-provider probes are not read (node status does not use them), and
@@ -27,6 +27,10 @@
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/// The `--max-pods` default (`v1beta1/defaults.go:194-195`). The kubelet has
+/// no `podsPerCore` config field today, so `pods_per_core` is `0`.
+pub const MAX_PODS_DEFAULT: i64 = 110;
 
 /// `cadvisorapi.HugePagesInfo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,4 +367,62 @@ pub fn allocatable_from_capacity(
         }
     }
     out
+}
+
+/// The machine-derived node capacity, allocatable and identity inputs,
+/// captured once at startup (upstream's `machineInfoFunc` cache).
+///
+/// `capacity` is `status.capacity` — `capacity_from_machine_info` plus
+/// `ephemeral-storage` from the root filesystem (`ContainerManager.GetCapacity`,
+/// `nodestatus/setters.go` `MachineInfo` setter, `setters.go:194-276`).
+/// `allocatable` is capacity minus (empty) node-allocatable reservation,
+/// with huge pages taken out of allocatable memory — see
+/// [`allocatable_from_capacity`].
+///
+/// Upstream's error branch (machine info unreadable) sets cpu 0 / memory 0 /
+/// pods `maxPods` and does NOT set `ephemeral-storage`, so the Ready condition
+/// reports the missing key. `NodeSystemInfo` identity fields then fall back
+/// to the caller's own placeholders.
+#[derive(Debug, Clone, Default)]
+pub struct NodeCapacityInfo {
+    /// `status.capacity`.
+    pub capacity: HashMap<String, String>,
+    /// `status.allocatable`.
+    pub allocatable: HashMap<String, String>,
+    /// The `MachineInfo` behind the identity fields; `None` when unreadable.
+    pub machine_info: Option<MachineInfo>,
+    /// Kernel/OS-image inputs for the identity fields.
+    pub version_info: VersionInfo,
+}
+
+impl NodeCapacityInfo {
+    /// Derive the capacity/allocatable pair and the identity inputs from the
+    /// machine at `root` (`/` in production). `root` is also the `statvfs`
+    /// source for `ephemeral-storage`, matching upstream's rootfs read
+    /// (`ContainerManager.GetCapacity` -> `cadvisorInterface.RootFsInfo`).
+    ///
+    /// `max_pods` is the `--max-pods` default (`110`,
+    /// `v1beta1/defaults.go:194-195`); `pods_per_core` is `0` because the
+    /// kubelet has no `podsPerCore` config field today.
+    pub fn build(root: &Path, max_pods: i64, pods_per_core: i64) -> Self {
+        let machine_info = read_machine_info(root).ok();
+        let version_info = read_version_info(root);
+        let capacity = match &machine_info {
+            Some(info) => {
+                let mut cap = capacity_from_machine_info(info, max_pods, pods_per_core);
+                if let Ok(s) = ephemeral_storage_capacity(root) {
+                    cap.insert("ephemeral-storage".to_string(), s);
+                }
+                cap
+            }
+            None => capacity_without_machine_info(max_pods),
+        };
+        let allocatable = allocatable_from_capacity(&capacity, &HashMap::new());
+        Self {
+            capacity,
+            allocatable,
+            machine_info,
+            version_info,
+        }
+    }
 }

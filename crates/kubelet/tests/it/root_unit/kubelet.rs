@@ -615,7 +615,7 @@ mod tests {
             "CONTAINER_RUNTIME_ENDPOINT",
             format!("unix://{}", sock.display()),
         );
-        let k = Kubelet::new_with_eviction(
+        let mut k = Kubelet::new_with_eviction(
             name.into(),
             storage,
             10,
@@ -633,8 +633,24 @@ mod tests {
             service_account_token_manager(&Default::default()).unwrap(),
         )
         .await
-        .unwrap()
-        .with_node_ip_validator(|_| Ok(()));
+        .unwrap();
+        // The fixture registers the node with a known 4-CPU/8-Gi/110-pod/
+        // 100-Gi capacity so tests do not depend on the host's real capacity
+        // (the production NodeCapacityInfo is machine-derived). `machine_info:
+        // None` keeps the literal identity fields of the pre-machine-derived era.
+        let hardcoded = std::collections::HashMap::from([
+            ("cpu".to_string(), "4".to_string()),
+            ("memory".to_string(), "8Gi".to_string()),
+            ("pods".to_string(), "110".to_string()),
+            ("ephemeral-storage".to_string(), "100Gi".to_string()),
+        ]);
+        k.node_capacity_info = kubernetes_rs_kubelet::machine_info::NodeCapacityInfo {
+            capacity: hardcoded.clone(),
+            allocatable: hardcoded,
+            machine_info: None,
+            version_info: Default::default(),
+        };
+        let k = k.with_node_ip_validator(|_| Ok(()));
         let k = match hostname {
             Some(h) => k.with_hostname(h),
             None => k,
@@ -642,6 +658,84 @@ mod tests {
         k.update_runtime_up().await;
         k.register_node().await.unwrap();
         k
+    }
+
+    /// The machine-derived path end to end: with `node_capacity_info` built
+    /// from a fake machine tree, the registered node carries the machine's
+    /// capacity / allocatable / identity fields (not the fixture's hardcoded
+    /// fallback) and no stale literals leak through.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn machine_derived_node_status_from_fake_machine() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let fake = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let p = fake.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        put(
+            "proc/meminfo",
+            "MemTotal:        2097152 kB\nMemFree: 1 kB\nSwapTotal:       131072 kB\n",
+        );
+        put("etc/machine-id", "wired-machine-id\n");
+        put("proc/sys/kernel/random/boot_id", "wired-boot-id\n");
+        put("sys/class/dmi/id/product_uuid", "wired-uuid\n");
+        put("proc/sys/kernel/osrelease", "6.9.0-test\n");
+        put("etc/os-release", "PRETTY_NAME=\"Wired Test OS\"\n");
+        for i in 0..2 {
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                &format!("{i}\n"),
+            );
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                "0\n",
+            );
+        }
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-wired", &["10.1.1.1"], false).await;
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.register_node().await.unwrap();
+
+        let n: kubernetes_rs_common::resources::Node = storage
+            .get(&build_key("nodes", None, "node-wired"))
+            .await
+            .unwrap();
+        let status = n.status.as_ref().unwrap();
+        let capacity = status.capacity.as_ref().unwrap();
+        // Machine-derived (2 cores), not the fixture's hardcoded 4.
+        assert_eq!(capacity["cpu"], "2");
+        assert_eq!(capacity["memory"], "2Gi");
+        assert_eq!(capacity["pods"], "110");
+        assert!(
+            capacity
+                .get("ephemeral-storage")
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "ephemeral-storage missing from {:?}",
+            capacity
+        );
+        // No hugepages, empty reservation: allocatable copies capacity.
+        assert_eq!(status.allocatable.as_ref().unwrap(), capacity);
+
+        let info = status.node_info.as_ref().unwrap();
+        assert_eq!(info.machine_id, "wired-machine-id");
+        assert_eq!(info.system_uuid, "wired-uuid");
+        assert_eq!(info.boot_id, "wired-boot-id");
+        assert_eq!(info.kernel_version, "6.9.0-test");
+        assert_eq!(info.os_image, "Wired Test OS");
+        assert_eq!(info.operating_system, "linux");
+        assert_eq!(info.architecture, "amd64");
+        // NodeSwap GA in 1.35: the machine reports 128 MiB of swap.
+        let swap = info.swap.as_ref().expect("swap set");
+        assert_eq!(swap.capacity, Some(131072 * 1024));
+        // The CRI Version RPC fails (absent socket) exactly as before the
+        // machine-derived wiring.
+        assert_eq!(info.container_runtime_version, "unknown");
     }
 
     async fn get_node(
@@ -1322,6 +1416,42 @@ mod tests {
                 ("pods", "110"),
                 ("scheduling.k8s.io/foo", "5")
             ])
+        );
+    }
+
+    /// `TestMachineInfo` "allocatable memory does not double-count hugepages
+    /// reservations" (nodestatus/setters_test.go:565-593): a hugepage capacity
+    /// entry is removed from allocatable memory (never below zero), while the
+    /// hugepage entry itself is kept.
+    #[test]
+    fn allocatable_hugepages_subtracted_from_memory() {
+        let mut status = kubernetes_rs_common::resources::NodeStatus {
+            capacity: resources(&[
+                ("memory", "1024Mi"),
+                ("hugepages-2Mi", "1Mi"),
+                ("pods", "110"),
+            ]),
+            ..Default::default()
+        };
+        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert_eq!(
+            status.allocatable,
+            resources(&[
+                ("memory", "1023Mi"),
+                ("hugepages-2Mi", "1Mi"),
+                ("pods", "110"),
+            ])
+        );
+
+        // Hugepage reservation larger than memory clamps to zero.
+        let mut status = kubernetes_rs_common::resources::NodeStatus {
+            capacity: resources(&[("memory", "1Mi"), ("hugepages-2Mi", "4Mi")]),
+            ..Default::default()
+        };
+        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert_eq!(
+            status.allocatable,
+            resources(&[("memory", "0"), ("hugepages-2Mi", "4Mi")])
         );
     }
     use kubernetes_rs_common::resources::pod::{PodCondition, PodSpec};

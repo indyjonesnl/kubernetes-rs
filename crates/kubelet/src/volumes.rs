@@ -116,9 +116,12 @@ pub struct VolumeManager {
     pub token_manager: kubernetes_rs_common::auth::TokenManager,
     /// The node's `status.allocatable`, used to default an unset downwardAPI
     /// `limits.*` the way upstream `defaultPodLimitsForDownwardAPI`
-    /// (`pkg/kubelet/kubelet_resources.go:43-47`) does. Seeded from the same
-    /// [`crate::kubelet::node_allocatable_map`] the kubelet posts in NodeStatus,
-    /// so a volume file and the NodeStatus can never disagree.
+    /// (`pkg/kubelet/kubelet_resources.go:43-47`) does. The production kubelet
+    /// seeds it from the machine-derived `NodeCapacityInfo::allocatable` the
+    /// kubelet posts in NodeStatus (the same map the CRI runtime is built
+    /// with); the public constructors fall back to
+    /// [`crate::kubelet::node_allocatable_map`] so a volume file and the
+    /// NodeStatus never disagree.
     pub node_allocatable: std::collections::HashMap<String, String>,
     /// The plugin registry. Built in `new` from the same host every plugin
     /// receives, so a plugin's directory can never disagree with the
@@ -265,6 +268,11 @@ impl VolumeManager {
     /// [`VolumeManager::new`] plus the kubelet's pod certificate manager, which
     /// the volume host hands to the projected `podCertificate` source
     /// (`kubeletVolumeHost.podCertificateManager`, `pkg/kubelet/volume_host.go:86`).
+    ///
+    /// The downwardAPI/projected `limits.*` default is the hardcoded
+    /// test/compat fallback ([`crate::kubelet::node_allocatable_map`]);
+    /// the production kubelet path uses
+    /// [`VolumeManager::new_with_pod_certificate_manager_and_allocatable`].
     pub fn new_with_pod_certificate_manager(
         volumes_base_path: String,
         storage: Option<Arc<kubernetes_rs_storage::StorageBackend>>,
@@ -277,6 +285,28 @@ impl VolumeManager {
             token_manager,
             pod_certificate_manager,
             None,
+            crate::kubelet::node_allocatable_map(),
+        )
+    }
+
+    /// The production counterpart of
+    /// [`VolumeManager::new_with_pod_certificate_manager`]: the downwardAPI
+    /// and projected volume plugins read the machine-derived allocatable
+    /// (`status.allocatable`) instead of the hardcoded fallback.
+    pub fn new_with_pod_certificate_manager_and_allocatable(
+        volumes_base_path: String,
+        storage: Option<Arc<kubernetes_rs_storage::StorageBackend>>,
+        token_manager: kubernetes_rs_common::auth::TokenManager,
+        pod_certificate_manager: Option<Arc<dyn crate::podcertificate::Manager>>,
+        node_allocatable: std::collections::HashMap<String, String>,
+    ) -> Self {
+        Self::new_inner(
+            volumes_base_path,
+            storage,
+            token_manager,
+            pod_certificate_manager,
+            None,
+            node_allocatable,
         )
     }
 
@@ -295,6 +325,7 @@ impl VolumeManager {
             token_manager,
             None,
             Some(crate::volume_plugins::empty_dir::fake_mount_deps().0),
+            crate::kubelet::node_allocatable_map(),
         )
     }
 
@@ -314,6 +345,7 @@ impl VolumeManager {
             token_manager,
             pod_certificate_manager,
             Some(crate::volume_plugins::empty_dir::fake_mount_deps().0),
+            crate::kubelet::node_allocatable_map(),
         )
     }
 
@@ -323,8 +355,8 @@ impl VolumeManager {
         token_manager: kubernetes_rs_common::auth::TokenManager,
         pod_certificate_manager: Option<Arc<dyn crate::podcertificate::Manager>>,
         empty_dir_mount_deps: Option<crate::volume_plugins::empty_dir::EmptyDirMountDeps>,
+        node_allocatable: std::collections::HashMap<String, String>,
     ) -> Self {
-        let node_allocatable = crate::kubelet::node_allocatable_map();
         let node_name_cell: Arc<std::sync::RwLock<String>> = Arc::default();
         let mut kubelet_host = crate::volume_plugins::KubeletVolumeHost::new(
             volumes_base_path.clone(),

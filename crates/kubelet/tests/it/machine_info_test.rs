@@ -244,3 +244,96 @@ fn machine_info_ephemeral_storage_capacity() {
     assert_ne!(s, "0");
     assert!(ephemeral_storage_capacity(&d.path().join("nope")).is_err());
 }
+
+// --- NodeCapacityInfo ------------------------------------------------------
+
+fn capacity_info_root(root: &Path) {
+    fake_machine(root, 2);
+    put(root, "proc/sys/kernel/osrelease", "6.1.0-test\n");
+    put(root, "etc/os-release", "PRETTY_NAME=\"Test OS 1.0\"\n");
+}
+
+#[test]
+fn node_capacity_info_build_machine_readable() {
+    let d = tempfile::tempdir().unwrap();
+    capacity_info_root(d.path());
+    let info = NodeCapacityInfo::build(d.path(), 110, 0);
+    // Capacity: machine-derived, plus ephemeral-storage from the rootfs.
+    assert_eq!(info.capacity["cpu"], "2");
+    assert_eq!(info.capacity["memory"], "2000Mi"); // 2048000 kB
+    assert_eq!(info.capacity["pods"], "110");
+    assert!(
+        info.capacity
+            .get("ephemeral-storage")
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "ephemeral-storage from the root fs expected, got {:?}",
+        info.capacity.get("ephemeral-storage")
+    );
+    // Allocable copies capacity (empty reservation, no hugepages).
+    assert_eq!(info.allocatable, info.capacity);
+    // Identity inputs.
+    let m = info.machine_info.clone().expect("machine info readable");
+    assert_eq!(m.num_cores, 2);
+    assert_eq!(m.swap_capacity, 1024 * 1024);
+    assert_eq!(m.machine_id, "mid");
+    assert_eq!(m.system_uuid, "uuid");
+    assert_eq!(m.boot_id, "boot");
+    assert_eq!(info.version_info.kernel_version, "6.1.0-test");
+    assert_eq!(info.version_info.container_os_version, "Test OS 1.0");
+}
+
+#[test]
+fn node_capacity_info_build_with_hugepages() {
+    let d = tempfile::tempdir().unwrap();
+    capacity_info_root(d.path());
+    put(
+        d.path(),
+        "sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages",
+        "4\n",
+    );
+    let info = NodeCapacityInfo::build(d.path(), 110, 0);
+    // hugepage capacity comes from the machine (4 x 2Mi = 8Mi), and the
+    // reserved memory comes out of allocatable (but not hugepages themselves).
+    assert_eq!(info.capacity["hugepages-2Mi"], "8Mi");
+    // allocatable subtracts the hugepages from memory: 2000Mi - 8Mi = 1992Mi
+    assert_eq!(info.allocatable["memory"], "1992Mi");
+    assert_eq!(info.allocatable["hugepages-2Mi"], "8Mi");
+    // cpu/pods are unchanged by hugepages.
+    assert_eq!(info.allocatable["cpu"], "2");
+    assert_eq!(info.allocatable["pods"], "110");
+}
+
+#[test]
+fn node_capacity_info_build_machine_unreadable() {
+    // Nonexistent root: machine info read fails.
+    let d = tempfile::tempdir().unwrap();
+    let bogus = d.path().join("nope");
+    let info = NodeCapacityInfo::build(&bogus, 110, 0);
+    // Error branch of MachineInfo setter: cpu 0 / memory 0 / pods maxPods and
+    // NO ephemeral-storage entry (the Ready condition reports the missing key).
+    assert_eq!(info.capacity["cpu"], "0");
+    assert_eq!(info.capacity["memory"], "0");
+    assert_eq!(info.capacity["pods"], "110");
+    assert!(!info.capacity.contains_key("ephemeral-storage"));
+    assert_eq!(info.allocatable, info.capacity);
+    assert!(info.machine_info.is_none());
+    // Version info degrades gracefully: the readers never fail, they answer
+    // "Unknown" (osrelease/os-release missing).
+    assert_eq!(info.version_info.kernel_version, "Unknown");
+    assert_eq!(info.version_info.container_os_version, "Unknown");
+}
+
+#[test]
+fn node_capacity_info_build_uses_max_pods_and_pods_per_core() {
+    let d = tempfile::tempdir().unwrap();
+    capacity_info_root(d.path());
+    // podsPerCore 0: pods == maxPods; podsPerCore 2 with 2 cores: 4.
+    let info = NodeCapacityInfo::build(d.path(), 7, 0);
+    assert_eq!(info.capacity["pods"], "7");
+    let info = NodeCapacityInfo::build(d.path(), 110, 2);
+    assert_eq!(info.capacity["pods"], "4");
+    // podsPerCore capped by maxPods.
+    let info = NodeCapacityInfo::build(d.path(), 3, 2);
+    assert_eq!(info.capacity["pods"], "3");
+}

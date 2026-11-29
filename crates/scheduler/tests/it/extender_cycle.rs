@@ -1,0 +1,202 @@
+//! Extenders in the scheduling cycle: `findNodesThatPassExtenders` and the
+//! extender part of `prioritizeNodes` (pkg/scheduler/schedule_one.go), driven
+//! like pkg/scheduler/extender_test.go `TestSchedulerWithExtenders` with a
+//! fake extender served over HTTP.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use kubernetes_rs_common::resources::{Node, Pod};
+use kubernetes_rs_scheduler::diagnosis::Diagnosis;
+use kubernetes_rs_scheduler::extender::{ExtenderConfig, HttpExtender};
+use kubernetes_rs_scheduler::fwk::Code;
+use kubernetes_rs_scheduler::scheduler::Scheduler;
+use kubernetes_rs_storage::MemoryStorage;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// Serve `verb -> (status, body)` forever on a local port; unknown verbs 404.
+async fn serve(routes: Vec<(&'static str, u16, String)>) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 1 << 20];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (code, body) = routes
+                    .iter()
+                    .find(|(v, _, _)| path.ends_with(&format!("/{v}")))
+                    .map(|(_, c, b)| (*c, b.clone()))
+                    .unwrap_or((404, String::new()));
+                let resp = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn node(name: &str) -> Node {
+    serde_json::from_value(serde_json::json!({
+        "metadata": {"name": name, "labels": {
+            "kubernetes.io/hostname": name, "kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}},
+        "status": {
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "capacity": {"cpu": "4", "memory": "8Gi", "pods": "110"},
+            "allocatable": {"cpu": "4", "memory": "8Gi", "pods": "110"}
+        }
+    }))
+    .unwrap()
+}
+
+fn pod() -> Pod {
+    serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "p", "namespace": "default", "uid": "u1"},
+        "spec": {"containers": [{"name": "c", "image": "i"}]}
+    }))
+    .unwrap()
+}
+
+fn scheduler(exts: Vec<ExtenderConfig>) -> Scheduler<MemoryStorage> {
+    Scheduler::new_with_name(
+        Arc::new(MemoryStorage::new()),
+        1,
+        "default-scheduler".into(),
+    )
+    .with_extenders(
+        exts.iter()
+            .map(|c| Arc::new(HttpExtender::new(c).unwrap()))
+            .collect(),
+    )
+}
+
+async fn pick(s: &Scheduler<MemoryStorage>, diag: &mut Diagnosis) -> Option<String> {
+    let nodes = vec![node("n1"), node("n2")];
+    s.select_node_inner(&pod(), &nodes, &[], &HashMap::new(), diag)
+        .await
+        .map(|n| n.0.metadata.name)
+}
+
+fn cfg(url: &str) -> ExtenderConfig {
+    ExtenderConfig {
+        url_prefix: url.to_string(),
+        node_cache_capable: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn extender_cycle_filter_removes_nodes_and_records_status() {
+    let url = serve(vec![(
+        "filter",
+        200,
+        r#"{"NodeNames":["n2"],"FailedNodes":{"n1":"extender says no"}}"#.into(),
+    )])
+    .await;
+    let s = scheduler(vec![ExtenderConfig {
+        filter_verb: "filter".into(),
+        ..cfg(&url)
+    }]);
+    let mut diag = Diagnosis::default();
+    assert_eq!(pick(&s, &mut diag).await.as_deref(), Some("n2"));
+    assert_eq!(diag.node_code("n1"), Code::Unschedulable);
+    assert!(diag.unschedulable_plugins.contains("Extender"));
+}
+
+#[tokio::test]
+async fn extender_cycle_filter_failed_and_unresolvable_takes_precedence() {
+    let url = serve(vec![(
+        "filter",
+        200,
+        r#"{"NodeNames":[],"FailedNodes":{"n1":"a","n2":"b"},"FailedAndUnresolvableNodes":{"n1":"c"}}"#.into(),
+    )])
+    .await;
+    let s = scheduler(vec![ExtenderConfig {
+        filter_verb: "filter".into(),
+        ..cfg(&url)
+    }]);
+    let mut diag = Diagnosis::default();
+    assert_eq!(pick(&s, &mut diag).await, None);
+    assert_eq!(diag.node_code("n1"), Code::UnschedulableAndUnresolvable);
+    assert_eq!(diag.node_code("n2"), Code::Unschedulable);
+    assert!(diag.scheduling_error.is_none());
+}
+
+#[tokio::test]
+async fn extender_cycle_filter_error_is_scheduling_error_unless_ignorable() {
+    let url = serve(vec![("filter", 500, String::new())]).await;
+    let c = ExtenderConfig {
+        filter_verb: "filter".into(),
+        ..cfg(&url)
+    };
+    let mut diag = Diagnosis::default();
+    assert_eq!(pick(&scheduler(vec![c.clone()]), &mut diag).await, None);
+    assert!(diag.scheduling_error.is_some());
+
+    let mut diag = Diagnosis::default();
+    let ignorable = ExtenderConfig {
+        ignorable: true,
+        ..c
+    };
+    assert!(pick(&scheduler(vec![ignorable]), &mut diag).await.is_some());
+    assert!(diag.scheduling_error.is_none());
+}
+
+#[tokio::test]
+async fn extender_cycle_prioritize_decides_between_equal_nodes() {
+    for (best, scores) in [
+        (
+            "n1",
+            r#"[{"Host":"n1","Score":10},{"Host":"n2","Score":1}]"#,
+        ),
+        (
+            "n2",
+            r#"[{"Host":"n1","Score":1},{"Host":"n2","Score":10}]"#,
+        ),
+    ] {
+        let url = serve(vec![("prioritize", 200, scores.into())]).await;
+        let s = scheduler(vec![ExtenderConfig {
+            prioritize_verb: "prioritize".into(),
+            weight: 1,
+            ..cfg(&url)
+        }]);
+        let mut diag = Diagnosis::default();
+        assert_eq!(pick(&s, &mut diag).await.as_deref(), Some(best));
+    }
+}
+
+#[tokio::test]
+async fn extender_cycle_prioritize_error_gives_no_score_but_schedules() {
+    let url = serve(vec![("prioritize", 500, String::new())]).await;
+    let s = scheduler(vec![ExtenderConfig {
+        prioritize_verb: "prioritize".into(),
+        weight: 1,
+        ..cfg(&url)
+    }]);
+    let mut diag = Diagnosis::default();
+    assert!(pick(&s, &mut diag).await.is_some());
+    assert!(diag.scheduling_error.is_none());
+}
+
+#[tokio::test]
+async fn extender_cycle_uninterested_extender_is_skipped() {
+    // managedResources set and the pod requests none of them.
+    let url = serve(vec![("filter", 500, String::new())]).await;
+    let s = scheduler(vec![ExtenderConfig {
+        filter_verb: "filter".into(),
+        managed_resources: vec![kubernetes_rs_scheduler::extender::ExtenderManagedResource {
+            name: "example.com/foo".into(),
+            ignored_by_scheduler: false,
+        }],
+        ..cfg(&url)
+    }]);
+    let mut diag = Diagnosis::default();
+    assert!(pick(&s, &mut diag).await.is_some());
+}

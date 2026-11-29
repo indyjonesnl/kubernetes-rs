@@ -1368,6 +1368,37 @@ pub fn load_profiles(path: &str) -> Result<crate::profile::Map, String> {
     profiles_from_config(&doc, scoring).map_err(|e| format!("invalid config {path}: {e}"))
 }
 
+/// The `extenders` of a `KubeSchedulerConfiguration` as [`HttpExtender`]s
+/// (`NewHTTPExtender` per entry, cmd/kube-scheduler/app/options + scheduler.go
+/// `buildExtenders`). Validation of the list is part of
+/// [`profiles_from_config`].
+pub fn extenders_from_config(
+    doc: &str,
+) -> Result<Vec<std::sync::Arc<crate::extender::HttpExtender>>, String> {
+    #[derive(Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        extenders: Vec<crate::extender::ExtenderConfig>,
+    }
+    let d: Doc = serde_yaml::from_str(doc).map_err(|e| e.to_string())?;
+    d.extenders
+        .iter()
+        .map(|c| {
+            crate::extender::HttpExtender::new(c)
+                .map(std::sync::Arc::new)
+                .map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+/// [`extenders_from_config`] over the file at `path`.
+pub fn load_extenders(
+    path: &str,
+) -> Result<Vec<std::sync::Arc<crate::extender::HttpExtender>>, String> {
+    let doc = std::fs::read_to_string(path).map_err(|e| format!("reading config {path}: {e}"))?;
+    extenders_from_config(&doc).map_err(|e| format!("invalid config {path}: {e}"))
+}
+
 /// `validateFunctionShape` (validation_pluginargs.go:176-211).
 fn validate_function_shape(shape: &[UtilizationShapePoint], path: &Path) -> ErrorList {
     const MIN_UTILIZATION: i32 = 0;

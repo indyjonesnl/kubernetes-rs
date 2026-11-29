@@ -346,6 +346,13 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?,
     };
 
+    let extenders = match &args.config {
+        Some(path) => {
+            scheduler_config::load_extenders(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?
+        }
+        None => Vec::new(),
+    };
+
     info!(
         "Starting kubernetes-rs Scheduler {}",
         kubernetes_rs_common::build_info::version_line()
@@ -447,11 +454,10 @@ async fn main() -> Result<()> {
             tokio::spawn(async move { elector.run(ctx).await })
         };
 
-        let scheduler = Arc::new(Scheduler::new_with_profiles(
-            storage,
-            args.interval,
-            profiles.clone(),
-        ));
+        let scheduler = Arc::new(
+            Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
+                .with_extenders(extenders.clone()),
+        );
         loop {
             while !elector.is_leader() {
                 tokio::select! {
@@ -490,11 +496,10 @@ async fn main() -> Result<()> {
         }
     } else {
         warn!("Leader election disabled - running in single-instance mode");
-        let scheduler = Arc::new(Scheduler::new_with_profiles(
-            storage,
-            args.interval,
-            profiles.clone(),
-        ));
+        let scheduler = Arc::new(
+            Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
+                .with_extenders(extenders.clone()),
+        );
         tokio::select! {
             r = scheduler.run() => r?,
             _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
@@ -572,12 +577,17 @@ async fn run_api_mode(
         ),
     );
 
+    let extenders = match &args.config {
+        Some(path) => {
+            scheduler_config::load_extenders(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?
+        }
+        None => Vec::new(),
+    };
     let backend = data_plane::ApiBackend::new(client);
-    let scheduler = Arc::new(Scheduler::new_api_with_profiles(
-        backend,
-        args.interval,
-        profiles.clone(),
-    ));
+    let scheduler = Arc::new(
+        Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
+            .with_extenders(extenders),
+    );
     info!("Scheduler starting (API mode, single instance, no leader election)");
     // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler cancels the
     // run context on SIGTERM/SIGINT.

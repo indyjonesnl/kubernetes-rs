@@ -16,6 +16,7 @@ mod coverage_affinity_taints;
 mod coverage_topology_preempt_score;
 mod extender;
 mod extender_bind_preempt;
+mod extender_cycle;
 mod predicates_test;
 mod preempt_support;
 mod preemption_test;

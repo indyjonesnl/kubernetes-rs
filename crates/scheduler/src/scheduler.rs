@@ -238,6 +238,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// a cycle is driven directly, where the listers fall back to an
     /// in-process list. API mode keeps its reflectors in the `DataPlane`.
     pub(crate) storage_volumes: std::sync::OnceLock<Arc<crate::data_plane::VolumeReflectors>>,
+    /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
+    pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
 }
 
 /// See [`Scheduler::before_preempt_pod`].
@@ -268,6 +270,7 @@ impl Scheduler<StorageBackend> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            extenders: Vec::new(),
         }
     }
 }
@@ -304,7 +307,90 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            extenders: Vec::new(),
         }
+    }
+
+    /// Install the extenders (`WithExtenders`, scheduler.go).
+    pub fn with_extenders(mut self, extenders: Vec<Arc<crate::extender::HttpExtender>>) -> Self {
+        self.extenders = extenders;
+        self
+    }
+
+    /// `hasExtenderFilters` (schedule_one.go).
+    fn has_extender_filters(&self) -> bool {
+        self.extenders.iter().any(|e| e.is_filter())
+    }
+
+    /// `hasScoring` (schedule_one.go): score plugins or a prioritizing extender.
+    fn has_scoring(&self, fw: &crate::framework_runtime::Framework) -> bool {
+        fw.has_score_plugins() || self.extenders.iter().any(|e| e.is_prioritizer())
+    }
+
+    /// `findNodesThatPassExtenders` (schedule_one.go): extenders run in order,
+    /// each seeing what the previous one left. Rejections are recorded as the
+    /// nodes' status (`Unschedulable`, or `UnschedulableAndUnresolvable` which
+    /// takes precedence); an ignorable extender's error is skipped.
+    async fn find_nodes_that_pass_extenders<'a>(
+        &self,
+        pod: &Pod,
+        mut feasible: Vec<NodeEval<'a>>,
+        diag: &mut Diagnosis,
+    ) -> Result<Vec<NodeEval<'a>>, String> {
+        for extender in &self.extenders {
+            if feasible.is_empty() {
+                break;
+            }
+            if !extender.is_interested(pod) {
+                continue;
+            }
+            let nodes: Vec<Node> = feasible.iter().map(|e| e.node.clone()).collect();
+            let outcome = match extender.filter(pod, &nodes).await {
+                Ok(o) => o,
+                Err(e) => {
+                    if extender.is_ignorable() {
+                        info!(
+                            "Skipping extender {} as it returned error and has ignorable flag set: {}",
+                            extender.name(),
+                            e
+                        );
+                        continue;
+                    }
+                    return Err(e.to_string());
+                }
+            };
+            for node in outcome.failed_and_unresolvable_nodes.keys() {
+                diag.set_node_code(node, crate::fwk::Code::UnschedulableAndUnresolvable);
+            }
+            for node in outcome.failed_nodes.keys() {
+                if outcome.failed_and_unresolvable_nodes.contains_key(node) {
+                    continue;
+                }
+                diag.set_node_code(node, crate::fwk::Code::Unschedulable);
+            }
+            diag.add_node_reasons(
+                outcome
+                    .failed_and_unresolvable_nodes
+                    .values()
+                    .cloned()
+                    .chain(
+                        outcome
+                            .failed_nodes
+                            .iter()
+                            .filter(|(n, _)| {
+                                !outcome.failed_and_unresolvable_nodes.contains_key(*n)
+                            })
+                            .map(|(_, m)| m.clone()),
+                    ),
+            );
+            let keep: std::collections::HashSet<&str> = outcome
+                .filtered
+                .iter()
+                .map(|n| n.metadata.name.as_str())
+                .collect();
+            feasible.retain(|e| keep.contains(e.node.metadata.name.as_str()));
+        }
+        Ok(feasible)
     }
 
     /// `frameworkForPod` (schedule_one.go:390-396).
@@ -2210,9 +2296,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         if num_all_nodes == 0 {
             return None;
         }
-        // schedule_one.go:634-636: without scoring (and without extender
-        // filters, which kubernetes-rs has none of) one feasible node is enough.
-        let num_nodes_to_find = if fw.has_score_plugins() {
+        // schedule_one.go:634-636: without scoring and without extender
+        // filters one feasible node is enough.
+        let num_nodes_to_find = if self.has_extender_filters() || self.has_scoring(fw) {
             num_feasible_nodes_to_find(
                 fw.percentage_of_nodes_to_score,
                 self.profiles.percentage_of_nodes_to_score,
@@ -2350,6 +2436,28 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 crate::fwk::Code::Success,
                 begin_check_node,
             );
+            // `findNodesThatPassExtenders` (schedule_one.go:538, :596):
+            // after the filter plugins, for the nominated node and for the
+            // full search alike.
+            if !feasible.is_empty() && !self.extenders.is_empty() {
+                let before = feasible.len();
+                match self
+                    .find_nodes_that_pass_extenders(pod, std::mem::take(&mut feasible), diag)
+                    .await
+                {
+                    Ok(f) => feasible = f,
+                    Err(e) => {
+                        diag.scheduling_error = Some(e);
+                        return None;
+                    }
+                }
+                // schedule_one.go:540-551: "we put fwk.ExtenderName to
+                // pInfo.UnschedulablePlugins" when extenders removed nodes
+                // from the full search.
+                if full_search && feasible.len() != before {
+                    diag.unschedulable_plugins.insert("Extender".to_string());
+                }
+            }
             if !full_search {
                 if feasible.is_empty() {
                     nominated_failed = true;
@@ -2401,7 +2509,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             // (framework.go:1273-1382), then `newSortedNodeScores(..).Pop()`
             // (schedule_one.go:465-466).
             let n = feasible.len();
-            let totals = if !fw.has_score_plugins() {
+            let mut randomizers = vec![0i64; n];
+            let mut totals = if !fw.has_score_plugins() && self.extenders.is_empty() {
                 // prioritizeNodes :802-811: every node scores 1.
                 vec![1i64; n]
             } else {
@@ -2444,12 +2553,57 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                 }
             };
-            let mut sorted = crate::score::SortedNodeScores::new(
+            // prioritizeNodes (schedule_one.go:826-880): each interested
+            // extender scores the feasible nodes (in parallel upstream);
+            // `score * weight * (MaxNodeScore / MaxExtenderPriority)` is added
+            // to the node's total, and the node gets a random tie-breaker.
+            if !self.extenders.is_empty() {
+                let feasible_nodes: Vec<Node> = feasible.iter().map(|e| e.node.clone()).collect();
+                let interested: Vec<&Arc<crate::extender::HttpExtender>> = self
+                    .extenders
+                    .iter()
+                    .filter(|e| e.is_interested(pod))
+                    .collect();
+                let results = futures::future::join_all(
+                    interested
+                        .iter()
+                        .map(|e| e.prioritize(pod, &feasible_nodes)),
+                )
+                .await;
+                let scale = crate::score::MAX_NODE_SCORE / crate::extender::MAX_EXTENDER_PRIORITY;
+                for (ext, res) in interested.iter().zip(results) {
+                    let (list, weight) = match res {
+                        Ok(r) => r,
+                        Err(e) => {
+                            // "Prioritization errors from extender can be
+                            // ignored, let k8s/other extenders determine the
+                            // priorities".
+                            debug!(
+                                "Failed to run extender's priority function. No score given by this extender. extender={} error={}",
+                                ext.name(),
+                                e
+                            );
+                            continue;
+                        }
+                    };
+                    for hp in list {
+                        if let Some(i) = feasible
+                            .iter()
+                            .position(|e| e.node.metadata.name == hp.host)
+                        {
+                            totals[i] += hp.score * weight * scale;
+                            randomizers[i] = random_offset(1 << 30) as i64 + 1;
+                        }
+                    }
+                }
+            }
+            let mut sorted = crate::score::SortedNodeScores::with_randomizers(
                 feasible
                     .iter()
                     .map(|e| e.node.metadata.name.clone())
                     .collect(),
                 totals.clone(),
+                randomizers,
             );
             let idx = sorted.pop_index()?;
             sorted_others = Some(sorted);

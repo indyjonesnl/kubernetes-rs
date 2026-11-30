@@ -1866,7 +1866,14 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::registry::rest::RestS
             .into_iter()
             .map(|obj| self.decoded(obj))
             .collect();
-        crate::handlers::filtering::apply_selectors(&mut items, list_options)?;
+        crate::handlers::filtering::apply_selectors(
+            &mut items,
+            list_options,
+            kubernetes_rs_common::field_label::resource_type_for(
+                &self.qualified_resource.group,
+                &self.qualified_resource.resource,
+            ),
+        )?;
         let page = page_for_delete_collection(items, list_options, revision)?;
         let items =
             Store::delete_collection(self, ctx, page.items, delete_validation, options).await?;

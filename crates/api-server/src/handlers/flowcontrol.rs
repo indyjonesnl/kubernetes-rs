@@ -216,7 +216,15 @@ pub async fn list_priority_level_configurations(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "flowcontrol.apiserver.k8s.io",
+            "v1",
+            "PriorityLevelConfiguration",
+        ),
+    )?;
 
     let mut list = List::new(
         "PriorityLevelConfigurationList",
@@ -467,7 +475,15 @@ pub async fn list_flow_schemas(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "flowcontrol.apiserver.k8s.io",
+            "v1",
+            "FlowSchema",
+        ),
+    )?;
 
     let mut list = List::new("FlowSchemaList", "flowcontrol.apiserver.k8s.io/v1", items);
     list.metadata.resource_version = Some(

@@ -403,7 +403,7 @@ pub async fn list_custom_resources(
     // x-kubernetes-selectable-fields) and label selector. The shared helper
     // serialises each CR exactly once. Runs AFTER conversion so the selector
     // sees the requested-version field layout.
-    crate::handlers::filtering::apply_selectors(&mut crs, &params)?;
+    crate::handlers::filtering::apply_custom_resource_selectors(&mut crs, &params)?;
 
     // The list envelope MUST carry the typed list kind + the CRD's
     // group/version (e.g. CertificateList / cert-manager.io/v1), not the
@@ -547,7 +547,7 @@ pub async fn watch_custom_resources(
 
     match namespace {
         Some(ns) => {
-            crate::handlers::watch::watch_namespaced_converted::<CustomResource>(
+            crate::handlers::watch::watch_namespaced_custom::<CustomResource>(
                 state,
                 auth_ctx,
                 ns,
@@ -560,7 +560,7 @@ pub async fn watch_custom_resources(
             .await
         }
         None => {
-            crate::handlers::watch::watch_cluster_scoped_converted::<CustomResource>(
+            crate::handlers::watch::watch_cluster_scoped_custom::<CustomResource>(
                 state,
                 auth_ctx,
                 &resource_type,

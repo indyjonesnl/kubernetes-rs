@@ -412,6 +412,87 @@ pub fn selectable_fields(kind: &str, obj: &Value) -> Option<BTreeMap<String, Str
     })
 }
 
+/// The group/version/kind a request is for: the key of
+/// `Scheme.ConvertFieldLabel` and of the registry's `GetAttrs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceType {
+    pub group: &'static str,
+    pub version: &'static str,
+    pub kind: &'static str,
+}
+
+impl ResourceType {
+    pub const fn new(group: &'static str, version: &'static str, kind: &'static str) -> Self {
+        Self {
+            group,
+            version,
+            kind,
+        }
+    }
+
+    /// Parse a core/group `apiVersion` (`"v1"`, `"apps/v1"`).
+    pub const fn from_api_version(api_version: &'static str, kind: &'static str) -> Self {
+        // const-friendly split on '/'
+        let b = api_version.as_bytes();
+        let mut i = 0;
+        while i < b.len() && b[i] != b'/' {
+            i += 1;
+        }
+        if i == b.len() {
+            return Self::new("", api_version, kind);
+        }
+        let (g, v) = api_version.split_at(i);
+        let (_, v) = v.split_at(1);
+        Self::new(g, v, kind)
+    }
+}
+
+/// The [`ResourceType`] for a `group` + plural `resource` name, for the kinds
+/// that have their own field label conversion or `GetAttrs` upstream (served at
+/// the version the API server serves). Anything else is the empty
+/// `ResourceType`, which `convert_field_label` and `fields_for` treat exactly
+/// as upstream treats a kind without them: `metadata.name` and
+/// `metadata.namespace` only.
+pub fn resource_type_for(group: &str, resource: &str) -> ResourceType {
+    match (group, resource) {
+        ("", "pods") => ResourceType::new("", "v1", "Pod"),
+        ("", "nodes") => ResourceType::new("", "v1", "Node"),
+        ("", "replicationcontrollers") => ResourceType::new("", "v1", "ReplicationController"),
+        ("", "events") => ResourceType::new("", "v1", "Event"),
+        ("", "namespaces") => ResourceType::new("", "v1", "Namespace"),
+        ("", "secrets") => ResourceType::new("", "v1", "Secret"),
+        ("", "services") => ResourceType::new("", "v1", "Service"),
+        ("", "persistentvolumes") => ResourceType::new("", "v1", "PersistentVolume"),
+        ("", "persistentvolumeclaims") => ResourceType::new("", "v1", "PersistentVolumeClaim"),
+        ("", "configmaps") => ResourceType::new("", "v1", "ConfigMap"),
+        ("apps", "replicasets") => ResourceType::new("apps", "v1", "ReplicaSet"),
+        ("batch", "jobs") => ResourceType::new("batch", "v1", "Job"),
+        ("events.k8s.io", "events") => ResourceType::new("events.k8s.io", "v1", "Event"),
+        ("certificates.k8s.io", "certificatesigningrequests") => {
+            ResourceType::new("certificates.k8s.io", "v1", "CertificateSigningRequest")
+        }
+        ("certificates.k8s.io", "clustertrustbundles") => {
+            ResourceType::new("certificates.k8s.io", "v1beta1", "ClusterTrustBundle")
+        }
+        ("certificates.k8s.io", "podcertificaterequests") => {
+            ResourceType::new("certificates.k8s.io", "v1beta1", "PodCertificateRequest")
+        }
+        ("coordination.k8s.io", "leasecandidates") => {
+            ResourceType::new("coordination.k8s.io", "v1beta1", "LeaseCandidate")
+        }
+        ("resource.k8s.io", "resourceslices") => {
+            ResourceType::new("resource.k8s.io", "v1", "ResourceSlice")
+        }
+        ("resource.k8s.io", "resourceclaims") => {
+            ResourceType::new("resource.k8s.io", "v1", "ResourceClaim")
+        }
+        ("resource.k8s.io", "resourceclaimtemplates") => {
+            ResourceType::new("resource.k8s.io", "v1", "ResourceClaimTemplate")
+        }
+        _ => ResourceType::new("", "", ""),
+    }
+}
+
 /// Transform `selector` for a request on `group/version` + `kind`, exactly as
 /// the API server does before listing, watching or deleting a collection
 /// (`handlers/get.go:212-224`, `handlers/delete.go:251-262`): every label goes

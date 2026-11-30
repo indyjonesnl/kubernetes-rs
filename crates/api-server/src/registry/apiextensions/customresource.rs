@@ -1277,7 +1277,7 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             &self.store.storage,
         )
         .await?;
-        crate::handlers::filtering::apply_selectors(&mut items, list_options)?;
+        crate::handlers::filtering::apply_custom_resource_selectors(&mut items, list_options)?;
         let page =
             crate::registry::generic::page_for_delete_collection(items, list_options, revision)?;
         let items = self

@@ -219,7 +219,11 @@ pub async fn list(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut limit_ranges, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut limit_ranges,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
+    )?;
 
     let mut list = List::new("LimitRangeList", "v1", limit_ranges);
     list.metadata.resource_version = Some(
@@ -270,7 +274,11 @@ pub async fn list_all(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut limit_ranges, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut limit_ranges,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
+    )?;
 
     let mut list = List::new("LimitRangeList", "v1", limit_ranges);
     list.metadata.resource_version = Some(

@@ -53,6 +53,7 @@ finds.
 |---|---|---|
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
+| selectable-fields (field label whitelist, `ToSelectableFields`) | P1 | done |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |

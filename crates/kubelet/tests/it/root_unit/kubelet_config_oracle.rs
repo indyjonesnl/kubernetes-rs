@@ -16,14 +16,25 @@ const KNOWN_DECODE_GAPS: &[(&str, &str)] = &[(
 )];
 
 /// Fixtures that decode but still differ from upstream, with the *exact*
-/// Rust-side validation errors we produce today. The exception is narrow:
-/// defaults must still match upstream, errors must equal this pinned list, and
-/// that list must still differ from upstream (so a fix forces removal).
-const KNOWN_DIVERGENCES: &[(&str, &str, &[&str])] = &[(
-    "system-log-query-gate-on",
-    "no featureGates field: validation reads the process-global gate, not a per-config copy (validation.go:58-64)",
-    &["invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery"],
-)];
+/// Rust-side validation errors we produce today. Empty: no known divergences.
+/// An entry must keep differing from upstream, so a fix forces its removal.
+const KNOWN_DIVERGENCES: &[(&str, &str, &[&str])] = &[];
+
+/// Fields with no upstream default: the Go-encoded value is exactly the input,
+/// so Rust's serialization must match it, including omitempty on empty values.
+const ENCODED_FIELDS: &[&str] = &[
+    "cpuManagerPolicyOptions",
+    "topologyManagerPolicyOptions",
+    "reservedSystemCPUs",
+    "reservedMemory",
+    "qosReserved",
+    "systemReservedCgroup",
+    "kubeReservedCgroup",
+    "kubeletCgroups",
+    "systemCgroups",
+    "cgroupRoot",
+    "featureGates",
+];
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/kubelet-config")
@@ -51,6 +62,14 @@ fn actual_defaults(c: &KubeletConfiguration) -> Value {
         "maxContainerRestartPeriodNs": c.effective_max_container_restart_period().as_nanos() as i64,
         "enableSystemLogHandler": c.system_log_handler_enabled(),
         "enableSystemLogQuery": c.system_log_query_enabled(),
+        "cpuManagerPolicyOptions": c.cpu_manager_policy_options.clone().unwrap_or_default(),
+        "topologyManagerPolicyOptions": c.topology_manager_policy_options.clone().unwrap_or_default(),
+        "reservedSystemCPUs": c.reserved_system_cpus.clone().unwrap_or_default(),
+        "qosReserved": c.qos_reserved.clone().unwrap_or_default(),
+        "systemReservedCgroup": c.system_reserved_cgroup.clone().unwrap_or_default(),
+        "kubeReservedCgroup": c.kube_reserved_cgroup.clone().unwrap_or_default(),
+        "kubeletCgroups": c.kubelet_cgroups.clone().unwrap_or_default(),
+        "featureGates": c.feature_gates.clone().unwrap_or_default(),
     })
 }
 
@@ -73,6 +92,19 @@ fn kubelet_config_matches_upstream_oracle() {
                 .unwrap_or_else(|_| panic!("{name}: run conformance/regen-kubelet-config.sh")),
         )
         .unwrap();
+        if let Some(derr) = expected.get("decodeError").and_then(|v| v.as_str()) {
+            // Upstream panics while defaulting (bad featureGates). Rust has no
+            // defaulting pass; validation must surface the same error text.
+            let config: KubeletConfiguration = serde_yaml::from_str(&yaml).unwrap();
+            let want = derr.rsplit(", error: ").next().unwrap();
+            let errs = config.validation_errors();
+            if errs != [want.to_string()] {
+                failures.push(format!(
+                    "{name}: upstream decode error {want:?}, got {errs:?}"
+                ));
+            }
+            continue;
+        }
         let config: KubeletConfiguration = match serde_yaml::from_str(&yaml) {
             Ok(c) => {
                 assert!(
@@ -90,6 +122,17 @@ fn kubelet_config_matches_upstream_oracle() {
             }
         };
         let errs = config.validation_errors();
+        // Serialization follows Go's omitempty: compare the fields that have no
+        // defaulting (so the encoded Go value is exactly the input) key by key.
+        let rust_json = serde_json::to_value(&config).unwrap();
+        for key in ENCODED_FIELDS {
+            let (got, want) = (rust_json.get(*key), expected["encoded"].get(*key));
+            if got != want {
+                failures.push(format!(
+                    "{name}: encoded {key}\n  got  {got:?}\n  want {want:?}"
+                ));
+            }
+        }
         let want_errs: Vec<String> = expected["errors"]
             .as_array()
             .unwrap()
@@ -184,22 +227,40 @@ fn kubelet_config_fixtures_roundtrip_semantically() {
             serde_json::to_value(&again).unwrap(),
             "{p:?}"
         );
-        assert_eq!(
-            first.validation_errors(),
-            again.validation_errors(),
-            "{p:?}"
-        );
+        // Go's omitempty drops explicit-empty values on encode, so a re-decoded
+        // `enforceNodeAllocatable: []` is defaulted to ["pods"]; only compare
+        // validation where no empty value was in play.
+        let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+        if !stem.contains("empty") {
+            assert_eq!(
+                first.validation_errors(),
+                again.validation_errors(),
+                "{p:?}"
+            );
+        }
     }
-    // Presence is preserved: explicit empty list stays Some([]), unset stays
-    // None, cgroupsPerQOS: false stays Some(false), "" stays Some("").
     let load = |n: &str| -> KubeletConfiguration {
         serde_yaml::from_str(&std::fs::read_to_string(dir().join(n)).unwrap()).unwrap()
     };
     let rt = |c: &KubeletConfiguration| -> KubeletConfiguration {
         serde_yaml::from_str(&serde_yaml::to_string(c).unwrap()).unwrap()
     };
-    let lists = rt(&load("explicit-empty-lists.yaml"));
-    assert_eq!(lists.enforce_node_allocatable, Some(vec![]));
+    // Decoding keeps presence (explicit empty list is Some([]), unset None,
+    // cgroupsPerQOS: false is Some(false), "" is Some("")); encoding follows
+    // Go's omitempty and drops the empty ones (oracle `encoded`), but keeps
+    // an explicit false.
+    assert_eq!(
+        load("explicit-empty-lists.yaml").enforce_node_allocatable,
+        Some(vec![])
+    );
+    assert_eq!(
+        load("explicit-empty-strings.yaml").cpu_manager_policy,
+        Some(String::new())
+    );
+    assert_eq!(
+        rt(&load("explicit-empty-lists.yaml")).enforce_node_allocatable,
+        None
+    );
     assert_eq!(rt(&load("defaults.yaml")).enforce_node_allocatable, None);
     assert_eq!(
         rt(&load("cgroups-per-qos-false.yaml")).cgroups_per_qos,
@@ -207,7 +268,7 @@ fn kubelet_config_fixtures_roundtrip_semantically() {
     );
     assert_eq!(
         rt(&load("explicit-empty-strings.yaml")).cpu_manager_policy,
-        Some(String::new())
+        None
     );
     assert_eq!(
         rt(&load("reserved-cpus.yaml"))

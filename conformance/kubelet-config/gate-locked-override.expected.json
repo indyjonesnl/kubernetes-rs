@@ -1,0 +1,5 @@
+{
+  "accepted": false,
+  "decodeError": "panic: failed to merge global and in-flight KubeletConfiguration while setting defaults, error: cannot set feature gate AnyVolumeDataSource to false, feature is locked to true",
+  "errors": []
+}

@@ -19,6 +19,14 @@ if [ "$branch" != "release-1.35" ]; then
   exit 1
 fi
 sha="$(git -C "$k8s" rev-parse HEAD)"
+# The oracle is only reproducible against one exact commit. UPSTREAM holds the
+# pin; moving it is a deliberate act: UPDATE_PIN=1 bash conformance/regen-kubelet-config.sh
+pinned="$(sed -n 's/^commit: //p' "$here/kubelet-config/UPSTREAM" 2>/dev/null || true)"
+if [ -n "$pinned" ] && [ "$sha" != "$pinned" ] && [ "${UPDATE_PIN:-}" != "1" ]; then
+  echo "error: $k8s is at $sha but conformance/kubelet-config/UPSTREAM pins $pinned." >&2
+  echo "       check out the pinned commit, or set UPDATE_PIN=1 to move the pin on purpose." >&2
+  exit 1
+fi
 desc="$(git -C "$k8s" describe --tags --always)"
 # Unique scratch dir: never touch or delete a pre-existing path.
 dst="$(mktemp -d "$k8s/cmd/zz-kubelet-config-oracle.XXXXXX")"

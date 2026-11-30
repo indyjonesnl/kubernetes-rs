@@ -13,12 +13,16 @@ import (
 	"fmt"
 	"os"
 
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
 	"k8s.io/kubernetes/pkg/kubelet/apis/config/scheme"
 	"k8s.io/kubernetes/pkg/kubelet/apis/config/validation"
 	utilcodec "k8s.io/kubernetes/pkg/kubelet/kubeletconfig/util/codec"
+	kubeletconfigv1beta1 "k8s.io/kubelet/config/v1beta1"
 	"k8s.io/utils/cpuset"
+	"sigs.k8s.io/yaml"
 )
 
 type result struct {
@@ -26,6 +30,9 @@ type result struct {
 	Accepted    bool     `json:"accepted"`
 	Errors      []string `json:"errors"`
 	Defaults    any      `json:"defaults,omitempty"`
+	// Encoded is the defaulted config re-encoded by the real v1beta1 encoder
+	// (Go's omitempty rules), as JSON.
+	Encoded any `json:"encoded,omitempty"`
 }
 
 type cpusetResult struct {
@@ -60,6 +67,31 @@ func cpusetMain(path string) {
 	}
 }
 
+// decode turns the panic SetDefaults_KubeletConfiguration raises for a bad
+// featureGates map (v1beta1/defaults.go:70-72) into an error.
+func decode(codecs *serializer.CodecFactory, data []byte) (kc *kubeletconfig.KubeletConfiguration, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			kc, err = nil, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return utilcodec.DecodeKubeletConfiguration(context.Background(), codecs, data)
+}
+
+func nilToEmptyMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func nilToEmptyBoolMap(m map[string]bool) map[string]bool {
+	if m == nil {
+		return map[string]bool{}
+	}
+	return m
+}
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "cpuset" {
 		cpusetMain(os.Args[2])
@@ -76,7 +108,7 @@ func main() {
 			panic(err)
 		}
 		r := result{Errors: []string{}}
-		kc, err := utilcodec.DecodeKubeletConfiguration(context.Background(), codecs, data)
+		kc, err := decode(codecs, data)
 		if err != nil {
 			r.DecodeError = err.Error()
 			out[path] = r
@@ -102,6 +134,22 @@ func main() {
 			"maxContainerRestartPeriodNs":   int64(kc.CrashLoopBackOff.MaxContainerRestartPeriod.Duration),
 			"enableSystemLogHandler":        kc.EnableSystemLogHandler,
 			"enableSystemLogQuery":          kc.EnableSystemLogQuery,
+			"cpuManagerPolicyOptions":       nilToEmptyMap(kc.CPUManagerPolicyOptions),
+			"topologyManagerPolicyOptions":  nilToEmptyMap(kc.TopologyManagerPolicyOptions),
+			"reservedSystemCPUs":            kc.ReservedSystemCPUs,
+			"qosReserved":                   nilToEmptyMap(kc.QOSReserved),
+			"systemReservedCgroup":          kc.SystemReservedCgroup,
+			"kubeReservedCgroup":            kc.KubeReservedCgroup,
+			"kubeletCgroups":                kc.KubeletCgroups,
+			"featureGates":                  nilToEmptyBoolMap(kc.FeatureGates),
+		}
+		if enc, eerr := utilcodec.EncodeKubeletConfig(kc, kubeletconfigv1beta1.SchemeGroupVersion); eerr == nil {
+			if js, jerr := yaml.YAMLToJSON(enc); jerr == nil {
+				var v any
+				if json.Unmarshal(js, &v) == nil {
+					r.Encoded = v
+				}
+			}
 		}
 		if verr := validation.ValidateKubeletConfiguration(kc, utilfeature.DefaultFeatureGate); verr != nil {
 			if agg, ok := verr.(utilerrors.Aggregate); ok {

@@ -1474,6 +1474,93 @@ pub fn resolve_gates(
     Ok(enabled)
 }
 
+/// A private copy of the process feature gate: `featureGate.DeepCopy()`
+/// (feature_gate.go:821-851) followed by `SetFromMap`, without touching the
+/// process-wide gates. ValidateKubeletConfiguration builds one per call
+/// (kubelet/apis/config/validation/validation.go:58-64) so a config's
+/// `featureGates` apply to its own validation only.
+#[derive(Clone, Debug)]
+pub struct LocalGates {
+    enabled_raw: Vec<(String, bool)>,
+    emulation: Version,
+    min_compat: Version,
+}
+
+impl LocalGates {
+    /// `DefaultFeatureGate.DeepCopy()`. Per-gate values forced through [`set`]
+    /// (tests, startup wiring) are carried over as explicit values so the copy
+    /// sees what [`enabled`] sees.
+    pub fn deep_copy() -> Self {
+        let cfg = config();
+        let mut enabled_raw = cfg.enabled_raw.clone();
+        if let Ok(resolved) = unsafe_set_from_map(
+            &enabled_raw,
+            cfg.emulation_version,
+            cfg.min_compatibility_version,
+        ) {
+            for &f in ALL_FEATURES {
+                let name = format!("{f:?}");
+                let now = STATES[f.idx()].load(Ordering::Relaxed);
+                let from_raw = named_gate_enabled(
+                    &name,
+                    &resolved,
+                    cfg.emulation_version,
+                    cfg.min_compatibility_version,
+                );
+                if now != from_raw {
+                    match enabled_raw.iter_mut().find(|(n, _)| *n == name) {
+                        Some(slot) => slot.1 = now,
+                        None => enabled_raw.push((name, now)),
+                    }
+                }
+            }
+        }
+        Self {
+            enabled_raw,
+            emulation: cfg.emulation_version,
+            min_compat: cfg.min_compatibility_version,
+        }
+    }
+
+    /// `SetFromMap` (feature_gate.go:440-469) on this copy: raw values are
+    /// recorded first, then everything is resolved. On error the copy keeps
+    /// the raw values, as upstream does; callers return immediately.
+    pub fn set_from_map(&mut self, m: &[(String, bool)]) -> Result<(), String> {
+        for (k, v) in m {
+            match self.enabled_raw.iter_mut().find(|(n, _)| n == k) {
+                Some(slot) => slot.1 = *v,
+                None => self.enabled_raw.push((k.clone(), *v)),
+            }
+        }
+        unsafe_set_from_map(&self.enabled_raw, self.emulation, self.min_compat).map(|_| ())
+    }
+
+    /// `Validate` (feature_gate.go:362-372).
+    pub fn validate(&self) -> Vec<String> {
+        match unsafe_set_from_map(&self.enabled_raw, self.emulation, self.min_compat) {
+            Ok(_) => Vec::new(),
+            Err(e) => vec![e],
+        }
+    }
+
+    /// `Enabled(key)` for any gate kube-apiserver registers; unknown names
+    /// are `false` (upstream panics, callers pass known names).
+    pub fn enabled_by_name(&self, name: &str) -> bool {
+        if upstream_gate(name).is_none() {
+            return false;
+        }
+        match unsafe_set_from_map(&self.enabled_raw, self.emulation, self.min_compat) {
+            Ok(resolved) => named_gate_enabled(name, &resolved, self.emulation, self.min_compat),
+            Err(_) => false,
+        }
+    }
+
+    /// `Enabled(feature)`.
+    pub fn enabled(&self, feature: Feature) -> bool {
+        self.enabled_by_name(&format!("{feature:?}"))
+    }
+}
+
 /// RAII guard that restores `feature` to its prior value on drop. Use in tests
 /// to scope a gate flip to a single test body.
 ///

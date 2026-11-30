@@ -28,8 +28,17 @@ fix lands the test tells you to delete it.
 
 - `KNOWN_DECODE_GAPS`: `image-maximum-gc-age-negative`. Config durations are
   unsigned `std::time::Duration`; upstream `metav1.Duration` is signed.
-- `KNOWN_DIVERGENCES`: `system-log-query-gate-on` (defaults still compared; errors pinned exactly). No per-config `featureGates`
-  copy in validation (validation.go:58-64).
+- `KNOWN_DIVERGENCES`: empty. Do not add a permanent exception.
+
+Per-config `featureGates` follow upstream: validation and gate-dependent
+defaulting run on `DeepCopy()` + `SetFromMap` of the process gates
+(`LocalGates`). Upstream panics while defaulting on a bad `featureGates` map;
+the oracle records that as `decodeError` and Rust must return the same error
+text from validation.
+
+The oracle compares every decoded field added so far plus Go's own encoding
+(`encoded`, v1beta1 encoder): fields without a default must serialize exactly
+as Go does (`omitempty` drops empty strings, lists and maps).
 
 Upstream rules in `ValidateKubeletConfiguration` that Rust does not implement
 yet (no fixtures until they are ported): nodeLeaseDurationSeconds, eventBurst,
@@ -40,7 +49,12 @@ serverTLSBootstrap, runOnce, taints, shutdown grace periods, memorySwap,
 hairpinMode, image pull credentials policy, tracing, memoryThrottlingFactor,
 podLogsDir, showHiddenMetricsForVersion.
 
-`kubelet-config/UPSTREAM` records the branch and exact commit the expectations
-were generated from. `regen-kubelet-config.sh` refuses to run unless the
-checkout is on `release-1.35`, and works in a unique temp dir under `cmd/`
-that it alone removes.
+`kubelet-config/UPSTREAM` pins the branch and exact commit. The script refuses
+to run against any other commit; move the pin on purpose with
+`UPDATE_PIN=1 bash conformance/regen-kubelet-config.sh`. It works in a unique
+temp dir under `cmd/` that it alone removes.
+
+Go map iteration is random: keep at most one error per `limits` map in a
+fixture, or the expected order is not reproducible.
+
+Standing rule: every substantial subsystem port ships with oracle fixtures.

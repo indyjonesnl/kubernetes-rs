@@ -421,3 +421,214 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
         &[("", "other")]
     )));
 }
+
+/// Mock with a mutable list source so a test can rewrite the list between
+/// `sync_once` cycles — the re-list path.
+struct MutableListLw {
+    source: Arc<Mutex<(Vec<Obj>, String)>>,
+    watch_calls: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for MutableListLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        Ok(self.source.lock().unwrap().clone())
+    }
+    async fn watch<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        self.watch_calls.lock().unwrap().push(rv);
+        Ok(Box::pin(futures::stream::empty()))
+    }
+}
+
+/// The initial list populates the store silently — the documented
+/// subscribe() contract — and the watch starts from the list rv.
+#[tokio::test]
+async fn initial_list_emits_no_events() {
+    let lw = Arc::new(MutableListLw {
+        source: Arc::new(Mutex::new((
+            vec![Obj {
+                name: "a".into(),
+                v: 1,
+            }],
+            "10".into(),
+        ))),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw.clone(), key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(r.store().get("a").is_some());
+    assert!(events.try_recv().is_err(), "initial list must stay silent");
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[Some("10".to_string())]
+    );
+}
+
+/// A re-list (held rv lost) diffs the old store against the new list and
+/// emits Added/Modified/Deleted for exactly the differences, carrying the
+/// last known object for deletions — mirroring upstream delta_fifo.go
+/// `Replace` (delta_fifo.go:555-615).
+#[tokio::test]
+async fn relist_emits_added_modified_and_deleted_for_the_diff() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "a".into(),
+                v: 1,
+            },
+            Obj {
+                name: "b".into(),
+                v: 1,
+            },
+            Obj {
+                name: "c".into(),
+                v: 1,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw.clone(), key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err(), "initial list stays silent");
+
+    {
+        let mut src = source.lock().unwrap();
+        *src = (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 2,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "d".into(),
+                    v: 1,
+                },
+            ],
+            "11".into(),
+        );
+    }
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    // Store reflects the new list.
+    assert_eq!(r.store().get("a").unwrap().v, 2);
+    assert!(r.store().get("c").is_none());
+
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Modified(o) if o.name == "a"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Modified(o) if o.name == "b"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Added(o) if o.name == "d"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Deleted(o) if o.name == "c" && o.v == 1
+    ));
+    assert!(events.try_recv().is_err(), "no extra events");
+
+    // The re-list resumed the watch from the new list rv.
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[Some("10".to_string()), Some("11".to_string())]
+    );
+}
+
+/// A re-list with no changes in the store emits Modified for the existing
+/// keys and nothing else — no spurious Added/Deleted.
+#[tokio::test]
+async fn relist_with_no_changes_emits_only_modified_events() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "a".into(),
+                v: 1,
+            },
+            Obj {
+                name: "b".into(),
+                v: 2,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err());
+
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    let mut names = vec![];
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            StoreEvent::Modified(o) => names.push(o.name.clone()),
+            _ => panic!("unexpected event variant"),
+        }
+    }
+    assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+    assert!(r.store().get("a").is_some());
+    assert!(r.store().get("b").is_some());
+}
+
+/// A re-list whose new list is empty emits Deleted for every stale key.
+#[tokio::test]
+async fn relist_to_empty_list_emits_deletions_for_all_stale_keys() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "b".into(),
+                v: 1,
+            },
+            Obj {
+                name: "a".into(),
+                v: 2,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err());
+
+    *source.lock().unwrap() = (vec![], "20".into());
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    assert!(r.store().is_empty());
+    let mut names = vec![];
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            StoreEvent::Deleted(o) => names.push(o.name.clone()),
+            _ => panic!("unexpected event variant"),
+        }
+    }
+    assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+}

@@ -186,7 +186,10 @@ where
 
     /// Subscribe to store mutations. Initial-list population does not emit;
     /// consumers needing the initial state read `store()` after the first
-    /// sync.
+    /// sync. A re-list (the held rv was lost, e.g. after a watch error)
+    /// diffs the old store against the new list and emits `Added`/`Modified`/
+    /// `Deleted` for the changes — the initial population's absence is kept
+    /// silent to avoid a first-sync event storm.
     pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent<T>> {
         self.tx.subscribe()
     }
@@ -225,12 +228,47 @@ where
     pub async fn sync_once(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
-            let mut store = self.store.write().unwrap();
-            store.clear();
-            for item in items {
-                store.insert((self.key_fn)(&item), item);
+            // A re-list (any list after the initial one, e.g. after the
+            // watch dropped) must not silently re-populate the store: diff
+            // the old store against the new list and emit Added/Modified/
+            // Deleted, mirroring upstream delta_fifo.go `Replace`
+            // (delta_fifo.go:555-615). The initial list stays silent per the
+            // documented subscribe() contract (the store itself is the
+            // source of truth for first-sync state).
+            let is_relist = self.synced.load(Ordering::SeqCst);
+            let old_snapshot: HashMap<String, T> = self.store.read().unwrap().clone();
+            let mut new_map: HashMap<String, T> = HashMap::new();
+            for item in &items {
+                new_map.insert((self.key_fn)(item), item.clone());
             }
-            drop(store);
+            // Apply the new store contents first — upstream notifies
+            // subscribers after the cache update (shared_informer.go
+            // processDeltas).
+            {
+                let mut store = self.store.write().unwrap();
+                store.clear();
+                store.extend(new_map.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            if is_relist {
+                for item in &items {
+                    let key = (self.key_fn)(item);
+                    if old_snapshot.contains_key(&key) {
+                        let _ = self.tx.send(StoreEvent::Modified(item.clone()));
+                    } else {
+                        let _ = self.tx.send(StoreEvent::Added(item.clone()));
+                    }
+                }
+                // Deletions: keys in the old store but absent from the new
+                // list, carrying the last known object.
+                let mut removed: Vec<(String, T)> = old_snapshot
+                    .into_iter()
+                    .filter(|(k, _)| !new_map.contains_key(k))
+                    .collect();
+                removed.sort_by(|a, b| a.0.cmp(&b.0));
+                for (_, old_item) in removed {
+                    let _ = self.tx.send(StoreEvent::Deleted(old_item));
+                }
+            }
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);

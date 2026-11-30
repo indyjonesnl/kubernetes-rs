@@ -706,6 +706,9 @@ mod tests {
         k.node_capacity_info =
             kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
         k.register_node().await.unwrap();
+        // The Node already exists (the fixture registered it), so registration
+        // keeps its status and the status sync publishes the machine values.
+        k.update_node_status().await.unwrap();
 
         let n: kubernetes_rs_common::resources::Node = storage
             .get(&build_key("nodes", None, "node-wired"))
@@ -832,6 +835,123 @@ mod tests {
         let rebooted: Vec<_> = events.iter().filter(|e| e.reason == "Rebooted").collect();
         assert_eq!(rebooted.len(), 1, "one reboot event: {rebooted:?}");
         assert!(rebooted[0].message.contains("boot id: new-boot"));
+    }
+
+    /// The normal restart path: the Node already exists, `register_node`
+    /// reconciles it WITHOUT replacing its status (tryRegisterWithAPIServer
+    /// :121-137), and the next status sync compares the recorded bootID with
+    /// the machine's, so exactly one `Rebooted` event is recorded.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn restart_register_then_sync_detects_reboot_once() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k = node_ip_kubelet(&dir, storage.clone(), "node-reg", &["10.1.1.1"], false).await;
+        let key = build_key("nodes", None, "node-reg");
+        let mut node: kubernetes_rs_common::resources::Node = storage.get(&key).await.unwrap();
+        node.status
+            .as_mut()
+            .unwrap()
+            .node_info
+            .as_mut()
+            .unwrap()
+            .boot_id = "old-boot".into();
+        storage.update_status(&key, &node).await.unwrap();
+
+        let fake = fake_machine("new-boot", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.register_node().await.unwrap();
+        let after_register = get_node(&storage, "node-reg").await;
+        assert_eq!(
+            after_register
+                .status
+                .as_ref()
+                .unwrap()
+                .node_info
+                .as_ref()
+                .unwrap()
+                .boot_id,
+            "old-boot",
+            "registration must keep the existing status"
+        );
+        k.update_node_status().await.unwrap();
+        k.update_node_status().await.unwrap();
+
+        let n = get_node(&storage, "node-reg").await;
+        assert_eq!(n.status.unwrap().node_info.unwrap().boot_id, "new-boot");
+        let events: Vec<kubernetes_rs_common::resources::Event> = storage
+            .list(&build_key("events", Some(""), ""))
+            .await
+            .unwrap_or_default();
+        let rebooted = events.iter().filter(|e| e.reason == "Rebooted").count();
+        assert_eq!(rebooted, 1, "{events:?}");
+    }
+
+    /// The existing-node status reconcile keeps status and only applies
+    /// updateDefaultResources + reconcileHugePageResource (:143-181, :229-244).
+    #[test]
+    fn reconcile_existing_node_status_follows_upstream() {
+        use kubernetes_rs_common::resources::{Node, NodeStatus};
+        let map = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let mut initial = Node::new("n");
+        initial.status = Some(NodeStatus {
+            capacity: Some(map(&[("cpu", "4"), ("hugepages-2Mi", "256Mi")])),
+            allocatable: Some(map(&[("cpu", "4"), ("hugepages-2Mi", "256Mi")])),
+            ..Default::default()
+        });
+        // Nil capacity/allocatable take the initial ones.
+        let mut existing = Node::new("n");
+        assert!(
+            kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(&mut existing, &initial)
+        );
+        assert_eq!(
+            existing.status.as_ref().unwrap().capacity.as_ref().unwrap()["cpu"],
+            "4"
+        );
+        // Existing values are kept; a changed huge page size is updated, an
+        // unsupported one is removed; nothing else changes.
+        let mut existing = Node::new("n");
+        existing.status = Some(NodeStatus {
+            capacity: Some(map(&[
+                ("cpu", "64"),
+                ("hugepages-2Mi", "1Gi"),
+                ("hugepages-1Gi", "2Gi"),
+                ("example.com/gpu", "2"),
+            ])),
+            allocatable: Some(map(&[
+                ("cpu", "64"),
+                ("hugepages-2Mi", "1Gi"),
+                ("hugepages-1Gi", "2Gi"),
+            ])),
+            ..Default::default()
+        });
+        assert!(
+            kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(&mut existing, &initial)
+        );
+        let st = existing.status.as_ref().unwrap();
+        let cap = st.capacity.as_ref().unwrap();
+        assert_eq!(cap["cpu"], "64");
+        assert_eq!(cap["hugepages-2Mi"], "256Mi");
+        assert_eq!(cap["example.com/gpu"], "2");
+        assert!(!cap.contains_key("hugepages-1Gi"));
+        assert!(!st
+            .allocatable
+            .as_ref()
+            .unwrap()
+            .contains_key("hugepages-1Gi"));
+        // Already reconciled: no update.
+        assert!(
+            !kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(
+                &mut existing,
+                &initial
+            )
+        );
     }
 
     /// The allocatable the CRI runtime and volume manager default downward-API

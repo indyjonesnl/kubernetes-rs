@@ -864,6 +864,73 @@ pub async fn finalize_terminated_pod_storage<S: Storage + ?Sized>(
 /// Upstream ref: pkg/kubelet/kubelet_node_status.go:110-130
 /// (`tryRegisterWithAPIServer`) re-gets the node and reconciles only the CMAD
 /// annotation, the default labels and extended resources — never the spec.
+/// The status half of `tryRegisterWithAPIServer` for a Node that already
+/// exists (kubelet_node_status.go:121-137): the existing status is kept, and
+/// only `reconcileExtendedResource` -> `updateDefaultResources` (:229-244:
+/// a nil capacity/allocatable takes the initial one) and
+/// `reconcileHugePageResource` (:143-181: add or update the supported huge
+/// page sizes, drop the unsupported ones) apply. Everything else, including
+/// `nodeInfo` and its `bootID`, is left for the regular status sync, whose
+/// `MachineInfo` setter compares against the previous value to detect a
+/// reboot (setters.go:243-253). Zeroing extended resources needs the device
+/// manager (`ShouldResetExtendedResourceCapacity`), which this kubelet lacks.
+/// Returns whether `existing.status` changed.
+pub fn reconcile_existing_node_status(existing: &mut Node, initial: &Node) -> bool {
+    let canon = |v: &str| {
+        kubernetes_rs_common::quantity::Quantity::parse(v)
+            .map(|q| q.canonical_string())
+            .unwrap_or_else(|_| v.to_string())
+    };
+    let initial_status = initial.status.clone().unwrap_or_default();
+    let status = existing.status.get_or_insert_with(Default::default);
+    let mut requires_update = false;
+    if status.capacity.is_none() {
+        if let Some(c) = &initial_status.capacity {
+            status.capacity = Some(c.clone());
+            requires_update = true;
+        } else {
+            status.capacity = Some(HashMap::new());
+        }
+    }
+    if status.allocatable.is_none() {
+        if let Some(a) = &initial_status.allocatable {
+            status.allocatable = Some(a.clone());
+            requires_update = true;
+        } else {
+            status.allocatable = Some(HashMap::new());
+        }
+    }
+    let initial_capacity = initial_status.capacity.unwrap_or_default();
+    let initial_allocatable = initial_status.allocatable.unwrap_or_default();
+    let capacity = status.capacity.get_or_insert_with(HashMap::new);
+    let allocatable = status.allocatable.get_or_insert_with(HashMap::new);
+    for (name, init_cap) in initial_capacity
+        .iter()
+        .filter(|(k, _)| k.starts_with("hugepages-"))
+    {
+        let init_alloc = initial_allocatable.get(name).cloned().unwrap_or_default();
+        if capacity.get(name).map(|c| canon(c)) != Some(canon(init_cap)) {
+            capacity.insert(name.clone(), init_cap.clone());
+            requires_update = true;
+        }
+        if allocatable.get(name).map(|a| canon(a)) != Some(canon(&init_alloc)) {
+            allocatable.insert(name.clone(), init_alloc);
+            requires_update = true;
+        }
+    }
+    let unsupported: Vec<String> = capacity
+        .keys()
+        .filter(|k| k.starts_with("hugepages-") && !initial_capacity.contains_key(*k))
+        .cloned()
+        .collect();
+    for k in unsupported {
+        capacity.remove(&k);
+        allocatable.remove(&k);
+        requires_update = true;
+    }
+    requires_update
+}
+
 pub fn reconcile_existing_node(existing: &mut Node, desired: &Node) {
     existing.metadata.labels = desired.metadata.labels.clone();
     if existing.spec.is_none() {
@@ -2279,6 +2346,14 @@ impl Kubelet {
                 reconcile_existing_node(&mut existing, &node);
                 self.storage.update(&key, &existing).await?;
                 info!("Node updated successfully");
+                // Keep the existing status (tryRegisterWithAPIServer
+                // :121-137); the next status sync refreshes it against the
+                // previous values, which is what detects a reboot.
+                let mut existing: Node = self.storage.get(&key).await?;
+                if reconcile_existing_node_status(&mut existing, &node) {
+                    self.storage.update_status(&key, &existing).await?;
+                }
+                return Ok(());
             }
             Err(e) => return Err(e.into()),
         }

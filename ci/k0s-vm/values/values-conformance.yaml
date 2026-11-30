@@ -1,0 +1,169 @@
+# Helm values for the gha-runner-scale-set release `arc-runner-set-conformance`.
+#
+# Purpose: a separate runner tier dedicated to Hydrophone / Sonobuoy
+# conformance jobs. These jobs need a working Docker daemon inside the
+# runner pod (to run `docker compose up` for the rusternetes cluster
+# under test). The cargo / nextest / clippy tiers do not need Docker;
+# pinning DinD onto them would waste ~3–4 GiB + privileged container
+# surface on every fast CI job. So this is its own release.
+#
+# Workflow jobs select it via `runs-on: arc-runner-set-conformance`.
+#
+# Apply with:
+#
+#   helm upgrade --install arc-runner-set-conformance \
+#     --namespace arc-runners \
+#     --version 0.14.1 \
+#     --set githubConfigSecret=arc-runner-set-gha-rs-github-secret \
+#     --values indy/arc-runner/values-conformance.yaml \
+#     --kube-context ukrinasoft-dallas \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+#
+# Reuses the existing `arc-runner-set-gha-rs-github-secret` Secret —
+# no need to repass the GitHub PAT.
+
+githubConfigUrl: "https://github.com/indyjonesnl/rusternetes"
+
+# Bounded autoscaling. Was 1 while there was a single canary workflow; the
+# per-target split (12 SIG/feature targets + node-conformance, each ~1 h) then
+# serialised the whole nightly set on that one runner, so jobs sat queued for
+# 11–15 h and GitHub cancelled them — 2026-07-26..28 nightlies reported nothing
+# at all for this reason.
+#
+# 3 is the node-count ceiling, not an arbitrary number: each runner requests
+# 12Gi/3cpu and the workers allocate 7.5cpu/13.5Gi, so exactly one runner fits
+# per node. Concurrent runs do not collide — every pod carries its own DinD
+# daemon, so each rusternetes cluster gets its own docker network, its own
+# host-iptables namespace and its own published ports.
+minRunners: 0
+maxRunners: 2
+
+# `controllerServiceAccount` is set explicitly for the same reason as
+# the large/small tiers — the chart's label-based auto-discovery of
+# the gha-rs-controller deployment is fragile.
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
+
+# IMPORTANT: when customising the DinD spec (initContainers / dind volume
+# mounts), the chart documentation requires `containerMode` to remain
+# UNSET — otherwise the chart auto-injects its own dind sidecar and the
+# user's customised dind ends up duplicated in initContainers, which
+# server-side apply rejects with "duplicate entries for key [name=\"dind\"]".
+# Quoting the chart's default values.yaml:
+#
+#   > If any customization is required for dind or kubernetes mode,
+#   > containerMode should remain empty, and configuration should be
+#   > applied to the template.
+#
+# So we provide the full DinD pod spec below (mirroring what
+# `containerMode: type: dind` would have rendered, plus the PVC mount
+# on /var/lib/docker for cache persistence).
+
+template:
+  spec:
+    # Pinned to the 8cpu/32GB spot pool created 2026-10-08 so the 65Gi-ephemeral
+    # large tier keeps the older mh.vs1.large-dfw nodes to itself. Those new
+    # nodes expose ~32.7GiB allocatable ephemeral storage (40GB disk), hence the
+    # 30Gi dind request below.
+    initContainers:
+      # Bootstrap step the chart normally runs in DinD mode: copy the
+      # runner's `/home/runner/externals` into a shared emptyDir so the
+      # runner container can read it back.
+      - name: init-dind-externals
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["cp", "-r", "-v", "/home/runner/externals/.", "/home/runner/tmpDir/"]
+        volumeMounts:
+          - name: dind-externals
+            mountPath: /home/runner/tmpDir
+
+      # Native-sidecar DinD daemon (initContainer with
+      # restartPolicy: Always means it runs alongside the runner).
+      # /var/lib/docker is left on the container's own writable layer
+      # (emptyDir-equivalent): the PVC-backed cache was removed because
+      # the canary runs too infrequently for the warm-cache hit rate to
+      # beat the Cinder attach/detach + RWO serialisation overhead. Every
+      # conformance pod now starts with a cold cargo + layer store.
+      - name: dind
+        image: docker:dind
+        args:
+          - dockerd
+          - --host=unix:///var/run/docker.sock
+          - --group=$(DOCKER_GROUP_GID)
+        env:
+          - name: DOCKER_GROUP_GID
+            value: "123"
+        securityContext:
+          privileged: true
+        restartPolicy: Always
+        resources:
+          requests:
+            # /var/lib/docker lives on this container's writable layer, i.e. node
+            # ephemeral storage. 30Gi fits the new pool's ~32.7GiB allocatable.
+            ephemeral-storage: 30Gi
+        startupProbe:
+          exec:
+            command:
+              - docker
+              - info
+          initialDelaySeconds: 0
+          failureThreshold: 24
+          periodSeconds: 5
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
+          - name: dind-sock
+            mountPath: /var/run
+          - name: dind-externals
+            mountPath: /home/runner/externals
+
+    containers:
+      - name: runner
+        # Reuse the cargo/nextest pre-baked image. It already carries
+        # Rust + protoc + jq + curl. Adds nothing DinD-specific; the
+        # DinD sidecar provides the docker daemon.
+        image: docker.io/library/kubernetes-rs-arc-runner:local  # build-runner-image.sh imports it into the VM (no registry)
+        imagePullPolicy: IfNotPresent
+        command: ["/home/runner/run.sh"]
+        env:
+          # Conformance jobs don't compile much (image build is cached
+          # in the DinD layer), so the cargo parallelism cap can stay
+          # at the same conservative 2 the small tier uses.
+          - name: CARGO_BUILD_JOBS
+            value: "2"
+          # Tell rusternetes' compose / scripts where to find the docker
+          # daemon. The dind sidecar exposes it at the standard path;
+          # compose.dind.yml overrides every service's DOCKER_HOST to
+          # this value too.
+          - name: DOCKER_HOST
+            value: unix:///var/run/docker.sock
+        volumeMounts:
+          - name: work
+            mountPath: /home/runner/_work
+          - name: dind-sock
+            mountPath: /var/run
+        resources:
+          requests:
+            # Headroom analysis (rough):
+            #   - rusternetes cluster (api-server + scheduler + cm +
+            #     2 kubelets + kube-proxy + etcd):       ~3 GiB
+            #   - conformance image + test pod:          ~1 GiB
+            #   - dind image cache + container layers:   ~3 GiB
+            #   - docker compose build (kubelet image):  ~2 GiB peak
+            #   - hydrophone client + Go install:        ~0.5 GiB
+            #   - workspace target/ for any cargo step:  ~4 GiB peak
+            # Total observed peak should sit under 12 GiB; request 12 GiB
+            # so transient bursts above are allowed but the request
+            # matches steady-state.
+            memory: 12Gi
+            # 3 cores so the cluster's tokio runtimes + compose build
+            # don't contend with each other under load.
+            cpu: "3"
+
+    volumes:
+      - name: work
+        emptyDir: {}
+      - name: dind-sock
+        emptyDir: {}
+      - name: dind-externals
+        emptyDir: {}

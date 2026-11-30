@@ -1,0 +1,112 @@
+# Helm values for the gha-runner-scale-set release `arc-runner-set-small`
+# (the light tier — clippy, fmt, anything that loads cargo metadata but
+# doesn't link the full workspace). Workflow jobs select it via
+# `runs-on: arc-runner-set-small`. For the nextest-tier runner see
+# `values-large.yaml`.
+#
+# Initial install (one-time, requires GitHub config inputs):
+#
+#   helm install arc-runner-set-small \
+#     --namespace arc-runners \
+#     --create-namespace \
+#     --set githubConfigUrl=https://github.com/indyjonesnl/rusternetes \
+#     --set githubConfigSecret=<existing-arc-github-secret> \
+#     --values ci/arc-runner/values-small.yaml \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+#
+# Subsequent upgrades:
+#
+#   helm upgrade arc-runner-set-small \
+#     --namespace arc-runners \
+#     --reuse-values \
+#     --values ci/arc-runner/values-small.yaml \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+#
+# Same controllerServiceAccount as the large set — both scale sets are
+# driven by the single gha-rs-controller in arc-systems.
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
+
+template:
+  spec:
+    # Pod-level security context. Same as values-large.yaml — runAsNonRoot
+    # satisfies the `restricted` Pod Security Standard; the upstream
+    # actions/runner image runs as user `runner` (uid 1001).
+    securityContext:
+      runAsNonRoot: true
+      # See values-large.yaml: the image's USER is the name `runner`, so
+      # runAsNonRoot needs the numeric uid/gid (1001:1001) to verify or the
+      # pod fails with CreateContainerConfigError.
+      runAsUser: 1001
+      runAsGroup: 1001
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: runner
+        image: docker.io/library/kubernetes-rs-arc-runner:local  # build-runner-image.sh imports it into the VM (no registry)
+        imagePullPolicy: IfNotPresent
+        command: ["/home/runner/run.sh"]
+        # Container-level security context — see values-large.yaml for
+        # the full rationale. Identical block here so the small tier
+        # gets the same hardening; both tiers run the same image and
+        # neither needs Linux capabilities or privilege escalation.
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        env:
+          # Clippy / fmt don't fan out wide enough for this to matter,
+          # but keep the same cap as the large tier for consistency so
+          # both runner tiers behave identically on identical inputs.
+          - name: CARGO_BUILD_JOBS
+            value: "4"
+          # sccache can't cache incremental builds — disable (see
+          # values-large.yaml).
+          - name: CARGO_INCREMENTAL
+            value: "0"
+          # --- Shared sccache backend (see arc-runner/sccache-minio.yaml) ---
+          # Same config as the large tier so clippy (here) and nextest (large)
+          # share compilation through the in-cluster MinIO cache. See
+          # values-large.yaml for the cache-poisoning note.
+          - name: RUSTC_WRAPPER
+            value: sccache
+          - name: SCCACHE_BUCKET
+            value: sccache
+          # host:port, no scheme (see values-large.yaml).
+          - name: SCCACHE_ENDPOINT
+            value: "sccache-minio.arc-runners.svc.cluster.local:9000"
+          - name: SCCACHE_S3_USE_SSL
+            value: "false"
+          # REQUIRED even for MinIO (see values-large.yaml).
+          - name: SCCACHE_REGION
+            value: us-east-1
+          - name: SCCACHE_S3_KEY_PREFIX
+            value: rusternetes
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_USER }
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_PASSWORD }
+        resources:
+          # The 512Mi figure below was measured on an early, small
+          # workspace; the codebase has since grown and `cargo clippy
+          # --workspace` now compiles every crate to codegen. Run
+          # 26635287560's clippy job was memory-evicted ("low on memory
+          # ... runner was using 3741440Ki (~3.6Gi), request is 512Mi").
+          # Clippy's real peak is close to the nextest build, so size it
+          # like the large tier: 6Gi request (above the observed 3.6Gi
+          # peak with headroom for the listener + checkout + rust-cache).
+          # Requests-only — same eviction rationale as values-large.yaml.
+          requests:
+            memory: 6Gi
+            # 500m fits ~14 of these per 7.5-CPU node, so light jobs
+            # never queue behind a busy large runner.
+            cpu: "500m"
+            # clippy/check still writes a full target/ + sccache + cargo
+            # registry — lighter than nextest (no test-binary linking)
+            # but still tens of GiB. Reserve 25Gi so the scheduler
+            # accounts for it and the small tier can't get disk-evicted
+            # or co-pack a large runner into DiskPressure.
+            ephemeral-storage: 25Gi

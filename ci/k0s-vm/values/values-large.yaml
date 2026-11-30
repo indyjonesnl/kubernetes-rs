@@ -1,0 +1,170 @@
+# Helm values for the gha-runner-scale-set release `arc-runner-set`
+# (the heavy / nextest-tier runner). Workflow jobs select it via
+# `runs-on: arc-runner-set`. For the small tier (clippy, fmt) see
+# `values-small.yaml`.
+#
+# Apply with:
+#
+#   helm upgrade arc-runner-set \
+#     --namespace arc-runners \
+#     --reuse-values \
+#     --values ci/arc-runner/values-large.yaml \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+#
+# `--reuse-values` keeps githubConfigUrl + githubConfigSecret set at
+# install time so we don't have to re-pass them.
+#
+# `controllerServiceAccount` is set explicitly because the chart's
+# label-based auto-discovery of the gha-rs-controller deployment fails
+# on this cluster (--dry-run runs in --dry-run=client which skips the
+# lookup, and even in a live upgrade the discovery is fragile). The
+# controller lives in the arc-systems namespace with SA
+# arc-gha-rs-controller.
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
+
+template:
+  spec:
+    # Pod-level security context. runAsNonRoot satisfies the
+    # `restricted` Pod Security Standard and matches the upstream
+    # actions/runner image, which runs as user `runner` (uid 1001).
+    securityContext:
+      runAsNonRoot: true
+      # The image's USER is the *name* `runner`, not a uid. kubelet can't
+      # verify a non-numeric user against runAsNonRoot and fails the pod
+      # with CreateContainerConfigError ("image has non-numeric user
+      # (runner), cannot verify user is non-root"). Pin the numeric uid/gid
+      # (runner = 1001:1001 in the image's /etc/passwd) so the check passes.
+      runAsUser: 1001
+      runAsGroup: 1001
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: runner
+        image: docker.io/library/kubernetes-rs-arc-runner:local  # build-runner-image.sh imports it into the VM (no registry)
+        imagePullPolicy: IfNotPresent
+        # The default actions-runner image entrypoint runs the listener;
+        # we keep that here so the custom image stays a drop-in replacement.
+        command: ["/home/runner/run.sh"]
+        # Container-level security context — `restricted` PSS aligned.
+        # The runner image does not need to escalate privileges or any
+        # Linux capabilities: it runs Cargo + Rust toolchain + GitHub
+        # Actions runner agent, none of which require uid 0 or CAP_*.
+        # Drops the whole capability set and forbids setuid/setgid bits
+        # so a compromised job (e.g. a malicious fork PR) cannot pivot
+        # to root inside the container. See:
+        #   https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted
+        # DinD-mode runners (e.g. the conformance tier) cannot use this
+        # block — the docker-in-docker sidecar requires privileged + a
+        # writable root FS. Keep this file scoped to the rootless tiers.
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        env:
+          # Cap parallel rustc invocations per pod. Cargo defaults to
+          # `nproc`, which on a 7.5-CPU node gives 7-8 concurrent rustc
+          # processes peaking at ~5.5 GiB resident — observed on a
+          # 2026-05-18 eviction. At 4 jobs the peak drops to ~3-4 GiB
+          # for clippy/check, but the full nextest run (workspace test
+          # binaries + linker peaks) still spikes near 8 GiB, which is
+          # why the request below is 8Gi.
+          - name: CARGO_BUILD_JOBS
+            value: "4"
+          # sccache CANNOT cache incremental compilations — cargo's default
+          # `-C incremental` makes every rustc call non-cacheable. Disable it
+          # so sccache actually caches. (Swatinem/rust-cache also exports this
+          # in the GHA env, but set it here so caching doesn't silently break
+          # if that action is ever removed.)
+          - name: CARGO_INCREMENTAL
+            value: "0"
+          # --- Shared sccache backend (see arc-runner/sccache-minio.yaml) ---
+          # sccache caches per-rustc-invocation outputs in the in-cluster
+          # MinIO. This lets the clippy + nextest jobs share compilation, and
+          # successive pushes to the same PR reuse the previous push's
+          # artifacts — the warm cache rust-cache can't give a PR. Writes stay
+          # in-cluster (no GitHub→Azure upload), so PR jobs can write safely
+          # speed-wise. NOTE: write-from-PRs is a cache-poisoning vector if
+          # untrusted PRs run here — fine for owner-only PRs; for external
+          # PRs, point AWS_* at a read-only MinIO user instead.
+          - name: RUSTC_WRAPPER
+            value: sccache
+          - name: SCCACHE_BUCKET
+            value: sccache
+          # Endpoint is host:port with NO scheme — sccache derives http/https
+          # from SCCACHE_S3_USE_SSL. A "http://" scheme makes sccache silently
+          # fail to configure S3 (empty cache location, no caching).
+          - name: SCCACHE_ENDPOINT
+            value: "sccache-minio.arc-runners.svc.cluster.local:9000"
+          - name: SCCACHE_S3_USE_SSL
+            value: "false"
+          # REQUIRED even for MinIO — sccache's S3 backend refuses to start
+          # with "region is missing" otherwise. MinIO ignores the value.
+          - name: SCCACHE_REGION
+            value: us-east-1
+          - name: SCCACHE_S3_KEY_PREFIX
+            value: rusternetes
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_USER }
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_PASSWORD }
+        resources:
+          # Requests-only (no limits): kubelet's eviction prefers pods
+          # exceeding their request, so we want the request high enough
+          # that ordinary compile peaks stay UNDER it; bursts beyond it
+          # are allowed but only get evicted when the node itself is
+          # under pressure. Limits would convert bursts into hard
+          # OOMKills, which is worse for transient compile spikes.
+          requests:
+            # Nextest workspace runs peak at ~8 GiB resident on this
+            # ARC image (full target/ link + concurrent test binaries).
+            # 4Gi (the previous value) caused repeated kubelet evictions
+            # on PRs that landed multi-crate test changes. Bumped to 8Gi
+            # so the request matches the observed steady-state peak; a
+            # 14 GiB node now fits exactly one large runner plus a small
+            # one with headroom for system pods.
+            memory: 8Gi
+            # 2 cores requested matches the productive parallelism we
+            # actually want from CARGO_BUILD_JOBS=4 (cargo will burst
+            # to 4 rustc threads when other pods are idle, but the
+            # scheduler reserves 2).
+            cpu: "2"
+            # A full `cargo build` + nextest run writes target/ + sccache
+            # + the cargo registry — observed 34-43 GiB of ephemeral
+            # storage per run (runs 26635275251 / 26635463903 evicted
+            # with "low on ephemeral-storage ... using ~40Gi, request is
+            # 0"). With request=0 the scheduler co-packed two ~40Gi
+            # builds onto one ~87Gi-allocatable node; combined usage then
+            # crossed kubelet's ~15Gi-free nodefs eviction threshold and
+            # it killed the heaviest consumer (the runner, exitCode 137 —
+            # surfaced as a SIGINT/cancel mid-nextest). Reserving >half the
+            # node forces exactly one large runner per node, so two builds
+            # can never co-locate and trip DiskPressure.
+            # Requests-only, same rationale as memory above: a burst past
+            # the request is allowed and only evicted under real node
+            # pressure.
+            #
+            # Raised 45Gi -> 65Gi: 45Gi left almost no headroom over the
+            # already-observed 34-43 GiB steady state, so a PR that grows
+            # the build graph tipped straight back into eviction. #1676
+            # (api-server gains controller-manager as a RUNTIME dep, so
+            # every one of the ~100+ api-server test binaries links it)
+            # reproduced the exact documented signature above — cancel
+            # mid-nextest, exit 130, post-steps cancelled, runner logs
+            # never uploaded — on 8 consecutive attempts, while main and
+            # every other branch stayed green and the same nextest command
+            # passed 8304/8304 locally. 65Gi is still > half of the ~87Gi
+            # allocatable node, preserving the one-runner-per-node property.
+            #
+            # Lowered 65Gi -> 30Gi (2026-10-08): a clean
+            # `cargo build --workspace --all-targets` is now ~14GB (measured on
+            # main b85fc09f; #1735 cut 429 test binaries to 77, CI also builds
+            # with CARGO_PROFILE_DEV_DEBUG=0), so the 34-43GiB the evictions above
+            # saw predates those cuts. 30Gi lets the large tier schedule on the
+            # 40GB spot pool (~32.7GiB allocatable) as well as the ~85GiB nodes.
+            # Watch for exit-137 / "low on ephemeral-storage" evictions after this;
+            # if they return, a clippy+nextest run needs more than 30Gi.
+            ephemeral-storage: 30Gi

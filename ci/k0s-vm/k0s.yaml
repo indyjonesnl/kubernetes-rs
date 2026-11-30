@@ -1,0 +1,17 @@
+# Single-node k0s for the CI scale sets. No addons: flannel (vxlan) only,
+# local-path-provisioner and ARC are installed by bootstrap.sh / up.sh.
+apiVersion: k0s.k0sproject.io/v1beta1
+kind: ClusterConfig
+metadata:
+  name: ci-k0s
+spec:
+  api:
+    port: 6443
+  storage:
+    type: etcd
+  network:
+    provider: kuberouter
+    kubeProxy:
+      mode: iptables
+    podCIDR: 10.244.0.0/16
+    serviceCIDR: 10.96.0.0/12

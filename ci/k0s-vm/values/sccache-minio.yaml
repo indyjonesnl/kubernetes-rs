@@ -1,0 +1,143 @@
+# Shared sccache backend for the Dallas ARC CI cluster.
+#
+# WHY: every CI run currently compiles the whole workspace TWICE (the clippy
+# job and the nextest job each keep their own Swatinem/rust-cache target/),
+# and PR pushes recompile their changed crates from scratch every push
+# (rust-cache save-if:main means PRs never save). A single in-cluster
+# S3-compatible cache (MinIO) lets `sccache` share rustc compilation outputs
+# across BOTH jobs and across PR pushes — without the GitHub→Azure cache
+# upload that made PR saves too slow to keep.
+#
+# This deploys MinIO (disk-backed, right for multi-GB compile blobs; Redis is
+# RAM-bound and would evict) + a bucket-create Job, all in `arc-runners`.
+#
+# SECURITY NOTE — cache poisoning: a shared compile cache that CI jobs can
+# WRITE to is a supply-chain vector if those jobs run untrusted code (a
+# malicious PR could seed a poisoned artifact a later main build reuses). This
+# repo's PRs are the owner's own branches, so write-from-PRs is acceptable
+# here. If you ever accept external/fork PRs, switch PR jobs to a READ-ONLY
+# MinIO user (GetObject only) and let only `main` write — mirrors the existing
+# rust-cache save-if:main philosophy. See the values-*.yaml env block.
+#
+# APPLY:
+#   # 1. set a real password first (do NOT keep the placeholder):
+#   kubectl -n arc-runners create secret generic sccache-minio-creds \
+#     --from-literal=MINIO_ROOT_USER=sccache \
+#     --from-literal=MINIO_ROOT_PASSWORD="$(openssl rand -hex 24)"
+#   # 2. apply the rest (skip the Secret block below if you used step 1):
+#   kubectl --kubeconfig indy/dallas-kubeconfig.yaml apply -f indy/arc-runner/sccache-minio.yaml
+#   # 3. wire the runners (values-large/small.yaml) + helm upgrade — see those files.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sccache-minio-data
+  namespace: arc-runners
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # storageClassName omitted → cluster default.
+  resources:
+    requests:
+      # Rackspace spot Cinder CSI caps block volumes at 20Gi
+      # ("'size' parameter must be between 5 and 20"), so 20Gi is the max.
+      # A 7-day object-expiry lifecycle rule (set in the mkbucket Job) keeps
+      # the smaller cache from filling permanently — sccache's hot set (the
+      # external/shared deps that rarely change) fits comfortably.
+      storage: 100Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sccache-minio
+  namespace: arc-runners
+  labels: { app: sccache-minio }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # single RWO volume; no rolling overlap
+  selector: { matchLabels: { app: sccache-minio } }
+  template:
+    metadata: { labels: { app: sccache-minio } }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: minio
+          image: quay.io/minio/minio:latest
+          args: ["server", "/data", "--address", ":9000", "--console-address", ":9001"]
+          envFrom:
+            - secretRef: { name: sccache-minio-creds }
+          ports:
+            - { name: s3, containerPort: 9000 }
+            - { name: console, containerPort: 9001 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /minio/health/ready, port: s3 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "250m", memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: sccache-minio-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sccache-minio
+  namespace: arc-runners
+spec:
+  selector: { app: sccache-minio }
+  ports:
+    - { name: s3, port: 9000, targetPort: s3 }
+    - { name: console, port: 9001, targetPort: console }
+---
+# One-shot: create the `sccache` bucket. sccache does NOT auto-create it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sccache-minio-mkbucket
+  namespace: arc-runners
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mc
+          image: quay.io/minio/mc:latest
+          envFrom:
+            - secretRef: { name: sccache-minio-creds }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              # Runs as non-root uid 1000 with no home dir; mc writes its
+              # config under $HOME (default `/` → permission denied). Point it
+              # at a writable tmp dir.
+              export HOME=/tmp MC_CONFIG_DIR=/tmp/.mc
+              until mc alias set local http://sccache-minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do
+                echo "waiting for minio..."; sleep 3
+              done
+              mc mb -p local/sccache || true
+              # Bound the cache on the 20Gi volume: expire cache objects after
+              # 7 days (sccache re-populates on demand). Try both the newer and
+              # older mc ilm syntaxes; non-fatal if neither is available.
+              mc ilm rule add --expire-days 7 local/sccache \
+                || mc ilm add --expiry-days 7 local/sccache \
+                || echo "ilm rule not set (mc version) — cache bounded only by disk"
+              echo "bucket ready"

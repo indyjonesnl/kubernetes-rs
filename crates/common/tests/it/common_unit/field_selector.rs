@@ -261,3 +261,56 @@ mod tests {
             .matches(&json!({})));
     }
 }
+
+mod selectable_defaults {
+    //! Typed zero values for omitted fields, per upstream `ToSelectableFields`.
+    use kubernetes_rs_common::field_selector::{selectable_value, FieldSelector};
+    use serde_json::json;
+
+    #[test]
+    fn omitted_bool_fields_are_false() {
+        // pod/strategy.go:515-518, node/strategy.go:222
+        let empty = json!({});
+        assert_eq!(selectable_value(&empty, "spec.hostNetwork"), "false");
+        assert_eq!(selectable_value(&empty, "spec.unschedulable"), "false");
+        let node = json!({"spec": {"unschedulable": true}});
+        assert_eq!(selectable_value(&node, "spec.unschedulable"), "true");
+    }
+
+    #[test]
+    fn omitted_int_fields_are_zero_and_successful_reads_succeeded() {
+        // replicaset/strategy.go, replicationcontroller/strategy.go: status.replicas;
+        // job/strategy.go: "status.successful" is Status.Succeeded.
+        let empty = json!({});
+        assert_eq!(selectable_value(&empty, "status.replicas"), "0");
+        assert_eq!(selectable_value(&empty, "status.successful"), "0");
+        let job = json!({"status": {"succeeded": 3}});
+        assert_eq!(selectable_value(&job, "status.successful"), "3");
+        assert!(FieldSelector::parse("status.successful=3")
+            .unwrap()
+            .matches(&job));
+    }
+
+    #[test]
+    fn omitted_string_fields_are_empty_and_never_false() {
+        let empty = json!({});
+        assert_eq!(selectable_value(&empty, "status.phase"), "");
+        assert!(!FieldSelector::parse("status.phase=false")
+            .unwrap()
+            .matches(&empty));
+        assert!(FieldSelector::parse("status.phase!=false")
+            .unwrap()
+            .matches(&empty));
+        assert!(FieldSelector::parse("spec.nodeName=")
+            .unwrap()
+            .matches(&empty));
+    }
+
+    #[test]
+    fn json_null_is_absent_but_the_string_null_is_a_value() {
+        let null = json!({"status": {"phase": null}});
+        assert_eq!(selectable_value(&null, "status.phase"), "");
+        let text = json!({"status": {"phase": "null"}});
+        assert_eq!(selectable_value(&text, "status.phase"), "null");
+    }
+}

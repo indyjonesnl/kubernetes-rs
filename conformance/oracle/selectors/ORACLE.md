@@ -26,7 +26,19 @@ matched by nesting the flat field set into JSON (`metadata.name` ->
 - A field term with empty field and value (`=`, `!=`, `==`) is dropped by
   upstream `Transform`; Rust kept it as a requirement.
 
-## Known divergences (`known-divergences.json`, 28 cases)
-Field `Matches` with the value `false` on a missing field: Rust treats a
-missing JSON field as `"false"`; upstream matches a flat set where missing is
-`""`. Each entry pins Rust's exact output, so only this difference is tolerated.
+- Field `Matches` treated any missing field as `"false"`. Upstream matches a
+  flat `fields.Set` where an absent key is `""`, and only the typed fields
+  `ToSelectableFields` formats are zero-valued: bools `"false"`
+  (`spec.hostNetwork`, `spec.unschedulable`), ints `"0"` (`status.replicas`,
+  `status.successful` which reads `Status.Succeeded`). Replaced by
+  `selectable_value` with those typed defaults; JSON `null` is now absent.
+
+## Known divergences
+None (`known-divergences.json` is empty).
+
+## Not covered by this oracle
+The mapping from a resource to its selectable field set (per-resource
+`ToSelectableFields`, and the "field label not supported" rejection) is not
+exercised here: this oracle feeds flat sets. A follow-up oracle should run the
+real `ToSelectableFields` for pods, nodes, events, jobs, replicasets and
+replicationcontrollers over generated objects and compare against Rust.

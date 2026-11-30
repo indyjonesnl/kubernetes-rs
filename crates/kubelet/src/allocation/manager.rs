@@ -306,6 +306,30 @@ pub struct Manager {
     /// Guards against two retries running at once (upstream serialises with
     /// `allocationMutex`, which we cannot hold across `.await`).
     retry_in_progress: AtomicBool,
+    /// UIDs pushed (including duplicates of already-queued UIDs) while a
+    /// retry pass is in flight. Upstream's `PushPendingResize` blocks on
+    /// `allocationMutex` until `retryPendingResizes` is done, so a push can
+    /// never vanish behind a pass; here the pass awaits without the lock, so
+    /// those pushes are recorded and re-queued when the pass finishes.
+    /// Always locked after `pending_resizes`.
+    requeued_during_retry: Mutex<HashSet<String>>,
+}
+
+/// Clears `retry_in_progress` on drop, so a retry future that is cancelled
+/// at an `.await` (task abort, `select!` branch dropped) does not wedge
+/// every later retry. Rust-specific: Go has no future cancellation.
+struct RetryGuard<'a>(&'a AtomicBool);
+
+impl<'a> RetryGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, AtomicOrdering::SeqCst)).then_some(Self(flag))
+    }
+}
+
+impl Drop for RetryGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, AtomicOrdering::SeqCst);
+    }
 }
 
 impl Manager {
@@ -338,6 +362,7 @@ impl Manager {
             pending_resizes: Mutex::new(Vec::new()),
             deps: Mutex::new(ResizeDeps::default()),
             retry_in_progress: AtomicBool::new(false),
+            requeued_during_retry: Mutex::new(HashSet::new()),
         }
     }
 
@@ -370,6 +395,14 @@ impl Manager {
             .pending_resizes
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if self.retry_in_progress.load(AtomicOrdering::SeqCst) {
+            // Even when already queued: the in-flight pass may be about to
+            // classify (and drop) this UID against the previous pod spec.
+            self.requeued_during_retry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(uid.to_string());
+        }
         if guard.iter().any(|u| u == uid) {
             return;
         }
@@ -432,11 +465,11 @@ impl Manager {
             let first_increasing = self.is_resize_increasing_requests(first);
             let second_increasing = self.is_resize_increasing_requests(second);
             // Non-increasing requests first (these resizes are expected to always succeed).
-            if !first_increasing {
-                return std::cmp::Ordering::Less;
-            }
-            if !second_increasing {
-                return std::cmp::Ordering::Greater;
+            // Upstream returns Less whenever the first is non-increasing, even
+            // when both are; that is not a total order (Rust's sort may panic
+            // on it), so ties fall through to the remaining keys.
+            if first_increasing != second_increasing {
+                return first_increasing.cmp(&second_increasing);
             }
             // Second: higher PriorityClass first.
             let first_priority = first.spec.as_ref().and_then(|s| s.priority).unwrap_or(0);
@@ -460,19 +493,16 @@ impl Manager {
             let first_last = self.pending_last_transition_time(deps.status_manager.as_ref(), first);
             let second_last =
                 self.pending_last_transition_time(deps.status_manager.as_ref(), second);
-            if first_last.is_none() {
-                return std::cmp::Ordering::Greater;
-            }
-            if second_last.is_none() {
-                return std::cmp::Ordering::Less;
-            }
-            let (Some(first_last), Some(second_last)) = (first_last, second_last) else {
-                unreachable!("both last-transition times checked non-nil above");
-            };
-            if first_last < second_last {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
+            // Upstream returns 1 when neither precedes the other (equal
+            // times); a correct comparator returns Equal there. UID is the
+            // deterministic final tie-break.
+            match (first_last, second_last) {
+                (None, None) => first.metadata.uid.cmp(&second.metadata.uid),
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => a
+                    .cmp(&b)
+                    .then_with(|| first.metadata.uid.cmp(&second.metadata.uid)),
             }
         });
         *uids = pods.iter().map(|p| p.metadata.uid.clone()).collect();
@@ -729,12 +759,10 @@ impl Manager {
     /// not ready; unknown UIDs are dropped. UIDs pushed while a pass is in
     /// flight are preserved.
     pub async fn retry_pending_resizes(&self, trigger: &str) -> Vec<Pod> {
-        if self.retry_in_progress.swap(true, AtomicOrdering::SeqCst) {
+        let Some(_guard) = RetryGuard::acquire(&self.retry_in_progress) else {
             return Vec::new();
-        }
-        let result = self.retry_pending_resizes_inner(trigger).await;
-        self.retry_in_progress.store(false, AtomicOrdering::SeqCst);
-        result
+        };
+        self.retry_pending_resizes_inner(trigger).await
     }
 
     async fn retry_pending_resizes_inner(&self, trigger: &str) -> Vec<Pod> {
@@ -757,13 +785,20 @@ impl Manager {
             return Vec::new();
         };
 
-        let uids: Vec<String> = self
-            .pending_resizes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        // Snapshot and reset the requeue record under the queue lock, so a
+        // push is either in the snapshot or in the record.
+        let uids: Vec<String> = {
+            let guard = self
+                .pending_resizes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.requeued_during_retry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            guard.clone()
+        };
 
-        let snapshot: std::collections::HashSet<String> = uids.iter().cloned().collect();
         let mut new_pending = Vec::new();
         let mut successful = Vec::new();
         for uid in &uids {
@@ -811,11 +846,17 @@ impl Manager {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut final_pending = new_pending.clone();
-        // Preserve UIDs pushed while this pass was in flight; anything in the
-        // snapshot that was classified above is already reflected in new_pending.
-        for uid in guard.iter() {
-            if !snapshot.contains(uid) && !final_pending.contains(uid) {
-                final_pending.push(uid.clone());
+        // Re-queue every UID pushed while this pass was in flight, including
+        // ones already in the snapshot: this pass evaluated the old spec.
+        let requeued = std::mem::take(
+            &mut *self
+                .requeued_during_retry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for uid in requeued {
+            if !final_pending.contains(&uid) {
+                final_pending.push(uid);
             }
         }
         self.sort_pending_resizes(&mut final_pending);

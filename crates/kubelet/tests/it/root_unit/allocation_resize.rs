@@ -783,3 +783,181 @@ fn push_pending_resize_drops_missing_pods_from_queue() {
         "unknown UIDs are dropped on push"
     );
 }
+
+// --- PR #4735 review regressions ---------------------------------------------
+
+/// Recorder whose first `event` call parks until `release` is notified;
+/// later calls return at once. Counts every call.
+struct ParkFirstRecorder {
+    release: Arc<tokio::sync::Notify>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl EventSink for ParkFirstRecorder {
+    async fn event(
+        &self,
+        _involved: &ObjectReference,
+        _source: &EventSource,
+        _event_type: EventType,
+        _reason: &str,
+        _message: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            self.release.notified().await;
+        }
+        Ok(())
+    }
+}
+
+/// A manager with one pod (`uid`) whose desired CPU grew, so a retry pass
+/// accepts the resize and emits an event.
+fn growing_pod_manager(uid: &str, recorder: Arc<ParkFirstRecorder>) -> Manager {
+    let (mut m, status) = resize_manager(false);
+    let original = mkpod(uid, "pod", "ns", "1000m", "1Gi");
+    m.set_allocated_resources(&original).unwrap();
+    let mut desired = original.clone();
+    desired.spec.as_mut().unwrap().containers[0].resources = Some(
+        serde_json::from_value(json!({"requests": {"cpu": "1500m", "memory": "1Gi"}})).unwrap(),
+    );
+    m.set_resize_dependencies(ResizeDeps {
+        status_manager: Some(status),
+        recorder: Some(recorder),
+        get_active_pods: Some(Arc::new({
+            let p = desired.clone();
+            move || vec![p.clone()]
+        })),
+        get_pod_by_uid: Some(Arc::new({
+            let p = desired.clone();
+            move |u: &str| (u == p.metadata.uid).then(|| p.clone())
+        })),
+        ..Default::default()
+    });
+    m
+}
+
+/// Finding 1: a push of an already-queued UID while its retry is in flight
+/// must survive the pass that classifies (and drops) the old request.
+#[tokio::test]
+async fn requeue_of_queued_uid_during_retry_is_not_lost() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let recorder = Arc::new(ParkFirstRecorder {
+        release: release.clone(),
+        calls: Default::default(),
+    });
+    let m = growing_pod_manager("8888", recorder);
+    m.push_pending_resize("8888");
+
+    let (successful, ()) = tokio::join!(m.retry_pending_resizes("pod_resized"), async {
+        // The pass is parked inside the recorder; push the same UID again.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        m.push_pending_resize("8888");
+        release.notify_one();
+    });
+    assert_eq!(successful.len(), 1, "the first request was accepted");
+    assert_eq!(
+        m.pending_uids(),
+        vec!["8888".to_string()],
+        "the re-push during the pass must stay queued"
+    );
+}
+
+/// Finding 2: aborting a retry mid-flight must not wedge later retries.
+#[tokio::test]
+async fn aborted_retry_does_not_block_later_retries() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let recorder = Arc::new(ParkFirstRecorder {
+        release,
+        calls: Default::default(),
+    });
+    let m = Arc::new(growing_pod_manager("9999", recorder.clone()));
+    m.push_pending_resize("9999");
+
+    let task = {
+        let m = m.clone();
+        tokio::spawn(async move { m.retry_pending_resizes("pod_resized").await })
+    };
+    while recorder.calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    // A later pass must actually run (and report the pod) rather than be
+    // skipped by a stuck in-progress flag, which returns an empty list.
+    m.push_pending_resize("9999");
+    let successful = m.retry_pending_resizes("pod_resized").await;
+    assert_eq!(successful.len(), 1, "retry after abort was skipped");
+}
+
+/// Resize-condition manager reporting the same pending transition time for
+/// every pod.
+struct FixedTimeConditions;
+
+impl ResizeConditionManager for FixedTimeConditions {
+    fn get_pod_resize_conditions(&self, _uid: &str) -> Vec<PodCondition> {
+        vec![serde_json::from_value(json!({
+            "type": POD_RESIZE_PENDING, "status": "True", "reason": "Deferred",
+            "message": "m", "lastTransitionTime": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap()]
+    }
+    fn set_pod_resize_pending_condition(&self, _: &str, _: &str, _: &str, _: i64) -> bool {
+        false
+    }
+    fn set_pod_resize_in_progress_condition(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: i64,
+    ) -> (i64, bool) {
+        (0, false)
+    }
+    fn clear_pod_resize_pending_condition(&self, _: &str) {}
+    fn clear_pod_resize_in_progress_condition(&self, _: &str) -> (i64, bool) {
+        (0, false)
+    }
+    fn backfill_pod_resize_conditions(&self, _: &[Pod]) {}
+    fn is_pod_resize_deferred(&self, _: &str) -> bool {
+        true
+    }
+    fn is_pod_resize_infeasible(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// Finding 3: equal pending timestamps compare Equal (then by UID), so the
+/// queue order does not depend on push order.
+#[test]
+fn equal_pending_timestamps_sort_deterministically() {
+    let uids = ["a", "b", "c", "d"];
+    let build = |order: &[&str]| {
+        let mut m = Manager::new_in_memory(gates(false));
+        m.set_resize_dependencies(ResizeDeps {
+            status_manager: Some(Arc::new(FixedTimeConditions)),
+            get_pod_by_uid: Some(Arc::new(|uid: &str| {
+                let mut p = mkpod(uid, uid, "ns", "1000m", "1Gi");
+                p.spec.as_mut().unwrap().containers[0].resources = Some(
+                    serde_json::from_value(json!({"requests": {"cpu": "1500m", "memory": "1Gi"}}))
+                        .unwrap(),
+                );
+                Some(p)
+            })),
+            ..Default::default()
+        });
+        for u in uids {
+            m.set_allocated_resources(&mkpod(u, u, "ns", "1000m", "1Gi"))
+                .unwrap();
+        }
+        for u in order {
+            m.push_pending_resize(u);
+        }
+        m.pending_uids()
+    };
+    let forward = build(&["a", "b", "c", "d"]);
+    assert_eq!(forward, vec!["a", "b", "c", "d"]);
+    assert_eq!(build(&["d", "c", "b", "a"]), forward);
+    assert_eq!(build(&["c", "a", "d", "b"]), forward);
+}

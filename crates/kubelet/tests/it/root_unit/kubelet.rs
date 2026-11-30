@@ -1933,6 +1933,150 @@ mod tests {
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
     }
 
+    // --- init_start_pending_status (init-container start-path write) ---
+
+    fn init_start_pending_pod() -> Pod {
+        let mut pod = Pod::new("init-start-pod", Default::default());
+        pod.metadata.namespace = Some("default".to_string());
+        pod.metadata.generation = Some(7);
+        pod
+    }
+
+    fn fresh_init_status(name: &str) -> ContainerStatus {
+        ContainerStatus {
+            name: name.into(),
+            ready: false,
+            restart_count: 1,
+            state: Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some("ContainerCreating".to_string()),
+                    message: None,
+                }),
+                ..Default::default()
+            }),
+            last_state: None,
+            image: Some("busybox:latest".to_string()),
+            image_id: None,
+            container_id: None,
+            started: Some(false),
+            allocated_resources: None,
+            allocated_resources_status: None,
+            resources: None,
+            user: None,
+            volume_mounts: None,
+            stop_signal: None,
+        }
+    }
+
+    /// The init-start write publishes the FRESH init-container statuses and the
+    /// PodInitializing reason through `generate_api_pod_status`, while
+    /// preserving the prior phase/message, kubelet AND non-kubelet
+    /// conditions (e.g. DisruptionTarget), QoS and startTime.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn init_start_pending_status_publishes_fresh_statuses_and_reason() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage, "node-init-start", &["10.1.1.1"], false).await;
+        let start = chrono::Utc::now() - chrono::Duration::hours(1);
+        let mut pod = init_start_pending_pod();
+        pod.spec = Some(PodSpec {
+            init_containers: Some(vec![Container {
+                name: "init1".to_string(),
+                image: "busybox:latest".to_string(),
+                ..Default::default()
+            }]),
+            containers: vec![Container {
+                name: "app".to_string(),
+                image: "busybox:latest".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        pod.status = Some(PodStatus {
+            phase: Some(Phase::Pending),
+            message: Some("previous message".to_string()),
+            host_ip: Some("10.0.0.1".to_string()),
+            qos_class: Some("Burstable".to_string()),
+            start_time: Some(start),
+            conditions: Some(vec![
+                cond("Initialized", "False", start),
+                cond("DisruptionTarget", "True", start),
+            ]),
+            ..Default::default()
+        });
+
+        k.init_start_pending_status(&mut pod, Some(vec![fresh_init_status("init1")]))
+            .await;
+
+        let st = pod.status.unwrap();
+        assert_eq!(st.phase, Some(Phase::Pending));
+        assert_eq!(st.reason.as_deref(), Some("PodInitializing"));
+        assert_eq!(
+            st.message.as_deref(),
+            Some("previous message"),
+            "message must survive a phase-unchanged write"
+        );
+        let init_statuses = st.init_container_statuses.unwrap();
+        assert_eq!(init_statuses.len(), 1);
+        assert_eq!(init_statuses[0].name, "init1");
+        assert_eq!(init_statuses[0].restart_count, 1);
+        let types: Vec<&str> = st
+            .conditions
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.condition_type.as_str())
+            .collect();
+        assert!(types.contains(&"Initialized"));
+        assert!(types.contains(&"DisruptionTarget"));
+        assert_eq!(st.qos_class.as_deref(), Some("Burstable"));
+        assert_eq!(st.start_time, Some(start), "startTime must not reset");
+        assert_eq!(st.observed_generation, Some(7));
+    }
+
+    /// The helper is a no-op when the pod has no status yet — it must not
+    /// fabricate one — matching the in-place write it replaces.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn init_start_pending_status_is_noop_without_status() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage, "node-init-start-noop", &["10.1.1.1"], false).await;
+        let mut pod = init_start_pending_pod();
+        k.init_start_pending_status(&mut pod, Some(vec![fresh_init_status("init1")]))
+            .await;
+        assert!(pod.status.is_none());
+    }
+
+    /// A hostNetwork pod's init-start status inherits the node IPs as PodIPs
+    /// via the host-IP block of `generateAPIPodStatus` (kubelet_pods.go:2005-2040).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn init_start_pending_status_applies_host_ips_to_host_network_pod() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage, "node-hn-init-start", &["10.1.1.1"], false).await;
+        let mut pod = host_network_pod_for_3687("hn-init-start");
+        pod.metadata.generation = Some(3);
+        pod.status = Some(PodStatus {
+            phase: Some(Phase::Pending),
+            start_time: Some(chrono::Utc::now()),
+            ..Default::default()
+        });
+
+        k.init_start_pending_status(&mut pod, Some(vec![fresh_init_status("init1")]))
+            .await;
+        let st = pod.status.unwrap();
+        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_i_ps.as_ref().unwrap()[0].ip, "10.1.1.1");
+        assert_eq!(st.reason.as_deref(), Some("PodInitializing"));
+    }
+
     fn host_network_pod_for_3687(name: &str) -> Pod {
         Pod {
             type_meta: TypeMeta {

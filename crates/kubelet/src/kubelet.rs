@@ -4017,14 +4017,15 @@ impl Kubelet {
                                         ic.name, namespace, pod_name, e
                                     );
                                 }
-                                // Update status
+                                // Update status through the single generator
+                                // (kubelet_pods.go:1889, host-IP block at
+                                // :2005-2040): fresh init-container statuses +
+                                // the PodInitializing reason, keeping the
+                                // re-read pod's prior conditions/host-IP fields.
                                 let init_statuses = self.get_init_container_statuses(pod).await;
                                 let key = build_key("pods", Some(namespace), pod_name);
                                 if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
-                                    if let Some(ref mut s) = p.status {
-                                        s.init_container_statuses = init_statuses;
-                                        s.reason = Some("PodInitializing".to_string());
-                                    }
+                                    self.init_start_pending_status(&mut p, init_statuses).await;
                                     let _ = self.storage.update_status(&key, &p).await;
                                 }
                                 return Ok(());
@@ -6124,6 +6125,38 @@ impl Kubelet {
         };
         new_pod.status = Some(crate::pod_status::generate_api_pod_status(new_pod, input));
         self.apply_host_ips_to_pod(new_pod).await;
+    }
+
+    /// Init-container start-path status write: the `Phase::Pending` +
+    /// reason `PodInitializing` status this path used to publish in place
+    /// (re-published init-container statuses + the `PodInitializing` reason,
+    /// everything else carried over). Now built through the single generator
+    /// (kubelet_pods.go:1889 generateAPIPodStatus) and followed by the host-IP
+    /// block (kubelet_pods.go:2005-2040), so a hostNetwork pod's status inherits
+    /// the node IPs as PodIPs too.
+    ///
+    /// The input pod is the fresh (re-read) pod; the generator's
+    /// non-kubelet-condition preservation and host-IP/QoS/startTime carry-over
+    /// read `pod.status`. The helper is a no-op when the pod has no status.
+    pub async fn init_start_pending_status(
+        &self,
+        pod: &mut Pod,
+        init_statuses: Option<Vec<ContainerStatus>>,
+    ) {
+        if pod.status.is_none() {
+            return;
+        }
+        let mut input = crate::pod_status::ApiPodStatusInput::from_prior(
+            pod,
+            Phase::Pending,
+            Some("PodInitializing".to_string()),
+            None,
+            self.host_ip_fields(),
+            chrono::Utc::now(),
+        );
+        input.init_container_statuses = init_statuses;
+        pod.status = Some(crate::pod_status::generate_api_pod_status(pod, input));
+        self.apply_host_ips_to_pod(pod).await;
     }
 
     /// Liveness-restart status write, followed by the host-IP block of

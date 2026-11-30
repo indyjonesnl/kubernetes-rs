@@ -42,6 +42,12 @@ impl FieldSelector {
                 });
             };
             let value = unescape_value(rhs)?;
+            // `hasTerm`/`notHasTerm` `Transform` (selector.go:99-108,147-156)
+            // turn a term with empty field and value into `Everything()`, which
+            // `andTerm.Transform` then drops.
+            if lhs.is_empty() && value.is_empty() {
+                continue;
+            }
             requirements.push(FieldRequirement {
                 field: lhs.to_string(),
                 operator: if op == "!=" {

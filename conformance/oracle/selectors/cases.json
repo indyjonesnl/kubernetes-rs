@@ -1,0 +1,4714 @@
+{
+ "labelSets": [
+  {},
+  {
+   "x": "y"
+  },
+  {
+   "env": "prod",
+   "tier": "frontend"
+  },
+  {
+   "env": "qa",
+   "tier": "backend",
+   "count": "5"
+  },
+  {
+   "a": "1",
+   "b": "2",
+   "c": "3"
+  },
+  {
+   "count": "abc",
+   "example.com/role": "web"
+  }
+ ],
+ "fieldSets": [
+  {},
+  {
+   "metadata.name": "foo"
+  },
+  {
+   "metadata.name": "foo",
+   "metadata.namespace": "default",
+   "status.phase": "Running"
+  },
+  {
+   "spec.nodeName": "node-1",
+   "status.phase": "Failed"
+  },
+  {
+   "status.phase": "false"
+  }
+ ],
+ "cases": [
+  {
+   "kind": "label",
+   "selector": ""
+  },
+  {
+   "kind": "label",
+   "selector": "x=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x==y"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x"
+  },
+  {
+   "kind": "label",
+   "selector": "!x"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "x in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a)"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,)"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (,a)"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,a)"
+  },
+  {
+   "kind": "label",
+   "selector": "x>5"
+  },
+  {
+   "kind": "label",
+   "selector": "x<5"
+  },
+  {
+   "kind": "label",
+   "selector": "x>-1"
+  },
+  {
+   "kind": "label",
+   "selector": "x>a"
+  },
+  {
+   "kind": "label",
+   "selector": "x>5,y<9"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y,z!=w"
+  },
+  {
+   "kind": "label",
+   "selector": "z=1,a=2"
+  },
+  {
+   "kind": "label",
+   "selector": "a=1,a=2"
+  },
+  {
+   "kind": "label",
+   "selector": "env in (prod,qa),tier=frontend"
+  },
+  {
+   "kind": "label",
+   "selector": "env  in  ( prod , qa )"
+  },
+  {
+   "kind": "label",
+   "selector": "env in(prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "!env,tier"
+  },
+  {
+   "kind": "label",
+   "selector": "env,!tier"
+  },
+  {
+   "kind": "label",
+   "selector": "example.com/role=web"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b/c=d"
+  },
+  {
+   "kind": "label",
+   "selector": "/x=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x/=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x="
+  },
+  {
+   "kind": "label",
+   "selector": "=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y,"
+  },
+  {
+   "kind": "label",
+   "selector": ",x=y"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y,,z=w"
+  },
+  {
+   "kind": "label",
+   "selector": " x = y "
+  },
+  {
+   "kind": "label",
+   "selector": "x = y , z = w"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y z"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a b)"
+  },
+  {
+   "kind": "label",
+   "selector": "x=a-b_c.d"
+  },
+  {
+   "kind": "label",
+   "selector": "x=-a"
+  },
+  {
+   "kind": "label",
+   "selector": "x=a-"
+  },
+  {
+   "kind": "label",
+   "selector": "x=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "kind": "label",
+   "selector": "x=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "kind": "label",
+   "selector": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=y"
+  },
+  {
+   "kind": "label",
+   "selector": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=y"
+  },
+  {
+   "kind": "label",
+   "selector": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/x=y"
+  },
+  {
+   "kind": "label",
+   "selector": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/x=y"
+  },
+  {
+   "kind": "label",
+   "selector": "UPPER=Case"
+  },
+  {
+   "kind": "label",
+   "selector": "x=\u00e9"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (\u00e9)"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y\n"
+  },
+  {
+   "kind": "label",
+   "selector": "x!y"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=!y"
+  },
+  {
+   "kind": "label",
+   "selector": "!!x"
+  },
+  {
+   "kind": "label",
+   "selector": "x in"
+  },
+  {
+   "kind": "label",
+   "selector": "x in ("
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a"
+  },
+  {
+   "kind": "label",
+   "selector": "notin"
+  },
+  {
+   "kind": "label",
+   "selector": "in"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin"
+  },
+  {
+   "kind": "label",
+   "selector": "x=in"
+  },
+  {
+   "kind": "label",
+   "selector": "in=x"
+  },
+  {
+   "kind": "label",
+   "selector": "in in (in)"
+  },
+  {
+   "kind": "label",
+   "selector": "x=="
+  },
+  {
+   "kind": "label",
+   "selector": "x===y"
+  },
+  {
+   "kind": "label",
+   "selector": "x=>y"
+  },
+  {
+   "kind": "label",
+   "selector": "x=<y"
+  },
+  {
+   "kind": "label",
+   "selector": "x>5>6"
+  },
+  {
+   "kind": "label",
+   "selector": "x>99999999999999999999"
+  },
+  {
+   "kind": "label",
+   "selector": "x>+5"
+  },
+  {
+   "kind": "label",
+   "selector": "x>05"
+  },
+  {
+   "kind": "label",
+   "selector": "(x)"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,b),y notin (c)"
+  },
+  {
+   "kind": "label",
+   "selector": "x,y,z"
+  },
+  {
+   "kind": "label",
+   "selector": "!x,!y"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,b,c,d,e,f,g)"
+  },
+  {
+   "kind": "label",
+   "selector": "k8s.io/a=b"
+  },
+  {
+   "kind": "label",
+   "selector": "kubernetes.io/metadata.name=default"
+  },
+  {
+   "kind": "label",
+   "selector": "a.b.c/d=e"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y;z=w"
+  },
+  {
+   "kind": "label",
+   "selector": "x=y&z=w"
+  },
+  {
+   "kind": "field",
+   "selector": ""
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=Running,spec.nodeName=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=node-1,status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b,"
+  },
+  {
+   "kind": "field",
+   "selector": ",a=b"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b,,c=d"
+  },
+  {
+   "kind": "field",
+   "selector": "a="
+  },
+  {
+   "kind": "field",
+   "selector": "=b"
+  },
+  {
+   "kind": "field",
+   "selector": "a"
+  },
+  {
+   "kind": "field",
+   "selector": "a!"
+  },
+  {
+   "kind": "field",
+   "selector": "a!b"
+  },
+  {
+   "kind": "field",
+   "selector": "a=="
+  },
+  {
+   "kind": "field",
+   "selector": "a===b"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\,c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\\\c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\x"
+  },
+  {
+   "kind": "field",
+   "selector": "a\\=b=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a\\,b=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b,c"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=default,metadata.name=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "z=1,a=2"
+  },
+  {
+   "kind": "field",
+   "selector": "a=1,a=2"
+  },
+  {
+   "kind": "field",
+   "selector": " a=b"
+  },
+  {
+   "kind": "field",
+   "selector": "a =b"
+  },
+  {
+   "kind": "field",
+   "selector": "a= b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!="
+  },
+  {
+   "kind": "field",
+   "selector": "a=\u00e9"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\tc"
+  },
+  {
+   "kind": "field",
+   "selector": "a.b.c=d"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b,c!=d,e==f"
+  },
+  {
+   "kind": "field",
+   "selector": "a!=b!=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=b\\\\,c=d"
+  },
+  {
+   "kind": "label",
+   "selector": ">b1 ,1_(/"
+  },
+  {
+   "kind": "label",
+   "selector": "x>0(,,!)0"
+  },
+  {
+   "kind": "label",
+   "selector": ")xo /i_<t ."
+  },
+  {
+   "kind": "label",
+   "selector": "_>ayyi"
+  },
+  {
+   "kind": "label",
+   "selector": "onxa"
+  },
+  {
+   "kind": "label",
+   "selector": "nnn"
+  },
+  {
+   "kind": "label",
+   "selector": "yt"
+  },
+  {
+   "kind": "label",
+   "selector": "nt1z.-"
+  },
+  {
+   "kind": "label",
+   "selector": "nx-x)nyy)nxn"
+  },
+  {
+   "kind": "label",
+   "selector": "/=<o("
+  },
+  {
+   "kind": "label",
+   "selector": "nz=1=n.<_(,ii"
+  },
+  {
+   "kind": "label",
+   "selector": "i-.b1"
+  },
+  {
+   "kind": "label",
+   "selector": "oi<n_o"
+  },
+  {
+   "kind": "label",
+   "selector": "n</b."
+  },
+  {
+   "kind": "label",
+   "selector": "<(tz> (/."
+  },
+  {
+   "kind": "label",
+   "selector": "b!n"
+  },
+  {
+   "kind": "label",
+   "selector": "0"
+  },
+  {
+   "kind": "label",
+   "selector": "!01_"
+  },
+  {
+   "kind": "label",
+   "selector": "! n/._"
+  },
+  {
+   "kind": "label",
+   "selector": "zo,=-(-(b."
+  },
+  {
+   "kind": "label",
+   "selector": "iai0-_!nb.(1"
+  },
+  {
+   "kind": "label",
+   "selector": " =-"
+  },
+  {
+   "kind": "label",
+   "selector": ",i,!1zb.0"
+  },
+  {
+   "kind": "label",
+   "selector": "_>.0x"
+  },
+  {
+   "kind": "label",
+   "selector": "n<na.>)>.n)"
+  },
+  {
+   "kind": "label",
+   "selector": ")-0tx"
+  },
+  {
+   "kind": "label",
+   "selector": "b__/<b,n"
+  },
+  {
+   "kind": "label",
+   "selector": "za,n0("
+  },
+  {
+   "kind": "label",
+   "selector": "o"
+  },
+  {
+   "kind": "label",
+   "selector": "t.otbo-0y)!"
+  },
+  {
+   "kind": "label",
+   "selector": "--n/zz"
+  },
+  {
+   "kind": "label",
+   "selector": "_-_noz"
+  },
+  {
+   "kind": "label",
+   "selector": "!an1n1yx-)  o"
+  },
+  {
+   "kind": "label",
+   "selector": "n"
+  },
+  {
+   "kind": "label",
+   "selector": "x0=/("
+  },
+  {
+   "kind": "label",
+   "selector": "y/n=<=1(0"
+  },
+  {
+   "kind": "label",
+   "selector": "</z0= /yo_<"
+  },
+  {
+   "kind": "label",
+   "selector": "o1"
+  },
+  {
+   "kind": "label",
+   "selector": "1>y"
+  },
+  {
+   "kind": "label",
+   "selector": "nbaz0"
+  },
+  {
+   "kind": "label",
+   "selector": "o/00// "
+  },
+  {
+   "kind": "label",
+   "selector": ">>(yit-oo1ai/"
+  },
+  {
+   "kind": "label",
+   "selector": ")i0!<"
+  },
+  {
+   "kind": "label",
+   "selector": "/"
+  },
+  {
+   "kind": "label",
+   "selector": "b--n(b"
+  },
+  {
+   "kind": "label",
+   "selector": "(b..()by!n"
+  },
+  {
+   "kind": "label",
+   "selector": "n=-"
+  },
+  {
+   "kind": "label",
+   "selector": "b_"
+  },
+  {
+   "kind": "label",
+   "selector": ")ob,a.z,>aa"
+  },
+  {
+   "kind": "label",
+   "selector": "11))-nn-0t,o"
+  },
+  {
+   "kind": "label",
+   "selector": ".=0,x,/o"
+  },
+  {
+   "kind": "label",
+   "selector": "b!i((-( <_ixy"
+  },
+  {
+   "kind": "label",
+   "selector": "nn<i<-z_>-y"
+  },
+  {
+   "kind": "label",
+   "selector": " x,y0.z/"
+  },
+  {
+   "kind": "label",
+   "selector": "t "
+  },
+  {
+   "kind": "label",
+   "selector": "nb"
+  },
+  {
+   "kind": "label",
+   "selector": "z)n  "
+  },
+  {
+   "kind": "label",
+   "selector": "na-0obbnn!=t"
+  },
+  {
+   "kind": "label",
+   "selector": "a,oo_!za"
+  },
+  {
+   "kind": "label",
+   "selector": "(<(( .-b"
+  },
+  {
+   "kind": "label",
+   "selector": "<<!"
+  },
+  {
+   "kind": "label",
+   "selector": "-ab"
+  },
+  {
+   "kind": "label",
+   "selector": "_/z-=-."
+  },
+  {
+   "kind": "label",
+   "selector": "y->n"
+  },
+  {
+   "kind": "label",
+   "selector": "(n <t>"
+  },
+  {
+   "kind": "label",
+   "selector": ">!ota0z0=,,=az"
+  },
+  {
+   "kind": "label",
+   "selector": "1b"
+  },
+  {
+   "kind": "label",
+   "selector": "nx 1>ot,1t"
+  },
+  {
+   "kind": "label",
+   "selector": "z.t."
+  },
+  {
+   "kind": "label",
+   "selector": "_!n, -nn_z yin"
+  },
+  {
+   "kind": "label",
+   "selector": ".(-y_!))= a"
+  },
+  {
+   "kind": "label",
+   "selector": "x0<>)"
+  },
+  {
+   "kind": "label",
+   "selector": "a)oy1nn<o),"
+  },
+  {
+   "kind": "label",
+   "selector": "z1"
+  },
+  {
+   "kind": "label",
+   "selector": ">"
+  },
+  {
+   "kind": "label",
+   "selector": ".b-nnbo.00"
+  },
+  {
+   "kind": "label",
+   "selector": "!_zo!(xx "
+  },
+  {
+   "kind": "label",
+   "selector": "-.aib0"
+  },
+  {
+   "kind": "label",
+   "selector": "zz>)oyxn, a"
+  },
+  {
+   "kind": "label",
+   "selector": "(.tb<="
+  },
+  {
+   "kind": "label",
+   "selector": ")yt(. yz)!1/"
+  },
+  {
+   "kind": "label",
+   "selector": "oniz )t/(ni"
+  },
+  {
+   "kind": "label",
+   "selector": "a"
+  },
+  {
+   "kind": "label",
+   "selector": "0no((n0<o/"
+  },
+  {
+   "kind": "label",
+   "selector": "<x- 1!=01,,ab="
+  },
+  {
+   "kind": "label",
+   "selector": "1(bby._!b-x<"
+  },
+  {
+   "kind": "label",
+   "selector": "!0booa!"
+  },
+  {
+   "kind": "label",
+   "selector": "__.!._)x"
+  },
+  {
+   "kind": "label",
+   "selector": "=i-a_ oa"
+  },
+  {
+   "kind": "label",
+   "selector": "/,a"
+  },
+  {
+   "kind": "label",
+   "selector": "z-t,!o "
+  },
+  {
+   "kind": "label",
+   "selector": "ian"
+  },
+  {
+   "kind": "label",
+   "selector": "_zyz0>0nyz y("
+  },
+  {
+   "kind": "label",
+   "selector": "ta<(<,,y(."
+  },
+  {
+   "kind": "label",
+   "selector": " ,<y<1(_="
+  },
+  {
+   "kind": "label",
+   "selector": "/y! .0,>"
+  },
+  {
+   "kind": "label",
+   "selector": "b<00_!"
+  },
+  {
+   "kind": "label",
+   "selector": "z)b)"
+  },
+  {
+   "kind": "label",
+   "selector": "x-zti!/(=!! n="
+  },
+  {
+   "kind": "label",
+   "selector": "-/zy>!a"
+  },
+  {
+   "kind": "label",
+   "selector": "/>,x/!xa/"
+  },
+  {
+   "kind": "label",
+   "selector": "/(,b/!1>yo.1t)"
+  },
+  {
+   "kind": "label",
+   "selector": "t-izb("
+  },
+  {
+   "kind": "label",
+   "selector": "i . nnny-"
+  },
+  {
+   "kind": "label",
+   "selector": "z0"
+  },
+  {
+   "kind": "label",
+   "selector": "n,<i1_<<,y"
+  },
+  {
+   "kind": "label",
+   "selector": "t).-t=y=._.,/"
+  },
+  {
+   "kind": "label",
+   "selector": ")a"
+  },
+  {
+   "kind": "label",
+   "selector": "zy"
+  },
+  {
+   "kind": "label",
+   "selector": ".a-1ia"
+  },
+  {
+   "kind": "label",
+   "selector": "/)!1n< b"
+  },
+  {
+   "kind": "label",
+   "selector": "<"
+  },
+  {
+   "kind": "label",
+   "selector": "z0n_(nx,01xo= "
+  },
+  {
+   "kind": "label",
+   "selector": "o/_1nib>o"
+  },
+  {
+   "kind": "label",
+   "selector": "!<o  ("
+  },
+  {
+   "kind": "label",
+   "selector": "o,<!aoty."
+  },
+  {
+   "kind": "label",
+   "selector": "._!-n!t0x/xn0 "
+  },
+  {
+   "kind": "label",
+   "selector": "<o(nz=n<).(byb"
+  },
+  {
+   "kind": "label",
+   "selector": "z-.1<y<!y0"
+  },
+  {
+   "kind": "label",
+   "selector": "01/>izzxa,-"
+  },
+  {
+   "kind": "label",
+   "selector": "nz<o)0,z/"
+  },
+  {
+   "kind": "label",
+   "selector": "-.,nx"
+  },
+  {
+   "kind": "label",
+   "selector": "()0 .n(t "
+  },
+  {
+   "kind": "label",
+   "selector": "=<_n0!y>t,"
+  },
+  {
+   "kind": "label",
+   "selector": "01>/-i"
+  },
+  {
+   "kind": "label",
+   "selector": "o/t!b"
+  },
+  {
+   "kind": "label",
+   "selector": "!"
+  },
+  {
+   "kind": "label",
+   "selector": "(a=a,"
+  },
+  {
+   "kind": "label",
+   "selector": ",!,"
+  },
+  {
+   "kind": "label",
+   "selector": " i1a0=-/ax,=xx"
+  },
+  {
+   "kind": "label",
+   "selector": "o!o>z0bx(b!n,"
+  },
+  {
+   "kind": "label",
+   "selector": ",oinx1ab>"
+  },
+  {
+   "kind": "label",
+   "selector": "01"
+  },
+  {
+   "kind": "label",
+   "selector": "z._z"
+  },
+  {
+   "kind": "label",
+   "selector": "x -"
+  },
+  {
+   "kind": "label",
+   "selector": "tn_"
+  },
+  {
+   "kind": "label",
+   "selector": "xax"
+  },
+  {
+   "kind": "label",
+   "selector": " )!="
+  },
+  {
+   "kind": "label",
+   "selector": "0(t- 0_/<a"
+  },
+  {
+   "kind": "label",
+   "selector": "n0xb0"
+  },
+  {
+   "kind": "label",
+   "selector": "<x1at/).y"
+  },
+  {
+   "kind": "label",
+   "selector": "0b.!i!n-<a"
+  },
+  {
+   "kind": "label",
+   "selector": ",n_.y<0!t,"
+  },
+  {
+   "kind": "label",
+   "selector": "ty)o,n."
+  },
+  {
+   "kind": "label",
+   "selector": "z)zb<i/"
+  },
+  {
+   "kind": "label",
+   "selector": ".)n> "
+  },
+  {
+   "kind": "label",
+   "selector": "<1,>-z />"
+  },
+  {
+   "kind": "label",
+   "selector": "1n."
+  },
+  {
+   "kind": "label",
+   "selector": " xnin)tn"
+  },
+  {
+   "kind": "label",
+   "selector": ")n-=.y"
+  },
+  {
+   "kind": "label",
+   "selector": "(/ny!.()nbxz/ "
+  },
+  {
+   "kind": "label",
+   "selector": "00inan<n/01 "
+  },
+  {
+   "kind": "label",
+   "selector": " 1=/>na>o.yn"
+  },
+  {
+   "kind": "label",
+   "selector": "!ztno0 "
+  },
+  {
+   "kind": "label",
+   "selector": "_no1,i)ao"
+  },
+  {
+   "kind": "label",
+   "selector": "t"
+  },
+  {
+   "kind": "label",
+   "selector": "n,)-,-z<,n_i"
+  },
+  {
+   "kind": "label",
+   "selector": "1ait"
+  },
+  {
+   "kind": "label",
+   "selector": "n,xxt oxx!=yoy"
+  },
+  {
+   "kind": "label",
+   "selector": ")("
+  },
+  {
+   "kind": "label",
+   "selector": "yit=01(1/tt)tt"
+  },
+  {
+   "kind": "label",
+   "selector": "b(zbaobyn=n>"
+  },
+  {
+   "kind": "label",
+   "selector": "tioo."
+  },
+  {
+   "kind": "label",
+   "selector": "z=/1.onz"
+  },
+  {
+   "kind": "label",
+   "selector": "n0ix.=y ("
+  },
+  {
+   "kind": "label",
+   "selector": "a-nbi!.x>t"
+  },
+  {
+   "kind": "label",
+   "selector": "<)0)( _!b!<.<"
+  },
+  {
+   "kind": "label",
+   "selector": ",/<x<b00o-,>1."
+  },
+  {
+   "kind": "label",
+   "selector": "-z,ny1i(nnb(t,"
+  },
+  {
+   "kind": "label",
+   "selector": "b z("
+  },
+  {
+   "kind": "label",
+   "selector": "x/-t"
+  },
+  {
+   "kind": "label",
+   "selector": "yy!<-<="
+  },
+  {
+   "kind": "label",
+   "selector": "zt<ia!x"
+  },
+  {
+   "kind": "label",
+   "selector": "yy/"
+  },
+  {
+   "kind": "label",
+   "selector": "ytbo"
+  },
+  {
+   "kind": "label",
+   "selector": "bay0"
+  },
+  {
+   "kind": "label",
+   "selector": "a=ata"
+  },
+  {
+   "kind": "label",
+   "selector": "(0=_o n"
+  },
+  {
+   "kind": "label",
+   "selector": "( "
+  },
+  {
+   "kind": "label",
+   "selector": "/tzt(>tx0iy!"
+  },
+  {
+   "kind": "label",
+   "selector": "ao _y"
+  },
+  {
+   "kind": "label",
+   "selector": "x>/<./"
+  },
+  {
+   "kind": "label",
+   "selector": ">0,<()o."
+  },
+  {
+   "kind": "label",
+   "selector": "<1t.(/t,,<i0n!"
+  },
+  {
+   "kind": "label",
+   "selector": "n,0a"
+  },
+  {
+   "kind": "label",
+   "selector": "1bo)b)00bi<("
+  },
+  {
+   "kind": "label",
+   "selector": "-)"
+  },
+  {
+   "kind": "label",
+   "selector": "ay(_"
+  },
+  {
+   "kind": "label",
+   "selector": ".("
+  },
+  {
+   "kind": "label",
+   "selector": "i-1,t anyo-)y"
+  },
+  {
+   "kind": "label",
+   "selector": "-z1.1a/t>> "
+  },
+  {
+   "kind": "label",
+   "selector": "(--_"
+  },
+  {
+   "kind": "label",
+   "selector": "iz</(tx- "
+  },
+  {
+   "kind": "label",
+   "selector": "n, <o=(ti 0=z<"
+  },
+  {
+   "kind": "label",
+   "selector": "0!1,(yb)xnb0="
+  },
+  {
+   "kind": "label",
+   "selector": "!a!_"
+  },
+  {
+   "kind": "label",
+   "selector": "n _xztn0_,="
+  },
+  {
+   "kind": "label",
+   "selector": "znt"
+  },
+  {
+   "kind": "label",
+   "selector": "01_!"
+  },
+  {
+   "kind": "label",
+   "selector": "niy>,"
+  },
+  {
+   "kind": "label",
+   "selector": ")ni!=_-/x>n"
+  },
+  {
+   "kind": "label",
+   "selector": "i/,/"
+  },
+  {
+   "kind": "label",
+   "selector": ".(t0b<(-1o=!)"
+  },
+  {
+   "kind": "label",
+   "selector": "0,y0zt"
+  },
+  {
+   "kind": "label",
+   "selector": "-z,>0t1_=n!bn"
+  },
+  {
+   "kind": "label",
+   "selector": ">i"
+  },
+  {
+   "kind": "label",
+   "selector": "a,0ixy1y"
+  },
+  {
+   "kind": "label",
+   "selector": "1_,.o_ino<xt)x"
+  },
+  {
+   "kind": "label",
+   "selector": "ob"
+  },
+  {
+   "kind": "label",
+   "selector": "a>."
+  },
+  {
+   "kind": "label",
+   "selector": ">,byt<yo"
+  },
+  {
+   "kind": "label",
+   "selector": ",)_a/-n_o_b"
+  },
+  {
+   "kind": "label",
+   "selector": ",_0_/(<x<0"
+  },
+  {
+   "kind": "label",
+   "selector": ",bn."
+  },
+  {
+   "kind": "label",
+   "selector": "<_)a1iz>.y"
+  },
+  {
+   "kind": "label",
+   "selector": "n1!! /(0-1o.!-"
+  },
+  {
+   "kind": "label",
+   "selector": ")ay"
+  },
+  {
+   "kind": "label",
+   "selector": "!!-("
+  },
+  {
+   "kind": "label",
+   "selector": "n()b0nn,ix.!(n"
+  },
+  {
+   "kind": "label",
+   "selector": "n.i-!z_nox="
+  },
+  {
+   "kind": "label",
+   "selector": "xi)-/.y>.)()o/"
+  },
+  {
+   "kind": "label",
+   "selector": ",a_0xx="
+  },
+  {
+   "kind": "label",
+   "selector": "/o /t.x-"
+  },
+  {
+   "kind": "label",
+   "selector": ">--no"
+  },
+  {
+   "kind": "label",
+   "selector": "<!(b"
+  },
+  {
+   "kind": "label",
+   "selector": ",_x-a.!>(0it"
+  },
+  {
+   "kind": "label",
+   "selector": " znb.a=t"
+  },
+  {
+   "kind": "label",
+   "selector": ",xoo(-1=n"
+  },
+  {
+   "kind": "label",
+   "selector": "y_o1.ib=nzo0=i"
+  },
+  {
+   "kind": "label",
+   "selector": "o-<i<ta n1yn"
+  },
+  {
+   "kind": "label",
+   "selector": "/)(/1ot("
+  },
+  {
+   "kind": "label",
+   "selector": ",>-xxaa="
+  },
+  {
+   "kind": "label",
+   "selector": " xzn-_>  "
+  },
+  {
+   "kind": "label",
+   "selector": "y-=zt<xna"
+  },
+  {
+   "kind": "label",
+   "selector": "__>))0_a=n(b"
+  },
+  {
+   "kind": "label",
+   "selector": "0 >"
+  },
+  {
+   "kind": "label",
+   "selector": ".a"
+  },
+  {
+   "kind": "label",
+   "selector": ")"
+  },
+  {
+   "kind": "label",
+   "selector": " i!>-/,z_i,"
+  },
+  {
+   "kind": "label",
+   "selector": "/=t0b)(it"
+  },
+  {
+   "kind": "label",
+   "selector": "ba>00 < !_),yz"
+  },
+  {
+   "kind": "label",
+   "selector": " ,>yoo! n"
+  },
+  {
+   "kind": "label",
+   "selector": "i"
+  },
+  {
+   "kind": "label",
+   "selector": "  a-,zyo-nz!"
+  },
+  {
+   "kind": "label",
+   "selector": "z!t<o1"
+  },
+  {
+   "kind": "label",
+   "selector": "nt b=0 "
+  },
+  {
+   "kind": "label",
+   "selector": "n=<.n,bnonx-"
+  },
+  {
+   "kind": "label",
+   "selector": "<-x1"
+  },
+  {
+   "kind": "label",
+   "selector": "1yta/z.i/=>0"
+  },
+  {
+   "kind": "label",
+   "selector": "b"
+  },
+  {
+   "kind": "label",
+   "selector": "1._!!_ _"
+  },
+  {
+   "kind": "label",
+   "selector": "a1=o /x1 /0ax>"
+  },
+  {
+   "kind": "label",
+   "selector": "/_nt0-a01>=(,"
+  },
+  {
+   "kind": "label",
+   "selector": "-/)1b)yta-)"
+  },
+  {
+   "kind": "label",
+   "selector": "n,n(."
+  },
+  {
+   "kind": "label",
+   "selector": ")<!io-()"
+  },
+  {
+   "kind": "label",
+   "selector": "_-0z"
+  },
+  {
+   "kind": "label",
+   "selector": "0 _"
+  },
+  {
+   "kind": "label",
+   "selector": "0,nati"
+  },
+  {
+   "kind": "label",
+   "selector": "=tz>.a>on_"
+  },
+  {
+   "kind": "label",
+   "selector": ")n=z0z>nb-0"
+  },
+  {
+   "kind": "label",
+   "selector": "atbb0,o/"
+  },
+  {
+   "kind": "label",
+   "selector": ".z<i (o_1 "
+  },
+  {
+   "kind": "label",
+   "selector": "i->ybt"
+  },
+  {
+   "kind": "label",
+   "selector": "y.1"
+  },
+  {
+   "kind": "label",
+   "selector": "b/in"
+  },
+  {
+   "kind": "label",
+   "selector": "(y(t._bi1!_a1="
+  },
+  {
+   "kind": "label",
+   "selector": ">aoz!tbo-"
+  },
+  {
+   "kind": "label",
+   "selector": " zb oo.zinax"
+  },
+  {
+   "kind": "label",
+   "selector": "."
+  },
+  {
+   "kind": "label",
+   "selector": ".1,n"
+  },
+  {
+   "kind": "label",
+   "selector": "b==>xo("
+  },
+  {
+   "kind": "label",
+   "selector": "(i/!xz"
+  },
+  {
+   "kind": "label",
+   "selector": "1t-)o><tn>z)ty"
+  },
+  {
+   "kind": "label",
+   "selector": "0yn_"
+  },
+  {
+   "kind": "label",
+   "selector": "z_n_x!"
+  },
+  {
+   "kind": "label",
+   "selector": ". ,"
+  },
+  {
+   "kind": "label",
+   "selector": "ti.!"
+  },
+  {
+   "kind": "label",
+   "selector": "--> a/a> b b"
+  },
+  {
+   "kind": "label",
+   "selector": "nyy_!x/0bzzi"
+  },
+  {
+   "kind": "label",
+   "selector": "ti>x_n1"
+  },
+  {
+   "kind": "label",
+   "selector": ")) /"
+  },
+  {
+   "kind": "label",
+   "selector": "t0anb10a>"
+  },
+  {
+   "kind": "label",
+   "selector": "ya(<t<//)_"
+  },
+  {
+   "kind": "label",
+   "selector": "_!,!o)t.a"
+  },
+  {
+   "kind": "label",
+   "selector": "!a>,n<,"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "x==prod,e.com/k>qa,x in (a,b),tier!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "count=,env=a,b,tier in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (prod),count notin (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "count notin (prod),x==,!e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,count>qa,x=prod,a/b notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<,x==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==web,!x,count>0,tier==0"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (5),e.com/k>a,b,count=,e.com/k in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "x,!a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=,a/b<qa,a/b==0"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k>0,count!=a,b,env in (qa),x notin ()"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=a,b,count=prod,x>,tier>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==0,tier notin (0),x=0,env!=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (0),x notin (a,b),x>0"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>qa,e.com/k<a,b,e.com/k notin (qa),env<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (a,b),env in (web),e.com/k notin (0),env>qa"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>prod,e.com/k=web,tier==,x in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (prod),x>0,a/b in (a,b),e.com/k>5"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k==5,count==qa,e.com/k==prod,x==a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<web,count notin (5),a/b=web,e.com/k notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,tier>,x==,a/b<"
+  },
+  {
+   "kind": "label",
+   "selector": "count in (prod),count<prod,tier==5"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=a,b,count==qa,tier>web,a/b==web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==qa,count>qa,count notin (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "env=web,count in (prod),a/b=5,!tier"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=,!count"
+  },
+  {
+   "kind": "label",
+   "selector": "count=,a/b notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier!=5,a/b=web"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (prod),count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "count=web,e.com/k<web,env>web,x!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x==qa,count!=0,e.com/k<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "x<qa,tier notin (0),count<web,count<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "x>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "count==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<"
+  },
+  {
+   "kind": "label",
+   "selector": "x>5,a/b=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (prod),x!=prod,x notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "x<web,tier<web"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (a,b),tier=5,x>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "x>0,count in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>qa,count in (5),count notin (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "x>a,b,x!=5,tier>,tier="
+  },
+  {
+   "kind": "label",
+   "selector": "count<5,e.com/k==0"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>a,b,tier notin (prod),count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (0),env<web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier in (0),count!=5,tier!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k,tier!=web,e.com/k<"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<5"
+  },
+  {
+   "kind": "label",
+   "selector": "env notin (prod),env>qa,a/b in (),tier notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==5"
+  },
+  {
+   "kind": "label",
+   "selector": "count"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (qa),count>web,x=5,tier<web"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k>5,a/b<web"
+  },
+  {
+   "kind": "label",
+   "selector": "x==0,x<prod,env>5,x in (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=web,count notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "!env,!tier"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<qa,env>0"
+  },
+  {
+   "kind": "label",
+   "selector": "count<prod,env notin (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (qa),a/b==web"
+  },
+  {
+   "kind": "label",
+   "selector": "env in (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "count<0,env=qa,!tier"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==a,b,e.com/k notin (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (prod),tier,count="
+  },
+  {
+   "kind": "label",
+   "selector": "a/b>qa,x>qa,e.com/k!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (a,b),a/b<web"
+  },
+  {
+   "kind": "label",
+   "selector": "x,a/b!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "env in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "env,tier==,tier!=web,env>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k notin ()"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=web"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,tier>5,x in (a,b),a/b==5"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=web,a/b notin (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "!e.com/k,env in (web),count=a,b,e.com/k>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=0,x<a,b,!env"
+  },
+  {
+   "kind": "label",
+   "selector": "!env,tier>0,env in (),env=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "tier!=0,x in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (5),e.com/k>0"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==qa,env notin (prod),a/b!=web,e.com/k!=5"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (5),tier==5"
+  },
+  {
+   "kind": "label",
+   "selector": "!e.com/k,count notin (a,b),tier<,e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,tier<qa,e.com/k!="
+  },
+  {
+   "kind": "label",
+   "selector": "tier!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=5,e.com/k!=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "env notin (prod),a/b,tier in (qa),a/b!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=5,!x,x!="
+  },
+  {
+   "kind": "label",
+   "selector": "count in (),e.com/k<0"
+  },
+  {
+   "kind": "label",
+   "selector": "env<prod,tier=qa,x=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "env==5"
+  },
+  {
+   "kind": "label",
+   "selector": "tier,a/b notin (a,b),a/b<prod"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (),count in (5),!tier,count!=5"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "tier!=5,env notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "!tier,a/b notin (0),a/b==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "env notin (web),e.com/k notin (qa),tier==qa,!env"
+  },
+  {
+   "kind": "label",
+   "selector": "x=prod,a/b=qa,!a/b,tier=web"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (a,b),!a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=prod,!e.com/k,!env"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=a,b,a/b=web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "count,a/b notin (a,b),a/b!=qa,env in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=a,b,x==qa,!x,a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k,a/b in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==0"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=,!count,tier notin (web),x=0"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=a,b,env>web,tier notin (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier<0,e.com/k notin (qa),env in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==web,a/b<a,b,count<a,b,x in (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "count,!x,e.com/k notin (),tier notin (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b in (prod),e.com/k notin (0),env"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (web),env=,e.com/k notin (0),e.com/k!=5"
+  },
+  {
+   "kind": "label",
+   "selector": "!e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "x=,env>a,b,!count"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=prod,env=0"
+  },
+  {
+   "kind": "label",
+   "selector": "count<,x in (),a/b notin (web),e.com/k in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "count=0"
+  },
+  {
+   "kind": "label",
+   "selector": "count>a,b,x in (qa),tier!=prod,env<qa"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (5),env=="
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=5"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=5,env in (),e.com/k==,!x"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==,count in (web),x=web"
+  },
+  {
+   "kind": "label",
+   "selector": "x<0"
+  },
+  {
+   "kind": "label",
+   "selector": "x,tier notin (prod),count in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<a,b,e.com/k=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b in (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b in (),e.com/k<0"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k,tier==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "env==5,count!=prod,x="
+  },
+  {
+   "kind": "label",
+   "selector": "a/b!=0,!env,x>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (qa),count=prod,count notin (prod),x==web"
+  },
+  {
+   "kind": "label",
+   "selector": "x==,tier notin (),x==5"
+  },
+  {
+   "kind": "label",
+   "selector": "env==web,tier notin (0),e.com/k>web,e.com/k==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "x=,e.com/k<prod,e.com/k==qa,!e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==web,env==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=web,env=5,count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (prod),a/b!=prod,e.com/k>prod,env in (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (web),a/b!=prod,tier!=,env=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "count<"
+  },
+  {
+   "kind": "label",
+   "selector": "env==web"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<web"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=,e.com/k=="
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==a,b,a/b in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==a,b,x==web"
+  },
+  {
+   "kind": "label",
+   "selector": "count>5"
+  },
+  {
+   "kind": "label",
+   "selector": "count,a/b<,tier!=web,!a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "env>qa,tier!=a,b,a/b notin (web),count!=web"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (prod),!env,e.com/k=a,b,e.com/k notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "x==5"
+  },
+  {
+   "kind": "label",
+   "selector": "tier in (qa),count notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "env notin (web),env==prod,tier in (a,b),e.com/k=5"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (web),e.com/k==,e.com/k>,x"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=="
+  },
+  {
+   "kind": "label",
+   "selector": "count,a/b notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<qa,a/b==0,tier<"
+  },
+  {
+   "kind": "label",
+   "selector": "env==a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=web,count>,x in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (qa),env==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "tier>"
+  },
+  {
+   "kind": "label",
+   "selector": "x=web"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=prod,tier<0,x<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k==qa,x==web,x==web"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<web,x notin (prod),tier!=0,count==5"
+  },
+  {
+   "kind": "label",
+   "selector": "count notin (web),count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "x,tier<5"
+  },
+  {
+   "kind": "label",
+   "selector": "x=prod,e.com/k=qa,e.com/k==,tier==0"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==prod,env>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==5,e.com/k in (a,b),env notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==5,x!="
+  },
+  {
+   "kind": "label",
+   "selector": "x<5,count<"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=,e.com/k in (0),e.com/k==qa,e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "x<,env<web"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "env==,e.com/k notin ()"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,x=a,b,!e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (web),e.com/k<5"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k notin (prod),a/b!=a,b,tier,env=web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier=,a/b!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "env==qa,e.com/k==5"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,tier=,x==web,env in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier notin (web),e.com/k!=0,x>5"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "env in (0),e.com/k<0,a/b!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==5,env notin ()"
+  },
+  {
+   "kind": "label",
+   "selector": "!env,a/b<web,tier"
+  },
+  {
+   "kind": "label",
+   "selector": "env=0,a/b notin (0),env>qa,e.com/k notin (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "count>a,b,x=prod,tier!=,!a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<a,b,env==,tier<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "env in (),a/b notin (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "x=0"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=0,env in (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "x>qa,a/b==,count notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<,e.com/k!=prod,e.com/k==a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k notin (web),tier>a,b,tier<,tier==web"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<,env in (5),e.com/k!=5,count in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "env in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=prod,!count,tier in (web)"
+  },
+  {
+   "kind": "label",
+   "selector": "!x,e.com/k=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=5,x,tier>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier=qa,e.com/k!="
+  },
+  {
+   "kind": "label",
+   "selector": "a/b=,count==qa,a/b=,tier in (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=,env>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier=5,!count,tier<,tier>qa"
+  },
+  {
+   "kind": "label",
+   "selector": "x>prod,count<5"
+  },
+  {
+   "kind": "label",
+   "selector": "env notin (qa),tier!=,x in (5),a/b in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k<prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x=web,env in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (qa),a/b==prod,x in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "count notin (a,b),x==,count!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=prod,e.com/k,tier!=a,b,env!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b in (a,b),tier<prod,count in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (web),x!=0,env<qa,count"
+  },
+  {
+   "kind": "label",
+   "selector": "count<a,b,count!=web,a/b>0,tier in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k,e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<,env<,e.com/k<qa"
+  },
+  {
+   "kind": "label",
+   "selector": "count in (qa),e.com/k in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b!="
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b==a,b,count>qa,e.com/k=web"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (5),count in (0),count>0,e.com/k in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k==qa,e.com/k<,e.com/k!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<web,tier==web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==a,b,x=a,b,a/b notin (prod),count==web"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "env==qa"
+  },
+  {
+   "kind": "label",
+   "selector": "x in (prod),a/b==web"
+  },
+  {
+   "kind": "label",
+   "selector": "!e.com/k,env<web,count==a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k notin (5),e.com/k>qa,count>a,b,count in (0)"
+  },
+  {
+   "kind": "label",
+   "selector": "env=qa,x!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=qa,a/b="
+  },
+  {
+   "kind": "label",
+   "selector": "x,tier==0,tier!=prod,a/b>qa"
+  },
+  {
+   "kind": "label",
+   "selector": "env=0,a/b!=5,x<5"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b<web,env in (qa),e.com/k==5"
+  },
+  {
+   "kind": "label",
+   "selector": "count in (prod),env<0,env notin (),count<"
+  },
+  {
+   "kind": "label",
+   "selector": "env>,env=prod,count<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier in ()"
+  },
+  {
+   "kind": "label",
+   "selector": "x>"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=prod,x<web,x in (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "count>5,tier>qa,tier>5"
+  },
+  {
+   "kind": "label",
+   "selector": "env>"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=5,x>,e.com/k!=a,b,count notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k==prod,x notin (a,b)"
+  },
+  {
+   "kind": "label",
+   "selector": "tier<5,tier==qa,x<a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b!=5,e.com/k!=prod,e.com/k>a,b,count"
+  },
+  {
+   "kind": "label",
+   "selector": "count in (a,b),e.com/k in (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "x>,x>,tier,tier>a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier!=0,env<a,b,count=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k!=a,b,x!=,env!=web,x!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x>0,a/b==prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=qa"
+  },
+  {
+   "kind": "label",
+   "selector": "count in (prod)"
+  },
+  {
+   "kind": "label",
+   "selector": "count==0"
+  },
+  {
+   "kind": "label",
+   "selector": "!a/b,e.com/k=a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==a,b,count in (0),env=="
+  },
+  {
+   "kind": "label",
+   "selector": "env!=web,!tier"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k=,x>web"
+  },
+  {
+   "kind": "label",
+   "selector": "tier,e.com/k notin (web),x==web"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=5,env,tier"
+  },
+  {
+   "kind": "label",
+   "selector": "count==a,b,count!=prod,x!=,count>prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (qa),tier in (0),a/b<0,env<prod"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=qa,e.com/k=0,a/b!=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (qa),count==5,tier!=0"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=web"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k>0,a/b in (a,b),e.com/k in (5),x<"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,!env,a/b!=prod,!env"
+  },
+  {
+   "kind": "label",
+   "selector": "count!=0,count>a,b,e.com/k==a,b,x notin (5)"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k>a,b,x in (),x=5"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b,tier=0"
+  },
+  {
+   "kind": "label",
+   "selector": "x==qa,a/b>5,env>"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k notin (),a/b in (web),a/b=web"
+  },
+  {
+   "kind": "label",
+   "selector": "env>0,tier in (web),env==a,b"
+  },
+  {
+   "kind": "label",
+   "selector": "count=5,e.com/k=5,x=,tier notin (qa)"
+  },
+  {
+   "kind": "label",
+   "selector": "count notin (web),!x,a/b"
+  },
+  {
+   "kind": "label",
+   "selector": "env==5,!env"
+  },
+  {
+   "kind": "label",
+   "selector": "env=web,env=a,b,tier!=5,!e.com/k"
+  },
+  {
+   "kind": "label",
+   "selector": "e.com/k in (0),a/b<prod,env>prod"
+  },
+  {
+   "kind": "label",
+   "selector": "a/b notin (qa),count"
+  },
+  {
+   "kind": "label",
+   "selector": "tier==,e.com/k>prod,e.com/k<0,env=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "env<prod"
+  },
+  {
+   "kind": "label",
+   "selector": "x notin (),a/b>qa"
+  },
+  {
+   "kind": "label",
+   "selector": "env!=web,count=prod"
+  },
+  {
+   "kind": "label",
+   "selector": "count notin (),env==qa,count!=5,x==web"
+  },
+  {
+   "kind": "label",
+   "selector": "x!=0,count=0,e.com/k>web"
+  },
+  {
+   "kind": "field",
+   "selector": "c\\a  c\\"
+  },
+  {
+   "kind": "field",
+   "selector": "!"
+  },
+  {
+   "kind": "field",
+   "selector": " c!="
+  },
+  {
+   "kind": "field",
+   "selector": " =.\\"
+  },
+  {
+   "kind": "field",
+   "selector": "=cc"
+  },
+  {
+   "kind": "field",
+   "selector": "\\11=  !! "
+  },
+  {
+   "kind": "field",
+   "selector": ".c!   c,."
+  },
+  {
+   "kind": "field",
+   "selector": "1 , a=\\ 1!c"
+  },
+  {
+   "kind": "field",
+   "selector": "=a="
+  },
+  {
+   "kind": "field",
+   "selector": "b\\b.."
+  },
+  {
+   "kind": "field",
+   "selector": ",!a1\\1b\\1"
+  },
+  {
+   "kind": "field",
+   "selector": ", .!"
+  },
+  {
+   "kind": "field",
+   "selector": "bc\\cb=ca\\\\"
+  },
+  {
+   "kind": "field",
+   "selector": "a ="
+  },
+  {
+   "kind": "field",
+   "selector": "c"
+  },
+  {
+   "kind": "field",
+   "selector": " .1"
+  },
+  {
+   "kind": "field",
+   "selector": " a.a"
+  },
+  {
+   "kind": "field",
+   "selector": "a!a ="
+  },
+  {
+   "kind": "field",
+   "selector": "c b\\=.==!."
+  },
+  {
+   "kind": "field",
+   "selector": "1.a1cabac,\\1"
+  },
+  {
+   "kind": "field",
+   "selector": ".c!ac"
+  },
+  {
+   "kind": "field",
+   "selector": "c, "
+  },
+  {
+   "kind": "field",
+   "selector": " , b,!1."
+  },
+  {
+   "kind": "field",
+   "selector": ".b"
+  },
+  {
+   "kind": "field",
+   "selector": ".\\"
+  },
+  {
+   "kind": "field",
+   "selector": "!\\b c.1.!"
+  },
+  {
+   "kind": "field",
+   "selector": "a=\\=\\,.  b,"
+  },
+  {
+   "kind": "field",
+   "selector": ",,. .c\\!"
+  },
+  {
+   "kind": "field",
+   "selector": "bb,c=c!,a!1="
+  },
+  {
+   "kind": "field",
+   "selector": "a\\b"
+  },
+  {
+   "kind": "field",
+   "selector": "cac1"
+  },
+  {
+   "kind": "field",
+   "selector": "..\\aaa."
+  },
+  {
+   "kind": "field",
+   "selector": "!1a\\b=1=\\a"
+  },
+  {
+   "kind": "field",
+   "selector": " ,ba=,b"
+  },
+  {
+   "kind": "field",
+   "selector": "!a,.acb"
+  },
+  {
+   "kind": "field",
+   "selector": "c11,!ab,1"
+  },
+  {
+   "kind": "field",
+   "selector": ",,1ba\\= b!b"
+  },
+  {
+   "kind": "field",
+   "selector": " \\ !"
+  },
+  {
+   "kind": "field",
+   "selector": ".a,\\\\!ab!c"
+  },
+  {
+   "kind": "field",
+   "selector": "c1"
+  },
+  {
+   "kind": "field",
+   "selector": "b=\\1bca!"
+  },
+  {
+   "kind": "field",
+   "selector": "b=1 ,1a1=1"
+  },
+  {
+   "kind": "field",
+   "selector": "\\b,a\\=."
+  },
+  {
+   "kind": "field",
+   "selector": ",a"
+  },
+  {
+   "kind": "field",
+   "selector": "b"
+  },
+  {
+   "kind": "field",
+   "selector": ",ba =="
+  },
+  {
+   "kind": "field",
+   "selector": "!=cc"
+  },
+  {
+   "kind": "field",
+   "selector": "c=b 1.\\.,\\\\b"
+  },
+  {
+   "kind": "field",
+   "selector": "1\\1!a"
+  },
+  {
+   "kind": "field",
+   "selector": "a,"
+  },
+  {
+   "kind": "field",
+   "selector": ",!!"
+  },
+  {
+   "kind": "field",
+   "selector": "\\=,ab.\\ \\"
+  },
+  {
+   "kind": "field",
+   "selector": ",\\b"
+  },
+  {
+   "kind": "field",
+   "selector": "cac.=c,\\!\\\\ "
+  },
+  {
+   "kind": "field",
+   "selector": ",a.\\c"
+  },
+  {
+   "kind": "field",
+   "selector": "ac\\!.cb!"
+  },
+  {
+   "kind": "field",
+   "selector": "1 ,"
+  },
+  {
+   "kind": "field",
+   "selector": "=\\,,ca"
+  },
+  {
+   "kind": "field",
+   "selector": "b, =\\.abb.\\"
+  },
+  {
+   "kind": "field",
+   "selector": "a11=\\"
+  },
+  {
+   "kind": "field",
+   "selector": "1!.1b!c,.1"
+  },
+  {
+   "kind": "field",
+   "selector": "1.,"
+  },
+  {
+   "kind": "field",
+   "selector": ",a1b"
+  },
+  {
+   "kind": "field",
+   "selector": "=,!1.,"
+  },
+  {
+   "kind": "field",
+   "selector": ","
+  },
+  {
+   "kind": "field",
+   "selector": "\\1\\.c=="
+  },
+  {
+   "kind": "field",
+   "selector": ".cab!\\!!=c ."
+  },
+  {
+   "kind": "field",
+   "selector": ",\\1a\\"
+  },
+  {
+   "kind": "field",
+   "selector": "\\a,"
+  },
+  {
+   "kind": "field",
+   "selector": "a!a!,c,=b a"
+  },
+  {
+   "kind": "field",
+   "selector": ", ba "
+  },
+  {
+   "kind": "field",
+   "selector": ".aa!ccc!\\b"
+  },
+  {
+   "kind": "field",
+   "selector": "\\a,!= !\\!"
+  },
+  {
+   "kind": "field",
+   "selector": ",c,a1c."
+  },
+  {
+   "kind": "field",
+   "selector": "!=\\=."
+  },
+  {
+   "kind": "field",
+   "selector": "1a\\=b=\\,"
+  },
+  {
+   "kind": "field",
+   "selector": "bca!\\\\ c"
+  },
+  {
+   "kind": "field",
+   "selector": ",b\\ !,\\.c1!a"
+  },
+  {
+   "kind": "field",
+   "selector": "bc==a= "
+  },
+  {
+   "kind": "field",
+   "selector": "  \\bb.\\a ,1\\"
+  },
+  {
+   "kind": "field",
+   "selector": "c\\"
+  },
+  {
+   "kind": "field",
+   "selector": "!a"
+  },
+  {
+   "kind": "field",
+   "selector": " .\\a!,"
+  },
+  {
+   "kind": "field",
+   "selector": " 1 !.\\1!b."
+  },
+  {
+   "kind": "field",
+   "selector": "b!\\ =.!a,1"
+  },
+  {
+   "kind": "field",
+   "selector": " . ===a,\\a"
+  },
+  {
+   "kind": "field",
+   "selector": " aa\\=,"
+  },
+  {
+   "kind": "field",
+   "selector": "=, ba\\\\c"
+  },
+  {
+   "kind": "field",
+   "selector": "=.1!1 b!c"
+  },
+  {
+   "kind": "field",
+   "selector": ". ca\\!!"
+  },
+  {
+   "kind": "field",
+   "selector": ".=1.1a"
+  },
+  {
+   "kind": "field",
+   "selector": "b!!!=b"
+  },
+  {
+   "kind": "field",
+   "selector": "c\\b,"
+  },
+  {
+   "kind": "field",
+   "selector": "b= .a=! .c"
+  },
+  {
+   "kind": "field",
+   "selector": "11bb.b"
+  },
+  {
+   "kind": "field",
+   "selector": "b=. b\\b,\\=\\"
+  },
+  {
+   "kind": "field",
+   "selector": "="
+  },
+  {
+   "kind": "field",
+   "selector": "c !!"
+  },
+  {
+   "kind": "field",
+   "selector": " b..c\\,,"
+  },
+  {
+   "kind": "field",
+   "selector": "b.\\!baaac\\"
+  },
+  {
+   "kind": "field",
+   "selector": "ccc,a=c1"
+  },
+  {
+   "kind": "field",
+   "selector": ",1,1,ba "
+  },
+  {
+   "kind": "field",
+   "selector": "! \\\\c  !"
+  },
+  {
+   "kind": "field",
+   "selector": "a=a\\=ac=!1,,"
+  },
+  {
+   "kind": "field",
+   "selector": "c1cab"
+  },
+  {
+   "kind": "field",
+   "selector": "b=!,ba1a\\ 1!"
+  },
+  {
+   "kind": "field",
+   "selector": ",c=1=1.1aa b"
+  },
+  {
+   "kind": "field",
+   "selector": ",c ! "
+  },
+  {
+   "kind": "field",
+   "selector": "\\,!b,."
+  },
+  {
+   "kind": "field",
+   "selector": " 1 \\c"
+  },
+  {
+   "kind": "field",
+   "selector": "1c.  b"
+  },
+  {
+   "kind": "field",
+   "selector": "\\.aa==!=."
+  },
+  {
+   "kind": "field",
+   "selector": ". .!c1ac\\1 ,"
+  },
+  {
+   "kind": "field",
+   "selector": "b!aa 1b!1"
+  },
+  {
+   "kind": "field",
+   "selector": "\\c"
+  },
+  {
+   "kind": "field",
+   "selector": "=c!b1 !b!"
+  },
+  {
+   "kind": "field",
+   "selector": "cb1\\.b,! !"
+  },
+  {
+   "kind": "field",
+   "selector": ",= \\1!==b\\"
+  },
+  {
+   "kind": "field",
+   "selector": "ba , ,a,="
+  },
+  {
+   "kind": "field",
+   "selector": "bb=.c b!\\b\\"
+  },
+  {
+   "kind": "field",
+   "selector": " =a"
+  },
+  {
+   "kind": "field",
+   "selector": "ba"
+  },
+  {
+   "kind": "field",
+   "selector": "c b  !"
+  },
+  {
+   "kind": "field",
+   "selector": "\\"
+  },
+  {
+   "kind": "field",
+   "selector": "b\\11a,1ca1"
+  },
+  {
+   "kind": "field",
+   "selector": "."
+  },
+  {
+   "kind": "field",
+   "selector": "!,\\c1 !.ccc"
+  },
+  {
+   "kind": "field",
+   "selector": "a. !.a,c"
+  },
+  {
+   "kind": "field",
+   "selector": "c\\\\"
+  },
+  {
+   "kind": "field",
+   "selector": "a!a \\a"
+  },
+  {
+   "kind": "field",
+   "selector": ",ca"
+  },
+  {
+   "kind": "field",
+   "selector": " ca =a\\ "
+  },
+  {
+   "kind": "field",
+   "selector": " b b1,,,cb"
+  },
+  {
+   "kind": "field",
+   "selector": "  c"
+  },
+  {
+   "kind": "field",
+   "selector": "1!,! c"
+  },
+  {
+   "kind": "field",
+   "selector": "a=c\\c,"
+  },
+  {
+   "kind": "field",
+   "selector": " a..ab  "
+  },
+  {
+   "kind": "field",
+   "selector": "!b,,a1.=b"
+  },
+  {
+   "kind": "field",
+   "selector": "c."
+  },
+  {
+   "kind": "field",
+   "selector": ",.ba"
+  },
+  {
+   "kind": "field",
+   "selector": "a\\!c"
+  },
+  {
+   "kind": "field",
+   "selector": "\\bb"
+  },
+  {
+   "kind": "field",
+   "selector": "!.  "
+  },
+  {
+   "kind": "field",
+   "selector": "=1="
+  },
+  {
+   "kind": "field",
+   "selector": ",=11=a!cb,"
+  },
+  {
+   "kind": "field",
+   "selector": " \\a\\c!\\b!!1,"
+  },
+  {
+   "kind": "field",
+   "selector": "a! b"
+  },
+  {
+   "kind": "field",
+   "selector": "\\a=ca=c"
+  },
+  {
+   "kind": "field",
+   "selector": "! !c1.\\.c"
+  },
+  {
+   "kind": "field",
+   "selector": ".\\=a "
+  },
+  {
+   "kind": "field",
+   "selector": "\\ a ."
+  },
+  {
+   "kind": "field",
+   "selector": " "
+  },
+  {
+   "kind": "field",
+   "selector": "c= \\"
+  },
+  {
+   "kind": "field",
+   "selector": "11"
+  },
+  {
+   "kind": "field",
+   "selector": ".!,bb,"
+  },
+  {
+   "kind": "field",
+   "selector": ",b=="
+  },
+  {
+   "kind": "field",
+   "selector": " !"
+  },
+  {
+   "kind": "field",
+   "selector": "! "
+  },
+  {
+   "kind": "field",
+   "selector": "a.="
+  },
+  {
+   "kind": "field",
+   "selector": "1ccb!"
+  },
+  {
+   "kind": "field",
+   "selector": "!c.c ,=c"
+  },
+  {
+   "kind": "field",
+   "selector": ", =="
+  },
+  {
+   "kind": "field",
+   "selector": " b,c!a.  \\b"
+  },
+  {
+   "kind": "field",
+   "selector": ".aa=,"
+  },
+  {
+   "kind": "field",
+   "selector": "=!=."
+  },
+  {
+   "kind": "field",
+   "selector": "1a..\\"
+  },
+  {
+   "kind": "field",
+   "selector": "b,=.a,,!"
+  },
+  {
+   "kind": "field",
+   "selector": "=!11c!\\"
+  },
+  {
+   "kind": "field",
+   "selector": "cb.\\bc\\"
+  },
+  {
+   "kind": "field",
+   "selector": "1\\!\\\\."
+  },
+  {
+   "kind": "field",
+   "selector": ",a==,b=\\b"
+  },
+  {
+   "kind": "field",
+   "selector": ",,=a\\ccc1"
+  },
+  {
+   "kind": "field",
+   "selector": ".!b,=bb\\aba1"
+  },
+  {
+   "kind": "field",
+   "selector": "a11=\\bb,a"
+  },
+  {
+   "kind": "field",
+   "selector": "!1,"
+  },
+  {
+   "kind": "field",
+   "selector": "1!abca.cac1c"
+  },
+  {
+   "kind": "field",
+   "selector": "c.abcba=b,"
+  },
+  {
+   "kind": "field",
+   "selector": " .ab.1"
+  },
+  {
+   "kind": "field",
+   "selector": "\\ ,\\,"
+  },
+  {
+   "kind": "field",
+   "selector": "b\\.ac\\."
+  },
+  {
+   "kind": "field",
+   "selector": "1c"
+  },
+  {
+   "kind": "field",
+   "selector": "c  \\!c ="
+  },
+  {
+   "kind": "field",
+   "selector": "c.c1c1!1!..\\"
+  },
+  {
+   "kind": "field",
+   "selector": "1ba="
+  },
+  {
+   "kind": "field",
+   "selector": "!b=ba\\\\"
+  },
+  {
+   "kind": "field",
+   "selector": "b,a\\\\,1,!"
+  },
+  {
+   "kind": "field",
+   "selector": " 1 "
+  },
+  {
+   "kind": "field",
+   "selector": "a\\="
+  },
+  {
+   "kind": "field",
+   "selector": "1!1=.!b1 "
+  },
+  {
+   "kind": "field",
+   "selector": "c!c ,! ! = a"
+  },
+  {
+   "kind": "field",
+   "selector": " .=,a,"
+  },
+  {
+   "kind": "field",
+   "selector": "!!=1=,!.,,"
+  },
+  {
+   "kind": "field",
+   "selector": "\\c\\"
+  },
+  {
+   "kind": "field",
+   "selector": "a\\ab,=."
+  },
+  {
+   "kind": "field",
+   "selector": ",,a"
+  },
+  {
+   "kind": "field",
+   "selector": "..c1.bb1"
+  },
+  {
+   "kind": "field",
+   "selector": "bba.=c. .ba"
+  },
+  {
+   "kind": "field",
+   "selector": " \\ac cac,a!c"
+  },
+  {
+   "kind": "field",
+   "selector": "1"
+  },
+  {
+   "kind": "field",
+   "selector": "= , \\1bca,"
+  },
+  {
+   "kind": "field",
+   "selector": "!=,1."
+  },
+  {
+   "kind": "field",
+   "selector": "a !ac  ,\\\\"
+  },
+  {
+   "kind": "field",
+   "selector": " ,ab1!"
+  },
+  {
+   "kind": "field",
+   "selector": "a,c"
+  },
+  {
+   "kind": "field",
+   "selector": ",a.b,c"
+  },
+  {
+   "kind": "field",
+   "selector": "=.  a1ab"
+  },
+  {
+   "kind": "field",
+   "selector": "!!aa,c!=\\"
+  },
+  {
+   "kind": "field",
+   "selector": " a.!1\\c"
+  },
+  {
+   "kind": "field",
+   "selector": "=,."
+  },
+  {
+   "kind": "field",
+   "selector": "1,.!c\\ca.b"
+  },
+  {
+   "kind": "field",
+   "selector": "11., =cb1, "
+  },
+  {
+   "kind": "field",
+   "selector": "! c!..=,!.!"
+  },
+  {
+   "kind": "field",
+   "selector": ",\\=a,.. 1b=a"
+  },
+  {
+   "kind": "field",
+   "selector": "1b\\"
+  },
+  {
+   "kind": "field",
+   "selector": "=c"
+  },
+  {
+   "kind": "field",
+   "selector": "==a!.b1."
+  },
+  {
+   "kind": "field",
+   "selector": "bba!1"
+  },
+  {
+   "kind": "field",
+   "selector": "!a\\,abba "
+  },
+  {
+   "kind": "field",
+   "selector": "\\ac=1"
+  },
+  {
+   "kind": "field",
+   "selector": ".c\\."
+  },
+  {
+   "kind": "field",
+   "selector": ",\\,"
+  },
+  {
+   "kind": "field",
+   "selector": "1=!!ccb ==  "
+  },
+  {
+   "kind": "field",
+   "selector": "1 bc!a11.\\"
+  },
+  {
+   "kind": "field",
+   "selector": "!1"
+  },
+  {
+   "kind": "field",
+   "selector": ". =\\cb! "
+  },
+  {
+   "kind": "field",
+   "selector": "a=\\"
+  },
+  {
+   "kind": "field",
+   "selector": ", b.1,c,"
+  },
+  {
+   "kind": "field",
+   "selector": ".b.="
+  },
+  {
+   "kind": "field",
+   "selector": "1,,,c1,b"
+  },
+  {
+   "kind": "field",
+   "selector": "b c."
+  },
+  {
+   "kind": "field",
+   "selector": "!bb!"
+  },
+  {
+   "kind": "field",
+   "selector": "\\acab!"
+  },
+  {
+   "kind": "field",
+   "selector": "c=="
+  },
+  {
+   "kind": "field",
+   "selector": "b. a=.,"
+  },
+  {
+   "kind": "field",
+   "selector": ".,.!"
+  },
+  {
+   "kind": "field",
+   "selector": " b b.ab \\"
+  },
+  {
+   "kind": "field",
+   "selector": "b1=a,"
+  },
+  {
+   "kind": "field",
+   "selector": "ab=.!bac1"
+  },
+  {
+   "kind": "field",
+   "selector": "b1ab."
+  },
+  {
+   "kind": "field",
+   "selector": "a.cb"
+  },
+  {
+   "kind": "field",
+   "selector": "=1"
+  },
+  {
+   "kind": "field",
+   "selector": "! b,!"
+  },
+  {
+   "kind": "field",
+   "selector": ",.c!!"
+  },
+  {
+   "kind": "field",
+   "selector": " .\\==cb="
+  },
+  {
+   "kind": "field",
+   "selector": "\\aa"
+  },
+  {
+   "kind": "field",
+   "selector": "ca1a.b!..,"
+  },
+  {
+   "kind": "field",
+   "selector": "=\\a!ac"
+  },
+  {
+   "kind": "field",
+   "selector": " ,!!1!1."
+  },
+  {
+   "kind": "field",
+   "selector": "=,,.ca===!!"
+  },
+  {
+   "kind": "field",
+   "selector": ",bb.b,cb \\1 "
+  },
+  {
+   "kind": "field",
+   "selector": "\\!!b"
+  },
+  {
+   "kind": "field",
+   "selector": "!=c1\\!.,"
+  },
+  {
+   "kind": "field",
+   "selector": "!.c!"
+  },
+  {
+   "kind": "field",
+   "selector": ",1\\a, \\a1,ca"
+  },
+  {
+   "kind": "field",
+   "selector": "cc,\\1== !!\\1"
+  },
+  {
+   "kind": "field",
+   "selector": "!b=1 .=\\"
+  },
+  {
+   "kind": "field",
+   "selector": "c1\\a!.,\\cc"
+  },
+  {
+   "kind": "field",
+   "selector": "!\\="
+  },
+  {
+   "kind": "field",
+   "selector": "cab"
+  },
+  {
+   "kind": "field",
+   "selector": "ccc,\\!=c=c"
+  },
+  {
+   "kind": "field",
+   "selector": "a.=aa=c==c"
+  },
+  {
+   "kind": "field",
+   "selector": " c,c=a =1c=1"
+  },
+  {
+   "kind": "field",
+   "selector": "c .!!ac.\\,c"
+  },
+  {
+   "kind": "field",
+   "selector": ",c\\!\\,.a ! "
+  },
+  {
+   "kind": "field",
+   "selector": "bb ="
+  },
+  {
+   "kind": "field",
+   "selector": "1=.111\\b,"
+  },
+  {
+   "kind": "field",
+   "selector": "c=\\!!=ba,c"
+  },
+  {
+   "kind": "field",
+   "selector": "  ac11 1.a"
+  },
+  {
+   "kind": "field",
+   "selector": ",!bb=!\\ca1 "
+  },
+  {
+   "kind": "field",
+   "selector": "b\\==\\,!\\ =.b"
+  },
+  {
+   "kind": "field",
+   "selector": "=,=.\\.ba=!"
+  },
+  {
+   "kind": "field",
+   "selector": "11a1=,c="
+  },
+  {
+   "kind": "field",
+   "selector": "!!."
+  },
+  {
+   "kind": "field",
+   "selector": ".b11= "
+  },
+  {
+   "kind": "field",
+   "selector": ".ca1,a\\bb"
+  },
+  {
+   "kind": "field",
+   "selector": " !a!a11c=1!"
+  },
+  {
+   "kind": "field",
+   "selector": "=c c\\.ca"
+  },
+  {
+   "kind": "field",
+   "selector": ",b,,,=b.,=1 "
+  },
+  {
+   "kind": "field",
+   "selector": "!1!1bb.a1 b"
+  },
+  {
+   "kind": "field",
+   "selector": ".,!"
+  },
+  {
+   "kind": "field",
+   "selector": ".1"
+  },
+  {
+   "kind": "field",
+   "selector": "! c!,c ==,c "
+  },
+  {
+   "kind": "field",
+   "selector": ".,\\1.\\a\\"
+  },
+  {
+   "kind": "field",
+   "selector": "!==c= "
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=false,metadata.name!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Running,metadata.namespace=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==Failed,spec.nodeName!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Failed,spec.nodeName!=node-1,metadata.name!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==,metadata.namespace!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==false,metadata.namespace=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=node-1,status.phase==false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=node-1,spec.nodeName!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=a\\,b,metadata.namespace!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=false,metadata.name=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=default,metadata.namespace!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Failed,spec.nodeName=node-1,spec.nodeName==default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=foo,metadata.namespace!=false,metadata.namespace!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=false,metadata.namespace!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Running,metadata.name==a\\,b,spec.nodeName!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=,metadata.name!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==foo,metadata.name!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=,metadata.namespace=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Failed,spec.nodeName==false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==Failed,spec.nodeName==Running,status.phase!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=default,spec.nodeName!=node-1,spec.nodeName==foo"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=Failed,metadata.name==Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=a\\,b,metadata.namespace!=Running,metadata.namespace!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=default,spec.nodeName=Running,spec.nodeName==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=default,metadata.name=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==node-1,status.phase=foo,status.phase==default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=a\\,b,spec.nodeName=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=false,metadata.name=="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==Failed,metadata.namespace=foo,status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==Failed,status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Failed,spec.nodeName=foo,spec.nodeName=="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=,status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=foo,status.phase=node-1,metadata.name=="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Failed,metadata.namespace!=default,spec.nodeName=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Failed,metadata.name!=a\\,b,metadata.name="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Failed,metadata.name="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=Running,metadata.namespace!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=,metadata.namespace==a\\,b,metadata.namespace!="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==Failed,metadata.name!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==a\\,b,status.phase=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==a\\,b,metadata.namespace!=default,spec.nodeName!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==default,metadata.namespace!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==false,metadata.namespace==false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=foo,spec.nodeName==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=a\\,b,spec.nodeName=="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Failed,status.phase!=a\\,b,metadata.name!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=default,metadata.name!=Failed,status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==a\\,b,metadata.namespace=="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==a\\,b,status.phase!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase="
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==default,spec.nodeName=node-1,status.phase=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=node-1,status.phase=default,metadata.name=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Running,spec.nodeName==,metadata.namespace==default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=,metadata.namespace==default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==false,metadata.name==foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=Running,spec.nodeName==false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=a\\,b,status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=node-1,spec.nodeName=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Running,spec.nodeName==default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==Running,spec.nodeName=default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=default,metadata.name!=Failed,metadata.name!="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=false,metadata.namespace!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Failed,metadata.name=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==foo,metadata.name=Running,metadata.name="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==Running"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==Running,spec.nodeName!=node-1,spec.nodeName==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=Running,metadata.namespace==Failed,spec.nodeName=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==a\\,b,status.phase=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Running,metadata.namespace==Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=a\\,b,status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=default,metadata.name=Running,status.phase==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=default,status.phase=default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=,metadata.name=Running,metadata.name=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Failed,metadata.namespace=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==foo,spec.nodeName==false,metadata.namespace!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=foo,metadata.namespace=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==foo,metadata.namespace!=default,metadata.name="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Running,metadata.name=foo,metadata.namespace==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=node-1,status.phase!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Running,spec.nodeName==default,metadata.namespace!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Running,metadata.name=,spec.nodeName==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=foo,status.phase=Failed,status.phase==false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==false,status.phase=default,spec.nodeName=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=false,metadata.name==false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=Failed,status.phase!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==default,metadata.namespace=false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==a\\,b,metadata.name=false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=,status.phase!=false,metadata.name!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=foo,status.phase!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=node-1,status.phase=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=false,metadata.name==a\\,b,metadata.name!=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=Running,metadata.name=Failed,status.phase==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=foo,status.phase!=default,metadata.name==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=,spec.nodeName=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=,status.phase==a\\,b,status.phase!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==false,status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=,status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=,status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=default,status.phase==node-1,status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=Running,status.phase!="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=Failed,status.phase!=foo,status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=node-1,metadata.namespace=node-1,status.phase=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=Running,metadata.namespace=a\\,b,metadata.namespace=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=,status.phase==default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=foo,spec.nodeName=false,metadata.name==Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=node-1,spec.nodeName!="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Failed,status.phase==false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=,status.phase=node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=Failed,spec.nodeName==Running,metadata.namespace!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=a\\,b,metadata.name==false,status.phase="
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=foo,status.phase=a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=foo,spec.nodeName!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==node-1,metadata.namespace==default,metadata.namespace==Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==false,metadata.name=Running,metadata.name=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=Running,status.phase==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=foo,metadata.namespace=false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==,metadata.namespace=false,status.phase!=Failed"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=Running,spec.nodeName!=false,metadata.name!=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=a\\,b,metadata.name==false"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase=false,metadata.name=Failed,metadata.namespace=="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==Failed,status.phase=default,metadata.name!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=Failed,metadata.name==false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name=a\\,b,metadata.name=default,status.phase==node-1"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name==a\\,b,metadata.namespace!=foo,metadata.namespace="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=="
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace=default,metadata.namespace==false"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=false,status.phase==false"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace!=node-1,status.phase==Running"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=,spec.nodeName=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==a\\,b,status.phase==default,status.phase=default"
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName!=Running,metadata.namespace!=default"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==node-1,spec.nodeName=a\\,b,status.phase!=Running"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.name!=default,spec.nodeName==false,status.phase=="
+  },
+  {
+   "kind": "field",
+   "selector": "spec.nodeName=a\\,b,status.phase==Running,status.phase=foo"
+  },
+  {
+   "kind": "field",
+   "selector": "metadata.namespace==a\\,b"
+  },
+  {
+   "kind": "field",
+   "selector": "status.phase==Running,metadata.name==foo,spec.nodeName==default"
+  }
+ ]
+}

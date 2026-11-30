@@ -8,6 +8,75 @@ use kubernetes_rs_common::{authz::AuthzStorage, Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use tracing::{debug, error, info};
 
+/// TLS client configuration for the etcd backend, mirroring upstream
+/// `storagebackend.TransportConfig` (`--etcd-certfile` / `--etcd-keyfile` /
+/// `--etcd-cafile`, staging/src/k8s.io/apiserver/pkg/server/options/etcd.go:177-183).
+///
+/// `cert_pem` and `key_pem` are a pair: both present (a client identity) or
+/// both absent (no client identity, only CA verification). Upstream fails
+/// construction with a half-set pair (`baseConfig()`: "KeyFile and CertFile
+/// must both be present", vendor/go.etcd.io/etcd/client/pkg/v3/transport/
+/// listener.go:370). `ca_pem` is optional both ways.
+#[derive(Clone)]
+pub struct EtcdTlsConfig {
+    pub cert_pem: Option<Vec<u8>>,
+    pub key_pem: Option<Vec<u8>>,
+    pub ca_pem: Option<Vec<u8>>,
+}
+
+impl EtcdTlsConfig {
+    /// Build from the three flag values. Returns `None` only when no flag is
+    /// set at all; a half-set cert/key pair is an error, mirroring upstream.
+    pub fn from_parts(
+        cert_pem: Option<Vec<u8>>,
+        key_pem: Option<Vec<u8>>,
+        ca_pem: Option<Vec<u8>>,
+    ) -> Result<Option<Self>> {
+        if cert_pem.is_some() != key_pem.is_some() {
+            return Err(Error::Storage(
+                "KeyFile and CertFile must both be present".to_string(),
+            ));
+        }
+        if cert_pem.is_none() && key_pem.is_none() && ca_pem.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            cert_pem,
+            key_pem,
+            ca_pem,
+        }))
+    }
+
+    /// Build the tonic client TLS config this backend connects with.
+    ///
+    /// Mirrors upstream `TLSInfo.ClientConfig()`: a present pair becomes the
+    /// client identity (`baseConfig()`); a missing pair is no identity at all
+    /// (upstream then uses a `tls.Config{ServerName}` only); the CA file is
+    /// applied via RootCAs either way. Parsing errors surface at connect
+    /// time (storage init aborts startup), mirroring upstream's fail-fast
+    /// construction error.
+    pub fn build(&self) -> Option<tonic::transport::ClientTlsConfig> {
+        let mut config = tonic::transport::ClientTlsConfig::new();
+        let mut any = false;
+        if let Some(ca) = &self.ca_pem {
+            config = config.ca_certificate(tonic::transport::Certificate::from_pem(ca.clone()));
+            any = true;
+        }
+        if let (Some(cert), Some(key)) = (&self.cert_pem, &self.key_pem) {
+            config = config.identity(tonic::transport::Identity::from_pem(
+                cert.clone(),
+                key.clone(),
+            ));
+            any = true;
+        }
+        if any {
+            Some(config)
+        } else {
+            None
+        }
+    }
+}
+
 /// EtcdStorage implements the Storage trait using etcd as the backend.
 ///
 /// The etcd `Client` is `Clone` and internally uses gRPC/tonic which
@@ -195,25 +264,40 @@ impl EtcdStorage {
         Self::new_with_compaction_interval(
             endpoints,
             crate::etcd_compactor::DEFAULT_COMPACT_INTERVAL,
+            None,
         )
         .await
     }
 
     /// [`EtcdStorage::new`] with an explicit `CompactionInterval`
     /// (`storagebackend.Config.CompactionInterval`); zero disables compaction.
+    /// `tls` is the client TLS configuration from `--etcd-certfile` /
+    /// `--etcd-keyfile` / `--etcd-cafile`; `None` connects without TLS.
     pub async fn new_with_compaction_interval(
         endpoints: Vec<String>,
         compaction_interval: std::time::Duration,
+        tls: Option<EtcdTlsConfig>,
     ) -> Result<Self> {
+        if tls.is_some() {
+            for ep in &endpoints {
+                if ep.starts_with("unix:") || ep.starts_with("unixs:") {
+                    return Err(Error::Storage(format!(
+                        "etcd endpoint {ep}: unix endpoints are not supported with TLS client certificates"
+                    )));
+                }
+            }
+        }
         let (endpoints, bridges) = crate::etcd_endpoint::resolve_endpoints(endpoints).await?;
-        let options = Some(
-            etcd_client::ConnectOptions::new()
-                .with_keep_alive(
-                    std::time::Duration::from_secs(10),
-                    std::time::Duration::from_secs(3),
-                )
-                .with_keep_alive_while_idle(true),
-        );
+        let mut options = etcd_client::ConnectOptions::new()
+            .with_keep_alive(
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(3),
+            )
+            .with_keep_alive_while_idle(true);
+        if let Some(tls_config) = tls.as_ref().and_then(|t| t.build()) {
+            options = options.with_tls(tls_config);
+        }
+        let options = Some(options);
         let client = Client::connect(endpoints.clone(), options)
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;
@@ -1187,5 +1271,141 @@ impl AuthzStorage for EtcdStorage {
         };
 
         Storage::list(self, &prefix).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pem_blob(seed: &[u8]) -> Vec<u8> {
+        // Enough to be a non-empty, distinctive payload; the storage layer does
+        // not parse certificates (that happens at connect time), so the bytes
+        // only need to distinguish which flag content is threaded through.
+        seed.to_vec()
+    }
+
+    #[test]
+    fn from_parts_all_absent_is_none() {
+        match EtcdTlsConfig::from_parts(None, None, None) {
+            Ok(None) => {}
+            _ => panic!("expected Ok(None), got Ok(Some(_)) or Err"),
+        }
+    }
+
+    #[test]
+    fn from_parts_ca_only_is_some() {
+        // Upstream `Empty()` is cert/key-only: a cafile-only flag set is a
+        // valid connection (RootCAs verified, no client identity).
+        match EtcdTlsConfig::from_parts(None, None, Some(pem_blob(b"ca"))) {
+            Ok(Some(tls)) => {
+                assert!(tls.cert_pem.is_none());
+                assert!(tls.key_pem.is_none());
+                assert_eq!(tls.ca_pem.as_deref(), Some(b"ca".as_slice()));
+            }
+            _ => panic!("expected Ok(Some(tls)), got Err"),
+        }
+    }
+
+    #[test]
+    fn from_parts_cert_only_is_an_error() {
+        match EtcdTlsConfig::from_parts(Some(pem_blob(b"cert")), None, None) {
+            Err(e) => assert!(
+                e.to_string().contains("both be present"),
+                "unexpected error: {e}"
+            ),
+            Ok(_) => panic!("expected an error, got Ok"),
+        }
+    }
+
+    #[test]
+    fn from_parts_key_only_is_an_error() {
+        match EtcdTlsConfig::from_parts(None, Some(pem_blob(b"key")), None) {
+            Err(e) => assert!(
+                e.to_string().contains("both be present"),
+                "unexpected error: {e}"
+            ),
+            Ok(_) => panic!("expected an error, got Ok"),
+        }
+    }
+
+    #[test]
+    fn from_parts_full_pair_is_some() {
+        match EtcdTlsConfig::from_parts(
+            Some(pem_blob(b"cert")),
+            Some(pem_blob(b"key")),
+            Some(pem_blob(b"ca")),
+        ) {
+            Ok(Some(tls)) => {
+                assert_eq!(tls.cert_pem.as_deref(), Some(b"cert".as_slice()));
+                assert_eq!(tls.key_pem.as_deref(), Some(b"key".as_slice()));
+                assert_eq!(tls.ca_pem.as_deref(), Some(b"ca".as_slice()));
+            }
+            _ => panic!("expected Ok(Some(tls)), got Err"),
+        }
+    }
+
+    #[test]
+    fn build_is_none_when_all_parts_absent() {
+        let tls = EtcdTlsConfig {
+            cert_pem: None,
+            key_pem: None,
+            ca_pem: None,
+        };
+        assert!(tls.build().is_none());
+    }
+
+    #[test]
+    fn build_ca_only_is_some() {
+        let tls = EtcdTlsConfig {
+            cert_pem: None,
+            key_pem: None,
+            ca_pem: Some(pem_blob(b"ca")),
+        };
+        assert!(tls.build().is_some());
+    }
+
+    #[test]
+    fn build_identity_only_is_some() {
+        let tls = EtcdTlsConfig {
+            cert_pem: Some(pem_blob(b"cert")),
+            key_pem: Some(pem_blob(b"key")),
+            ca_pem: None,
+        };
+        assert!(tls.build().is_some());
+    }
+
+    #[test]
+    fn build_full_is_some() {
+        let tls = EtcdTlsConfig {
+            cert_pem: Some(pem_blob(b"cert")),
+            key_pem: Some(pem_blob(b"key")),
+            ca_pem: Some(pem_blob(b"ca")),
+        };
+        assert!(tls.build().is_some());
+    }
+
+    #[tokio::test]
+    async fn unix_endpoints_with_tls_are_refused() {
+        match EtcdTlsConfig::from_parts(None, None, Some(pem_blob(b"ca"))) {
+            Ok(Some(tls)) => {
+                for ep in ["unix:///tmp/etcd.sock", "unixs:///tmp/etcd.sock"] {
+                    match EtcdStorage::new_with_compaction_interval(
+                        vec![ep.to_string()],
+                        std::time::Duration::from_secs(0),
+                        Some(tls.clone()),
+                    )
+                    .await
+                    {
+                        Ok(_) => panic!("expected an error, got Ok"),
+                        Err(e) => assert!(
+                            e.to_string().contains("unix endpoints are not supported"),
+                            "unexpected error: {e}"
+                        ),
+                    }
+                }
+            }
+            _ => panic!("expected Ok(Some(tls)), got Err"),
+        }
     }
 }

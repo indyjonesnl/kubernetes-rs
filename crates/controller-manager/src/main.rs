@@ -1044,6 +1044,7 @@ async fn main() -> Result<()> {
             info!("Connecting to etcd: {:?}", etcd_endpoints);
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: None,
             }
         }
     };

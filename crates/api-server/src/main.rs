@@ -773,6 +773,14 @@ async fn main() -> Result<()> {
         #[cfg(feature = "sqlite")]
         "sqlite" => {
             info!("Using SQLite storage backend at: {}", args.data_dir);
+            if args.upstream.etcd_cafile.is_some()
+                || args.upstream.etcd_certfile.is_some()
+                || args.upstream.etcd_keyfile.is_some()
+            {
+                warn!(
+                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are ignored with --storage-backend=sqlite"
+                );
+            }
             StorageConfig::Sqlite {
                 path: args.data_dir.clone(),
             }
@@ -784,8 +792,13 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd: {:?}", etcd_endpoints);
+            // `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile`
+            // (etcd.go:177-183): load and validate the client TLS config once
+            // at startup; a failure stops the server here, before serving.
+            let etcd_tls = args.upstream.etcd_tls(&etcd_endpoints)?;
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: etcd_tls,
             }
         }
     };

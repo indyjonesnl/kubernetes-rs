@@ -71,18 +71,138 @@ fn machine_info_machine_id_and_uuid_fallbacks() {
     assert_eq!(m.system_uuid, "ppc-id");
 }
 
+/// cadvisor `getCPUTopology` (sysinfo.go:291-309): without NUMA node
+/// directories the count is the number of CPU directories, offline CPUs and
+/// missing core ids included, as long as the topology is readable.
 #[test]
-fn machine_info_offline_cpus_and_missing_topology_are_not_counted() {
+fn machine_info_without_numa_counts_cpu_directories() {
     let d = tempfile::tempdir().unwrap();
     fake_machine(d.path(), 4);
     put(d.path(), "sys/devices/system/cpu/online", "0-1,3\n");
-    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 3);
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 4);
     std::fs::remove_file(
         d.path()
             .join("sys/devices/system/cpu/cpu3/topology/core_id"),
     )
     .unwrap();
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 4);
+}
+
+/// No `physical_package_id` anywhere: the CPU count (sysinfo.go:305-308).
+#[test]
+fn machine_info_no_package_ids_falls_back_to_cpu_count() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 3);
+    for i in 0..3 {
+        std::fs::remove_file(d.path().join(format!(
+            "sys/devices/system/cpu/cpu{i}/topology/physical_package_id"
+        )))
+        .unwrap();
+    }
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 3);
+}
+
+/// A malformed topology value makes `GetTopology` fail; `NumCores` stays 0
+/// (info.go:112-115) and the machine info itself is still produced.
+#[test]
+fn machine_info_malformed_topology_gives_zero_cores() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 2);
+    put(
+        d.path(),
+        "sys/devices/system/cpu/cpu1/topology/physical_package_id",
+        "x\n",
+    );
+    let m = read_machine_info(d.path()).unwrap();
+    assert_eq!(m.num_cores, 0);
+    assert_eq!(m.machine_id, "mid");
+    // Package ids present but a core id is malformed: getCoresInfo errors.
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 2);
+    put(
+        d.path(),
+        "sys/devices/system/cpu/cpu0/topology/core_id",
+        "?\n",
+    );
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 0);
+}
+
+/// With NUMA nodes (getCoresInfo, sysinfo.go:432-508) offline CPUs and CPUs
+/// without `core_id` / `physical_package_id` are not counted.
+#[test]
+fn machine_info_numa_skips_offline_and_incomplete_cpus() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 0);
+    for id in 0..4 {
+        cpu(d.path(), "sys/devices/system/node/node0", id);
+    }
+    put(d.path(), "sys/devices/system/cpu/online", "0-1,3\n");
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 3);
+    std::fs::remove_file(
+        d.path()
+            .join("sys/devices/system/node/node0/cpu3/topology/core_id"),
+    )
+    .unwrap();
     assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 2);
+    std::fs::remove_file(
+        d.path()
+            .join("sys/devices/system/node/node0/cpu1/topology/physical_package_id"),
+    )
+    .unwrap();
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 1);
+}
+
+/// A malformed per-node `meminfo`, `distance` or `hugepages` entry fails the
+/// whole topology (sysinfo.go:391-429, 165-201): cores 0.
+#[test]
+fn machine_info_numa_node_files_must_parse() {
+    for (rel, body) in [
+        ("meminfo", "garbage\n"),
+        ("distance", "10 x\n"),
+        ("hugepages/hugepages-2048kB/nr_hugepages", "none\n"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        fake_machine(d.path(), 0);
+        cpu(d.path(), "sys/devices/system/node/node0", 0);
+        assert_eq!(
+            read_machine_info(d.path()).unwrap().num_cores,
+            1,
+            "{rel} baseline"
+        );
+        put(
+            d.path(),
+            &format!("sys/devices/system/node/node0/{rel}"),
+            body,
+        );
+        assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 0, "{rel}");
+    }
+    // A well-formed node meminfo/distance is fine.
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 0);
+    cpu(d.path(), "sys/devices/system/node/node0", 0);
+    put(
+        d.path(),
+        "sys/devices/system/node/node0/meminfo",
+        "Node 0 MemTotal:  1024 kB\n",
+    );
+    put(
+        d.path(),
+        "sys/devices/system/node/node0/distance",
+        "10 21\n",
+    );
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 1);
+}
+
+/// A malformed `online` file marks every CPU offline (sysfs.go:456-501).
+#[test]
+fn machine_info_malformed_online_file_means_all_offline() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 0);
+    for id in 0..2 {
+        cpu(d.path(), "sys/devices/system/node/node0", id);
+    }
+    put(d.path(), "sys/devices/system/cpu/online", "1-2-3\n");
+    assert_eq!(read_machine_info(d.path()).unwrap().num_cores, 0);
 }
 
 #[test]

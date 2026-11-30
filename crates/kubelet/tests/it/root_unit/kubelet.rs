@@ -636,8 +636,9 @@ mod tests {
         .unwrap();
         // The fixture registers the node with a known 4-CPU/8-Gi/110-pod/
         // 100-Gi capacity so tests do not depend on the host's real capacity
-        // (the production NodeCapacityInfo is machine-derived). `machine_info:
-        // None` keeps the literal identity fields of the pre-machine-derived era.
+        // (the production NodeCapacityInfo is machine-derived). `root: None`
+        // pins the built ephemeral-storage and version info instead of
+        // re-reading the host on every sync.
         let hardcoded = std::collections::HashMap::from([
             ("cpu".to_string(), "4".to_string()),
             ("memory".to_string(), "8Gi".to_string()),
@@ -647,8 +648,13 @@ mod tests {
         k.node_capacity_info = kubernetes_rs_kubelet::machine_info::NodeCapacityInfo {
             capacity: hardcoded.clone(),
             allocatable: hardcoded,
-            machine_info: None,
+            machine_info: Some(kubernetes_rs_kubelet::machine_info::MachineInfo {
+                num_cores: 4,
+                memory_capacity: 8 * 1024 * 1024 * 1024,
+                ..Default::default()
+            }),
             version_info: Default::default(),
+            root: None,
         };
         let k = k.with_node_ip_validator(|_| Ok(()));
         let k = match hostname {
@@ -736,6 +742,127 @@ mod tests {
         // The CRI Version RPC fails (absent socket) exactly as before the
         // machine-derived wiring.
         assert_eq!(info.container_runtime_version, "unknown");
+    }
+
+    fn fake_machine(boot_id: &str, mem_kb: u64) -> tempfile::TempDir {
+        let fake = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let p = fake.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        put(
+            "proc/meminfo",
+            &format!("MemTotal: {mem_kb} kB\nSwapTotal: 0 kB\n"),
+        );
+        put("etc/machine-id", "mid\n");
+        put("proc/sys/kernel/random/boot_id", &format!("{boot_id}\n"));
+        put("sys/class/dmi/id/product_uuid", "uuid\n");
+        put("proc/sys/kernel/osrelease", "6.9.0-new\n");
+        put("etc/os-release", "PRETTY_NAME=\"New OS\"\n");
+        for i in 0..2 {
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                &format!("{i}\n"),
+            );
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                "0\n",
+            );
+        }
+        fake
+    }
+
+    /// A restarted kubelet finds a Node with non-empty (stale) capacity and
+    /// nodeInfo. The MachineInfo/VersionInfo setters run on every sync
+    /// (setters.go:194-376), so the fresh machine values replace them, and the
+    /// changed boot ID records one `Rebooted` event (:243-253).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn node_status_sync_refreshes_machine_values_and_records_reboot() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-restart", &["10.1.1.1"], false).await;
+        let key = build_key("nodes", None, "node-restart");
+        // State left by the previous kubelet process.
+        let mut node: kubernetes_rs_common::resources::Node = storage.get(&key).await.unwrap();
+        {
+            let st = node.status.as_mut().unwrap();
+            st.capacity
+                .as_mut()
+                .unwrap()
+                .insert("cpu".into(), "64".into());
+            st.capacity
+                .as_mut()
+                .unwrap()
+                .insert("example.com/gpu".into(), "2".into());
+            let ni = st.node_info.as_mut().unwrap();
+            ni.boot_id = "old-boot".into();
+            ni.kernel_version = "5.0.0-old".into();
+            ni.os_image = "Old OS".into();
+            ni.machine_id = "old-machine".into();
+        }
+        storage.update(&key, &node).await.unwrap();
+        // The new process reads the (resized, rebooted) machine.
+        let fake = fake_machine("new-boot", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.update_node_status().await.unwrap();
+        k.update_node_status().await.unwrap();
+
+        let n = get_node(&storage, "node-restart").await;
+        let st = n.status.as_ref().unwrap();
+        let cap = st.capacity.as_ref().unwrap();
+        assert_eq!(cap["cpu"], "2");
+        assert_eq!(cap["memory"], "2Gi");
+        assert_eq!(cap["example.com/gpu"], "2", "extended resources are kept");
+        assert_eq!(st.allocatable.as_ref().unwrap()["cpu"], "2");
+        assert_eq!(st.allocatable.as_ref().unwrap()["example.com/gpu"], "2");
+        let ni = st.node_info.as_ref().unwrap();
+        assert_eq!(ni.boot_id, "new-boot");
+        assert_eq!(ni.machine_id, "mid");
+        assert_eq!(ni.kernel_version, "6.9.0-new");
+        assert_eq!(ni.os_image, "New OS");
+        let events: Vec<kubernetes_rs_common::resources::Event> = storage
+            .list(&build_key("events", Some(""), ""))
+            .await
+            .unwrap_or_default();
+        let rebooted: Vec<_> = events.iter().filter(|e| e.reason == "Rebooted").collect();
+        assert_eq!(rebooted.len(), 1, "one reboot event: {rebooted:?}");
+        assert!(rebooted[0].message.contains("boot id: new-boot"));
+    }
+
+    /// Unreadable machine info takes upstream's error branch (setters.go:
+    /// 220-226): cpu/memory 0, pods maxPods, and the machine identity is NOT
+    /// invented.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn unreadable_machine_info_leaves_identity_empty() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-blind", &["10.1.1.1"], false).await;
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(empty.path(), 110, 0);
+        assert!(k.node_capacity_info.machine_info.is_none());
+        k.update_node_status().await.unwrap();
+        let n = get_node(&storage, "node-blind").await;
+        let st = n.status.as_ref().unwrap();
+        let ni = st.node_info.as_ref().unwrap();
+        assert_eq!(
+            (
+                ni.machine_id.as_str(),
+                ni.system_uuid.as_str(),
+                ni.boot_id.as_str()
+            ),
+            ("", "", "")
+        );
+        assert_eq!(st.capacity.as_ref().unwrap()["cpu"], "0");
+        assert_eq!(st.capacity.as_ref().unwrap()["pods"], "110");
     }
 
     async fn get_node(

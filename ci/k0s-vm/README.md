@@ -9,7 +9,7 @@ or DNS cannot touch the host. ARC only needs outbound HTTPS to GitHub.
 |---|---|
 | `compose.yaml` | 1 VM: Debian 13, 32 GiB RAM, 16 vCPU, 200 GB sparse disk |
 | `provision/bootstrap.sh` | first boot: kernel modules, k0s `--single` (no addons), helm, local-path StorageClass |
-| `up.sh` | boot (skipped if running), push values, create secrets, install ARC 0.14.1 + the four scale sets |
+| `up.sh` | boot (skipped if running), push values, install ARC 0.14.1 + the four scale sets |
 | `build-runner-image.sh` | build `ci/local-runner/Dockerfile`, import into the VM's containerd (no registry) |
 | `values/` | per-tier helm values; release name == scale set name, so GitHub re-attaches the existing set |
 
@@ -26,6 +26,7 @@ ci/k0s-vm/up.sh                       # idempotent
 
 - Scale set identity is `(runner group, name)`: ARC looks it up by name and only creates one
   if it is missing (`autoscalingrunnerset_controller.go`, "Created/Reused"). Do not rename a release.
+- sccache is a hostPath disk cache (`/var/cache/sccache` in the VM, 60G cap) shared by all runner pods.
 - Total runner requests exceed the 32 GiB VM if every tier peaks; extra pods wait `Pending`.
 - The PAT expires: renew it, or scaling stops silently.
 - `microcompose up` is not idempotent on a running project yet; `up.sh` guards with `ps`.

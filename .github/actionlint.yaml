@@ -1,7 +1,10 @@
 # actionlint configuration.
-# Register the label of the self-hosted runners this repo's workflows target
-# so actionlint's `runner-label` check doesn't flag it as unknown. The runners
-# are ephemeral containers on the maintainer's PC (see ci/local-runner/README.md).
+# Register the labels of the ARC runner scale sets this repo's workflows target
+# so actionlint's `runner-label` check doesn't flag them as unknown. The scale
+# sets run in a k0s microVM on the maintainer's PC (see ci/k0s-vm/README.md).
 self-hosted-runner:
   labels:
-    - kubernetes-rs
+    - arc-runner-set
+    - arc-runner-set-small
+    - arc-runner-set-dind
+    - arc-runner-set-conformance

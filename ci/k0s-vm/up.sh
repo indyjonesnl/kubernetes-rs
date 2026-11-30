@@ -27,13 +27,7 @@ g 'k0s kubectl create ns arc-systems --dry-run=client -o yaml | k0s kubectl appl
   arc-runner-set-gha-rs-github-secret --from-literal=github_token=\"\$(cat)\" \
   --dry-run=client -o yaml | k0s kubectl apply -f -" < "$PAT_FILE"
 
-# sccache MinIO credentials: created once, never overwritten.
-g 'k0s kubectl -n arc-runners get secret sccache-minio-creds >/dev/null 2>&1 || \
-   k0s kubectl -n arc-runners create secret generic sccache-minio-creds \
-     --from-literal=MINIO_ROOT_USER=sccache --from-literal=MINIO_ROOT_PASSWORD="$(openssl rand -hex 24)"'
-
 g "helm upgrade --install arc -n arc-systems --version $CHART_VERSION $CHART/gha-runner-scale-set-controller"
-g 'k0s kubectl apply -f /opt/ci-k0s/values/sccache-minio.yaml' || true
 for tier in arc-runner-set:large arc-runner-set-small:small arc-runner-set-conformance:conformance arc-runner-set-dind:dind; do
   rel="${tier%%:*}"; v="${tier##*:}"
   g "helm upgrade --install $rel -n arc-runners --version $CHART_VERSION \

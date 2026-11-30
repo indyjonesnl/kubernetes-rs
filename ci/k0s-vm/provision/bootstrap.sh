@@ -53,4 +53,6 @@ until k0s kubectl get nodes 2>/dev/null | grep -q ' Ready'; do sleep 5; done
 k0s kubectl apply -f "https://raw.githubusercontent.com/rancher/local-path-provisioner/${LOCAL_PATH_VERSION}/deploy/local-path-storage.yaml"
 k0s kubectl patch storageclass local-path \
   -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+# sccache dir shared (hostPath) by every runner pod; runner uid != root.
+install -d -m 1777 /var/cache/sccache
 echo "bootstrap done"

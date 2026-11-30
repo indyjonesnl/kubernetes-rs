@@ -65,30 +65,18 @@ template:
           # values-large.yaml).
           - name: CARGO_INCREMENTAL
             value: "0"
-          # --- Shared sccache backend (see arc-runner/sccache-minio.yaml) ---
-          # Same config as the large tier so clippy (here) and nextest (large)
-          # share compilation through the in-cluster MinIO cache. See
-          # values-large.yaml for the cache-poisoning note.
-          - name: RUSTC_WRAPPER
-            value: sccache
-          - name: SCCACHE_BUCKET
-            value: sccache
-          # host:port, no scheme (see values-large.yaml).
-          - name: SCCACHE_ENDPOINT
-            value: "sccache-minio.arc-runners.svc.cluster.local:9000"
-          - name: SCCACHE_S3_USE_SSL
-            value: "false"
-          # REQUIRED even for MinIO (see values-large.yaml).
-          - name: SCCACHE_REGION
-            value: us-east-1
-          - name: SCCACHE_S3_KEY_PREFIX
-            value: rusternetes
-          - name: AWS_ACCESS_KEY_ID
-            valueFrom:
-              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_USER }
-          - name: AWS_SECRET_ACCESS_KEY
-            valueFrom:
-              secretKeyRef: { name: sccache-minio-creds, key: MINIO_ROOT_PASSWORD }
+          # --- sccache: local disk cache shared by every runner pod ---
+          # Single node, so a hostPath dir shared by all ephemeral runner pods is
+          # the whole "shared backend": clippy + nextest and successive pushes reuse
+          # compile outputs with no network service (the in-cluster MinIO is gone:
+          # its images are no longer pullable). Dir is created 1777 by bootstrap.sh.
+          # Cache poisoning note: PR jobs write here; fine for owner-only PRs.
+          - name: SCCACHE_DIR
+            value: /var/cache/sccache
+          - name: SCCACHE_CACHE_SIZE
+            value: 60G
+        volumeMounts:
+          - { name: sccache, mountPath: /var/cache/sccache }
         resources:
           # The 512Mi figure below was measured on an early, small
           # workspace; the codebase has since grown and `cargo clippy
@@ -110,3 +98,6 @@ template:
             # accounts for it and the small tier can't get disk-evicted
             # or co-pack a large runner into DiskPressure.
             ephemeral-storage: 25Gi
+    volumes:
+      - name: sccache
+        hostPath: { path: /var/cache/sccache, type: DirectoryOrCreate }

@@ -17,7 +17,6 @@ services:
       - { source: v-large, target: /opt/ci-k0s/values/values-large.yaml, mode: "0644" }
       - { source: v-conformance, target: /opt/ci-k0s/values/values-conformance.yaml, mode: "0644" }
       - { source: v-dind, target: /opt/ci-k0s/values/values-dind.yaml, mode: "0644" }
-      - { source: minio, target: /opt/ci-k0s/values/sccache-minio.yaml, mode: "0644" }
     command: /opt/ci-k0s/bootstrap.sh
 
 networks:
@@ -30,4 +29,3 @@ configs:
   v-large: { file: ./values/values-large.yaml }
   v-conformance: { file: ./values/values-conformance.yaml }
   v-dind: { file: ./values/values-dind.yaml }
-  minio: { file: ./values/sccache-minio.yaml }

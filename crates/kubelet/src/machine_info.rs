@@ -40,6 +40,17 @@ pub struct HugePagesInfo {
     pub num_pages: u64,
 }
 
+/// The node's allocatable as the downward-API defaults read it. Upstream's
+/// `defaultPodLimitsForDownwardAPI` reads `node.Status.Allocatable` on every
+/// use (kubelet_resources.go:43-47), so the kubelet refreshes this handle on
+/// each node-status sync and consumers take a snapshot when they need it.
+pub type SharedAllocatable = std::sync::Arc<std::sync::RwLock<HashMap<String, String>>>;
+
+/// A [`SharedAllocatable`] seeded with `map`.
+pub fn shared_allocatable(map: HashMap<String, String>) -> SharedAllocatable {
+    std::sync::Arc::new(std::sync::RwLock::new(map))
+}
+
 /// The part of `cadvisorapi.MachineInfo` node status reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MachineInfo {

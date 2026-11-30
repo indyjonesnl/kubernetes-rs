@@ -475,6 +475,9 @@ pub struct Kubelet {
     /// Upstream: the `machineInfoFunc` cache behind the `MachineInfo` setter
     /// (pkg/kubelet/nodestatus/setters.go:194-276).
     pub node_capacity_info: crate::machine_info::NodeCapacityInfo,
+    /// `node.Status.Allocatable` as the CRI runtime and the volume manager read
+    /// it for downward-API defaults; written after every status sync.
+    pub node_allocatable: crate::machine_info::SharedAllocatable,
     /// `rebootEvent sync.Once` (nodestatus/setters.go:243-253).
     reboot_event_recorded: std::sync::atomic::AtomicBool,
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
@@ -973,6 +976,10 @@ impl Kubelet {
             crate::machine_info::MAX_PODS_DEFAULT,
             0,
         );
+        // The allocatable the CRI runtime and the volume manager default
+        // downward-API limits from; refreshed on every node-status sync.
+        let node_allocatable =
+            crate::machine_info::shared_allocatable(node_capacity_info.allocatable.clone());
 
         // VolumeManager shares the kubelet's storage + the api-server JWT secret
         // (for projected service-account tokens), mirroring the bollard runtime.
@@ -991,7 +998,7 @@ impl Kubelet {
                 Some(storage.clone()),
                 token_manager,
                 Some(pod_certificate_manager.clone()),
-                node_capacity_info.allocatable.clone(),
+                node_allocatable.clone(),
             )
             .with_node_name(&node_name);
         let pod_states: Arc<Mutex<HashMap<String, PodWorkerState>>> =
@@ -1032,7 +1039,7 @@ impl Kubelet {
             // `--node-ip` flag value, not the computed addresses.
             .with_node_ips(node_ips.iter().map(|ip| ip.to_string()).collect())
             .with_host_ips(host_ips.clone())
-            .with_node_allocatable(node_capacity_info.allocatable.clone());
+            .with_shared_node_allocatable(node_allocatable.clone());
 
         // Resolve the runtime identity once via the CRI Version RPC so
         // NodeStatus reports the runtime actually behind CONTAINER_RUNTIME_ENDPOINT
@@ -1066,6 +1073,7 @@ impl Kubelet {
             runtime: Arc::new(runtime),
             container_runtime_version,
             node_capacity_info,
+            node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
             runtime_state: crate::runtime_state::RuntimeState::new(
                 crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
@@ -2481,6 +2489,12 @@ impl Kubelet {
         // to see it become schedulable.
         if let Some(status) = node.status.as_mut() {
             sync_allocatable_with_capacity(status);
+            if let Some(a) = &status.allocatable {
+                *self
+                    .node_allocatable
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = a.clone();
+            }
         }
 
         // Re-ensure the kubelet endpoint port on EVERY heartbeat, not only at

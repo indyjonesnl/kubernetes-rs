@@ -834,6 +834,30 @@ mod tests {
         assert!(rebooted[0].message.contains("boot id: new-boot"));
     }
 
+    /// The allocatable the CRI runtime and volume manager default downward-API
+    /// limits from follows the Node's allocatable on every sync (upstream reads
+    /// `node.Status.Allocatable` per call, kubelet_resources.go:43-47).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn shared_allocatable_follows_node_status_sync() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-shared", &["10.1.1.1"], false).await;
+        let fake = fake_machine("b1", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        // Stale startup snapshot, as built before the machine changed.
+        *k.node_allocatable.write().unwrap() =
+            std::collections::HashMap::from([("memory".to_string(), "1Gi".to_string())]);
+        k.update_node_status().await.unwrap();
+        let n = get_node(&storage, "node-shared").await;
+        let alloc = n.status.unwrap().allocatable.unwrap();
+        assert_eq!(alloc["memory"], "2Gi");
+        assert_eq!(*k.node_allocatable.read().unwrap(), alloc);
+    }
+
     /// Unreadable machine info takes upstream's error branch (setters.go:
     /// 220-226): cpu/memory 0, pods maxPods, and the machine identity is NOT
     /// invented.

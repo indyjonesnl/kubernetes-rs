@@ -122,7 +122,7 @@ pub struct VolumeManager {
     /// with); the public constructors fall back to
     /// [`crate::kubelet::node_allocatable_map`] so a volume file and the
     /// NodeStatus never disagree.
-    pub node_allocatable: std::collections::HashMap<String, String>,
+    pub node_allocatable: crate::machine_info::SharedAllocatable,
     /// The plugin registry. Built in `new` from the same host every plugin
     /// receives, so a plugin's directory can never disagree with the
     /// manager's. `Arc`-wrapped (rather than the bare `VolumePluginMgr` Task 3's
@@ -285,7 +285,7 @@ impl VolumeManager {
             token_manager,
             pod_certificate_manager,
             None,
-            crate::kubelet::node_allocatable_map(),
+            crate::machine_info::shared_allocatable(crate::kubelet::node_allocatable_map()),
         )
     }
 
@@ -298,7 +298,7 @@ impl VolumeManager {
         storage: Option<Arc<kubernetes_rs_storage::StorageBackend>>,
         token_manager: kubernetes_rs_common::auth::TokenManager,
         pod_certificate_manager: Option<Arc<dyn crate::podcertificate::Manager>>,
-        node_allocatable: std::collections::HashMap<String, String>,
+        node_allocatable: crate::machine_info::SharedAllocatable,
     ) -> Self {
         Self::new_inner(
             volumes_base_path,
@@ -325,7 +325,7 @@ impl VolumeManager {
             token_manager,
             None,
             Some(crate::volume_plugins::empty_dir::fake_mount_deps().0),
-            crate::kubelet::node_allocatable_map(),
+            crate::machine_info::shared_allocatable(crate::kubelet::node_allocatable_map()),
         )
     }
 
@@ -345,7 +345,7 @@ impl VolumeManager {
             token_manager,
             pod_certificate_manager,
             Some(crate::volume_plugins::empty_dir::fake_mount_deps().0),
-            crate::kubelet::node_allocatable_map(),
+            crate::machine_info::shared_allocatable(crate::kubelet::node_allocatable_map()),
         )
     }
 
@@ -355,15 +355,16 @@ impl VolumeManager {
         token_manager: kubernetes_rs_common::auth::TokenManager,
         pod_certificate_manager: Option<Arc<dyn crate::podcertificate::Manager>>,
         empty_dir_mount_deps: Option<crate::volume_plugins::empty_dir::EmptyDirMountDeps>,
-        node_allocatable: std::collections::HashMap<String, String>,
+        node_allocatable: crate::machine_info::SharedAllocatable,
     ) -> Self {
         let node_name_cell: Arc<std::sync::RwLock<String>> = Arc::default();
         let mut kubelet_host = crate::volume_plugins::KubeletVolumeHost::new(
             volumes_base_path.clone(),
             storage.clone(),
             token_manager.clone(),
-            node_allocatable.clone(),
+            HashMap::new(),
         )
+        .with_shared_node_allocatable(node_allocatable.clone())
         .with_node_name_cell(node_name_cell.clone());
         if let Some(m) = pod_certificate_manager.clone() {
             kubelet_host = kubelet_host.with_pod_certificate_manager(m);

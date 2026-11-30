@@ -754,17 +754,23 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `GET /metrics`, `/statusz` and `/flagz` over the secure port behind
-/// the authentication and authorization filters, as
+/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
+/// port behind the authentication and authorization filters, as
 /// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
 /// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
 /// Like upstream there is no insecure port, and a failure to set up secure
 /// serving is fatal.
+///
+/// `healthz` is the leader-election watchdog (when leader election is on);
+/// it is installed before the statusz handler, whose listed paths include
+/// `/healthz`. The watchdog is served before the elector exists and reports
+/// healthy until it is wired in (healthzadaptor.go:45-56).
 async fn serve_secure(
     args: &Args,
     gather: fn() -> String,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: Option<Arc<kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog>>,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -775,6 +781,16 @@ async fn serve_secure(
         "/metrics",
         axum::routing::get(move || async move { gather() }),
     );
+    // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
+    // mux, before `/metrics`, `/flagz` and `/statusz` are added. When no
+    // watchdog is supplied (leader election disabled) the handler installs
+    // the ping fallback, as upstream does with no checks.
+    let mut checks: Vec<Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>> = Vec::new();
+    if let Some(w) = healthz {
+        let w: Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker> = w;
+        checks.push(w);
+    }
+    let app = kubernetes_rs_middleware::healthz::install_handler(app, checks);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -785,11 +801,11 @@ async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here only `/metrics`).
+    // and the listed paths of the mux (here `/healthz` and `/metrics`).
     let app =
         kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
             kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(vec!["/metrics".to_string()])
+                .with_listed_paths(vec!["/healthz".to_string(), "/metrics".to_string()])
         });
     component
         .serve(app)
@@ -812,11 +828,13 @@ async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
+    // API mode has no leader election; the /healthz ping fallback is served.
     serve_secure(
         &args,
         kubernetes_rs_controller_manager::controllers::gather_metrics,
         effective_version,
         flags,
+        None,
     )
     .await?;
 
@@ -1016,7 +1034,24 @@ async fn main() -> Result<()> {
         return run_api_mode(args, effective_version, flags).await;
     }
 
-    serve_secure(&args, controllers::gather_metrics, effective_version, flags).await?;
+    // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
+    // The secure port is served before the elector exists; the watchdog
+    // reports healthy until it is wired in (healthzadaptor.go:45-56).
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(
+            kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog::with_default_timeout(
+            ),
+        )
+    });
+
+    serve_secure(
+        &args,
+        controllers::gather_metrics,
+        effective_version,
+        flags,
+        healthz_watchdog.clone(),
+    )
+    .await?;
 
     info!(
         "Starting kubernetes-rs Controller Manager {}",
@@ -1099,6 +1134,13 @@ async fn main() -> Result<()> {
                 },
             },
         )?);
+
+        // Wire the watchdog to the elector (healthzadaptor.go:62-67): the
+        // secure port is already serving, so the check reads the elector at
+        // request time.
+        if let Some(watchdog) = healthz_watchdog.as_ref() {
+            watchdog.set_elector(elector.clone());
+        }
 
         // Start leader election in background (`go leaderElectAndRun`).
         let elector_clone = elector.clone();

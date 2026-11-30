@@ -6,7 +6,7 @@ name: ci-k0s
 services:
   node:
     image: debian-13-genericcloud
-    mem_limit: 32g
+    mem_limit: 16g
     cpus: 16
     x-vm:
       disk_size: 200g

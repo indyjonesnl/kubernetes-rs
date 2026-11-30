@@ -85,6 +85,8 @@ template:
           # compile outputs with no network service (the in-cluster MinIO is gone:
           # its images are no longer pullable). Dir is created 1777 by bootstrap.sh.
           # Cache poisoning note: PR jobs write here; fine for owner-only PRs.
+          - name: RUSTC_WRAPPER
+            value: sccache
           - name: SCCACHE_DIR
             value: /var/cache/sccache
           - name: SCCACHE_CACHE_SIZE

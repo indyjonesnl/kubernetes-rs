@@ -3245,6 +3245,34 @@ impl CriContainerRuntime {
         Ok(())
     }
 
+    /// `PodCPUAndMemoryStats` memory half: `memory.usageBytes` per container
+    /// name of the pod, from the runtime's container stats.
+    pub async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        let Some(sandbox_id) = self.sandbox_id_for_pod(pod).await? else {
+            return Ok(Default::default());
+        };
+        let filter = v1::ContainerStatsFilter {
+            pod_sandbox_id: sandbox_id,
+            ..Default::default()
+        };
+        let mut cri = self.cri.clone();
+        let mut out = std::collections::HashMap::new();
+        for s in cri.list_container_stats(Some(filter)).await? {
+            let name = s
+                .attributes
+                .as_ref()
+                .and_then(|a| a.metadata.as_ref().map(|m| m.name.clone()))
+                .unwrap_or_default();
+            if let Some(usage) = s.memory.and_then(|m| m.usage_bytes.map(|v| v.value)) {
+                out.insert(name, usage);
+            }
+        }
+        Ok(out)
+    }
+
     /// Per-container CPU/memory usage for the given pods, keyed by pod name.
     /// Each entry is `(container_name, cpu_nano_cores, working_set_bytes)`.
     pub async fn collect_pod_metrics(
@@ -3725,5 +3753,27 @@ pub fn create_sub_path_dirs(
                 );
             }
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
+    async fn update_container_resources(
+        &self,
+        pod_uid: &str,
+        container: &Container,
+    ) -> std::result::Result<(), String> {
+        CriContainerRuntime::update_container_resources(self, pod_uid, container)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> std::result::Result<std::collections::HashMap<String, u64>, String> {
+        CriContainerRuntime::container_memory_usage(self, pod)
+            .await
+            .map_err(|e| e.to_string())
     }
 }

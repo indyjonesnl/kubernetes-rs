@@ -15,11 +15,20 @@ use std::sync::Arc;
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::Pod;
 
+use kubernetes_rs_common::resources::EventType;
+
+use super::actuation::{
+    compute_pod_resize_actions, do_pod_resize_action, init_actuated_for_new_pod,
+    is_pod_resize_in_progress, ContainerResizer, ACTUATED_PODS_STATE_FILE,
+};
 use super::manager::{
     is_resizable_container, request_quantity, to_state_resources, Gates, Manager,
-    TRIGGER_REASON_PODS_ADDED, TRIGGER_REASON_PODS_REMOVED, TRIGGER_REASON_POD_UPDATED,
+    TRIGGER_REASON_PODS_ADDED, TRIGGER_REASON_PODS_REMOVED, TRIGGER_REASON_POD_RESIZED,
+    TRIGGER_REASON_POD_UPDATED,
 };
 use super::resize_status::ResizeConditionManager;
+use super::state::{NoopStateCheckpoint, State, StateCheckpoint};
+use crate::events::{self, EventSink};
 use crate::podcertificate::wiring::PodDelta;
 
 /// `recordResizeOperations` (kubelet.go:2850-2867): whether the update
@@ -88,6 +97,12 @@ pub fn record_resize_operations(old: &Pod, new: &Pod) -> bool {
 pub struct ResizeLifecycle {
     pub manager: Arc<Manager>,
     pub conditions: Arc<dyn ResizeConditionManager>,
+    /// `kubeGenericRuntimeManager.actuatedState`: what the runtime was last
+    /// told (checkpointed as `actuated_pods_state`).
+    pub actuated: Arc<dyn State>,
+    recorder: Arc<dyn EventSink>,
+    /// Wakes a pod's worker (`SetPodWatchCondition` after a resize action).
+    pod_workers: crate::kubelet::PodWorkerSenders,
     gates: Gates,
 }
 
@@ -95,12 +110,173 @@ impl ResizeLifecycle {
     pub fn new(
         manager: Arc<Manager>,
         conditions: Arc<dyn ResizeConditionManager>,
+        actuated: Arc<dyn State>,
+        recorder: Arc<dyn EventSink>,
+        pod_workers: crate::kubelet::PodWorkerSenders,
         gates: Gates,
     ) -> Self {
         Self {
             manager,
             conditions,
+            actuated,
+            recorder,
+            pod_workers,
             gates,
+        }
+    }
+
+    /// `features.InPlacePodVerticalScaling`.
+    pub fn enabled(&self) -> bool {
+        self.gates.in_place_pod_vertical_scaling
+    }
+
+    /// `podWorkers.UpdatePodSyncStatus`-style wake of the pod's worker.
+    fn wake(&self, pod: &Pod) {
+        if let Some(tx) = self
+            .pod_workers
+            .lock()
+            .unwrap()
+            .get(pod.metadata.name.as_str())
+        {
+            let _ = tx.try_send(());
+        }
+    }
+
+    /// The pod the pod worker syncs: its allocated resources, not the
+    /// desired ones (`podWorkers.UpdatePod`, pod_workers.go:983).
+    pub fn allocated_pod(&self, pod: &Pod) -> Pod {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return pod.clone();
+        }
+        self.manager.update_pod_from_allocation(pod).0
+    }
+
+    /// `UpdateActuatedPodLevelResources`' new-pod arm (kubelet.go:2107): a pod
+    /// whose containers have not started gets the actuated record
+    /// initialised. A pod that is already running with no record (a kubelet
+    /// upgrade) is left alone: the missing record is treated as zero values
+    /// and the next resize check issues one idempotent update.
+    pub fn init_actuated_if_new(&self, allocated_pod: &Pod) {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return;
+        }
+        let started = allocated_pod.status.as_ref().is_some_and(|s| {
+            s.container_statuses.iter().flatten().any(|c| {
+                c.state
+                    .as_ref()
+                    .is_some_and(|st| st.running.is_some() || st.terminated.is_some())
+            })
+        });
+        if !started {
+            init_actuated_for_new_pod(self.actuated.as_ref(), allocated_pod);
+        }
+    }
+
+    /// The resize half of `syncPod` + the runtime's `SyncPod` step 5
+    /// (kubelet.go:1987-1996, :2160-2172; kuberuntime_manager.go:1635-1641):
+    ///
+    /// 1. while a running container's actuated resources differ from the
+    ///    allocated ones the resize is in progress; once they match the
+    ///    in-progress condition is cleared and `ResizeCompleted` emitted;
+    /// 2. the actions that bring the runtime to the allocated resources are
+    ///    computed and applied; a failure sets the in-progress condition to
+    ///    `Error` and emits `ResizeError`.
+    pub async fn sync_pod_resize(
+        &self,
+        allocated_pod: &Pod,
+        running: &HashSet<String>,
+        resizer: &dyn ContainerResizer,
+    ) {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return;
+        }
+        let uid = allocated_pod.metadata.uid.as_str();
+        let generation = allocated_pod.metadata.generation.unwrap_or(0);
+
+        if is_pod_resize_in_progress(allocated_pod, running, self.actuated.as_ref()) {
+            self.conditions
+                .set_pod_resize_in_progress_condition(uid, "", "", generation);
+        } else if let (generation, true) =
+            self.conditions.clear_pod_resize_in_progress_condition(uid)
+        {
+            // (Allocated == Actual) => clear the resize in-progress status.
+            let msg = events::pod_resize_completed_msg(allocated_pod, generation);
+            events::emit_resize_event(
+                self.recorder.as_ref(),
+                allocated_pod,
+                EventType::Normal,
+                events::RESIZE_COMPLETED,
+                &msg,
+            )
+            .await;
+        }
+
+        let (allowed, _, _) = self
+            .manager
+            .is_in_place_pod_vertical_scaling_allowed_for(allocated_pod);
+        let mut actions =
+            compute_pod_resize_actions(allocated_pod, allowed, running, self.actuated.as_ref());
+        if actions.is_empty() {
+            return;
+        }
+        for name in &actions.restart {
+            tracing::warn!(pod = %allocated_pod.metadata.name, container = %name,
+                "Container resize requires a restart (resizePolicy RestartContainer), which is not supported yet");
+        }
+        let mut result =
+            do_pod_resize_action(self.actuated.as_ref(), resizer, allocated_pod, &mut actions)
+                .await;
+        if result.is_ok() && !actions.restart.is_empty() {
+            result = Err(format!(
+                "resize of container(s) {} requires a restart, which is not supported yet",
+                actions.restart.join(", ")
+            ));
+        }
+        // Always re-sync: even after an error the resize may have been
+        // partially actuated (`SetPodWatchCondition`, :937).
+        self.wake(allocated_pod);
+        if let Err(message) = result {
+            // If the condition already exists, the observedGeneration does not get updated.
+            let (generation, updated) = self
+                .conditions
+                .set_pod_resize_in_progress_condition(uid, "Error", &message, generation);
+            if updated {
+                let msg = events::pod_resize_error_msg(allocated_pod, generation, &message);
+                events::emit_resize_event(
+                    self.recorder.as_ref(),
+                    allocated_pod,
+                    EventType::Warning,
+                    events::RESIZE_ERROR,
+                    &msg,
+                )
+                .await;
+            }
+        }
+    }
+
+    /// `HandlePodReconcile`'s resize tail (kubelet.go:3000-3020, :3055): with
+    /// pending resizes, a status-only update that shrank the pod's cpu or
+    /// memory requests (computed over the allocated pods with status
+    /// resources) frees room, so retry.
+    pub async fn handle_pod_reconciled(&self, old: &Pod, new: &Pod) {
+        if !self.gates.in_place_pod_vertical_scaling || !self.manager.has_pending_resizes() {
+            return;
+        }
+        use kubernetes_rs_common::quota::aggregate_container_resources_opts as agg;
+        let allocated_old = self.manager.update_pod_from_allocation(old).0;
+        let allocated_new = self.manager.update_pod_from_allocation(new).0;
+        let request = |p: &Pod, name: &str| {
+            agg(p, true, None, true)
+                .get(name)
+                .map(|q| q.milli_value())
+                .unwrap_or(0)
+        };
+        if request(&allocated_new, "memory") < request(&allocated_old, "memory")
+            || request(&allocated_new, "cpu") < request(&allocated_old, "cpu")
+        {
+            self.manager
+                .retry_pending_resizes(TRIGGER_REASON_POD_RESIZED)
+                .await;
         }
     }
 
@@ -141,7 +317,12 @@ impl ResizeLifecycle {
 
     /// `HandlePodUpdates`' resize branch (kubelet.go:2811-2824).
     pub async fn handle_pod_updated(&self, old: &Pod, new: &Pod) {
-        if !self.gates.in_place_pod_vertical_scaling || !record_resize_operations(old, new) {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return;
+        }
+        if !record_resize_operations(old, new) {
+            // A status-only update (`HandlePodReconcile`).
+            self.handle_pod_reconciled(old, new).await;
             return;
         }
         if self.manager.update_pod_from_allocation(new).1 {
@@ -163,6 +344,9 @@ impl ResizeLifecycle {
         }
         for pod in removed {
             self.manager.remove_pod(&pod.metadata.uid);
+            if let Err(e) = self.actuated.remove_pod(&pod.metadata.uid) {
+                tracing::error!(pod_uid = %pod.metadata.uid, error = %e, "Failed to remove pod from actuated state");
+            }
         }
         if self.gates.in_place_pod_vertical_scaling {
             self.manager
@@ -289,11 +473,17 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
     let active_cache = w.pod_cache.clone();
     let workers = w.pod_workers.clone();
     let synced = w.pods_synced.clone();
+    let recorder: Arc<dyn EventSink> = Arc::new(crate::events::RecorderEventSink(Arc::new(
+        kubernetes_rs_storage::EventRecorder::new(w.storage.clone()),
+    )));
+    let actuated: Arc<dyn State> = if gates.in_place_pod_vertical_scaling {
+        Arc::new(StateCheckpoint::new(&w.root_dir, ACTUATED_PODS_STATE_FILE)?)
+    } else {
+        Arc::new(NoopStateCheckpoint)
+    };
     manager.set_resize_dependencies(ResizeDeps {
         status_manager: Some(conditions.clone()),
-        recorder: Some(Arc::new(crate::events::RecorderEventSink(Arc::new(
-            kubernetes_rs_storage::EventRecorder::new(w.storage.clone()),
-        )))),
+        recorder: Some(recorder.clone()),
         // `triggerPodSync` = `podWorkers.UpdatePod(SyncPodSync)`: wake the
         // pod's worker.
         trigger_pod_sync: Some(Arc::new(move |pod: &Pod| {
@@ -327,5 +517,12 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
         swap_behavior: Some(Arc::new(|_, _| SwapBehavior::NoSwap)),
     });
 
-    Ok(ResizeLifecycle::new(Arc::new(manager), conditions, gates))
+    Ok(ResizeLifecycle::new(
+        Arc::new(manager),
+        conditions,
+        actuated,
+        recorder,
+        w.pod_workers.clone(),
+        gates,
+    ))
 }

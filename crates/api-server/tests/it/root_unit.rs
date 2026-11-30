@@ -24,6 +24,7 @@ mod bootstrap;
 mod cache_watcher;
 mod conversion;
 mod crdregistration;
+mod debug_socket;
 mod deprecation;
 mod deprecation__warnings;
 mod dynamic_certificates;

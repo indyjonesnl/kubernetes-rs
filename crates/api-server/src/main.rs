@@ -1110,6 +1110,24 @@ async fn main() -> Result<()> {
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
 
+    // `--debug-socket-path`: serve the unprotected /debug/pprof and /debug/flags
+    // routes on an unauthenticated unix socket (installAPI, config.go:1111-1116;
+    // genericapiserver.go:534-537). Errors are logged and the socket simply stops
+    // serving -- the main server keeps running, as upstream does.
+    if let Some(socket_path) = args.upstream.debug_socket_path.clone() {
+        let app = kubernetes_rs_api_server::debug_socket::build_debug_socket_router(matches!(
+            args.upstream.contention_profiling,
+            Some(true)
+        ));
+        tokio::spawn(async move {
+            if let Err(e) =
+                kubernetes_rs_api_server::debug_socket::run_debug_socket(&socket_path, app).await
+            {
+                warn!("debug socket: {e:#}");
+            }
+        });
+    }
+
     // Start server (with or without TLS)
     if args.tls {
         info!("TLS enabled - starting HTTPS server");

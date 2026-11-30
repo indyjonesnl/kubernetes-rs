@@ -134,6 +134,12 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
 
+    /// `--debug-socket-path` (feature.go:58, `DebugSocketPath`): the path of an
+    /// unprotected unix-domain socket (no authn/authz) serving `/debug/pprof`
+    /// and `/debug/flags`. Unset: no socket is served.
+    #[arg(long)]
+    pub debug_socket_path: Option<String>,
+
     /// `--runtime-config` (api_enablement.go:49), a `cliflag.ConfigurationMap`
     /// (comma separated `key=value`, repeatable). Parsed, validated and merged
     /// by [`UpstreamCompatArgs::apply_runtime_config`].
@@ -729,6 +735,25 @@ mod tests {
         c.apply_allow_privileged();
         assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
         kubernetes_rs_common::capabilities::reset_for_test();
+    }
+
+    #[test]
+    fn debug_socket_path_is_parsed_and_honoured() {
+        // Unset: no socket is served.
+        let a = Args::try_parse_from(["api-server"]).unwrap();
+        assert!(a.upstream.debug_socket_path.is_none());
+        // Set: passed through verbatim; honored, so not listed as ignored.
+        let a = Args::try_parse_from(["api-server", "--debug-socket-path=/tmp/apiserver.sock"])
+            .unwrap();
+        assert_eq!(
+            a.upstream.debug_socket_path.as_deref(),
+            Some("/tmp/apiserver.sock")
+        );
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .iter()
+            .any(|f| f.contains("--debug-socket-path")));
     }
 
     #[test]

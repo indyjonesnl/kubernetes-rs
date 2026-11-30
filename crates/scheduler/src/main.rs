@@ -9,9 +9,17 @@ use anyhow::Result;
 use axum::{routing::get, Router};
 use clap::Parser;
 use kubernetes_rs_common::observability::MetricsRegistry;
+use kubernetes_rs_middleware::healthz::{
+    install_handler, install_livez_handler, install_readyz_handler,
+};
+use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+use kubernetes_rs_scheduler::healthz::{
+    build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
+};
 use kubernetes_rs_scheduler::scheduler::Scheduler;
 use kubernetes_rs_scheduler::{data_plane, profile, scheduler_config};
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -234,9 +242,13 @@ impl Args {
 /// `statusz.Install` behind the `ComponentStatusz` gate
 /// (cmd/kube-scheduler/app/server.go:394-396). Upstream builds the registry from
 /// `compatibility.DefaultBuildEffectiveVersion()` (not the flag-derived
-/// effective version) and `pathRecorderMux.ListedPaths()`; the only path this
-/// server lists is `/metrics`.
-fn install_statusz(app: Router, flags: kubernetes_rs_common::flagz::NamedFlagSetsReader) -> Router {
+/// effective version) and `pathRecorderMux.ListedPaths()`; the listed paths are
+/// the health/metric paths the server serves, plus `/flagz` when its gate is on.
+fn install_statusz(
+    app: Router,
+    flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    listed_paths: Vec<String>,
+) -> Router {
     // `flagz.Install` behind the `ComponentFlagz` gate, before statusz
     // (cmd/kube-scheduler/app/server.go:388-392; reader from
     // cmd/kube-scheduler/app/options/options.go:270-274).
@@ -246,10 +258,16 @@ fn install_statusz(app: Router, flags: kubernetes_rs_common::flagz::NamedFlagSet
         Some(Box::new(flags)),
     );
     kubernetes_rs_common::statusz::install_if_enabled(app, "kube-scheduler", || {
+        let mut paths = listed_paths.clone();
+        if kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+        ) {
+            paths.push("/flagz".to_string());
+        }
         kubernetes_rs_common::statusz::Registry::new(Some(
             kubernetes_rs_common::compatibility::default_build_effective_version(),
         ))
-        .with_listed_paths(vec!["/metrics".to_string()])
+        .with_listed_paths(paths)
     })
 }
 
@@ -277,25 +295,30 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `/metrics`, `/statusz` and `/flagz` over the secure port behind the
-/// authentication and authorization filters, as
+/// Serve `/metrics`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
+/// over the secure port behind the authentication and authorization filters, as
 /// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
-/// do. There is no insecure port upstream, and a failure to set up secure
+/// do. Health handlers are installed before statusz so `/statusz` lists them.
+/// There is no insecure port upstream, and a failure to set up secure
 /// serving is fatal.
 async fn serve_secure(
     args: &Args,
     gather: impl Fn() -> String + Clone + Send + Sync + 'static,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: kubernetes_rs_scheduler::healthz::HealthzMaterial,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
     if !errs.is_empty() {
         anyhow::bail!("{}", aggregate_errors(&errs));
     }
-    let app = install_statusz(
-        Router::new().route("/metrics", get(move || async move { gather() })),
-        flags,
-    );
+    let mut listed_paths = vec!["/metrics".to_string()];
+    listed_paths.extend(healthz_paths());
+    let app = Router::new().route("/metrics", get(move || async move { gather() }));
+    let app = install_handler(app, healthz.checks);
+    let app = install_livez_handler(app, vec![]);
+    let app = install_readyz_handler(app, healthz.readyz_checks);
+    let app = install_statusz(app, flags, listed_paths);
     component
         .serve(app)
         .await
@@ -392,11 +415,36 @@ async fn main() -> Result<()> {
     let _ = kubernetes_rs_scheduler::metrics::metrics();
     let metrics = Arc::new(MetricsRegistry::new().with_scheduler_metrics()?);
     let metrics_clone = metrics.clone();
-    serve_secure(&args, move || metrics_clone.gather(), flags).await?;
-
     // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler (SIGTERM+SIGINT)
-    // cancels the run context.
+    // cancels the run context. Created before secure serving starts so the
+    // shutdown healthz check can fire even if the port never comes up.
     let ctx = kubernetes_rs_common::signal::setup_signal_context();
+
+    // cmd/kube-scheduler/app/server.go:150-158: the signal-cancellation side
+    // effect is surfaced to /readyz via the shutdown check. Mirrors the
+    // goroutine that closes `shutdownInitiated` on ctx cancel.
+    let shutdown_initiated = LifecycleSignal::new("ShutdownInitiated");
+    let shutdown_task_ctx = ctx.clone();
+    let shutdown_task_signal = shutdown_initiated.clone();
+    tokio::spawn(async move {
+        shutdown_task_ctx.cancelled().await;
+        shutdown_task_signal.signal();
+    });
+
+    // cmd/kube-scheduler/app/server.go:183-204 + options.go:373-374: the
+    // `leaderElection` watchdog watches the elector; `handlers_synced` flips
+    // just before the scheduler runs (approximation of
+    // WaitForHandlersSync, which the Rust scheduling loop does not have).
+    let handlers_synced = Arc::new(AtomicBool::new(false));
+    let watchdog = le
+        .enabled
+        .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
+    let healthz = build_healthz(
+        watchdog.clone(),
+        shutdown_initiated,
+        handlers_synced.clone(),
+    );
+    serve_secure(&args, move || metrics_clone.gather(), flags, healthz).await?;
 
     // Leader election
     if le.enabled {
@@ -432,7 +480,8 @@ async fn main() -> Result<()> {
                 retry_period: le.retry_period,
                 // ReleaseOnCancel: true (cmd/kube-scheduler/app/options/options.go:375).
                 release_on_cancel: true,
-                name: args.leader_election_resource_name.clone(),
+                // The fixed constant, not the lease name (options.go:374).
+                name: "kube-scheduler".to_string(),
                 callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
                     on_started_leading: Arc::new(|_| {}),
                     on_stopped_leading: Arc::new(move || {
@@ -449,6 +498,11 @@ async fn main() -> Result<()> {
         )?);
         // `leaderElector.Run(ctx)`; on cancel it releases the lock before
         // returning, then OnStoppedLeading exits 0.
+        // Wire the watchdog to the elector once it exists (adapted to the
+        // adaptor being created before the elector; healthzadaptor.go:55-59).
+        if let Some(w) = &watchdog {
+            w.set_elector(elector.clone());
+        }
         let election = {
             let (elector, ctx) = (elector.clone(), ctx.clone());
             tokio::spawn(async move { elector.run(ctx).await })
@@ -470,6 +524,7 @@ async fn main() -> Result<()> {
                 }
             }
             info!("Scheduler starting (leader acquired)");
+            handlers_synced.store(true, Ordering::SeqCst);
             tokio::select! {
                 r = Arc::clone(&scheduler).run() => {
                     if let Err(e) = r {
@@ -500,6 +555,7 @@ async fn main() -> Result<()> {
             Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
                 .with_extenders(extenders.clone()),
         );
+        handlers_synced.store(true, Ordering::SeqCst);
         tokio::select! {
             r = scheduler.run() => r?,
             _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
@@ -527,7 +583,24 @@ async fn run_api_mode(
     let _ = kubernetes_rs_scheduler::metrics::metrics();
     let metrics = Arc::new(MetricsRegistry::new().with_scheduler_metrics()?);
     let metrics_clone = metrics.clone();
-    serve_secure(&args, move || metrics_clone.gather(), flags).await?;
+
+    // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler cancels the
+    // run context on SIGTERM/SIGINT. Created before secure serving starts.
+    let ctx = kubernetes_rs_common::signal::setup_signal_context();
+
+    // cmd/kube-scheduler/app/server.go:150-158: surface ctx cancellation to
+    // the /readyz shutdown check.
+    let shutdown_initiated = LifecycleSignal::new("ShutdownInitiated");
+    let shutdown_task_ctx = ctx.clone();
+    let shutdown_task_signal = shutdown_initiated.clone();
+    tokio::spawn(async move {
+        shutdown_task_ctx.cancelled().await;
+        shutdown_task_signal.signal();
+    });
+
+    let handlers_synced = Arc::new(AtomicBool::new(false));
+    let healthz = build_healthz(None, shutdown_initiated, handlers_synced.clone());
+    serve_secure(&args, move || metrics_clone.gather(), flags, healthz).await?;
 
     // Resolve connection params. A kubeconfig wins for both server URL and CA;
     // --api-server-url overrides the server URL when provided.
@@ -589,9 +662,7 @@ async fn run_api_mode(
             .with_extenders(extenders),
     );
     info!("Scheduler starting (API mode, single instance, no leader election)");
-    // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler cancels the
-    // run context on SIGTERM/SIGINT.
-    let ctx = kubernetes_rs_common::signal::setup_signal_context();
+    handlers_synced.store(true, Ordering::SeqCst);
     tokio::select! {
         r = scheduler.run() => r?,
         _ = ctx.cancelled() => info!("Requested to terminate, exiting"),

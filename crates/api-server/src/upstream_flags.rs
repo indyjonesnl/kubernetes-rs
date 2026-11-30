@@ -61,11 +61,13 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub allow_privileged: Option<bool>,
 
-    /// `--kubelet-client-certificate` (options.go:143). Accepted, ignored.
+    /// `--kubelet-client-certificate` (options.go:143). Enforced by
+    /// [`kubernetes_rs_streamproxy::set_kubelet_client_paths`] — applied at
+    /// startup by [`UpstreamCompatArgs::apply_kubelet_client_paths`].
     #[arg(long)]
     pub kubelet_client_certificate: Option<String>,
 
-    /// `--kubelet-client-key` (options.go). Accepted, ignored.
+    /// `--kubelet-client-key` (options.go:146). Enforced, see above.
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
 
@@ -208,6 +210,36 @@ impl UpstreamCompatArgs {
         self.anonymous_auth.unwrap_or(true)
     }
 
+    /// `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    /// the kubelet client credential the proxy transport presents to the
+    /// kubelet. Both set → the paths are applied as an explicit in-process
+    /// identity (unreadable files then fail the server, like upstream's
+    /// `NewNodeConnectionInfoGetter`). Neither set → upstream's empty default
+    /// (kubeadm default files, read if present). An empty string is treated
+    /// as unset (upstream's default is the empty string). Exactly one set →
+    /// a startup error: upstream silently degrades to anonymous, but a
+    /// half-configured credential must not silently mean "no client auth".
+    ///
+    /// Returns `Ok(true)` when the identity was configured (the caller can
+    /// then verify it at startup), `Ok(false)` when left at the default.
+    pub fn apply_kubelet_client_paths(&self) -> Result<bool, String> {
+        let cert = self
+            .kubelet_client_certificate
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let key = self.kubelet_client_key.as_deref().filter(|s| !s.is_empty());
+        match (cert, key) {
+            (Some(c), Some(k)) => {
+                kubernetes_rs_streamproxy::set_kubelet_client_paths(c.into(), k.into())?;
+                Ok(true)
+            }
+            (None, None) => Ok(false),
+            _ => Err(
+                "--kubelet-client-certificate and --kubelet-client-key must be set together".into(),
+            ),
+        }
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is
@@ -229,11 +261,6 @@ impl UpstreamCompatArgs {
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
         let given = [
-            (
-                self.kubelet_client_certificate.is_some(),
-                "--kubelet-client-certificate",
-            ),
-            (self.kubelet_client_key.is_some(), "--kubelet-client-key"),
             (self.profiling == Some(true), "--profiling"),
             (
                 self.contention_profiling == Some(true),
@@ -415,14 +442,65 @@ mod tests {
             "0.0.0.0:6443"
         );
         // Accepted-but-inert flags are reported, never silent.
-        // Enforced now, so no longer reported as ignored: --allow-privileged and
-        // the etcd TLS flags.
+        // Enforced now, so no longer reported as ignored: --allow-privileged,
+        // --kubelet-client-certificate, --kubelet-client-key.
+        assert_eq!(a.upstream.ignored_flags().len(), 3);
         let ignored = a.upstream.ignored_flags().join("\n");
-        assert_eq!(a.upstream.ignored_flags().len(), 2);
-        assert!(!ignored.contains("--allow-privileged"));
         assert!(!ignored.contains("--etcd-cafile"));
         assert!(!ignored.contains("--etcd-certfile"));
         assert!(!ignored.contains("--etcd-keyfile"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--allow-privileged"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-certificate"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
+    }
+
+    #[test]
+    fn kubelet_client_paths_wiring() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        // Unset: left at the default (and reported via `ignored_flags` nowhere;
+        // nothing is configured). An empty string is upstream's unset default.
+        assert!(!parse(&[]).apply_kubelet_client_paths().unwrap());
+        assert!(
+            !parse(&["--kubelet-client-certificate=", "--kubelet-client-key=",])
+                .apply_kubelet_client_paths()
+                .unwrap()
+        );
+        // Half-set is refused loudly, never silently anonymous. This must not
+        // configure the in-process identity either.
+        let e = parse(&["--kubelet-client-certificate=/x.crt"])
+            .apply_kubelet_client_paths()
+            .unwrap_err();
+        assert!(e.contains("must be set together"), "{e}");
+        let e = parse(&["--kubelet-client-key=/x.key"])
+            .apply_kubelet_client_paths()
+            .unwrap_err();
+        assert!(e.contains("must be set together"), "{e}");
+        // Neither flag is reported as ignored.
+        let a = parse(&["--kubelet-client-key=/x.key"]);
+        assert!(!a
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
+        // NOTE: the both-set path is deliberately not exercised here — it
+        // configures the process-wide identity in `kubernetes-rs-streamproxy`,
+        // which must not happen in a shared test binary. It is covered by the
+        // streamproxy crate's tests and the startup wiring in `main.rs`.
     }
 
     #[test]

@@ -699,6 +699,21 @@ async fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("--kubelet-certificate-authority: {e}"))?;
     }
 
+    // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    // the kubelet client identity the proxy transport presents to the kubelet.
+    // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
+    // and fails on an unreadable credential (`transport.New` error), so apply
+    // the paths and load the identity once here.
+    if args
+        .upstream
+        .apply_kubelet_client_paths()
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?
+    {
+        kubernetes_rs_streamproxy::kubelet_tls_config(false).map_err(|e| {
+            anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}")
+        })?;
+    }
+
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
     );

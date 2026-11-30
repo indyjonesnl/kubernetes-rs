@@ -834,6 +834,27 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// List every DeviceTaintRule (`resource.k8s.io/v1alpha3`, alpha).
+    pub async fn list_device_taint_rules<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix(
+                    "devicetaintrules",
+                    None,
+                ))
+                .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1alpha3/devicetaintrules")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
     /// Persist a pod **status** change (e.g. `nominatedNodeName`).
     ///
     /// Storage mode writes the whole pod. API mode MUST route through the

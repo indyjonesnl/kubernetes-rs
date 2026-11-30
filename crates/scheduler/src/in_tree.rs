@@ -1403,7 +1403,7 @@ impl PreFilterPlugin for DynamicResources {
                 .and_then(|s| s.allocation.as_ref())
                 .is_some_and(|a| !a.devices.results.is_empty())
         });
-        let slices = if needs_slices {
+        let mut slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
                 Err(e) => return (None, Status::from_error(e)),
@@ -1411,6 +1411,25 @@ impl PreFilterPlugin for DynamicResources {
         } else {
             Vec::new()
         };
+        // The tracker applies DeviceTaintRules to ResourceSlices when
+        // DRADeviceTaintRules is on (scheduler.go tracker setup; the
+        // dynamicresources PreFilter consumes the patched slices via
+        // `ListPatchedResourceSlices`). kubernetes-rs has no allocator, so
+        // the patched slices only reach the filter's device-on-node check.
+        if needs_slices
+            && kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
+            )
+        {
+            match handle.device_taint_rules().await {
+                Ok(rules) => {
+                    for slice in &mut slices {
+                        *slice = crate::device_taint_rules::apply_device_taint_rules(slice, &rules);
+                    }
+                }
+                Err(e) => return (None, Status::from_error(e)),
+            }
+        }
         state.write(
             DYNAMIC_RESOURCES_STATE_KEY,
             DynamicResourcesState {

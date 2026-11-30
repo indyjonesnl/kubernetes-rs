@@ -3787,6 +3787,16 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
             .map_err(|e| e.to_string())
     }
 
+    async fn device_taint_rules(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
+    {
+        self.data
+            .list_device_taint_rules()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn volume_binding_snapshot(
         &self,
         ns: &str,

@@ -858,6 +858,22 @@ pub fn service_account_token_manager(
     )
 }
 
+/// Fresh observations from a per-sync Running-branch readiness
+/// re-evaluation, the input to [`Kubelet::running_branch_api_status`].
+///
+/// `now` is the wall clock used for `startTime` carry-over — the caller
+/// passes `chrono::Utc::now()`, matching the runtime path.
+pub struct RunningBranchInput {
+    pub container_statuses: Vec<ContainerStatus>,
+    pub init_container_statuses: Option<Vec<ContainerStatus>>,
+    pub ephemeral_container_statuses: Option<Vec<ContainerStatus>>,
+    pub containers_ready: bool,
+    pub all_ready: bool,
+    pub pod_ip: Option<String>,
+    pub pod_ips: Option<Vec<PodIP>>,
+    pub now: chrono::DateTime<chrono::Utc>,
+}
+
 impl Kubelet {
     /// Construct a Kubelet with upstream-default eviction config and
     /// `root_dir = /var/lib/kubelet`. Kept for library back-compat; the
@@ -5313,36 +5329,22 @@ impl Kubelet {
                                 .get_ephemeral_container_statuses(&new_pod)
                                 .await;
 
-                            if let Some(ref mut status) = new_pod.status {
-                                status.container_statuses = Some(container_statuses);
-                                status.init_container_statuses = init_container_statuses;
-                                status.ephemeral_container_statuses = ephemeral_container_statuses;
-                                status.observed_generation = new_pod.metadata.generation;
-                                // Update pod IP if we got one and it's different
-                                let ips_of = |v: &Option<Vec<PodIP>>| {
-                                    v.as_ref()
-                                        .map(|v| v.iter().map(|p| p.ip.clone()).collect::<Vec<_>>())
-                                };
-                                if pod_ip.is_some() && ips_of(&status.pod_i_ps) != ips_of(&pod_i_ps)
-                                {
-                                    status.pod_i_ps = pod_i_ps;
-                                    status.pod_ip = pod_ip;
-                                }
-                                status.message = Some(
-                                    if all_ready {
-                                        "All containers ready"
-                                    } else if containers_ready {
-                                        "Waiting on pod readiness gates"
-                                    } else {
-                                        "Some containers not ready"
-                                    }
-                                    .to_string(),
-                                );
-                                // ContainersReady reflects only the containers;
-                                // Ready additionally requires the readinessGates.
-                                status.conditions = Some(Self::merge_pod_conditions(
-                                    status.conditions.as_deref().unwrap_or(&[]),
-                                    Self::pod_readiness_conditions(containers_ready, all_ready),
+                            // generateAPIPodStatus (kubelet_pods.go:1889): build
+                            // the per-sync readiness status through the generator
+                            // over the re-read pod.
+                            if new_pod.status.is_some() {
+                                new_pod.status = Some(Self::running_branch_api_status(
+                                    &new_pod,
+                                    RunningBranchInput {
+                                        container_statuses,
+                                        init_container_statuses,
+                                        ephemeral_container_statuses,
+                                        containers_ready,
+                                        all_ready,
+                                        pod_ip,
+                                        pod_ips: pod_i_ps,
+                                        now: chrono::Utc::now(),
+                                    },
                                 ));
                             }
 
@@ -6275,6 +6277,107 @@ impl Kubelet {
                 observed_generation: None,
             },
         ]
+    }
+
+    /// The per-sync Running-branch API status (the readiness re-evaluation
+    /// block in `sync_pod`'s `Phase::Running if is_running` arm), built
+    /// through `generate_api_pod_status` (kubelet_pods.go:1889).
+    ///
+    /// Mirrors the semantics of the in-place mutation this replaces:
+    /// - container, init and ephemeral statuses are the fresh observations;
+    /// - the message always reflects the fresh readiness verdict;
+    /// - pod-IP fields only overwrite the prior values when fresh IPs were
+    ///   observed and differ (host-IP fields are left untouched);
+    /// - `resize` / `allocatedResources` / `resourceClaimStatuses` /
+    ///   `nominatedNodeName` carry over from the prior status (the generator
+    ///   does this);
+    /// - `observedGeneration` tracks the re-read object's generation.
+    ///
+    /// `pod` is the re-read (fresh) pod whose prior status backs the merge, so
+    /// `pod.status` is the cache. Callers must not pass a pod without a status:
+    /// the generator's non-kubelet-condition preservation and host-IP
+    /// carry-over read `pod.status`.
+    pub fn running_branch_api_status(pod: &Pod, input: RunningBranchInput) -> PodStatus {
+        let RunningBranchInput {
+            container_statuses,
+            init_container_statuses,
+            ephemeral_container_statuses,
+            containers_ready,
+            all_ready,
+            pod_ip,
+            pod_ips,
+            now,
+        } = input;
+        let prior = pod.status.as_ref();
+
+        // Overwrite pod-IP fields only when fresh IPs were observed AND
+        // differ from the prior values; otherwise carry the prior ones (this
+        // is the exact condition of the in-place block this replaces).
+        let ips_of = |v: &Option<Vec<PodIP>>| {
+            v.as_ref()
+                .map(|v| v.iter().map(|p| p.ip.clone()).collect::<Vec<_>>())
+        };
+        let prior_pod_ips = prior.and_then(|s| s.pod_i_ps.clone());
+        let fresh_ips_differ = pod_ip.is_some() && ips_of(&prior_pod_ips) != ips_of(&pod_ips);
+        let (input_pod_ip, input_pod_ips) = if fresh_ips_differ {
+            (pod_ip.clone(), pod_ips.clone())
+        } else {
+            (prior.and_then(|s| s.pod_ip.clone()), prior_pod_ips.clone())
+        };
+
+        // Carry host-IP fields over verbatim (the host-IP block lives in
+        // apply_host_ips_to_pod, which this block does not call).
+        let host_ip = prior.and_then(|s| s.host_ip.clone());
+        let host_ips = prior.and_then(|s| s.host_i_ps.clone());
+
+        // Time preservation is applied to kubelet-owned conditions only — the
+        // generator preserves non-kubelet conditions (e.g. DisruptionTarget)
+        // from the prior status, so they must not be merged here or they would
+        // be duplicated.
+        let prior_kubelet_conditions: Vec<PodCondition> = prior
+            .and_then(|s| s.conditions.as_ref())
+            .map(|cs| {
+                cs.iter()
+                    .filter(|c| crate::pod_status::pod_condition_by_kubelet(&c.condition_type))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let conditions = Self::merge_pod_conditions(
+            &prior_kubelet_conditions,
+            Self::pod_readiness_conditions(containers_ready, all_ready),
+        );
+
+        let message = Some(
+            if all_ready {
+                "All containers ready"
+            } else if containers_ready {
+                "Waiting on pod readiness gates"
+            } else {
+                "Some containers not ready"
+            }
+            .to_string(),
+        );
+
+        crate::pod_status::generate_api_pod_status(
+            pod,
+            crate::pod_status::ApiPodStatusInput {
+                phase: Phase::Running,
+                message,
+                reason: None,
+                host_ip,
+                host_ips,
+                pod_ip: input_pod_ip,
+                pod_ips: input_pod_ips,
+                conditions,
+                container_statuses: Some(container_statuses),
+                init_container_statuses,
+                ephemeral_container_statuses,
+                qos_class: prior.and_then(|s| s.qos_class.clone()),
+                start_time: preserved_start_time(prior.and_then(|s| s.start_time), now),
+                should_evict: None,
+            },
+        )
     }
 
     /// Build the standard pod conditions for a Running pod.

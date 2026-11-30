@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(none.issuer(), None);
         assert!(none.api_audiences().is_empty());
     }
-    use kubernetes_rs_kubelet::kubelet::Kubelet;
+    use kubernetes_rs_kubelet::kubelet::{Kubelet, RunningBranchInput};
 
     /// Storage that behaves like the api-server Store on PUT: a non-empty
     /// `metadata.uid` that differs from the stored one is a 409 (rest/update.go:188-203).
@@ -2305,6 +2305,279 @@ mod tests {
         let merged = Kubelet::merge_pod_conditions(&[], vec![cond("Ready", "True", stamp_new)]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].last_transition_time, Some(stamp_new));
+    }
+
+    // --- running_branch_api_status (per-sync Running-branch readiness write) ---
+
+    fn running_prior_status(conditions: Vec<PodCondition>) -> PodStatus {
+        PodStatus {
+            phase: Some(Phase::Running),
+            message: Some("Some containers not ready".to_string()),
+            host_ip: Some("10.0.0.1".to_string()),
+            host_i_ps: Some(vec![kubernetes_rs_common::resources::pod::HostIP {
+                ip: "10.0.0.1".to_string(),
+            }]),
+            pod_ip: Some("10.1.0.5".to_string()),
+            pod_i_ps: Some(vec![kubernetes_rs_common::resources::pod::PodIP {
+                ip: "10.1.0.5".to_string(),
+            }]),
+            qos_class: Some("Burstable".to_string()),
+            start_time: Some(
+                chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            conditions: Some(conditions),
+            ..Default::default()
+        }
+    }
+
+    /// A [`RunningBranchInput`] with the init/ephemeral statuses unset —
+    /// every Running-branch test asserts on the fields the helper sets.
+    fn running_branch_input(
+        container_statuses: Vec<ContainerStatus>,
+        containers_ready: bool,
+        all_ready: bool,
+        pod_ip: Option<String>,
+        pod_ips: Option<Vec<kubernetes_rs_common::resources::pod::PodIP>>,
+    ) -> RunningBranchInput {
+        RunningBranchInput {
+            container_statuses,
+            init_container_statuses: None,
+            ephemeral_container_statuses: None,
+            containers_ready,
+            all_ready,
+            pod_ip,
+            pod_ips,
+            now: chrono::Utc::now(),
+        }
+    }
+
+    fn running_branch_pod(status: PodStatus) -> Pod {
+        let mut pod = make_pod("pod-a", "default", None);
+        pod.metadata.generation = Some(42);
+        pod.status = Some(status);
+        pod
+    }
+
+    #[test]
+    fn running_branch_carries_host_ips_qos_and_start_time() {
+        let stale = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("Initialized", "True", stale),
+            cond("PodScheduled", "True", stale),
+            cond("ContainersReady", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.phase, Some(Phase::Running));
+        assert_eq!(status.host_ip.as_deref(), Some("10.0.0.1"));
+        assert_eq!(status.host_i_ps.as_ref().unwrap()[0].ip, "10.0.0.1");
+        assert_eq!(status.qos_class.as_deref(), Some("Burstable"));
+        assert_eq!(status.start_time, Some(stale));
+        assert_eq!(status.observed_generation, Some(42));
+        assert_eq!(status.container_statuses.as_ref().unwrap()[0].name, "app");
+    }
+
+    #[test]
+    fn running_branch_carries_pod_ips_when_fresh_ip_is_none() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let pod = running_branch_pod(running_prior_status(vec![cond("Ready", "True", stale)]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.pod_ip.as_deref(), Some("10.1.0.5"));
+        assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.1.0.5");
+    }
+
+    #[test]
+    fn running_branch_overwrites_pod_ips_when_fresh_differs() {
+        let pod = running_branch_pod(running_prior_status(vec![]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                Some("10.9.9.9".to_string()),
+                Some(vec![kubernetes_rs_common::resources::pod::PodIP {
+                    ip: "10.9.9.9".to_string(),
+                }]),
+            ),
+        );
+        assert_eq!(status.pod_ip.as_deref(), Some("10.9.9.9"));
+        assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.9.9.9");
+    }
+
+    #[test]
+    fn running_branch_message_reflects_readiness() {
+        for (containers_ready, all_ready, expected) in [
+            (true, true, "All containers ready"),
+            (true, false, "Waiting on pod readiness gates"),
+            (false, false, "Some containers not ready"),
+        ] {
+            let pod = running_branch_pod(running_prior_status(vec![]));
+            let status = Kubelet::running_branch_api_status(
+                &pod,
+                running_branch_input(
+                    vec![make_running_container_status("app")],
+                    containers_ready,
+                    all_ready,
+                    None,
+                    None,
+                ),
+            );
+            assert_eq!(status.message.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn running_branch_preserves_time_on_kubelet_conditions() {
+        let stale = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("Initialized", "True", stale),
+            cond("PodScheduled", "True", stale),
+            cond("ContainersReady", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let conditions = status.conditions.as_ref().unwrap();
+        for condition_type in ["Initialized", "PodScheduled", "ContainersReady", "Ready"] {
+            let c = conditions
+                .iter()
+                .find(|c| c.condition_type == condition_type)
+                .unwrap_or_else(|| panic!("{condition_type} must be present"));
+            assert_eq!(c.status, "True");
+            assert_eq!(c.last_transition_time, Some(stale));
+        }
+    }
+
+    #[test]
+    fn running_branch_preserves_non_kubelet_conditions() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let mut pod = running_branch_pod(running_prior_status(vec![cond(
+            "DisruptionTarget",
+            "True",
+            stale,
+        )]));
+        pod.metadata.generation = Some(42);
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let disruption = status
+            .conditions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|c| c.condition_type == "DisruptionTarget")
+            .expect("DisruptionTarget must be preserved");
+        assert_eq!(disruption.status, "True");
+        assert_eq!(disruption.last_transition_time, Some(stale));
+    }
+
+    #[test]
+    fn running_branch_keeps_terminal_phase_sticky() {
+        let pod = running_branch_pod(PodStatus {
+            phase: Some(Phase::Succeeded),
+            message: Some("Pod completed successfully".to_string()),
+            ..running_prior_status(vec![])
+        });
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.phase, Some(Phase::Succeeded));
+    }
+
+    #[test]
+    fn running_branch_preserves_resources_and_extended_resource_claim_status() {
+        let mut prior = running_prior_status(vec![]);
+        prior.resources = Some(kubernetes_rs_common::types::ResourceRequirements {
+            limits: Some(std::collections::HashMap::from([(
+                "cpu".to_string(),
+                "1".to_string(),
+            )])),
+            requests: Some(std::collections::HashMap::from([(
+                "cpu".to_string(),
+                "500m".to_string(),
+            )])),
+            claims: None,
+        });
+        prior.extended_resource_claim_status = Some(
+            kubernetes_rs_common::resources::pod::PodExtendedResourceClaimStatus {
+                request_mappings: vec![],
+                resource_claim_name: "pod-a-claim".to_string(),
+            },
+        );
+        let pod = running_branch_pod(prior);
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(
+            status
+                .resources
+                .as_ref()
+                .and_then(|r| r.limits.as_ref())
+                .unwrap()["cpu"],
+            "1"
+        );
+        assert_eq!(
+            status
+                .extended_resource_claim_status
+                .as_ref()
+                .unwrap()
+                .resource_claim_name,
+            "pod-a-claim"
+        );
     }
 
     fn make_container(name: &str) -> Container {

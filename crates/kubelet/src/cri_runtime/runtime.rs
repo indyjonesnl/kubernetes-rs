@@ -416,7 +416,7 @@ pub struct CriContainerRuntime {
     /// Node allocatable (`cpu`/`memory`/`ephemeral-storage`/`hugepages-*`),
     /// used to default unset resourceFieldRef LIMITS into downward-API env
     /// (upstream `MergeContainerResourceLimits`). Empty leaves such vars unset.
-    pub node_allocatable: std::collections::HashMap<String, String>,
+    pub node_allocatable: crate::machine_info::SharedAllocatable,
     /// `imageManager.backOff` + `prevPullErrMsg` (`image_manager.go`), shared
     /// across clones so every pod sync sees the same back-off state.
     pub pull_back_off: Arc<crate::image_manager::PullBackOff>,
@@ -455,7 +455,7 @@ impl CriContainerRuntime {
             node_name: String::new(),
             node_ips: Vec::new(),
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
-            node_allocatable: std::collections::HashMap::new(),
+            node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
             image_pull_manager: None,
         })
@@ -515,7 +515,19 @@ impl CriContainerRuntime {
         mut self,
         allocatable: std::collections::HashMap<String, String>,
     ) -> Self {
-        self.node_allocatable = allocatable;
+        self.node_allocatable = crate::machine_info::shared_allocatable(allocatable);
+        self
+    }
+
+    /// Like [`Self::with_node_allocatable`], but reads `handle` on every use;
+    /// the kubelet refreshes it on each node-status sync (upstream reads
+    /// `node.Status.Allocatable` per call, kubelet_resources.go:43-47).
+    #[must_use]
+    pub fn with_shared_node_allocatable(
+        mut self,
+        handle: crate::machine_info::SharedAllocatable,
+    ) -> Self {
+        self.node_allocatable = handle;
         self
     }
 
@@ -1506,10 +1518,15 @@ impl CriContainerRuntime {
             pod
         };
 
-        let node_allocatable = if self.node_allocatable.is_empty() {
+        let allocatable_snapshot = self
+            .node_allocatable
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let node_allocatable = if allocatable_snapshot.is_empty() {
             None
         } else {
-            Some(&self.node_allocatable)
+            Some(&allocatable_snapshot)
         };
         // Container config is fallible for the same reason upstream's
         // `generateContainerConfig`/`makeMounts` are: a `subPathExpr` that

@@ -367,7 +367,32 @@ pub fn sync_allocatable_with_capacity(
     allocatable.retain(|k, _| {
         capacity.contains_key(k) || !kubernetes_rs_common::quota::is_extended_resource_name(k)
     });
-    allocatable.extend(capacity);
+    allocatable.extend(capacity.clone());
+    // "for every huge page reservation, we need to remove it from allocatable
+    // memory" (pkg/kubelet/nodestatus/setters.go:326-337). The reservation is
+    // empty (this kubelet reserves nothing), so only the hugepage subtraction
+    // is applied; hugepage capacity entries stay in allocatable as upstream does.
+    for (k, v) in capacity.iter() {
+        if !k.starts_with("hugepages-") {
+            continue;
+        }
+        let q = |s: &str| {
+            kubernetes_rs_common::quantity::Quantity::parse(s).unwrap_or_else(|_| {
+                kubernetes_rs_common::quantity::Quantity::from_value(
+                    0,
+                    kubernetes_rs_common::quantity::Format::DecimalSI,
+                )
+            })
+        };
+        let mem = q(allocatable.get("memory").map_or("0", String::as_str));
+        let left = mem.sub(&q(v)).unwrap_or(mem);
+        let left = if left.is_negative() {
+            kubernetes_rs_common::quantity::Quantity::from_value(0, left.format())
+        } else {
+            left
+        };
+        allocatable.insert("memory".to_string(), left.canonical_string());
+    }
     *allocatable != before
 }
 
@@ -376,12 +401,13 @@ pub fn sync_allocatable_with_capacity(
 /// `LocalStorageCapacityIsolation` feature gate is GA and on by default.
 const LOCAL_STORAGE_CAPACITY_ISOLATION: bool = true;
 
-/// The node's advertised capacity/allocatable. Single source of truth so the
-/// NodeStatus the kubelet posts and the values used to default resourceFieldRef
-/// LIMITS never drift — both the env-var path (via
-/// `CriContainerRuntime::with_node_allocatable`) and the downwardAPI/projected
-/// *volume* path (via [`crate::volumes::VolumeManager::node_allocatable`]) read
-/// this one map.
+/// The hardcoded fallback capacity/allocatable. Test-facing: the public
+/// `VolumeManager` constructors and the empty `with_node_allocatable` on the
+/// runtime read it so integration tests can run unprivileged. The production
+/// kubelet path derives NodeStatus from
+/// [`crate::machine_info::NodeCapacityInfo`] instead (see
+/// [`Kubelet::node_capacity_info`]) and passes that map to both the CRI
+/// runtime and the volume manager.
 pub(crate) fn node_allocatable_map() -> HashMap<String, String> {
     HashMap::from([
         ("cpu".to_string(), "4".to_string()),
@@ -442,6 +468,18 @@ pub struct Kubelet {
     /// from the CRI Version RPC (`<runtime_name>://<runtime_version>`), not a
     /// hardcoded literal. Falls back to `"unknown"` if the handshake fails.
     pub container_runtime_version: String,
+    /// The machine-derived capacity/allocatable/identity inputs, computed
+    /// once at startup. `status.capacity` is derived from it (and re-derived
+    /// by `sync_allocatable_with_capacity` on every sync); failures are
+    /// handled inside `NodeCapacityInfo::build` and recorded there.
+    /// Upstream: the `machineInfoFunc` cache behind the `MachineInfo` setter
+    /// (pkg/kubelet/nodestatus/setters.go:194-276).
+    pub node_capacity_info: crate::machine_info::NodeCapacityInfo,
+    /// `node.Status.Allocatable` as the CRI runtime and the volume manager read
+    /// it for downward-API defaults; written after every status sync.
+    pub node_allocatable: crate::machine_info::SharedAllocatable,
+    /// `rebootEvent sync.Once` (nodestatus/setters.go:243-253).
+    reboot_event_recorded: std::sync::atomic::AtomicBool,
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
     /// Upstream: `Kubelet.runtimeState` (pkg/kubelet/runtime.go).
     pub runtime_state: crate::runtime_state::RuntimeState,
@@ -826,6 +864,73 @@ pub async fn finalize_terminated_pod_storage<S: Storage + ?Sized>(
 /// Upstream ref: pkg/kubelet/kubelet_node_status.go:110-130
 /// (`tryRegisterWithAPIServer`) re-gets the node and reconciles only the CMAD
 /// annotation, the default labels and extended resources — never the spec.
+/// The status half of `tryRegisterWithAPIServer` for a Node that already
+/// exists (kubelet_node_status.go:121-137): the existing status is kept, and
+/// only `reconcileExtendedResource` -> `updateDefaultResources` (:229-244:
+/// a nil capacity/allocatable takes the initial one) and
+/// `reconcileHugePageResource` (:143-181: add or update the supported huge
+/// page sizes, drop the unsupported ones) apply. Everything else, including
+/// `nodeInfo` and its `bootID`, is left for the regular status sync, whose
+/// `MachineInfo` setter compares against the previous value to detect a
+/// reboot (setters.go:243-253). Zeroing extended resources needs the device
+/// manager (`ShouldResetExtendedResourceCapacity`), which this kubelet lacks.
+/// Returns whether `existing.status` changed.
+pub fn reconcile_existing_node_status(existing: &mut Node, initial: &Node) -> bool {
+    let canon = |v: &str| {
+        kubernetes_rs_common::quantity::Quantity::parse(v)
+            .map(|q| q.canonical_string())
+            .unwrap_or_else(|_| v.to_string())
+    };
+    let initial_status = initial.status.clone().unwrap_or_default();
+    let status = existing.status.get_or_insert_with(Default::default);
+    let mut requires_update = false;
+    if status.capacity.is_none() {
+        if let Some(c) = &initial_status.capacity {
+            status.capacity = Some(c.clone());
+            requires_update = true;
+        } else {
+            status.capacity = Some(HashMap::new());
+        }
+    }
+    if status.allocatable.is_none() {
+        if let Some(a) = &initial_status.allocatable {
+            status.allocatable = Some(a.clone());
+            requires_update = true;
+        } else {
+            status.allocatable = Some(HashMap::new());
+        }
+    }
+    let initial_capacity = initial_status.capacity.unwrap_or_default();
+    let initial_allocatable = initial_status.allocatable.unwrap_or_default();
+    let capacity = status.capacity.get_or_insert_with(HashMap::new);
+    let allocatable = status.allocatable.get_or_insert_with(HashMap::new);
+    for (name, init_cap) in initial_capacity
+        .iter()
+        .filter(|(k, _)| k.starts_with("hugepages-"))
+    {
+        let init_alloc = initial_allocatable.get(name).cloned().unwrap_or_default();
+        if capacity.get(name).map(|c| canon(c)) != Some(canon(init_cap)) {
+            capacity.insert(name.clone(), init_cap.clone());
+            requires_update = true;
+        }
+        if allocatable.get(name).map(|a| canon(a)) != Some(canon(&init_alloc)) {
+            allocatable.insert(name.clone(), init_alloc);
+            requires_update = true;
+        }
+    }
+    let unsupported: Vec<String> = capacity
+        .keys()
+        .filter(|k| k.starts_with("hugepages-") && !initial_capacity.contains_key(*k))
+        .cloned()
+        .collect();
+    for k in unsupported {
+        capacity.remove(&k);
+        allocatable.remove(&k);
+        requires_update = true;
+    }
+    requires_update
+}
+
 pub fn reconcile_existing_node(existing: &mut Node, desired: &Node) {
     existing.metadata.labels = desired.metadata.labels.clone();
     if existing.spec.is_none() {
@@ -928,6 +1033,21 @@ impl Kubelet {
             .unwrap_or_else(|_| "unix:///run/containerd/containerd.sock".to_string());
         let log_root = format!("{volume_dir}/pod-logs");
 
+        // Machine-derived inputs, read once at startup (the `machineInfoFunc`
+        // cache, `GetCachedMachineInfo`). The MachineInfo/VersionInfo/GoRuntime
+        // setters apply them to the Node on every status sync. `max_pods` is the
+        // `--max-pods` default and `pods_per_core` is `0` — the kubelet has no
+        // config fields for either today (v1beta1/defaults.go:194-195).
+        let node_capacity_info = crate::machine_info::NodeCapacityInfo::build(
+            std::path::Path::new("/"),
+            crate::machine_info::MAX_PODS_DEFAULT,
+            0,
+        );
+        // The allocatable the CRI runtime and the volume manager default
+        // downward-API limits from; refreshed on every node-status sync.
+        let node_allocatable =
+            crate::machine_info::shared_allocatable(node_capacity_info.allocatable.clone());
+
         // VolumeManager shares the kubelet's storage + the api-server JWT secret
         // (for projected service-account tokens), mirroring the bollard runtime.
         // Pod certificate manager (`kubelet.go:955-972`), built before the
@@ -939,13 +1059,15 @@ impl Kubelet {
                 pod_cache.clone(),
                 &node_name,
             );
-        let volumes = crate::volumes::VolumeManager::new_with_pod_certificate_manager(
-            volume_dir.clone(),
-            Some(storage.clone()),
-            token_manager,
-            Some(pod_certificate_manager.clone()),
-        )
-        .with_node_name(&node_name);
+        let volumes =
+            crate::volumes::VolumeManager::new_with_pod_certificate_manager_and_allocatable(
+                volume_dir.clone(),
+                Some(storage.clone()),
+                token_manager,
+                Some(pod_certificate_manager.clone()),
+                node_allocatable.clone(),
+            )
+            .with_node_name(&node_name);
         let pod_states: Arc<Mutex<HashMap<String, PodWorkerState>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let pods_synced = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -984,7 +1106,7 @@ impl Kubelet {
             // `--node-ip` flag value, not the computed addresses.
             .with_node_ips(node_ips.iter().map(|ip| ip.to_string()).collect())
             .with_host_ips(host_ips.clone())
-            .with_node_allocatable(node_allocatable_map());
+            .with_shared_node_allocatable(node_allocatable.clone());
 
         // Resolve the runtime identity once via the CRI Version RPC so
         // NodeStatus reports the runtime actually behind CONTAINER_RUNTIME_ENDPOINT
@@ -1017,6 +1139,9 @@ impl Kubelet {
             pod_cache,
             runtime: Arc::new(runtime),
             container_runtime_version,
+            node_capacity_info,
+            node_allocatable,
+            reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
             runtime_state: crate::runtime_state::RuntimeState::new(
                 crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
             ),
@@ -2041,6 +2166,66 @@ impl Kubelet {
         .collect()
     }
 
+    /// The `MachineInfo`, `VersionInfo` and `GoRuntime` setters of
+    /// `setNodeStatus` (nodestatus/setters.go:194-428), run on every sync and
+    /// at registration. Returns the new boot ID when it changed.
+    fn set_machine_derived_status(&self, node: &mut Node) -> Option<String> {
+        let info = &self.node_capacity_info;
+        let status = node.status.get_or_insert_with(Default::default);
+        let rebooted = crate::machine_info::set_machine_info(
+            status,
+            info,
+            crate::machine_info::MAX_PODS_DEFAULT,
+            0,
+        );
+        let version = match &info.root {
+            Some(root) => crate::machine_info::read_version_info(root),
+            None => info.version_info.clone(),
+        };
+        if let Some(node_info) = status.node_info.as_mut() {
+            crate::machine_info::set_version_info(
+                node_info,
+                &version,
+                &self.container_runtime_version,
+                "v1.35.0-kubernetes-rs",
+                "v1.35.0-kubernetes-rs",
+            );
+            crate::machine_info::set_go_runtime(node_info);
+        }
+        sync_allocatable_with_capacity(status);
+        rebooted
+    }
+
+    /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`
+    /// (setters.go:243-253): at most one event per process.
+    async fn record_node_rebooted(&self, boot_id: &str) {
+        if self
+            .reboot_event_recorded
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let node_ref = kubernetes_rs_common::resources::ObjectReference {
+            api_version: Some("v1".to_string()),
+            kind: Some("Node".to_string()),
+            name: Some(self.node_name.clone()),
+            namespace: Some(String::new()),
+            ..Default::default()
+        };
+        crate::volume_plugins::util::node_expander::record_event(
+            &self.node_event_recorder,
+            &node_ref,
+            Some(&self.node_name),
+            kubernetes_rs_common::resources::EventType::Warning,
+            "Rebooted",
+            &format!(
+                "Node {} has been rebooted, boot id: {boot_id}",
+                self.node_name
+            ),
+        )
+        .await;
+    }
+
     /// `initialNode` (kubelet_node_status.go:301-364): the Node the kubelet
     /// registers with, ending in `setNodeStatus`. Also the fallback of
     /// `getNodeAnyWay` (kubelet_getters.go:301).
@@ -2069,37 +2254,16 @@ impl Kubelet {
             }),
         });
 
-        // Set node status
-        let capacity = node_allocatable_map();
+        // Set node status. Capacity, allocatable and nodeInfo come from the
+        // machine-info setters below (setNodeStatus), then the Ready
+        // condition reads the resulting capacity.
         node.status = Some(NodeStatus {
-            capacity: Some(capacity.clone()),
-            allocatable: Some(node_allocatable_map()),
-            conditions: Some({
-                let mut conditions = Vec::new();
-                crate::runtime_state::set_ready_condition(
-                    &mut conditions,
-                    Some(&capacity),
-                    self.ready_errors(),
-                    chrono::Utc::now(),
-                    LOCAL_STORAGE_CAPACITY_ISOLATION,
-                );
-                conditions
-            }),
+            capacity: None,
+            allocatable: None,
+            conditions: None,
             // Filled by the NodeAddress setter below (setNodeStatus).
             addresses: None,
-            node_info: Some(kubernetes_rs_common::resources::NodeSystemInfo {
-                machine_id: format!("kubernetes-rs-{}", self.node_name),
-                system_uuid: format!("kubernetes-rs-{}", self.node_name),
-                boot_id: format!("kubernetes-rs-{}", self.node_name),
-                kernel_version: "6.1.0-kubernetes-rs".to_string(),
-                os_image: "kubernetes-rs OS".to_string(),
-                container_runtime_version: self.container_runtime_version.clone(),
-                kubelet_version: "v1.35.0-kubernetes-rs".to_string(),
-                kube_proxy_version: "v1.35.0-kubernetes-rs".to_string(),
-                operating_system: "linux".to_string(),
-                architecture: "amd64".to_string(),
-                swap: None,
-            }),
+            node_info: None,
             images: None,
             volumes_in_use: None,
             volumes_attached: None,
@@ -2124,6 +2288,20 @@ impl Kubelet {
             // as "no features declared".
             declared_features: None,
         });
+
+        self.set_machine_derived_status(&mut node);
+        if let Some(status) = node.status.as_mut() {
+            let capacity = status.capacity.clone();
+            let mut conditions = Vec::new();
+            crate::runtime_state::set_ready_condition(
+                &mut conditions,
+                capacity.as_ref(),
+                self.ready_errors(),
+                chrono::Utc::now(),
+                LOCAL_STORAGE_CAPACITY_ISOLATION,
+            );
+            status.conditions = Some(conditions);
+        }
 
         // initialNode ends with `kl.setNodeStatus(ctx, node)` (:361): run the
         // NodeAddress setter so the Node is created with its addresses and
@@ -2168,6 +2346,14 @@ impl Kubelet {
                 reconcile_existing_node(&mut existing, &node);
                 self.storage.update(&key, &existing).await?;
                 info!("Node updated successfully");
+                // Keep the existing status (tryRegisterWithAPIServer
+                // :121-137); the next status sync refreshes it against the
+                // previous values, which is what detects a reboot.
+                let mut existing: Node = self.storage.get(&key).await?;
+                if reconcile_existing_node_status(&mut existing, &node) {
+                    self.storage.update_status(&key, &existing).await?;
+                }
+                return Ok(());
             }
             Err(e) => return Err(e.into()),
         }
@@ -2342,44 +2528,11 @@ impl Kubelet {
             &mut node.metadata.labels,
         );
 
-        // Ensure capacity, allocatable, and nodeInfo are always set
-        if let Some(ref mut status) = node.status {
-            if status.capacity.as_ref().is_none_or(|c| c.is_empty()) {
-                status.capacity = Some(HashMap::from([
-                    ("cpu".to_string(), "4".to_string()),
-                    ("memory".to_string(), "8Gi".to_string()),
-                    ("pods".to_string(), "110".to_string()),
-                    ("ephemeral-storage".to_string(), "100Gi".to_string()),
-                ]));
-            }
-            if status.allocatable.as_ref().is_none_or(|a| a.is_empty()) {
-                status.allocatable = Some(HashMap::from([
-                    ("cpu".to_string(), "4".to_string()),
-                    ("memory".to_string(), "8Gi".to_string()),
-                    ("pods".to_string(), "110".to_string()),
-                    ("ephemeral-storage".to_string(), "100Gi".to_string()),
-                ]));
-            }
-            // Ensure nodeInfo is populated (may have been lost during updates)
-            if status
-                .node_info
-                .as_ref()
-                .is_none_or(|ni| ni.machine_id.is_empty())
-            {
-                status.node_info = Some(kubernetes_rs_common::resources::NodeSystemInfo {
-                    machine_id: format!("kubernetes-rs-{}", self.node_name),
-                    system_uuid: format!("kubernetes-rs-{}", self.node_name),
-                    boot_id: format!("kubernetes-rs-{}", self.node_name),
-                    kernel_version: "6.1.0-kubernetes-rs".to_string(),
-                    os_image: "kubernetes-rs OS".to_string(),
-                    container_runtime_version: self.container_runtime_version.clone(),
-                    kubelet_version: "v1.35.0-kubernetes-rs".to_string(),
-                    kube_proxy_version: "v1.35.0-kubernetes-rs".to_string(),
-                    operating_system: "linux".to_string(),
-                    architecture: "amd64".to_string(),
-                    swap: None,
-                });
-            }
+        // `nodestatus.MachineInfo`, `VersionInfo` and `GoRuntime` run on every
+        // sync (kubelet_node_status.go:678-682), not only when fields are
+        // missing: a restarted kubelet publishes its fresh machine values.
+        if let Some(boot_id) = self.set_machine_derived_status(&mut node) {
+            self.record_node_rebooted(&boot_id).await;
         }
 
         // setNodeStatus runs `nodestatus.NodeAddress` on EVERY sync
@@ -2411,6 +2564,12 @@ impl Kubelet {
         // to see it become schedulable.
         if let Some(status) = node.status.as_mut() {
             sync_allocatable_with_capacity(status);
+            if let Some(a) = &status.allocatable {
+                *self
+                    .node_allocatable
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = a.clone();
+            }
         }
 
         // Re-ensure the kubelet endpoint port on EVERY heartbeat, not only at

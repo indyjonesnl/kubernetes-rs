@@ -15,11 +15,14 @@ const KNOWN_DECODE_GAPS: &[(&str, &str)] = &[(
     "durations are std::time::Duration (unsigned); upstream metav1.Duration is signed",
 )];
 
-/// Fixtures that decode but still differ from upstream. Each must still
-/// differ (the test asserts it) so a fix forces removal from this list.
-const KNOWN_DIVERGENCES: &[(&str, &str)] = &[(
+/// Fixtures that decode but still differ from upstream, with the *exact*
+/// Rust-side validation errors we produce today. The exception is narrow:
+/// defaults must still match upstream, errors must equal this pinned list, and
+/// that list must still differ from upstream (so a fix forces removal).
+const KNOWN_DIVERGENCES: &[(&str, &str, &[&str])] = &[(
     "system-log-query-gate-on",
     "no featureGates field: validation reads the process-global gate, not a per-config copy (validation.go:58-64)",
+    &["invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery"],
 )];
 
 fn dir() -> PathBuf {
@@ -64,7 +67,6 @@ fn kubelet_config_matches_upstream_oracle() {
     assert!(names.len() >= 10, "fixtures missing: {names:?}");
     let mut failures = Vec::new();
     for name in &names {
-        let before = failures.len();
         let yaml = std::fs::read_to_string(dir().join(format!("{name}.yaml"))).unwrap();
         let expected: Value = serde_json::from_str(
             &std::fs::read_to_string(dir().join(format!("{name}.expected.json")))
@@ -101,6 +103,20 @@ fn kubelet_config_matches_upstream_oracle() {
                 expected["defaults"]
             ));
         }
+        if let Some((_, reason, pinned)) = KNOWN_DIVERGENCES.iter().find(|(n, _, _)| n == name) {
+            let pinned: Vec<String> = pinned.iter().map(|e| e.to_string()).collect();
+            if errs != pinned {
+                failures.push(format!(
+                    "{name}: known divergence ({reason}) changed\n  got    {errs:?}\n  pinned {pinned:?}"
+                ));
+            }
+            if errs == want_errs {
+                failures.push(format!(
+                    "{name} now matches upstream: remove it from KNOWN_DIVERGENCES"
+                ));
+            }
+            continue;
+        }
         if errs.is_empty() != expected["accepted"].as_bool().unwrap() {
             failures.push(format!("{name}: accepted mismatch, got errors {errs:?}"));
         }
@@ -108,13 +124,6 @@ fn kubelet_config_matches_upstream_oracle() {
             failures.push(format!(
                 "{name}: errors\n  got  {errs:?}\n  want {want_errs:?}"
             ));
-        }
-        if KNOWN_DIVERGENCES.iter().any(|(n, _)| n == name) {
-            assert!(
-                failures.len() > before,
-                "{name} now matches upstream: remove it from KNOWN_DIVERGENCES"
-            );
-            failures.truncate(before);
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

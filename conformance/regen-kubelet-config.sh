@@ -14,14 +14,20 @@ for c in "$repo/../kubernetes" "$main_checkout/../kubernetes"; do
 done
 [ -d "$k8s/pkg/kubelet" ] || { echo "no kubernetes checkout at $k8s" >&2; exit 1; }
 branch="$(git -C "$k8s" branch --show-current)"
-[ "$branch" = "release-1.35" ] || echo "warning: $k8s is on '$branch', expected release-1.35" >&2
-dst="$k8s/cmd/zz-kubelet-config-oracle"
-trap 'rm -rf "$dst"' EXIT
-mkdir -p "$dst"
+if [ "$branch" != "release-1.35" ]; then
+  echo "error: expected Kubernetes release-1.35 in $k8s, got '${branch:-detached HEAD}'" >&2
+  exit 1
+fi
+sha="$(git -C "$k8s" rev-parse HEAD)"
+desc="$(git -C "$k8s" describe --tags --always)"
+# Unique scratch dir: never touch or delete a pre-existing path.
+dst="$(mktemp -d "$k8s/cmd/zz-kubelet-config-oracle.XXXXXX")"
+trap 'rm -rf -- "$dst"' EXIT
 cp "$here/kubelet-config/oracle/main.go" "$dst/main.go"
+pkg="./cmd/$(basename "$dst")"
 cd "$k8s"
 fixtures=("$here"/kubelet-config/*.yaml)
-GOFLAGS=-mod=vendor go run ./cmd/zz-kubelet-config-oracle "${fixtures[@]}" > "$here/kubelet-config/.oracle.json"
+GOFLAGS=-mod=vendor go run "$pkg" "${fixtures[@]}" > "$here/kubelet-config/.oracle.json"
 python3 - "$here/kubelet-config" <<'P'
 import json, os, sys
 d = sys.argv[1]
@@ -55,5 +61,6 @@ for _ in range(400):
 cases = sorted(set(cases))
 json.dump(cases, open(os.path.join(d, "cpuset-cases.json"), "w"), indent=1)
 P
-GOFLAGS=-mod=vendor go run ./cmd/zz-kubelet-config-oracle cpuset "$here/kubelet-config/cpuset-cases.json" > "$here/kubelet-config/cpuset.expected.json"
-echo "regenerated $(ls "$here"/kubelet-config/*.expected.json | wc -l) expectations (k8s $(git -C "$k8s" describe --tags --always))"
+GOFLAGS=-mod=vendor go run "$pkg" cpuset "$here/kubelet-config/cpuset-cases.json" > "$here/kubelet-config/cpuset.expected.json"
+printf 'branch: release-1.35\ncommit: %s\ndescribe: %s\n' "$sha" "$desc" > "$here/kubelet-config/UPSTREAM"
+echo "regenerated $(ls "$here"/kubelet-config/*.expected.json | wc -l) expectations from upstream $sha ($desc)"

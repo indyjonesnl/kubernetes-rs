@@ -28,7 +28,7 @@ fix lands the test tells you to delete it.
 
 - `KNOWN_DECODE_GAPS`: `image-maximum-gc-age-negative`. Config durations are
   unsigned `std::time::Duration`; upstream `metav1.Duration` is signed.
-- `KNOWN_DIVERGENCES`: `system-log-query-gate-on`. No per-config `featureGates`
+- `KNOWN_DIVERGENCES`: `system-log-query-gate-on` (defaults still compared; errors pinned exactly). No per-config `featureGates`
   copy in validation (validation.go:58-64).
 
 Upstream rules in `ValidateKubeletConfiguration` that Rust does not implement
@@ -39,3 +39,8 @@ podsPerCore, port, readOnlyPort, registry QPS/burst, maxParallelImagePulls,
 serverTLSBootstrap, runOnce, taints, shutdown grace periods, memorySwap,
 hairpinMode, image pull credentials policy, tracing, memoryThrottlingFactor,
 podLogsDir, showHiddenMetricsForVersion.
+
+`kubelet-config/UPSTREAM` records the branch and exact commit the expectations
+were generated from. `regen-kubelet-config.sh` refuses to run unless the
+checkout is on `release-1.35`, and works in a unique temp dir under `cmd/`
+that it alone removes.

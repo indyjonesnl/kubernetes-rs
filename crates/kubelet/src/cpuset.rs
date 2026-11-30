@@ -24,6 +24,23 @@ pub struct Cpuset {
     elems: Vec<isize>,
 }
 
+/// `strconv.Atoi` including its error text (`strconv.NumError`): upstream
+/// `cpuset.Parse` returns that error unchanged (cpuset.go:219-233).
+/// Go quotes with `strconv.Quote`; `{:?}` matches it for printable ASCII.
+fn atoi(s: &str) -> Result<isize, ParseError> {
+    s.parse::<isize>().map_err(|_| {
+        let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+        let reason = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            "value out of range"
+        } else {
+            "invalid syntax"
+        };
+        ParseError {
+            message: format!("strconv.Atoi: parsing {s:?}: {reason}"),
+        }
+    })
+}
+
 /// Error returned by [`parse`]. Carries the offending substring and the
 /// reason (parse failure or inverted range).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,24 +108,11 @@ pub fn parse(s: &str) -> Result<Cpuset, ParseError> {
         let parts: Vec<&str> = range_str.splitn(2, '-').collect();
         if parts.len() == 1 {
             // Handle ranges that consist of only one element like "34".
-            let cpu: isize = parts[0].parse().map_err(|_| ParseError {
-                message: format!("invalid element {:?}: not a valid CPU number", parts[0]),
-            })?;
-            elems.insert(cpu);
+            elems.insert(atoi(parts[0])?);
         } else if parts.len() == 2 {
             // Handle multi-element ranges like "0-5".
-            let start: isize = parts[0].parse().map_err(|_| ParseError {
-                message: format!(
-                    "invalid range {:?}: start of range is not a valid CPU number",
-                    range_str
-                ),
-            })?;
-            let end: isize = parts[1].parse().map_err(|_| ParseError {
-                message: format!(
-                    "invalid range {:?}: end of range is not a valid CPU number",
-                    range_str
-                ),
-            })?;
+            let start = atoi(parts[0])?;
+            let end = atoi(parts[1])?;
             if start > end {
                 return Err(ParseError {
                     message: format!("invalid range {:?} ({} > {})", range_str, start, end),

@@ -5,75 +5,93 @@
   },
   " +": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" +\": invalid syntax"
   },
   " ++5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" ++5\": invalid syntax"
   },
   " +,,5-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" +\": invalid syntax"
   },
   " +2- 9+414": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" +2\": invalid syntax"
   },
   " ,8": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" \": invalid syntax"
   },
   " -1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" \": invalid syntax"
   },
   " 1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 1\": invalid syntax"
   },
   " 3a9,a3": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 3a9\": invalid syntax"
   },
   " 4-5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 4\": invalid syntax"
   },
   " 5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 5\": invalid syntax"
   },
   " 7+3 1190": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 7+3 1190\": invalid syntax"
   },
   " 94077": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 94077\": invalid syntax"
   },
   "+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+\": invalid syntax"
   },
   "+ 59,180-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+ 59\": invalid syntax"
   },
   "+,6++a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+\": invalid syntax"
   },
   "+-2+,08-+1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+\": invalid syntax"
   },
   "+14625+ 22": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+14625+ 22\": invalid syntax"
   },
   "+27 ,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"+27 \": invalid syntax"
   },
   "+3": {
     "ok": true,
@@ -91,131 +109,163 @@
   },
   "+718-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ", 385": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",+83,3+9-a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",-a504+698": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",1-95a,4": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",2": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",65": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",69250": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   ",8a31": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "- a28,+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-++": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-,+-----7,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "--31": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "--4,574": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-1,5-6": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-1105372": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-14a ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-23a+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-3805 a31": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-4-1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-49+6": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-8": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-82-+00-7": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-91a-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-9223372036854775808": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-998a61---": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-a+5a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "-a82- ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "0": {
     "ok": true,
@@ -225,11 +275,13 @@
   },
   "0+27157": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0+27157\": invalid syntax"
   },
   "0+76-1869": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0+76\": invalid syntax"
   },
   "0,0": {
     "ok": true,
@@ -249,11 +301,13 @@
   },
   "0- 3": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 3\": invalid syntax"
   },
   "0--2": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"0--2\" (0 \u003e -2)"
   },
   "0-0,14-18": {
     "ok": true,
@@ -537,15 +591,18 @@
   },
   "0278a17-2 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0278a17\": invalid syntax"
   },
   "037544--a3": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"-a3\": invalid syntax"
   },
   "0560-,86": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "0562363825": {
     "ok": true,
@@ -561,15 +618,18 @@
   },
   "0920-a04-8": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a04-8\": invalid syntax"
   },
   "0a9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0a9\": invalid syntax"
   },
   "0x10": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0x10\": invalid syntax"
   },
   "1": {
     "ok": true,
@@ -579,27 +639,33 @@
   },
   "1 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"1 \": invalid syntax"
   },
   "1 3,943": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"1 3\": invalid syntax"
   },
   "1+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"1+\": invalid syntax"
   },
   "1+9 1 6+8": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"1+9 1 6+8\": invalid syntax"
   },
   "1,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "1,,2": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "1,50-51,34,40-42": {
     "ok": true,
@@ -615,7 +681,8 @@
   },
   "1-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "1-1": {
     "ok": true,
@@ -625,7 +692,8 @@
   },
   "1-2-3": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2-3\": invalid syntax"
   },
   "1-6,70-76,23-29,0-3,32-41": {
     "ok": true,
@@ -665,7 +733,8 @@
   },
   "1.5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"1.5\": invalid syntax"
   },
   "10,12-13,68-72,64": {
     "ok": true,
@@ -757,7 +826,8 @@
   },
   "12-11,8-6,44": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"12-11\" (12 \u003e 11)"
   },
   "12-15,27-32,16,7,35": {
     "ok": true,
@@ -816,7 +886,8 @@
   },
   "135++5 ,1 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"135++5 \": invalid syntax"
   },
   "14": {
     "ok": true,
@@ -853,15 +924,18 @@
   },
   "15-20,42-51,60-58,23-27,37": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"60-58\" (60 \u003e 58)"
   },
   "16,22-21": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"22-21\" (22 \u003e 21)"
   },
   "16,9,57-55,1-7,13": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"57-55\" (57 \u003e 55)"
   },
   "17": {
     "ok": true,
@@ -882,11 +956,13 @@
   },
   "17,49-53,64-70,11-9,65-73": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"11-9\" (11 \u003e 9)"
   },
   "17,62-60,50-50,47": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"62-60\" (62 \u003e 60)"
   },
   "17-18,45,6-9,26": {
     "ok": true,
@@ -921,19 +997,23 @@
   },
   "171481 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"171481 \": invalid syntax"
   },
   "1726963,a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a\": invalid syntax"
   },
   "18,41-44,50-48,30": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"50-48\" (50 \u003e 48)"
   },
   "19-18,40-47,21-28,15-24,40": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"19-18\" (19 \u003e 18)"
   },
   "19-23,39-45,14-22,69,44": {
     "ok": true,
@@ -1062,23 +1142,28 @@
   },
   "2-2,38-37,43,14-14,36": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"38-37\" (38 \u003e 37)"
   },
   "2-5,60,46-45,18": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"46-45\" (46 \u003e 45)"
   },
   "2-6-9 8+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"6-9 8+\": invalid syntax"
   },
   "2-7+7+4935": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7+7+4935\": invalid syntax"
   },
   "2-7,48-53,40-41,29-28": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"29-28\" (29 \u003e 28)"
   },
   "20,27": {
     "ok": true,
@@ -1089,7 +1174,8 @@
   },
   "20,41,57-55": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"57-55\" (57 \u003e 55)"
   },
   "20,45-45,20,58,8": {
     "ok": true,
@@ -1183,7 +1269,8 @@
   },
   "222-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "23,17-24,53,15": {
     "ok": true,
@@ -1229,7 +1316,8 @@
   },
   "24,47,15-21,44-42,1-5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"44-42\" (44 \u003e 42)"
   },
   "24-27,33,23,44,22": {
     "ok": true,
@@ -1258,7 +1346,8 @@
   },
   "25,32-31,59,5-13,24-32": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"32-31\" (32 \u003e 31)"
   },
   "25-25,14-22": {
     "ok": true,
@@ -1310,11 +1399,13 @@
   },
   "2540+4-0": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2540+4\": invalid syntax"
   },
   "26+4": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"26+4\": invalid syntax"
   },
   "26,67-68,55-57": {
     "ok": true,
@@ -1329,11 +1420,13 @@
   },
   "26-25,36-38,32,30-32,10-17": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"26-25\" (26 \u003e 25)"
   },
   "26-31,70-72,69-67": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"69-67\" (69 \u003e 67)"
   },
   "26-34,48,46": {
     "ok": true,
@@ -1376,11 +1469,13 @@
   },
   "27-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "27-25": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"27-25\" (27 \u003e 25)"
   },
   "272": {
     "ok": true,
@@ -1390,11 +1485,13 @@
   },
   "2798104+96": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2798104+96\": invalid syntax"
   },
   "28-26,5,31-35": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"28-26\" (28 \u003e 26)"
   },
   "28-30,21,12,58-58,56-56": {
     "ok": true,
@@ -1527,11 +1624,13 @@
   },
   "2a,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2a\": invalid syntax"
   },
   "2a9,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2a9\": invalid syntax"
   },
   "3": {
     "ok": true,
@@ -1541,7 +1640,8 @@
   },
   "3 9631 ,-4": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"3 9631 \": invalid syntax"
   },
   "3,040": {
     "ok": true,
@@ -1558,15 +1658,18 @@
   },
   "3,3a44118-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"3a44118\": invalid syntax"
   },
   "3,7-9 5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"9 5\": invalid syntax"
   },
   "30-35,65-64": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"65-64\" (65 \u003e 64)"
   },
   "30-37,68,11-13": {
     "ok": true,
@@ -1661,7 +1764,8 @@
   },
   "32-31,49": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"32-31\" (32 \u003e 31)"
   },
   "32-32,34-37": {
     "ok": true,
@@ -1690,11 +1794,13 @@
   },
   "33 +5-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"33 +5\": invalid syntax"
   },
   "33,13-12,11,23-25": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"13-12\" (13 \u003e 12)"
   },
   "33356": {
     "ok": true,
@@ -1719,11 +1825,13 @@
   },
   "34-35,37-35,70-76": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"37-35\" (37 \u003e 35)"
   },
   "34a38": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"34a38\": invalid syntax"
   },
   "35,61": {
     "ok": true,
@@ -1734,15 +1842,18 @@
   },
   "35-33,55,69,5-11,37-36": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"35-33\" (35 \u003e 33)"
   },
   "36-36,16-20,17-16,16-20": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"17-16\" (17 \u003e 16)"
   },
   "36-42,40-46,13,21-19": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"21-19\" (21 \u003e 19)"
   },
   "36-42,47-51,70": {
     "ok": true,
@@ -1764,7 +1875,8 @@
   },
   "37-35,44,43,3-10,10-13": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"37-35\" (37 \u003e 35)"
   },
   "37-44,32": {
     "ok": true,
@@ -1788,7 +1900,8 @@
   },
   "38-39,16-14": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"16-14\" (16 \u003e 14)"
   },
   "39": {
     "ok": true,
@@ -1811,7 +1924,8 @@
   },
   "39-38,43-48,2,22-22,41-39": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"39-38\" (39 \u003e 38)"
   },
   "39-46": {
     "ok": true,
@@ -1860,7 +1974,8 @@
   },
   "3a5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"3a5\": invalid syntax"
   },
   "4,1,817689": {
     "ok": true,
@@ -1886,7 +2001,8 @@
   },
   "4,63-71,18-27,25,8-7": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"8-7\" (8 \u003e 7)"
   },
   "4-12": {
     "ok": true,
@@ -1919,7 +2035,8 @@
   },
   "4-25-1a7  ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"25-1a7  \": invalid syntax"
   },
   "40-42,60-60,53-54,25-29,65-65": {
     "ok": true,
@@ -1958,7 +2075,8 @@
   },
   "41-39,52-52,21-29,29-34,24": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"41-39\" (41 \u003e 39)"
   },
   "41-48,23,40-41": {
     "ok": true,
@@ -2067,7 +2185,8 @@
   },
   "45-43,41": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"45-43\" (45 \u003e 43)"
   },
   "45-52": {
     "ok": true,
@@ -2084,7 +2203,8 @@
   },
   "45-52,43-42,26-32,58-66": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"43-42\" (43 \u003e 42)"
   },
   "46,16": {
     "ok": true,
@@ -2114,23 +2234,28 @@
   },
   "46-45,11": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"46-45\" (46 \u003e 45)"
   },
   "47-45,35-34": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"47-45\" (47 \u003e 45)"
   },
   "4751-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "48-47,69,70,51": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"48-47\" (48 \u003e 47)"
   },
   "48-48,19-18,48-50,32": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"19-18\" (19 \u003e 18)"
   },
   "49-52,70,70-73,22,62-69": {
     "ok": true,
@@ -2156,7 +2281,8 @@
   },
   "49-55,38-37,17": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"38-37\" (38 \u003e 37)"
   },
   "5": {
     "ok": true,
@@ -2166,11 +2292,13 @@
   },
   "5+8-4- ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"5+8\": invalid syntax"
   },
   "5,362-5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"362-5\" (362 \u003e 5)"
   },
   "5,5-8,11,34,49": {
     "ok": true,
@@ -2186,11 +2314,13 @@
   },
   "5- 0,-477+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 0\": invalid syntax"
   },
   "5-1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"5-1\" (5 \u003e 1)"
   },
   "5-10,12,16-20": {
     "ok": true,
@@ -2243,11 +2373,13 @@
   },
   "5-2 5-6+14": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2 5-6+14\": invalid syntax"
   },
   "5-4": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"5-4\" (5 \u003e 4)"
   },
   "5-6": {
     "ok": true,
@@ -2264,19 +2396,23 @@
   },
   "50-55,68-72,7-5,36-34": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"7-5\" (7 \u003e 5)"
   },
   "50-a-6": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a-6\": invalid syntax"
   },
   "51-59,23-22,34,8-13,23-22": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"23-22\" (23 \u003e 22)"
   },
   "52,66-64,14-14": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"66-64\" (66 \u003e 64)"
   },
   "53,1": {
     "ok": true,
@@ -2317,7 +2453,8 @@
   },
   "53-2a9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"2a9\": invalid syntax"
   },
   "53-53,12": {
     "ok": true,
@@ -2328,11 +2465,13 @@
   },
   "53-7-0": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7-0\": invalid syntax"
   },
   "53a63543-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"53a63543\": invalid syntax"
   },
   "54,1-9,52-53,9,58": {
     "ok": true,
@@ -2354,19 +2493,23 @@
   },
   "54-0": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"54-0\" (54 \u003e 0)"
   },
   "54-56,66-65,69-67,48-55,3-10": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"66-65\" (66 \u003e 65)"
   },
   "5417+4 -": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"5417+4 \": invalid syntax"
   },
   "5422 a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"5422 a\": invalid syntax"
   },
   "546": {
     "ok": true,
@@ -2411,7 +2554,8 @@
   },
   "56+747 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"56+747 \": invalid syntax"
   },
   "56,26-30,53-61,21-26": {
     "ok": true,
@@ -2463,19 +2607,23 @@
   },
   "56-5a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"5a\": invalid syntax"
   },
   "56-62,5-3,42-45,54,70-77": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"5-3\" (5 \u003e 3)"
   },
   "566582 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"566582 \": invalid syntax"
   },
   "568--42a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"-42a\": invalid syntax"
   },
   "57": {
     "ok": true,
@@ -2504,7 +2652,8 @@
   },
   "57-55,0-0,63-72": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"57-55\" (57 \u003e 55)"
   },
   "57-61,9,50-55,57-59": {
     "ok": true,
@@ -2630,7 +2779,8 @@
   },
   "59-57,29-37,37-43,11-12": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"59-57\" (59 \u003e 57)"
   },
   "59-59": {
     "ok": true,
@@ -2681,19 +2831,23 @@
   },
   "6 41 25": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"6 41 25\": invalid syntax"
   },
   "6+": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"6+\": invalid syntax"
   },
   "6-,a3a91--": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "6--5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"6--5\" (6 \u003e -5)"
   },
   "6-11,51,13-15": {
     "ok": true,
@@ -2762,7 +2916,8 @@
   },
   "60-58,69-75,16,6-10,49": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"60-58\" (60 \u003e 58)"
   },
   "60-60,41,26-34": {
     "ok": true,
@@ -2782,11 +2937,13 @@
   },
   "600+-,1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"600+\": invalid syntax"
   },
   "6036,3  ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"3  \": invalid syntax"
   },
   "61": {
     "ok": true,
@@ -2811,7 +2968,8 @@
   },
   "62-68,53,15-13,37-39,49": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"15-13\" (15 \u003e 13)"
   },
   "63,9": {
     "ok": true,
@@ -2829,7 +2987,8 @@
   },
   "63-64,27-36,15-13": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"15-13\" (15 \u003e 13)"
   },
   "63-70,61-62,57": {
     "ok": true,
@@ -2878,7 +3037,8 @@
   },
   "63a,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"63a\": invalid syntax"
   },
   "64,13": {
     "ok": true,
@@ -2930,7 +3090,8 @@
   },
   "65,30-29": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"30-29\" (30 \u003e 29)"
   },
   "65,57-59,10-11": {
     "ok": true,
@@ -2945,7 +3106,8 @@
   },
   "65-68,9-8,57-58": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"9-8\" (9 \u003e 8)"
   },
   "65243": {
     "ok": true,
@@ -2955,7 +3117,8 @@
   },
   "654,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "66,45": {
     "ok": true,
@@ -3034,7 +3197,8 @@
   },
   "67-66,24,36,18-18": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"67-66\" (67 \u003e 66)"
   },
   "67-72,9-16,62": {
     "ok": true,
@@ -3058,7 +3222,8 @@
   },
   "67-73,12,10-9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"10-9\" (10 \u003e 9)"
   },
   "67-76": {
     "ok": true,
@@ -3109,7 +3274,8 @@
   },
   "68-67,10-14,51-60,68-72,27": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"68-67\" (68 \u003e 67)"
   },
   "68-75,31,2,3": {
     "ok": true,
@@ -3135,7 +3301,8 @@
   },
   "69+, 5-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"69+\": invalid syntax"
   },
   "69,25-31": {
     "ok": true,
@@ -3162,7 +3329,8 @@
   },
   "69-67,67,47,44": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"69-67\" (69 \u003e 67)"
   },
   "69-71": {
     "ok": true,
@@ -3174,7 +3342,8 @@
   },
   "69-73,0--1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"0--1\" (0 \u003e -1)"
   },
   "69-75": {
     "ok": true,
@@ -3190,7 +3359,8 @@
   },
   "69-75,21-20,21,64-71": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"21-20\" (21 \u003e 20)"
   },
   "69382": {
     "ok": true,
@@ -3200,7 +3370,8 @@
   },
   "6a1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"6a1\": invalid syntax"
   },
   "7": {
     "ok": true,
@@ -3210,15 +3381,18 @@
   },
   "7 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7 \": invalid syntax"
   },
   "7 a01--": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7 a01\": invalid syntax"
   },
   "7,0a0": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"0a0\": invalid syntax"
   },
   "7,22": {
     "ok": true,
@@ -3245,7 +3419,8 @@
   },
   "7-280-07,9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"280-07\": invalid syntax"
   },
   "70,13-13,69,15": {
     "ok": true,
@@ -3274,7 +3449,8 @@
   },
   "70-69,21-26,47": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"70-69\" (70 \u003e 69)"
   },
   "70-71,42-43,54-59,28,48": {
     "ok": true,
@@ -3321,11 +3497,13 @@
   },
   "7a141,4196": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7a141\": invalid syntax"
   },
   "7a213984a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"7a213984a\": invalid syntax"
   },
   "8": {
     "ok": true,
@@ -3335,11 +3513,13 @@
   },
   "8, 6 ,7+,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 6 \": invalid syntax"
   },
   "8,49-49,10,38-36,67-71": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"38-36\" (38 \u003e 36)"
   },
   "8,9-13": {
     "ok": true,
@@ -3354,23 +3534,28 @@
   },
   "8-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "8-3": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"8-3\" (8 \u003e 3)"
   },
   "80258-5275": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"80258-5275\" (80258 \u003e 5275)"
   },
   "81 91-23": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"81 91\": invalid syntax"
   },
   "83a5 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"83a5 \": invalid syntax"
   },
   "88": {
     "ok": true,
@@ -3386,15 +3571,18 @@
   },
   "9 82 5--": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"9 82 5\": invalid syntax"
   },
   "9+904 6": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"9+904 6\": invalid syntax"
   },
   "9,43,64-63,29,20-20": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"64-63\" (64 \u003e 63)"
   },
   "9,64,54-54,61-69": {
     "ok": true,
@@ -3414,7 +3602,8 @@
   },
   "9--59a,34": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"-59a\": invalid syntax"
   },
   "9-11,23-31,49-56,11-15,12": {
     "ok": true,
@@ -3576,15 +3765,18 @@
   },
   "9-8,45-50,30-39,33-34,70-75": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"9-8\" (9 \u003e 8)"
   },
   "912-6,2,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"912-6\" (912 \u003e 6)"
   },
   "91549--7 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"-7 \": invalid syntax"
   },
   "9223372036854775807": {
     "ok": true,
@@ -3594,27 +3786,33 @@
   },
   "9223372036854775808": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"9223372036854775808\": value out of range"
   },
   "93,": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "93-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"\": invalid syntax"
   },
   "936-92 9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"92 9\": invalid syntax"
   },
   "936a5": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"936a5\": invalid syntax"
   },
   "93a486 4": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"93a486 4\": invalid syntax"
   },
   "955": {
     "ok": true,
@@ -3624,7 +3822,8 @@
   },
   "96 1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"96 1\": invalid syntax"
   },
   "97": {
     "ok": true,
@@ -3634,58 +3833,72 @@
   },
   "97946, 88 ": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \" 88 \": invalid syntax"
   },
   "98-6": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "invalid range \"98-6\" (98 \u003e 6)"
   },
   "a": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a\": invalid syntax"
   },
   "a ,-668": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a \": invalid syntax"
   },
   "a--": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a\": invalid syntax"
   },
   "a16 1a- ,1": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a16 1a\": invalid syntax"
   },
   "a199+2": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a199+2\": invalid syntax"
   },
   "a3237-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a3237\": invalid syntax"
   },
   "a56064": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a56064\": invalid syntax"
   },
   "a7a12": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a7a12\": invalid syntax"
   },
   "a9": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a9\": invalid syntax"
   },
   "a9-": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a9\": invalid syntax"
   },
   "a938": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a938\": invalid syntax"
   },
   "a99750a48": {
     "ok": false,
-    "elements": []
+    "elements": [],
+    "error": "strconv.Atoi: parsing \"a99750a48\": invalid syntax"
   }
 }

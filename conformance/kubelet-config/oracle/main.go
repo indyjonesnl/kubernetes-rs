@@ -36,8 +36,9 @@ type result struct {
 }
 
 type cpusetResult struct {
-	OK       bool  `json:"ok"`
-	Elements []int `json:"elements"`
+	OK       bool   `json:"ok"`
+	Elements []int  `json:"elements"`
+	Error    string `json:"error,omitempty"`
 }
 
 // cpusetMain: `oracle cpuset <cases.json>` where cases.json is a JSON array of
@@ -55,6 +56,9 @@ func cpusetMain(path string) {
 	for _, in := range inputs {
 		set, err := cpuset.Parse(in)
 		r := cpusetResult{OK: err == nil, Elements: []int{}}
+		if err != nil {
+			r.Error = err.Error()
+		}
 		if err == nil {
 			r.Elements = append(r.Elements, set.List()...)
 		}

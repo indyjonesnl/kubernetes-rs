@@ -1339,7 +1339,7 @@ pub fn set_from_str(value: &str) -> Result<(), String> {
 /// After the per-gate pass, the dependency check (:418-434) runs against the
 /// resulting state (see [`check_dependencies`]).
 ///
-fn set_from_map(m: &[(String, bool)]) -> Result<(), String> {
+pub fn set_from_map(m: &[(String, bool)]) -> Result<(), String> {
     let mut cfg = config();
     // Update enabledRaw first (feature_gate.go:446-453): it is saved even
     // when the values turn out to be invalid, because the emulation version

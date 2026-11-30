@@ -8,7 +8,8 @@ produced by the real Go code in `../kubernetes` (`release-1.35`).
   the defaulted fields, accept/reject, and the exact ordered validation errors
   from `SetDefaults_KubeletConfiguration` + `ValidateKubeletConfiguration`.
 - `kubelet-config/cpuset-cases.json` : edge cases + seeded random inputs for
-  `k8s.io/utils/cpuset.Parse`; expected in `cpuset.expected.json`.
+  `k8s.io/utils/cpuset.Parse`; expected (elements and exact error text, e.g.
+  `strconv.Atoi: parsing "abc": invalid syntax`) in `cpuset.expected.json`.
 - `kubelet-config/oracle/main.go` : the oracle. Dev tool only; it is copied
   temporarily into the upstream checkout (removed on exit) and run with the
   vendored deps. It is never a Rust runtime dependency.

@@ -200,6 +200,11 @@ fn cpuset_parse_matches_upstream_oracle() {
             Err(e) => {
                 if want_ok {
                     failures.push(format!("{input:?}: got error {e}, want ok"));
+                } else if e.to_string() != want["error"].as_str().unwrap() {
+                    failures.push(format!(
+                        "{input:?}: error text\n  got  {e}\n  want {}",
+                        want["error"]
+                    ));
                 }
             }
         }

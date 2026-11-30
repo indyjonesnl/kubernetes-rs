@@ -962,13 +962,19 @@ impl KubeletConfiguration {
 
     /// Load configuration from a YAML file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let config = Self::parse_file(path)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Decode a configuration file without validating it. Startup applies the
+    /// file's `featureGates` process-wide before validating (server.go:615-620).
+    pub fn parse_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let contents = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("Failed to read config file: {:?}", path.as_ref()))?;
 
         let config: KubeletConfiguration = serde_yaml::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {:?}", path.as_ref()))?;
-
-        config.validate()?;
         Ok(config)
     }
 

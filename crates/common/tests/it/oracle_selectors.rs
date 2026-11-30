@@ -116,7 +116,16 @@ fn selectors_match_upstream_oracle() {
     let label_sets = cases["labelSets"].as_array().unwrap().clone();
     let field_sets = cases["fieldSets"].as_array().unwrap().clone();
     let exp = expected.as_array().unwrap();
-    assert_eq!(exp.len(), cases["cases"].as_array().unwrap().len());
+    let case_list = cases["cases"].as_array().unwrap();
+    assert_eq!(exp.len(), case_list.len());
+    // cases.json and expected.json are an integrity-checked pair.
+    for (c, e) in case_list.iter().zip(exp) {
+        assert_eq!(c["kind"], e["kind"], "cases.json/expected.json out of sync");
+        assert_eq!(
+            c["selector"], e["selector"],
+            "cases.json/expected.json out of sync"
+        );
+    }
     assert!(exp.len() > 1000, "corpus too small: {}", exp.len());
 
     let mut mismatches: Vec<Value> = Vec::new();

@@ -268,12 +268,19 @@ mod selectable_defaults {
     use serde_json::json;
 
     #[test]
-    fn omitted_bool_fields_are_false() {
+    fn omitted_bool_fields_are_false_only_for_owning_kind() {
         // pod/strategy.go:515-518, node/strategy.go:222
-        let empty = json!({});
-        assert_eq!(selectable_value(&empty, "spec.hostNetwork"), "false");
-        assert_eq!(selectable_value(&empty, "spec.unschedulable"), "false");
-        let node = json!({"spec": {"unschedulable": true}});
+        let pod = json!({"kind": "Pod"});
+        let node = json!({"kind": "Node"});
+        assert_eq!(selectable_value(&pod, "spec.hostNetwork"), "false");
+        assert_eq!(selectable_value(&node, "spec.unschedulable"), "false");
+        // Other kinds do not emit the key: fields.Set.Get gives "".
+        assert_eq!(selectable_value(&pod, "spec.unschedulable"), "");
+        assert_eq!(selectable_value(&json!({}), "spec.hostNetwork"), "");
+        assert!(!FieldSelector::parse("spec.unschedulable=false")
+            .unwrap()
+            .matches(&pod));
+        let node = json!({"kind": "Node", "spec": {"unschedulable": true}});
         assert_eq!(selectable_value(&node, "spec.unschedulable"), "true");
     }
 
@@ -281,10 +288,19 @@ mod selectable_defaults {
     fn omitted_int_fields_are_zero_and_successful_reads_succeeded() {
         // replicaset/strategy.go, replicationcontroller/strategy.go: status.replicas;
         // job/strategy.go: "status.successful" is Status.Succeeded.
-        let empty = json!({});
-        assert_eq!(selectable_value(&empty, "status.replicas"), "0");
-        assert_eq!(selectable_value(&empty, "status.successful"), "0");
-        let job = json!({"status": {"succeeded": 3}});
+        assert_eq!(
+            selectable_value(&json!({"kind": "ReplicaSet"}), "status.replicas"),
+            "0"
+        );
+        assert_eq!(
+            selectable_value(&json!({"kind": "Job"}), "status.successful"),
+            "0"
+        );
+        assert_eq!(
+            selectable_value(&json!({"kind": "Pod"}), "status.replicas"),
+            ""
+        );
+        let job = json!({"kind": "Job", "status": {"succeeded": 3}});
         assert_eq!(selectable_value(&job, "status.successful"), "3");
         assert!(FieldSelector::parse("status.successful=3")
             .unwrap()

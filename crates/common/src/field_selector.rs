@@ -229,16 +229,21 @@ impl fmt::Display for FieldOperator {
 /// that is not in the set is also `""`.
 pub fn selectable_value(resource: &Value, field_path: &str) -> String {
     // job/strategy.go: `"status.successful": strconv.Itoa(job.Status.Succeeded)`.
-    let lookup = if field_path == "status.successful" {
+    let is_job = resource.get("kind").and_then(Value::as_str) == Some("Job");
+    let lookup = if field_path == "status.successful" && is_job {
         "status.succeeded"
     } else {
         field_path
     };
     match extract_field_value(resource, lookup) {
         Some(v) => v,
-        None => match field_path {
-            "spec.hostNetwork" | "spec.unschedulable" => "false",
-            "status.replicas" | "status.successful" => "0",
+        // The typed zero value exists only for the kind whose
+        // `ToSelectableFields` emits the key; every other kind has no such
+        // key, so `fields.Set.Get` yields "".
+        None => match (resource.get("kind").and_then(Value::as_str), field_path) {
+            (Some("Pod"), "spec.hostNetwork") | (Some("Node"), "spec.unschedulable") => "false",
+            (Some("ReplicaSet" | "ReplicationController"), "status.replicas")
+            | (Some("Job"), "status.successful") => "0",
             _ => "",
         }
         .to_string(),

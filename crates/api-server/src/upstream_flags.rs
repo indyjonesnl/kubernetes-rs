@@ -54,7 +54,9 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
-    /// `--allow-privileged` (options.go:107). Accepted, ignored.
+    /// `--allow-privileged` (options.go:107). Enforced by
+    /// [`kubernetes_rs_common::capabilities`] — applied at startup by
+    /// [`UpstreamCompatArgs::apply_allow_privileged`].
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub allow_privileged: Option<bool>,
 
@@ -177,6 +179,16 @@ impl UpstreamCompatArgs {
         Ok(())
     }
 
+    /// `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
+    /// Applies the flag value (default `false`, upstream default) to the
+    /// process-wide capabilities registry so validators can enforce the
+    /// privileged-container rejection. Idempotent; never fails.
+    pub fn apply_allow_privileged(&self) {
+        kubernetes_rs_common::capabilities::set_allow_privileged(
+            self.allow_privileged.unwrap_or(false),
+        );
+    }
+
     /// Notes for flags that were accepted but only partly honoured.
     pub fn partial_flags(&self) -> Vec<String> {
         if self.runtime_config.is_empty() {
@@ -217,7 +229,6 @@ impl UpstreamCompatArgs {
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
         let given = [
-            (self.allow_privileged.is_some(), "--allow-privileged"),
             (
                 self.kubelet_client_certificate.is_some(),
                 "--kubelet-client-certificate",
@@ -321,7 +332,13 @@ mod tests {
             "0.0.0.0:6443"
         );
         // Accepted-but-inert flags are reported, never silent.
-        assert_eq!(a.upstream.ignored_flags().len(), 6);
+        // Enforced now, so no longer reported as ignored: --allow-privileged.
+        assert_eq!(a.upstream.ignored_flags().len(), 5);
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--allow-privileged"));
     }
 
     #[test]
@@ -375,6 +392,34 @@ mod tests {
         assert!(!ignored.contains("--tls-min-version"));
         // --profiling=false is a no-op, not a warning.
         assert!(!ignored.contains("--profiling"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn allow_privileged_is_enforced_not_ignored() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        // Unset: default enforced behavior (no allow-privileged arm).
+        let a = parse(&[]);
+        assert_eq!(a.allow_privileged, None);
+        kubernetes_rs_common::capabilities::reset_for_test();
+        a.apply_allow_privileged();
+        assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
+        assert!(!a.ignored_flags().join("\n").contains("--allow-privileged"));
+        // Given true: applied to the registry and dropped from ignored_flags.
+        let b = parse(&["--allow-privileged=true"]);
+        assert_eq!(b.allow_privileged, Some(true));
+        assert!(!b.ignored_flags().join("\n").contains("--allow-privileged"));
+        b.apply_allow_privileged();
+        assert!(kubernetes_rs_common::capabilities::get().allow_privileged);
+        // Given false: explicitly disabled.
+        let c = parse(&["--allow-privileged=false"]);
+        c.apply_allow_privileged();
+        assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
+        kubernetes_rs_common::capabilities::reset_for_test();
     }
 
     #[test]

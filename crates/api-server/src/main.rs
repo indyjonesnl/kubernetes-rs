@@ -655,6 +655,8 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
+    args.upstream.apply_allow_privileged();
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,

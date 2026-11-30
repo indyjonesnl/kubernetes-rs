@@ -75,7 +75,7 @@ env:
 jobs:
   clippy:
     name: cargo clippy
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.
@@ -146,7 +146,7 @@ jobs:
 
   nextest:
     name: cargo nextest
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.

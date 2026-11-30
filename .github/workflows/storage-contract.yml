@@ -76,7 +76,7 @@ jobs:
     # so testcontainers' published ports are reachable at 127.0.0.1. Same tier
     # cert-manager-smoke.yml uses. The runner image is the one all tiers share
     # (ci/local-runner/Dockerfile), so the Rust toolchain is present here too.
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-dind
     # The suite starts ~16 short-lived containers one at a time on top of a
     # cold compile, and this tier caps cargo at CARGO_BUILD_JOBS=2.
     timeout-minutes: 40

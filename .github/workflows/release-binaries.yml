@@ -50,7 +50,7 @@ jobs:
   release:
     name: build + publish x86_64-unknown-linux-musl
     # Docker is required (Alpine builder); only the dind tier has it.
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-dind
     permissions:
       contents: write
     # Full `release` profile (codegen-units=1) of api-server + kubelet + rhino;

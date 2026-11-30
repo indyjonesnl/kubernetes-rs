@@ -102,11 +102,15 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub etcd_keyfile: Option<String>,
 
-    /// `--profiling` (feature.go:54). No pprof handlers are served.
+    /// `--profiling` (feature.go:54). Default upstream is
+    /// `EnableProfiling: true` (config.go:440). Installs `/debug/pprof` and
+    /// `/debug/flags`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
-    /// `--contention-profiling` (feature.go). Accepted, ignored.
+    /// `--contention-profiling` (feature.go:57). Default upstream is
+    /// `false` (no `EnableContentionProfiling` default in NewConfig). Logged
+    /// and otherwise inert (no block profile in Rust).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
 
@@ -226,6 +230,17 @@ impl UpstreamCompatArgs {
         }))
     }
 
+    /// `--profiling` (feature.go:54). Default upstream is `true`
+    /// (config.go:440).
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling.unwrap_or(true)
+    }
+
+    /// `--contention-profiling` (feature.go:57). Default upstream is `false`.
+    pub fn contention_profiling_enabled(&self) -> bool {
+        self.contention_profiling.unwrap_or(false)
+    }
+
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
         let given = [
@@ -234,11 +249,6 @@ impl UpstreamCompatArgs {
                 "--kubelet-client-certificate",
             ),
             (self.kubelet_client_key.is_some(), "--kubelet-client-key"),
-            (self.profiling == Some(true), "--profiling"),
-            (
-                self.contention_profiling == Some(true),
-                "--contention-profiling",
-            ),
             (self.cloud_provider.is_some(), "--cloud-provider"),
         ];
         let out: Vec<String> = given

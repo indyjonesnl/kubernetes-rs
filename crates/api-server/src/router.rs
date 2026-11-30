@@ -2996,6 +2996,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
 
+    // `/debug/pprof` and `/debug/flags` (apiserver/pkg/server/config.go:
+    // 1103-1112, `installAPI`): in protected_routes so they are authenticated
+    // and authorized; no routes at all when --profiling=false.
+    protected_routes = crate::server_debug::install_profiling_handler(
+        protected_routes,
+        state.profiling_enabled,
+        state.contention_profiling_enabled,
+        std::sync::Arc::new(crate::server_debug::glog_setter),
+    );
+
     // Conditionally apply authentication middleware
     if skip_auth {
         // In skip-auth mode, inject a default admin user context
@@ -3223,8 +3233,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         |mut req: axum::extract::Request| async move {
             let path = req.uri().path();
             // Strip trailing slash for non-root paths (but not /console/ paths,
-            // which are handled by ServeDir and need trailing slashes intact)
-            if path.len() > 1 && path.ends_with('/') && !path.starts_with("/console") {
+            // which are handled by ServeDir and need trailing slashes intact,
+            // and not /debug/pprof or /debug/flags: the upstream debug routes
+            // distinguish the bare path (302 to the trailing-slash form) from
+            // the trailing-slash form (the index), so the slash carries meaning)
+            if path.len() > 1
+                && path.ends_with('/')
+                && !path.starts_with("/console")
+                && !path.starts_with("/debug/pprof")
+                && !path.starts_with("/debug/flags")
+            {
                 let new_path = path.trim_end_matches('/');
                 if let Ok(new_uri) = axum::http::Uri::builder()
                     .path_and_query(if let Some(q) = req.uri().query() {

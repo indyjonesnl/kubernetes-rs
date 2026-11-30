@@ -1,0 +1,489 @@
+//! Unit tests for the K3 config surface: maxPods/podsPerCore/podPidsLimit/
+//! serializeImagePulls/maxParallelImagePulls/failSwapOn/memorySwap/
+//! kubeReserved/systemReserved/registerWithTaints + the --node-labels flag.
+#![allow(unused_imports, dead_code)]
+
+mod tests {
+    use kubernetes_rs_common::resources::Taint;
+    use kubernetes_rs_kubelet::config::*;
+    use kubernetes_rs_kubelet::kubelet::{apply_node_labels, build_registration_taints};
+    use std::collections::HashMap;
+
+    fn bad_taint() -> Taint {
+        Taint {
+            key: "!!!bad!!!".to_string(),
+            value: None,
+            effect: "NoSchedule".to_string(),
+            time_added: None,
+        }
+    }
+
+    // ---- defaults / accessors ----
+
+    #[test]
+    fn effective_max_pods_defaults_to_110() {
+        let c = KubeletConfiguration::default();
+        assert_eq!(c.effective_max_pods(), 110);
+
+        let c = KubeletConfiguration {
+            max_pods: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_max_pods(), 110);
+
+        let c = KubeletConfiguration {
+            max_pods: Some(50),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_max_pods(), 50);
+    }
+
+    #[test]
+    fn effective_pods_per_core_defaults_to_zero() {
+        let c = KubeletConfiguration::default();
+        assert_eq!(c.effective_pods_per_core(), 0);
+
+        let c = KubeletConfiguration {
+            pods_per_core: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_pods_per_core(), 5);
+    }
+
+    #[test]
+    fn effective_pod_pids_limit_defaults_to_minus_one() {
+        let c = KubeletConfiguration::default();
+        assert_eq!(c.effective_pod_pids_limit(), -1);
+
+        let c = KubeletConfiguration {
+            pod_pids_limit: Some(-1),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_pod_pids_limit(), -1);
+
+        let c = KubeletConfiguration {
+            pod_pids_limit: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_pod_pids_limit(), 0);
+
+        let c = KubeletConfiguration {
+            pod_pids_limit: Some(12345),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_pod_pids_limit(), 12345);
+    }
+
+    #[test]
+    fn effective_serialize_image_pulls_defaults() {
+        // Unset + max_parallel unset -> true.
+        let c = KubeletConfiguration::default();
+        assert!(c.effective_serialize_image_pulls());
+
+        // Unset + max_parallel = 1 -> true.
+        let c = KubeletConfiguration {
+            max_parallel_image_pulls: Some(1),
+            ..Default::default()
+        };
+        assert!(c.effective_serialize_image_pulls());
+
+        // Unset + max_parallel = 2 -> false.
+        let c = KubeletConfiguration {
+            max_parallel_image_pulls: Some(2),
+            ..Default::default()
+        };
+        assert!(!c.effective_serialize_image_pulls());
+
+        // Explicit true wins even with max_parallel = 2.
+        let c = KubeletConfiguration {
+            serialize_image_pulls: Some(true),
+            max_parallel_image_pulls: Some(2),
+            ..Default::default()
+        };
+        assert!(c.effective_serialize_image_pulls());
+
+        // Explicit false wins.
+        let c = KubeletConfiguration {
+            serialize_image_pulls: Some(false),
+            max_parallel_image_pulls: Some(2),
+            ..Default::default()
+        };
+        assert!(!c.effective_serialize_image_pulls());
+    }
+
+    #[test]
+    fn effective_fail_swap_on_defaults_true() {
+        let c = KubeletConfiguration::default();
+        assert!(c.effective_fail_swap_on());
+
+        let c = KubeletConfiguration {
+            fail_swap_on: Some(false),
+            ..Default::default()
+        };
+        assert!(!c.effective_fail_swap_on());
+    }
+
+    // ---- validation ----
+
+    #[test]
+    fn validate_rejects_negative_max_pods() {
+        let c = KubeletConfiguration {
+            max_pods: Some(-1),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("maxPods"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_negative_pods_per_core() {
+        let c = KubeletConfiguration {
+            pods_per_core: Some(-1),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("podsPerCore"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_max_parallel_image_pulls_below_one() {
+        let c = KubeletConfiguration {
+            max_parallel_image_pulls: Some(0),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("must be a positive number"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_serialize_with_max_parallel_above_one() {
+        // serialize defaults to true when unset; explicit true with a
+        // max_parallel >= 2 must fail validation.
+        let c = KubeletConfiguration {
+            max_parallel_image_pulls: Some(2),
+            serialize_image_pulls: Some(true),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("cannot be larger than 1"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_accepts_serialize_false_with_max_parallel_above_one() {
+        let c = KubeletConfiguration {
+            max_parallel_image_pulls: Some(2),
+            serialize_image_pulls: Some(false),
+            ..Default::default()
+        };
+        c.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_bad_taint_key() {
+        let c = KubeletConfiguration {
+            register_with_taints: Some(vec![bad_taint()]),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("invalid taint"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_bad_taint_effect() {
+        let c = KubeletConfiguration {
+            register_with_taints: Some(vec![Taint {
+                key: "foo".to_string(),
+                value: None,
+                effect: "NotARealEffect".to_string(),
+                time_added: None,
+            }]),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("invalid taint"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_bad_taint_value() {
+        let c = KubeletConfiguration {
+            register_with_taints: Some(vec![Taint {
+                key: "foo".to_string(),
+                value: Some("!!!not-a-label-value!!!".to_string()),
+                effect: "NoSchedule".to_string(),
+                time_added: None,
+            }]),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("invalid taint"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_rejects_taint_with_time_added() {
+        let c = KubeletConfiguration {
+            register_with_taints: Some(vec![Taint {
+                key: "foo".to_string(),
+                value: None,
+                effect: "NoSchedule".to_string(),
+                time_added: Some(chrono::Utc::now()),
+            }]),
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("taint.TimeAdded is not nil"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_accepts_good_register_with_taints() {
+        let c = KubeletConfiguration {
+            register_with_taints: Some(vec![Taint {
+                key: "foo".to_string(),
+                value: Some("bar".to_string()),
+                effect: "NoSchedule".to_string(),
+                time_added: None,
+            }]),
+            ..Default::default()
+        };
+        c.validate().unwrap();
+    }
+
+    // ---- memorySwap ----
+
+    #[test]
+    fn validate_memory_swap_gate_on_accepts_valid_behaviors() {
+        let bad = MemorySwapConfiguration {
+            swap_behavior: "NotARealBehavior".to_string(),
+        };
+        let err = validate_memory_swap(Some(&bad), true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("must be one of"), "err: {err}");
+
+        for behavior in ["", "NoSwap", "LimitedSwap"] {
+            let ms = MemorySwapConfiguration {
+                swap_behavior: behavior.to_string(),
+            };
+            validate_memory_swap(Some(&ms), true).unwrap();
+        }
+        validate_memory_swap(None, true).unwrap();
+    }
+
+    #[test]
+    fn validate_memory_swap_gate_off_rejects_set_behavior() {
+        let ms = MemorySwapConfiguration {
+            swap_behavior: "NoSwap".to_string(),
+        };
+        let err = validate_memory_swap(Some(&ms), false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot be set"), "err: {err}");
+
+        // Gate off + set-but-empty behavior is equivalent to unset.
+        let ms = MemorySwapConfiguration {
+            swap_behavior: String::new(),
+        };
+        validate_memory_swap(Some(&ms), false).unwrap();
+        validate_memory_swap(None, false).unwrap();
+    }
+
+    #[test]
+    fn memory_swap_serde_roundtrip() {
+        let ms = MemorySwapConfiguration {
+            swap_behavior: "NoSwap".to_string(),
+        };
+        let yaml = serde_yaml::to_string(&ms).unwrap();
+        assert!(yaml.contains("swapBehavior: NoSwap"), "yaml: {yaml}");
+        let back: MemorySwapConfiguration = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(back, ms);
+    }
+
+    #[test]
+    fn memory_swap_empty_is_skipped_in_serialization() {
+        // An unset/empty memorySwap must not appear in the YAML.
+        let yaml = serde_yaml::to_string(&KubeletConfiguration::default()).unwrap();
+        assert!(!yaml.contains("memorySwap"), "yaml: {yaml}");
+
+        let c = KubeletConfiguration {
+            memory_swap: Some(MemorySwapConfiguration {
+                swap_behavior: String::new(),
+            }),
+            ..Default::default()
+        };
+        let yaml = serde_yaml::to_string(&c).unwrap();
+        assert!(!yaml.contains("memorySwap"), "yaml: {yaml}");
+    }
+
+    // ---- kubeReserved / systemReserved (stored verbatim, no validation) ----
+
+    #[test]
+    fn kube_and_system_reserved_roundtrip() {
+        let yaml =
+            "kubeReserved:\n  memory: 100Mi\n  cpu: \"500m\"\nsystemReserved:\n  memory: 100Mi\n";
+        let c: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();
+        let kube = c.kube_reserved.clone().expect("kube_reserved");
+        assert_eq!(kube.get("memory").map(String::as_str), Some("100Mi"));
+        assert_eq!(kube.get("cpu").map(String::as_str), Some("500m"));
+        let system = c.system_reserved.clone().expect("system_reserved");
+        assert_eq!(system.get("memory").map(String::as_str), Some("100Mi"));
+        c.validate().unwrap();
+    }
+
+    // ---- full config YAML roundtrips ----
+
+    #[test]
+    fn k3_fields_roundtrip_and_validate() {
+        let yaml = "maxPods: 110\npodsPerCore: 5\npodPidsLimit: 12345\nserializeImagePulls: false\nmaxParallelImagePulls: 2\nfailSwapOn: false\nmemorySwap:\n  swapBehavior: NoSwap\nkubeReserved:\n  memory: 1Gi\nsystemReserved:\n  cpu: 2\nregisterWithTaints:\n  - key: foo\n    value: bar\n    effect: NoSchedule\n";
+        let c: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.effective_max_pods(), 110);
+        assert_eq!(c.effective_pods_per_core(), 5);
+        assert_eq!(c.effective_pod_pids_limit(), 12345);
+        assert!(!c.effective_serialize_image_pulls());
+        assert_eq!(c.max_parallel_image_pulls, Some(2));
+        assert!(!c.effective_fail_swap_on());
+        assert_eq!(c.memory_swap.as_ref().unwrap().swap_behavior, "NoSwap");
+        let taints = c.register_with_taints.as_ref().expect("taints");
+        assert_eq!(taints.len(), 1);
+        assert_eq!(taints[0].key, "foo");
+        assert_eq!(taints[0].value.as_deref(), Some("bar"));
+        assert_eq!(taints[0].effect, "NoSchedule");
+
+        let back: KubeletConfiguration =
+            serde_yaml::from_str(&serde_yaml::to_string(&c).unwrap()).unwrap();
+        back.validate().unwrap();
+        assert_eq!(back.max_pods, Some(110));
+        assert_eq!(back.fail_swap_on, Some(false));
+        assert_eq!(back.memory_swap.as_ref().unwrap().swap_behavior, "NoSwap");
+        assert_eq!(
+            back.register_with_taints.as_ref().expect("taints")[0].key,
+            "foo"
+        );
+    }
+
+    // ---- parse_node_labels ----
+
+    #[test]
+    fn parse_node_labels_parses_and_errors() {
+        let items = vec!["a=b".to_string(), "c=d".to_string()];
+        let map = parse_node_labels(&items).unwrap();
+        assert_eq!(map.get("a").map(String::as_str), Some("b"));
+        assert_eq!(map.get("c").map(String::as_str), Some("d"));
+
+        assert!(parse_node_labels(&["no-equals".to_string()]).is_err());
+        assert!(parse_node_labels(&["=".to_string()]).is_err());
+        assert!(parse_node_labels(&["a=b".to_string(), " ".to_string()]).is_ok());
+    }
+
+    // ---- validate_node_labels ----
+
+    #[test]
+    fn validate_node_labels_rejects_unknown_kubernetes_io_keys() {
+        let labels = HashMap::from([("kubernetes.io/foo".to_string(), "x".to_string())]);
+        let err = validate_node_labels(&labels).unwrap_err().to_string();
+        assert!(
+            err.contains("unknown 'kubernetes.io' or 'k8s.io' labels"),
+            "err: {err}"
+        );
+    }
+
+    #[test]
+    fn validate_node_labels_rejects_bad_key() {
+        let labels = HashMap::from([("!!!bad!!!".to_string(), "x".to_string())]);
+        let err = validate_node_labels(&labels).unwrap_err().to_string();
+        assert!(err.contains("invalid node labels"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_node_labels_accepts_valid_labels() {
+        let labels = HashMap::from([
+            ("my-label".to_string(), "value".to_string()),
+            ("kubernetes.io/hostname".to_string(), "node1".to_string()),
+            (
+                "topology.kubernetes.io/zone".to_string(),
+                "us-east-1a".to_string(),
+            ),
+            ("kubelet.kubernetes.io/foo".to_string(), "value".to_string()),
+        ]);
+        validate_node_labels(&labels).unwrap();
+    }
+
+    // ---- apply_node_labels ----
+
+    #[test]
+    fn apply_node_labels_overwrites_defaults_and_adds_new() {
+        let mut defaults = HashMap::from([
+            ("kubernetes.io/hostname".to_string(), "node1".to_string()),
+            ("kubernetes.io/os".to_string(), "linux".to_string()),
+        ]);
+        let node_labels = HashMap::from([
+            (
+                "kubernetes.io/hostname".to_string(),
+                "overwritten".to_string(),
+            ),
+            ("my-label".to_string(), "v".to_string()),
+        ]);
+        let result = apply_node_labels(defaults.clone(), &node_labels);
+        defaults.clear();
+        assert_eq!(
+            result.get("kubernetes.io/hostname").map(String::as_str),
+            Some("overwritten")
+        );
+        assert_eq!(
+            result.get("kubernetes.io/os").map(String::as_str),
+            Some("linux")
+        );
+        assert_eq!(result.get("my-label").map(String::as_str), Some("v"));
+    }
+
+    // ---- build_registration_taints ----
+
+    #[test]
+    fn build_registration_taints_empty() {
+        assert!(build_registration_taints(false, &[]).is_none());
+    }
+
+    #[test]
+    fn build_registration_taints_register_only() {
+        let taints = vec![Taint {
+            key: "foo".to_string(),
+            value: Some("bar".to_string()),
+            effect: "NoSchedule".to_string(),
+            time_added: None,
+        }];
+        let out = build_registration_taints(false, &taints).expect("taints");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, "foo");
+        assert_eq!(out[0].value.as_deref(), Some("bar"));
+        assert_eq!(out[0].effect, "NoSchedule");
+        assert_eq!(out[0].time_added, None);
+    }
+
+    #[test]
+    fn build_registration_taints_cloud_provider_taint_last() {
+        let taints = vec![Taint {
+            key: "foo".to_string(),
+            value: None,
+            effect: "NoSchedule".to_string(),
+            time_added: None,
+        }];
+        let out = build_registration_taints(true, &taints).expect("taints");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].key, "foo");
+        assert_eq!(
+            out[1].key,
+            kubernetes_rs_kubelet::node_ip::TAINT_EXTERNAL_CLOUD_PROVIDER
+        );
+        assert_eq!(out[1].value.as_deref(), Some("true"));
+        assert_eq!(out[1].effect, "NoSchedule");
+    }
+
+    #[test]
+    fn build_registration_taints_cloud_only() {
+        let out = build_registration_taints(true, &[]).expect("taints");
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].key,
+            kubernetes_rs_kubelet::node_ip::TAINT_EXTERNAL_CLOUD_PROVIDER
+        );
+    }
+}

@@ -106,4 +106,20 @@ mod tests {
         assert_eq!(ev.event_type, EventType::Warning);
         assert!(ev.source.host.is_none(), "no node → no host");
     }
+
+    /// Go's `json.Marshal` HTML-escapes `<`, `>` and `&` in the resize event
+    /// summary (found by the allocation Go oracle, `events-*` cases).
+    #[test]
+    fn resize_message_html_escapes_like_go_json_marshal() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i"}]}
+        }))
+        .unwrap();
+        let msg = pod_resize_error_msg(&pod, 1, "a<b>c&d\u{2028}");
+        assert!(
+            msg.ends_with(r#""error":"a\u003cb\u003ec\u0026d\u2028"}"#),
+            "{msg}"
+        );
+    }
 }

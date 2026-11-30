@@ -1,0 +1,259 @@
+[
+ {
+  "id": "tie-two-untimed",
+  "reason": "Pending-resize comparator: two untimed pods tying on every key. Upstream sortPendingResizes (pkg/kubelet/allocation/allocation_manager.go) returns false both ways, so sort.Slice keeps push order; Rust breaks the tie by UID, so the lower UID is retried first. From PR #4735 (bdc15075c). Only the trigger order differs.",
+  "rust": {
+   "after": {
+    "t1": {
+     "allocated": {
+      "c": {
+       "limits": {},
+       "requests": {
+        "cpu": "1",
+        "memory": "64Mi"
+       }
+      }
+     },
+     "conditions": [
+      {
+       "message": "",
+       "observed_generation": 1,
+       "reason": "",
+       "status": "True",
+       "type": "PodResizeInProgress"
+      }
+     ],
+     "deferred": false,
+     "infeasible": false,
+     "pod_level": null,
+     "pod_level_found": true
+    },
+    "t2": {
+     "allocated": {
+      "c": {
+       "limits": {},
+       "requests": {
+        "cpu": "1",
+        "memory": "64Mi"
+       }
+      }
+     },
+     "conditions": [
+      {
+       "message": "",
+       "observed_generation": 1,
+       "reason": "",
+       "status": "True",
+       "type": "PodResizeInProgress"
+      }
+     ],
+     "deferred": false,
+     "infeasible": false,
+     "pod_level": null,
+     "pod_level_found": true
+    }
+   },
+   "before": {
+    "t1": {
+     "resources": {
+      "containers": {
+       "c": {
+        "limits": {},
+        "requests": {
+         "cpu": "100m",
+         "memory": "64Mi"
+        }
+       }
+      },
+      "pod_level": null
+     },
+     "updated": true
+    },
+    "t2": {
+     "resources": {
+      "containers": {
+       "c": {
+        "limits": {},
+        "requests": {
+         "cpu": "100m",
+         "memory": "64Mi"
+        }
+       }
+      },
+      "pod_level": null
+     },
+     "updated": true
+    }
+   },
+   "events": [
+    {
+     "message": "Pod resize started: {\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"memory\":\"64Mi\"}}}],\"generation\":1}",
+     "reason": "ResizeStarted",
+     "type": "Normal"
+    },
+    {
+     "message": "Pod resize started: {\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"memory\":\"64Mi\"}}}],\"generation\":1}",
+     "reason": "ResizeStarted",
+     "type": "Normal"
+    }
+   ],
+   "has_pending_after": false,
+   "has_pending_after_push": true,
+   "triggers": [
+    "t1",
+    "t2"
+   ]
+  }
+ },
+ {
+  "id": "tie-three-untimed",
+  "reason": "Pending-resize comparator: two untimed pods tying on every key. Upstream sortPendingResizes (pkg/kubelet/allocation/allocation_manager.go) returns false both ways, so sort.Slice keeps push order; Rust breaks the tie by UID, so the lower UID is retried first. From PR #4735 (bdc15075c). Only the trigger order differs.",
+  "rust": {
+   "after": {
+    "t1": {
+     "allocated": {
+      "c": {
+       "limits": {},
+       "requests": {
+        "cpu": "1",
+        "memory": "64Mi"
+       }
+      }
+     },
+     "conditions": [
+      {
+       "message": "",
+       "observed_generation": 1,
+       "reason": "",
+       "status": "True",
+       "type": "PodResizeInProgress"
+      }
+     ],
+     "deferred": false,
+     "infeasible": false,
+     "pod_level": null,
+     "pod_level_found": true
+    },
+    "t2": {
+     "allocated": {
+      "c": {
+       "limits": {},
+       "requests": {
+        "cpu": "1",
+        "memory": "64Mi"
+       }
+      }
+     },
+     "conditions": [
+      {
+       "message": "",
+       "observed_generation": 1,
+       "reason": "",
+       "status": "True",
+       "type": "PodResizeInProgress"
+      }
+     ],
+     "deferred": false,
+     "infeasible": false,
+     "pod_level": null,
+     "pod_level_found": true
+    },
+    "t3": {
+     "allocated": {
+      "c": {
+       "limits": {},
+       "requests": {
+        "cpu": "1",
+        "memory": "64Mi"
+       }
+      }
+     },
+     "conditions": [
+      {
+       "message": "",
+       "observed_generation": 1,
+       "reason": "",
+       "status": "True",
+       "type": "PodResizeInProgress"
+      }
+     ],
+     "deferred": false,
+     "infeasible": false,
+     "pod_level": null,
+     "pod_level_found": true
+    }
+   },
+   "before": {
+    "t1": {
+     "resources": {
+      "containers": {
+       "c": {
+        "limits": {},
+        "requests": {
+         "cpu": "100m",
+         "memory": "64Mi"
+        }
+       }
+      },
+      "pod_level": null
+     },
+     "updated": true
+    },
+    "t2": {
+     "resources": {
+      "containers": {
+       "c": {
+        "limits": {},
+        "requests": {
+         "cpu": "100m",
+         "memory": "64Mi"
+        }
+       }
+      },
+      "pod_level": null
+     },
+     "updated": true
+    },
+    "t3": {
+     "resources": {
+      "containers": {
+       "c": {
+        "limits": {},
+        "requests": {
+         "cpu": "100m",
+         "memory": "64Mi"
+        }
+       }
+      },
+      "pod_level": null
+     },
+     "updated": true
+    }
+   },
+   "events": [
+    {
+     "message": "Pod resize started: {\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"memory\":\"64Mi\"}}}],\"generation\":1}",
+     "reason": "ResizeStarted",
+     "type": "Normal"
+    },
+    {
+     "message": "Pod resize started: {\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"memory\":\"64Mi\"}}}],\"generation\":1}",
+     "reason": "ResizeStarted",
+     "type": "Normal"
+    },
+    {
+     "message": "Pod resize started: {\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1\",\"memory\":\"64Mi\"}}}],\"generation\":1}",
+     "reason": "ResizeStarted",
+     "type": "Normal"
+    }
+   ],
+   "has_pending_after": false,
+   "has_pending_after_push": true,
+   "triggers": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ }
+]

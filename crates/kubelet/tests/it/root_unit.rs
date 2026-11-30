@@ -24,6 +24,7 @@ mod image_pull_metrics;
 mod image_pull_policies;
 mod image_pull_policy_verify;
 mod kubelet;
+mod kubelet_config_oracle;
 mod labels;
 mod lifecycle;
 mod node_ip;

@@ -15,6 +15,58 @@ pub struct ShutdownGracePeriodByPodPriority {
     pub shutdown_grace_period_seconds: i64,
 }
 
+/// Go's `omitempty` drops empty strings, slices and maps when encoding, so a
+/// fixture produced by upstream never carries them. Presence is still kept in
+/// memory (`Some("")`) where defaulting or validation reads it; only the
+/// serialized form follows upstream (conformance/kubelet-config oracle
+/// `encoded` output).
+mod omit_empty {
+    pub fn str(v: &Option<String>) -> bool {
+        v.as_deref().is_none_or(str::is_empty)
+    }
+    pub fn coll<T: IsEmptyColl>(v: &Option<T>) -> bool {
+        v.as_ref().is_none_or(|v| v.is_empty_coll())
+    }
+    pub trait IsEmptyColl {
+        fn is_empty_coll(&self) -> bool;
+    }
+    impl<K, V> IsEmptyColl for std::collections::HashMap<K, V> {
+        fn is_empty_coll(&self) -> bool {
+            self.is_empty()
+        }
+    }
+    impl<K, V> IsEmptyColl for std::collections::BTreeMap<K, V> {
+        fn is_empty_coll(&self) -> bool {
+            self.is_empty()
+        }
+    }
+    impl<T> IsEmptyColl for Vec<T> {
+        fn is_empty_coll(&self) -> bool {
+            self.is_empty()
+        }
+    }
+}
+
+/// `MemoryReservation` (pkg/kubelet/apis/config/types.go:793-796): the memory
+/// reservation of different types for each NUMA node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryReservation {
+    /// `numaNode` is the NUMA node id the reservation applies to.
+    #[serde(default)]
+    pub numa_node: i32,
+    /// `limits` is the per-resource list of reserved amounts. Values are
+    /// resource quantities ("1Gi", "100Mi") in the canonical form upstream
+    /// uses; invalid quantities are rejected at decode time.
+    // No omitempty upstream (`json:"limits"`): a nil list encodes as null.
+    #[serde(
+        default,
+        serialize_with = "kubernetes_rs_common::quantity::wire::serialize_opt_map",
+        deserialize_with = "kubernetes_rs_common::quantity::wire::deserialize_opt_map"
+    )]
+    pub limits: Option<std::collections::HashMap<String, String>>,
+}
+
 /// KubeletConfiguration contains the configuration for the Kubelet
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,9 +347,114 @@ pub struct KubeletConfiguration {
     /// Serves `/debug/flags/v`; only honoured when `enableDebuggingHandlers` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_debug_flags_handler: Option<bool>,
+
+    /// `cpuManagerPolicy` (upstream default `"none"`, v1beta1/defaults.go:172-174).
+    /// Only `none` and `static` are defined by the CPU manager; the string is
+    /// kept verbatim until the manager consumes it.
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub cpu_manager_policy: Option<String>,
+
+    /// `cpuManagerPolicyOptions` (`map[string]string`; no upstream default).
+    /// Requires the `CPUManagerPolicyOptions` feature gate, which the caller
+    /// is responsible for resolving.
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub cpu_manager_policy_options: Option<std::collections::HashMap<String, String>>,
+
+    /// `memoryManagerPolicy` (upstream default `"None"`, v1beta1/defaults.go:179-181).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub memory_manager_policy: Option<String>,
+
+    /// `topologyManagerPolicy` (upstream default `"none"`,
+    /// v1beta1/defaults.go:182-184).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub topology_manager_policy: Option<String>,
+
+    /// `topologyManagerScope` (upstream default `"container"`,
+    /// v1beta1/defaults.go:185-189).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub topology_manager_scope: Option<String>,
+
+    /// `topologyManagerPolicyOptions` (`map[string]string`; no upstream default).
+    /// Requires both the `TopologyManager` and `TopologyManagerPolicyOptions`
+    /// feature gates.
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub topology_manager_policy_options: Option<std::collections::HashMap<String, String>>,
+
+    /// `reservedSystemCPUs` (`string`, Linux cpuset format, e.g. `"0,1"`;
+    /// no upstream default). Conflicts with `systemReservedCgroup`/
+    /// `kubeReservedCgroup` (validation/validation.go:318-326).
+    #[serde(
+        default,
+        skip_serializing_if = "omit_empty::str",
+        rename = "reservedSystemCPUs"
+    )]
+    pub reserved_system_cpus: Option<String>,
+
+    /// `reservedMemory` (`[]MemoryReservation`; no upstream default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_memory: Vec<MemoryReservation>,
+
+    /// `qosReserved` (`map[string]string`; no upstream default). Alpha-gated
+    /// (`QOSReserved`, types.go:278-279) — stored verbatim; values are
+    /// percentages like `"50%"`, parsed by `ParseQOSReserved` in the QoS
+    /// container manager when it lands.
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub qos_reserved: Option<std::collections::HashMap<String, String>>,
+
+    /// `enforceNodeAllocatable` (`[]string`; upstream default `["pods"]`,
+    /// v1beta1/defaults.go:52-53,272-273).
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub enforce_node_allocatable: Option<Vec<String>>,
+
+    /// `systemReservedCgroup` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub system_reserved_cgroup: Option<String>,
+
+    /// `kubeReservedCgroup` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub kube_reserved_cgroup: Option<String>,
+
+    /// `systemCgroups` (`string`; no upstream default). Requires `cgroupRoot`
+    /// (validation/validation.go:69-71).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub system_cgroups: Option<String>,
+
+    /// `cgroupRoot` (`string`; no upstream default; v1beta1/types.go:382).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub cgroup_root: Option<String>,
+
+    /// `kubeletCgroups` (`string`; no upstream default).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub kubelet_cgroups: Option<String>,
+
+    /// `cgroupsPerQOS` (`bool`; upstream default `true`,
+    /// v1beta1/defaults.go:167-169).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "cgroupsPerQOS"
+    )]
+    pub cgroups_per_qos: Option<bool>,
+
+    /// `cgroupDriver` (`string`; upstream default `"cgroupfs"`,
+    /// v1beta1/defaults.go:170-172).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub cgroup_driver: Option<String>,
+
+    /// `featureGates` (`map[string]bool`). Validation resolves these on a copy
+    /// of the process gates (`DeepCopy` + `SetFromMap`, validation.go:58-64).
+    /// Ordered, so the first bad key reported is deterministic (Go iterates a
+    /// map in random order).
+    #[serde(
+        default,
+        skip_serializing_if = "omit_empty::coll",
+        rename = "featureGates"
+    )]
+    pub feature_gates: Option<std::collections::BTreeMap<String, bool>>,
 }
 
-/// `utilfeature.DefaultFeatureGate.Enabled(features.NodeLogQuery)`.
+/// `utilfeature.DefaultFeatureGate.Enabled(features.NodeLogQuery)` on the
+/// process gate (not a per-config copy; see `validation_errors` for that).
 pub fn node_log_query_gate_enabled() -> bool {
     kubernetes_rs_common::feature_gates::gate_enabled("NodeLogQuery").unwrap_or(false)
 }
@@ -331,6 +488,72 @@ impl KubeletConfiguration {
     /// `*obj.EnableDebugFlagsHandler` after `SetDefaults_KubeletConfiguration`.
     pub fn debug_flags_handler_enabled(&self) -> bool {
         self.enable_debug_flags_handler.unwrap_or(true)
+    }
+
+    /// `cpuManagerPolicy` with the upstream default applied (`"none"`,
+    /// v1beta1/defaults.go:172-174).
+    pub fn effective_cpu_manager_policy(&self) -> &str {
+        self.cpu_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("none")
+    }
+
+    /// `memoryManagerPolicy` with the upstream default applied (`"None"`,
+    /// v1beta1/defaults.go:179-181). Note the capitalization: upstream's
+    /// `NoneMemoryManagerPolicy` is `"None"`, not `"none"`.
+    pub fn effective_memory_manager_policy(&self) -> &str {
+        self.memory_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("None")
+    }
+
+    /// `topologyManagerPolicy` with the upstream default applied (`"none"`,
+    /// v1beta1/defaults.go:182-184).
+    pub fn effective_topology_manager_policy(&self) -> &str {
+        self.topology_manager_policy
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("none")
+    }
+
+    /// `topologyManagerScope` with the upstream default applied (`"container"`,
+    /// v1beta1/defaults.go:185-189).
+    pub fn effective_topology_manager_scope(&self) -> &str {
+        self.topology_manager_scope
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("container")
+    }
+
+    /// `cgroupsPerQOS` with the upstream default applied (`true`,
+    /// v1beta1/defaults.go:167-169).
+    pub fn effective_cgroups_per_qos(&self) -> bool {
+        self.cgroups_per_qos.unwrap_or(true)
+    }
+
+    /// `cgroupDriver` with the upstream default applied (`"cgroupfs"`,
+    /// v1beta1/defaults.go:170-172).
+    pub fn effective_cgroup_driver(&self) -> &str {
+        self.cgroup_driver
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or("cgroupfs")
+    }
+
+    /// `enforceNodeAllocatable` with the upstream default applied (`["pods"]`,
+    /// v1beta1/defaults.go:52-53,272-273). An explicit empty list is kept
+    /// verbatim — upstream defaults only apply to a nil slice.
+    pub fn effective_enforce_node_allocatable(&self) -> Vec<String> {
+        match &self.enforce_node_allocatable {
+            Some(list) => list.clone(),
+            None => vec!["pods".to_string()],
+        }
+    }
+
+    pub fn system_cgroups(&self) -> Option<&str> {
+        self.system_cgroups.as_deref()
     }
 }
 
@@ -493,6 +716,24 @@ impl Default for KubeletConfiguration {
             enable_debug_flags_handler: None,
             enable_system_log_handler: None,
             enable_system_log_query: None,
+            cpu_manager_policy: None,
+            cpu_manager_policy_options: None,
+            memory_manager_policy: None,
+            topology_manager_policy: None,
+            topology_manager_scope: None,
+            topology_manager_policy_options: None,
+            reserved_system_cpus: None,
+            reserved_memory: Vec::new(),
+            qos_reserved: None,
+            enforce_node_allocatable: None,
+            system_reserved_cgroup: None,
+            kube_reserved_cgroup: None,
+            system_cgroups: None,
+            cgroup_root: None,
+            kubelet_cgroups: None,
+            cgroups_per_qos: None,
+            cgroup_driver: None,
+            feature_gates: None,
         }
     }
 }
@@ -577,7 +818,10 @@ impl KubeletConfiguration {
 
     /// `containerLogMonitorInterval` with the upstream default applied (10s).
     pub fn effective_container_log_monitor_interval(&self) -> std::time::Duration {
-        nonzero_or(self.container_log_monitor_interval, 10)
+        // defaults.go:266-268: only a nil pointer defaults; an explicit 0s is kept
+        // (and rejected by validation).
+        self.container_log_monitor_interval
+            .unwrap_or(std::time::Duration::from_secs(10))
     }
 
     /// The container log manager inputs with the v1beta1 defaults applied
@@ -669,11 +913,36 @@ impl KubeletConfiguration {
 
     /// The defaulted value fed to `newCrashLoopBackOff` (kubelet.go:353-356).
     pub fn effective_max_container_restart_period_gated(&self) -> Option<std::time::Duration> {
-        Self::default_max_container_restart_period(
-            self.crash_loop_backoff
-                .as_ref()
-                .and_then(|c| c.max_container_restart_period),
-        )
+        let configured = self
+            .crash_loop_backoff
+            .as_ref()
+            .and_then(|c| c.max_container_restart_period);
+        // SetDefaults_KubeletConfiguration resolves the gate on a copy with this
+        // config's featureGates applied (defaults.go:69-72, 311-315). A bad
+        // featureGates map panics upstream; `validate` rejects it here first.
+        match self.local_gates() {
+            Ok(g) => {
+                if g.enabled(
+                    kubernetes_rs_common::feature_gates::Feature::KubeletCrashLoopBackOffMax,
+                ) {
+                    Some(configured.unwrap_or(MAX_CONTAINER_BACKOFF))
+                } else {
+                    configured
+                }
+            }
+            Err(_) => Self::default_max_container_restart_period(configured),
+        }
+    }
+
+    /// `DefaultMutableFeatureGate.DeepCopy()` + `SetFromMap(featureGates)`
+    /// (defaults.go:69-72, validation.go:58-64).
+    pub fn local_gates(&self) -> Result<kubernetes_rs_common::feature_gates::LocalGates, String> {
+        let mut g = kubernetes_rs_common::feature_gates::LocalGates::deep_copy();
+        if let Some(m) = &self.feature_gates {
+            let pairs: Vec<(String, bool)> = m.iter().map(|(k, v)| (k.clone(), *v)).collect();
+            g.set_from_map(&pairs)?;
+        }
+        Ok(g)
     }
 
     /// `cpuCFSQuotaPeriod` with the upstream default applied (100ms).
@@ -693,13 +962,19 @@ impl KubeletConfiguration {
 
     /// Load configuration from a YAML file
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let config = Self::parse_file(path)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Decode a configuration file without validating it. Startup applies the
+    /// file's `featureGates` process-wide before validating (server.go:615-620).
+    pub fn parse_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let contents = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("Failed to read config file: {:?}", path.as_ref()))?;
 
         let config: KubeletConfiguration = serde_yaml::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {:?}", path.as_ref()))?;
-
-        config.validate()?;
         Ok(config)
     }
 
@@ -721,20 +996,25 @@ impl KubeletConfiguration {
             );
         }
 
-        // ValidateKubeletConfiguration (validation.go:355-361).
-        if self.system_log_query_enabled() {
-            if !node_log_query_gate_enabled() {
-                anyhow::bail!(
-                    "invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery"
-                );
-            }
-            if !self.system_log_handler_enabled() {
-                anyhow::bail!(
-                    "invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery"
-                );
-            }
+        match self.validation_errors().as_slice() {
+            [] => Ok(()),
+            [only] => anyhow::bail!("{only}"),
+            // utilerrors.NewAggregate formats multiple errors as "[a, b]".
+            all => anyhow::bail!("[{}]", all.join(", ")),
         }
+    }
 
+    /// Every validation failure, accumulated like upstream's
+    /// `ValidateKubeletConfiguration` (`allErrors`), in upstream order.
+    pub fn validation_errors(&self) -> Vec<String> {
+        let mut errs: Vec<String> = Vec::new();
+        // validation.go:58-64: validate against the gates this config will run
+        // with, on a copy; a SetFromMap error is returned on its own.
+        let local_gates = match self.local_gates() {
+            Ok(g) => g,
+            Err(e) => return vec![e],
+        };
+        errs.extend(local_gates.validate());
         // Validate paths exist if specified
         if let Some(root_dir) = &self.root_dir {
             let path = PathBuf::from(root_dir);
@@ -777,11 +1057,71 @@ impl KubeletConfiguration {
         if let Some(level) = &self.log_level {
             match level.to_lowercase().as_str() {
                 "trace" | "debug" | "info" | "warn" | "error" => {}
-                _ => anyhow::bail!(
+                _ => errs.push(format!(
                     "Invalid logLevel: {}. Must be one of: trace, debug, info, warn, error",
                     level
-                ),
+                )),
             }
+        }
+
+        // --- Resource management (pkg/kubelet/apis/config/validation/validation.go) ---
+        // Like upstream, every failure is accumulated and reported together.
+        // systemCgroups requires cgroupRoot (validation.go:69-71).
+        if self
+            .system_cgroups
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+            && self.cgroup_root.as_deref().is_none_or(str::is_empty)
+        {
+            errs.push("invalid configuration: systemCgroups (--system-cgroups) was specified and cgroupRoot (--cgroup-root) was not specified".to_string());
+        }
+        // validation.go:87-103 (`ValidateKubeletConfiguration`). The
+        // ImageMaximumGCAge gate is GA and locked on in 1.35, so the
+        // "feature gate is required" rule can not fire.
+        let high = self.effective_image_gc_high_threshold_percent();
+        let low = self.effective_image_gc_low_threshold_percent();
+        if !(0..=100).contains(&high) {
+            errs.push(format!(
+                "invalid configuration: imageGCHighThresholdPercent (--image-gc-high-threshold) {high} must be between 0 and 100, inclusive"
+            ));
+        }
+        if !(0..=100).contains(&low) {
+            errs.push(format!(
+                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be between 0 and 100, inclusive"
+            ));
+        }
+        if low >= high {
+            errs.push(format!(
+                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
+            ));
+        }
+        let max_age = self.effective_image_maximum_gc_age();
+        if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
+            errs.push(format!(
+                "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
+                kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
+                kubernetes_rs_common::go_duration::format_go_duration(
+                    self.effective_image_minimum_gc_age().as_nanos() as i64
+                )
+            ));
+        }
+
+        // topologyManagerPolicy enum (validation.go:169-177).
+        match self.effective_topology_manager_policy() {
+            "none" | "best-effort" | "restricted" | "single-numa-node" => {}
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerPolicy (--topology-manager-policy) {:?} must be one of: [\"none\" \"best-effort\" \"restricted\" \"single-numa-node\"]",
+                other
+            )),
+        }
+
+        // topologyManagerScope enum (validation.go:179-185).
+        match self.effective_topology_manager_scope() {
+            "container" | "pod" => {}
+            other => errs.push(format!(
+                "invalid configuration: topologyManagerScope (--topology-manager-scope) {:?} must be one of: \"container\", or \"pod\"",
+                other
+            )),
         }
 
         // validation.go:219-228. KubeletCrashLoopBackOffMax is Beta/default-on in
@@ -791,72 +1131,191 @@ impl KubeletConfiguration {
             .crash_loop_backoff
             .as_ref()
             .and_then(|c| c.max_container_restart_period);
-        if kubernetes_rs_common::feature_gates::enabled(
-            kubernetes_rs_common::feature_gates::Feature::KubeletCrashLoopBackOffMax,
-        ) {
+        if local_gates
+            .enabled(kubernetes_rs_common::feature_gates::Feature::KubeletCrashLoopBackOffMax)
+        {
             if let Some(d) = period {
                 let ms = d.as_millis();
                 if !(1000..=300_000).contains(&ms) {
-                    anyhow::bail!(
+                    errs.push(format!(
                         "invalid configuration: CrashLoopBackOff.MaxContainerRestartPeriod (got: {} seconds) must be set between 1s and 300s",
                         d.as_secs_f64()
-                    );
+                    ));
                 }
             }
         } else if period.is_some() {
-            anyhow::bail!(
-                "invalid configuration: FeatureGate KubeletCrashLoopBackOffMax not enabled, CrashLoopBackOff.MaxContainerRestartPeriod must not be set"
-            );
+            errs.push("invalid configuration: FeatureGate KubeletCrashLoopBackOffMax not enabled, CrashLoopBackOff.MaxContainerRestartPeriod must not be set".to_string());
         }
 
-        // validation.go:87-103 (`ValidateKubeletConfiguration`). The
-        // ImageMaximumGCAge gate is GA and locked on in 1.35, so the
-        // "feature gate is required" rule can not fire.
-        let high = self.effective_image_gc_high_threshold_percent();
-        let low = self.effective_image_gc_low_threshold_percent();
-        if !(0..=100).contains(&high) {
-            anyhow::bail!(
-                "invalid configuration: imageGCHighThresholdPercent (--image-gc-high-threshold) {high} must be between 0 and 100, inclusive"
-            );
+        // enforceNodeAllocatable (validation.go:236-282).
+        let enforce = self.effective_enforce_node_allocatable();
+        let mut reserved_keys: std::collections::HashSet<&str> = Default::default();
+        for val in &enforce {
+            reserved_keys.insert(val.as_str());
         }
-        if !(0..=100).contains(&low) {
-            anyhow::bail!(
-                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be between 0 and 100, inclusive"
-            );
+        if reserved_keys.contains("system-reserved")
+            && reserved_keys.contains("system-reserved-compressible")
+        {
+            errs.push("invalid configuration: both \"system-reserved\" and \"system-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
         }
-        if low >= high {
-            anyhow::bail!(
-                "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
-            );
+        if reserved_keys.contains("kube-reserved")
+            && reserved_keys.contains("kube-reserved-compressible")
+        {
+            errs.push("invalid configuration: both \"kube-reserved\" and \"kube-reserved-compressible\" cannot be specified together in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
         }
+        let mut seen: std::collections::HashSet<&str> = Default::default();
+        for val in &enforce {
+            if !seen.insert(val.as_str()) {
+                errs.push(format!(
+                    "invalid configuration: duplicated enforcements {:?} in enforceNodeAllocatable (--enforce-node-allocatable)",
+                    val
+                ));
+                continue;
+            }
+            match val.as_str() {
+                "pods" => {}
+                "system-reserved" | "system-reserved-compressible" => {
+                    if self
+                        .system_reserved_cgroup
+                        .as_deref()
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        errs.push("invalid configuration: systemReservedCgroup (--system-reserved-cgroup) must be specified when \"system-reserved\" or \"system-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
+                    }
+                }
+                "kube-reserved" | "kube-reserved-compressible" => {
+                    if self
+                        .kube_reserved_cgroup
+                        .as_deref()
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        errs.push("invalid configuration: kubeReservedCgroup (--kube-reserved-cgroup) must be specified when \"kube-reserved\" or \"kube-reserved-compressible\" included in enforceNodeAllocatable (--enforce-node-allocatable)".to_string());
+                    }
+                }
+                "none" => {
+                    if enforce.len() > 1 {
+                        errs.push("invalid configuration: enforceNodeAllocatable (--enforce-node-allocatable) may not contain additional enforcements when \"none\" is specified".to_string());
+                    }
+                    // Skip all further checks when this is explicitly "none".
+                    continue;
+                }
+                other => {
+                    errs.push(format!(
+                        "invalid configuration: option {:?} specified for enforceNodeAllocatable (--enforce-node-allocatable). Valid options are \"pods\", \"system-reserved\", \"system-reserved-compressible\", \"kube-reserved\", \"kube-reserved-compressible\" or \"none\"",
+                        other
+                    ));
+                    continue;
+                }
+            }
+            if !self.effective_cgroups_per_qos() {
+                errs.push(format!(
+                    "invalid configuration: cgroupsPerQOS (--cgroups-per-qos) must be set to true when \"{}\" contained in enforceNodeAllocatable (--enforce-node-allocatable)",
+                    val
+                ));
+            }
+        }
+
+        // reservedSystemCPUs (validation.go:318-326).
+        let reserved_cpus = self.reserved_system_cpus.as_deref().unwrap_or("");
+        if !reserved_cpus.is_empty() {
+            // --reserved-cpus does not support --system-reserved-cgroup or --kube-reserved-cgroup
+            if !self
+                .system_reserved_cgroup
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+                || !self
+                    .kube_reserved_cgroup
+                    .as_deref()
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                errs.push("invalid configuration: can't use reservedSystemCPUs (--reserved-cpus) with systemReservedCgroup (--system-reserved-cgroup) or kubeReservedCgroup (--kube-reserved-cgroup)".to_string());
+            }
+            if let Err(e) = crate::cpuset::parse(reserved_cpus) {
+                errs.push(format!(
+                    "invalid configuration: unable to parse reservedSystemCPUs (--reserved-cpus) {}, error: {}",
+                    reserved_cpus,
+                    e
+                ));
+            }
+        }
+
+        // reservedMemory (validation_reserved_memory.go:28-57).
+        let mut seen_per_node: std::collections::HashMap<i32, std::collections::HashSet<String>> =
+            Default::default();
+        for reservation in &self.reserved_memory {
+            let Some(limits) = reservation.limits.as_ref() else {
+                continue;
+            };
+            for (resource_name, raw_quantity) in limits {
+                if resource_name != "memory" && !resource_name.starts_with("hugepages-") {
+                    errs.push(format!(
+                        "invalid configuration: the limit type {:?} for NUMA node {} is not supported, only [memory hugepages-<HugePageSize>] is accepted",
+                        resource_name,
+                        reservation.numa_node
+                    ));
+                }
+                let quantity = match kubernetes_rs_common::quantity::Quantity::parse(raw_quantity) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        errs.push(format!(
+                            "invalid configuration: unable to parse reserved memory quantity {:?} for NUMA node {} and resource {:?}: {}",
+                            raw_quantity, reservation.numa_node, resource_name, e
+                        ));
+                        continue;
+                    }
+                };
+                if quantity.is_zero() {
+                    errs.push(format!(
+                        "invalid configuration: reserved memory may not be zero for NUMA node {} and resource {:?}",
+                        reservation.numa_node,
+                        resource_name
+                    ));
+                }
+                let entry = seen_per_node.entry(reservation.numa_node).or_default();
+                if !entry.insert(resource_name.clone()) {
+                    errs.push(format!(
+                        "invalid configuration: the reserved memory has a duplicate value for NUMA node {} and resource {:?}",
+                        reservation.numa_node,
+                        resource_name
+                    ));
+                }
+            }
+        }
+
+        // ValidateKubeletConfiguration (validation.go:355-361).
+        if self.system_log_query_enabled() {
+            if !local_gates.enabled_by_name("NodeLogQuery") {
+                errs.push("invalid configuration: NodeLogQuery feature gate is required for enableSystemLogQuery".to_string());
+            }
+            if !self.system_log_handler_enabled() {
+                errs.push("invalid configuration: enableSystemLogHandler is required for enableSystemLogQuery".to_string());
+            }
+        }
+
         // validation.go:363-373.
         let log = self.effective_container_log_config();
         if log.max_workers < 1 {
-            anyhow::bail!(
+            errs.push(
                 "invalid configuration: containerLogMaxWorkers must be greater than or equal to 1"
+                    .to_string(),
             );
         }
         if self
             .container_log_monitor_interval
             .is_some_and(|d| d.as_secs_f64() < 3.0)
         {
-            anyhow::bail!("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s");
+            errs.push("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s".to_string());
         }
         if log.max_files <= 1 {
-            anyhow::bail!("invalid configuration: containerLogMaxFiles must be greater than 1");
-        }
-        let max_age = self.effective_image_maximum_gc_age();
-        if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
-            anyhow::bail!(
-                "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
-                kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
-                kubernetes_rs_common::go_duration::format_go_duration(
-                    self.effective_image_minimum_gc_age().as_nanos() as i64
-                )
+            errs.push(
+                "invalid configuration: containerLogMaxFiles must be greater than 1".to_string(),
             );
         }
-
-        Ok(())
+        errs
     }
 }
 

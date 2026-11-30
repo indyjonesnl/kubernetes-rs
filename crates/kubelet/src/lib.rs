@@ -5,6 +5,7 @@ pub mod clustertrustbundle;
 pub mod cm_helpers;
 pub mod config;
 pub mod container_log_manager;
+pub mod cpuset;
 pub mod credentialprovider;
 pub mod credentialprovider_plugin;
 pub mod cri_runtime;

@@ -31,6 +31,7 @@ mod ipaddress_test;
 mod k8s_openapi_parity;
 mod limitrange_validation;
 mod list_empty_items_invariant_test;
+mod local_gates;
 mod managed_fields_roundtrip_test;
 mod metrics_wire_shape_test;
 mod null_field_deserialization_test;

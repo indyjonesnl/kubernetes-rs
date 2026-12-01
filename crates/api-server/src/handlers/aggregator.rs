@@ -488,27 +488,13 @@ pub async fn forward_to_aggregator_with_dialer(
                 client_builder.resolve(url_host, std::net::SocketAddr::new(ip, target.port));
         }
     }
-    if target.insecure_skip_tls_verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
-    } else if let Some(ref pem) = target.ca_bundle {
-        match reqwest::tls::Certificate::from_pem(pem) {
-            Ok(cert) => {
-                client_builder = client_builder.add_root_certificate(cert);
-            }
-            Err(e) => {
-                warn!(
-                    "APIService caBundle is not valid PEM: {} — falling back to insecure",
-                    e
-                );
-                client_builder = client_builder.danger_accept_invalid_certs(true);
-            }
-        }
-    } else {
-        // No caBundle and not marked insecure — kube-aggregator would refuse,
-        // but we accept invalid certs to keep dev clusters functional. Real
-        // deployments should populate caBundle or set insecureSkipTLSVerify.
-        client_builder = client_builder.danger_accept_invalid_certs(true);
+    match apply_ca_trust(client_builder, target) {
+        Ok(b) => client_builder = b,
+        // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
+        Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
     }
+    // No caBundle and not insecure: reqwest's default verifier (host roots,
+    // matching `rootCertPool`'s empty-CAData path) is kept.
     // Present the front-proxy client cert so the backend's requestheader
     // authenticator trusts our X-Remote-* identity headers (upstream
     // --proxy-client-cert-file).
@@ -636,30 +622,28 @@ pub async fn legacy_api_proxy(
     }
 }
 
-/// The TLS config of the proxy transport for `target`, with the same trust
-/// fallbacks as the reqwest path above (an unusable caBundle falls back to
-/// insecure).
+/// The TLS config of the proxy transport for `target`.
+///
+/// `insecure_skip_tls_verify` selects the insecure config, as upstream's
+/// `InsecureSkipVerify`. Otherwise the `caBundle` alone is the root pool
+/// (or the host's roots when there is no bundle, matching `rootCertPool`'s
+/// empty-CAData path). An unusable/malformed `caBundle` is a hard error —
+/// the request fails rather than falling back to insecure
+/// (upstream `rootCertPool` + `tlsCache.get`, and the reqwest path below
+/// mirrors the same guarantee).
 pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rustls::ClientConfig> {
-    let ca = if target.insecure_skip_tls_verify {
-        None
-    } else {
-        target.ca_bundle.as_deref()
-    };
-    match crate::egress_http::tls_client_config(
-        ca,
-        ca.is_none(),
-        proxy_client_identity_pem().as_deref(),
-    ) {
-        Ok(t) => Ok(t),
-        Err(e) => {
-            warn!("APIService caBundle is not usable: {e} — falling back to insecure");
-            crate::egress_http::tls_client_config(
-                None,
-                true,
-                proxy_client_identity_pem().as_deref(),
-            )
-        }
+    if target.insecure_skip_tls_verify {
+        return crate::egress_http::tls_client_config(
+            None,
+            true,
+            proxy_client_identity_pem().as_deref(),
+        );
     }
+    crate::egress_http::tls_client_config(
+        target.ca_bundle.as_deref(),
+        false,
+        proxy_client_identity_pem().as_deref(),
+    )
 }
 
 /// The proxy transport with a selected dialer: the TLS config of the
@@ -679,7 +663,8 @@ async fn forward_via_dialer(
 ) -> Response {
     let tls = match proxy_tls_config(target) {
         Ok(t) => t,
-        Err(e) => return service_unavailable_response(&format!("aggregator client error: {e}")),
+        // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
+        Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
     };
     // Connect to the endpoint address; the URL host is the verification name.
     let connect_url = {
@@ -757,6 +742,49 @@ pub fn current_proxy_client_identity_pem() -> Option<Vec<u8>> {
     proxy_client_identity_pem()
 }
 
+/// Apply the APIService TLS trust to a reqwest client, as upstream's
+/// `transport.TLSConfigFor` does with `rootCertPool` (client-go
+/// `transport/transport.go`):
+///
+/// - `insecureSkipTLSVerify` -> accept any certificate;
+/// - a non-empty `caBundle` -> that bundle is the ONLY trust anchor set
+///   (`x509.NewCertPool` + `AppendCertsFromPEM`); the built-in/host roots are
+///   disabled so a public-CA certificate is not accepted when a private CA is
+///   pinned;
+/// - no `caBundle` -> reqwest's default roots (`RootCAs == nil`, the system
+///   pool);
+/// - a bundle with no usable certificate is an error (`rootCertPool` ->
+///   `createErrorParsingCAData`), never a fallback.
+///
+/// `Certificate::from_pem` does not validate under rustls (the PEM is stored
+/// as-is and parsed lazily at `build()`), so the bundle is validated here with
+/// the same rule as `egress_http::tls_client_config`.
+fn apply_ca_trust(
+    builder: reqwest::ClientBuilder,
+    target: &AggregatorTarget,
+) -> anyhow::Result<reqwest::ClientBuilder> {
+    if target.insecure_skip_tls_verify {
+        return Ok(builder.danger_accept_invalid_certs(true));
+    }
+    let Some(pem) = target.ca_bundle.as_ref() else {
+        return Ok(builder);
+    };
+    let certs = rustls_pemfile::certs(&mut pem.as_slice())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
+    if certs.is_empty() {
+        anyhow::bail!("unable to load root certificates: no valid certificates found");
+    }
+    // Exclusive trust: disable the built-in roots, then add every bundle cert.
+    let mut builder = builder.tls_built_in_root_certs(false);
+    for der in certs {
+        let cert = reqwest::tls::Certificate::from_der(der.as_ref())
+            .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    Ok(builder)
+}
+
 /// Build a reqwest client configured to reach an aggregated backend: TLS trust
 /// per the APIService (caBundle / insecure), and DNS of the service name pinned
 /// to the resolved pod IP (so the cert — issued for the service DNS name — still
@@ -770,16 +798,10 @@ pub fn build_aggregator_client(target: &AggregatorTarget) -> Option<reqwest::Cli
             b = b.resolve(name, std::net::SocketAddr::new(ip, target.port));
         }
     }
-    if target.insecure_skip_tls_verify {
-        b = b.danger_accept_invalid_certs(true);
-    } else if let Some(pem) = target.ca_bundle.as_ref() {
-        match reqwest::tls::Certificate::from_pem(pem) {
-            Ok(cert) => b = b.add_root_certificate(cert),
-            Err(_) => b = b.danger_accept_invalid_certs(true),
-        }
-    } else {
-        b = b.danger_accept_invalid_certs(true);
-    }
+    // An unusable caBundle skips the group (`None`) rather than proxying.
+    b = apply_ca_trust(b, target).ok()?;
+    // No caBundle and not insecure: reqwest's default verifier (host roots,
+    // matching `rootCertPool`'s empty-CAData path) is kept.
     // Present the front-proxy client cert (upstream --proxy-client-cert-file)
     // so the backend trusts the X-Remote-* headers on discovery calls too.
     if let Some(identity) = proxy_client_identity() {
@@ -860,11 +882,19 @@ pub async fn aggregated_discovery_resources(
 fn decode_ca_bundle(s: &str) -> Option<Vec<u8>> {
     // caBundle in APIService spec is base64-encoded DER or PEM. Try base64
     // first, then fall back to the raw bytes (already-PEM).
+    // Upstream `rootCertPool` treats an empty CAData as "no bundle"
+    // (host roots), so an empty decoded payload is normalized to `None`.
     use base64::Engine;
-    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s) {
-        return Some(bytes);
+    let bytes = if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(s) {
+        decoded
+    } else {
+        s.as_bytes().to_vec()
+    };
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
     }
-    Some(s.as_bytes().to_vec())
 }
 
 /// Public test hook for [`decode_ca_bundle`]. Not part of the stable public

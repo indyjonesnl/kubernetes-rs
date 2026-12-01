@@ -12,7 +12,7 @@
 #   ORACLE.md           what is covered: Go functions, upstream tests, Rust test
 #
 # Go is only needed here. Rust builds and tests read the committed JSON.
-# Upstream must be on release-1.35; the script refuses anything else.
+# Upstream must be a clean release-1.35 checkout; the script refuses anything else.
 set -euo pipefail
 name="${1:?usage: regen.sh <oracle-name>}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -32,6 +32,12 @@ done
 branch="$(git -C "$k8s" branch --show-current)"
 if [ "$branch" != "release-1.35" ]; then
   echo "error: expected Kubernetes release-1.35 in $k8s, got '${branch:-detached HEAD}'" >&2
+  exit 1
+fi
+# The recorded SHA must describe the compiled source: refuse a dirty tree
+# (tracked edits and untracked files, e.g. a stale cmd/zz-oracle-* dir).
+if [ -n "$(git -C "$k8s" status --porcelain)" ]; then
+  echo "error: Kubernetes checkout $k8s has uncommitted changes" >&2
   exit 1
 fi
 sha="$(git -C "$k8s" rev-parse HEAD)"

@@ -619,6 +619,12 @@ pub struct Kubelet {
     /// `Kubelet.externalCloudProvider` (kubelet.go:1327, 619):
     /// `cloudprovider.IsExternal(--cloud-provider)`.
     pub external_cloud_provider: bool,
+    /// `Kubelet.nodeLabels` (options.go:110, kubelet_node_status.go:350-357):
+    /// `--node-labels`; applied at registration, overwriting defaults.
+    pub node_labels: HashMap<String, String>,
+    /// `Kubelet.registerWithTaints` (types.go:883, kubelet_node_status.go:323-329):
+    /// taints added to the node object on initial registration.
+    pub register_with_taints: Vec<kubernetes_rs_common::resources::Taint>,
     /// `Kubelet.nodeIPValidator` (kubelet_node_status.go:706-740); a field so
     /// tests can override it as kubelet_node_status_test.go does.
     pub node_ip_validator: Arc<dyn Fn(std::net::IpAddr) -> Result<(), String> + Send + Sync>,
@@ -1248,6 +1254,8 @@ impl Kubelet {
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             node_ips,
             external_cloud_provider,
+            node_labels: HashMap::new(),
+            register_with_taints: Vec::new(),
             node_ip_validator,
             observed_addresses: Mutex::new(None),
             host_ips,
@@ -1417,6 +1425,22 @@ impl Kubelet {
             self.crash_loop_backoff_max = m;
             self.crash_loop_backoff_initial = i;
         }
+        self
+    }
+
+    /// Apply `--node-labels` (options.go:110): labels applied at registration,
+    /// overwriting the defaults (kubelet_node_status.go:350-357).
+    pub fn with_node_labels(mut self, labels: HashMap<String, String>) -> Self {
+        self.node_labels = labels;
+        self
+    }
+
+    /// `RegisterWithTaints` (types.go:883): taints applied at registration.
+    pub fn with_register_with_taints(
+        mut self,
+        taints: Vec<kubernetes_rs_common::resources::Taint>,
+    ) -> Self {
+        self.register_with_taints = taints;
         self
     }
 
@@ -2464,7 +2488,10 @@ impl Kubelet {
 
         // Set default node labels matching K8s kubelet initialNode()
         // See: pkg/kubelet/kubelet_node_status.go:initialNode()
-        node.metadata.labels = Some(default_node_labels(&self.hostname));
+        node.metadata.labels = Some(apply_node_labels(
+            default_node_labels(&self.hostname),
+            &self.node_labels,
+        ));
 
         // Set node spec to mark it as schedulable
         node.spec = Some(NodeSpec {
@@ -2472,16 +2499,12 @@ impl Kubelet {
             pod_cidrs: None,
             provider_id: None,
             unschedulable: Some(false),
-            // initialNode (kubelet_node_status.go:325-333): an external cloud
+            // initialNode (kubelet_node_status.go:323-333): an external cloud
             // provider's CCM removes this taint once it initialises the node.
-            taints: self.external_cloud_provider.then(|| {
-                vec![kubernetes_rs_common::resources::Taint {
-                    key: crate::node_ip::TAINT_EXTERNAL_CLOUD_PROVIDER.to_string(),
-                    value: Some("true".to_string()),
-                    effect: "NoSchedule".to_string(),
-                    time_added: None,
-                }]
-            }),
+            taints: build_registration_taints(
+                self.external_cloud_provider,
+                &self.register_with_taints,
+            ),
         });
 
         // Set node status. Capacity, allocatable and nodeInfo come from the
@@ -7482,6 +7505,47 @@ pub async fn upsert_metrics<S, T>(
 
 /// The default labels `initialNode` sets (kubelet_node_status.go:304-313;
 /// `v1.LabelHostname` plus os/arch and the deprecated beta os/arch).
+/// `initialNode` label-finalization (kubelet_node_status.go:350-357): apply
+/// `--node-labels` over the defaults; a label that overwrites a default is
+/// logged. Extracted as a free function for testability.
+pub fn apply_node_labels(
+    default_labels: HashMap<String, String>,
+    node_labels: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut labels = default_labels;
+    for (k, v) in node_labels {
+        if labels.contains_key(k) {
+            tracing::info!("the node label will overwrite default setting");
+        }
+        labels.insert(k.clone(), v.clone());
+    }
+    labels
+}
+
+/// `initialNode` taint-finalization (kubelet_node_status.go:323-333): the
+/// `registerWithTaints` taints followed by the external-cloud-provider taint
+/// (only when `external_cloud_provider` is set). Returns `None` when the
+/// result is empty, as upstream leaves `Spec.Taints` unset.
+pub fn build_registration_taints(
+    external_cloud_provider: bool,
+    register_with_taints: &[kubernetes_rs_common::resources::Taint],
+) -> Option<Vec<kubernetes_rs_common::resources::Taint>> {
+    let mut taints = register_with_taints.to_vec();
+    if external_cloud_provider {
+        taints.push(kubernetes_rs_common::resources::Taint {
+            key: crate::node_ip::TAINT_EXTERNAL_CLOUD_PROVIDER.to_string(),
+            value: Some("true".to_string()),
+            effect: "NoSchedule".to_string(),
+            time_added: None,
+        });
+    }
+    if taints.is_empty() {
+        None
+    } else {
+        Some(taints)
+    }
+}
+
 pub fn default_node_labels(hostname: &str) -> HashMap<String, String> {
     HashMap::from([
         ("kubernetes.io/hostname".to_string(), hostname.to_string()),

@@ -1003,6 +1003,35 @@ pub fn gate_enabled(name: &str) -> Option<bool> {
     ))
 }
 
+/// Port of the local-copy merge in `ValidateKubeletConfiguration`
+/// (pkg/kubelet/apis/config/validation/validation.go:50-62):
+/// `localFeatureGate := featureGate.DeepCopy(); localFeatureGate.SetFromMap(kc.FeatureGates)`
+/// then `Enabled(name)` against that copy. The global state is not modified.
+/// `Err` carries the `SetFromMap` error; `Ok(None)` is an unknown gate name.
+pub fn gate_enabled_with_overrides(
+    name: &str,
+    overrides: &[(String, bool)],
+) -> Result<Option<bool>, String> {
+    if upstream_gate(name).is_none() {
+        return Ok(None);
+    }
+    let cfg = config();
+    let mut raw = cfg.enabled_raw.clone();
+    for (k, v) in overrides {
+        match raw.iter_mut().find(|(n, _)| n == k) {
+            Some(e) => e.1 = *v,
+            None => raw.push((k.clone(), *v)),
+        }
+    }
+    let enabled = unsafe_set_from_map(&raw, cfg.emulation_version, cfg.min_compatibility_version)?;
+    Ok(Some(named_gate_enabled(
+        name,
+        &enabled,
+        cfg.emulation_version,
+        cfg.min_compatibility_version,
+    )))
+}
+
 /// Store the result of `unsafeSetFromMap`: explicit values win, every other
 /// gate takes its spec default at the versions (`enabled` is a sparse map in
 /// upstream; here the per-gate atomics hold the resolved view).

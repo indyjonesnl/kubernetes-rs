@@ -244,6 +244,12 @@ struct Args {
     /// staticPodPath). Disabled when unset.
     #[arg(long, value_name = "DIR")]
     pod_manifest_path: Option<std::path::PathBuf>,
+
+    /// Comma-separated `key=value` label pairs to add to the node (upstream
+    /// `--node-labels`, options.go:110,300-301). Applied at registration,
+    /// overwriting the default labels.
+    #[arg(long, value_delimiter = ',', value_name = "key=value")]
+    node_labels: Vec<String>,
 }
 
 /// Parse `<signal>=<duration>,...` into a map. Empty/None → empty map.
@@ -450,6 +456,16 @@ async fn main() -> Result<()> {
     let crash_loop_backoff_max = config_file
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
+
+    // --node-labels (options.go:110,300-301): parse + validate, then thread
+    // into the kubelet for the initial node registration.
+    let node_labels = config::parse_node_labels(&args.node_labels)?;
+    config::validate_node_labels(&node_labels)?;
+    // registerWithTaints (types.go:883): applied at registration.
+    let register_with_taints = config_file
+        .as_ref()
+        .and_then(|c| c.register_with_taints.clone())
+        .unwrap_or_default();
 
     // Parse etcd endpoints
     let etcd_endpoints: Vec<String> = args
@@ -740,7 +756,9 @@ async fn main() -> Result<()> {
             config_file
                 .as_ref()
                 .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
-        ),
+        )
+        .with_node_labels(node_labels)
+        .with_register_with_taints(register_with_taints),
     );
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);
@@ -930,6 +948,27 @@ mod feature_gates_flag_tests {
         let a = Args::try_parse_from(["kubelet"]).unwrap();
         assert!(a.hostname_override.is_none());
         assert!(Args::try_parse_from(["kubelet", "--node-name", "n"]).is_err());
+    }
+
+    /// `--node-labels` (options.go:110) is a `ConfigurationMap`: the comma form
+    /// and the repeated flag both accumulate into the same label map.
+    #[test]
+    fn node_labels_flag_comma_and_repeated_forms_agree() {
+        let labels = |argv: &[&str]| {
+            let mut v = vec!["kubelet", "--hostname-override", "n"];
+            v.extend_from_slice(argv);
+            config::parse_node_labels(&Args::try_parse_from(v).unwrap().node_labels).unwrap()
+        };
+        let comma = labels(&["--node-labels=environment=production,region=eu"]);
+        let repeated = labels(&[
+            "--node-labels=environment=production",
+            "--node-labels=region=eu",
+        ]);
+        assert_eq!(comma, repeated);
+        assert_eq!(comma["environment"], "production");
+        assert_eq!(comma["region"], "eu");
+        // No `=`: empty value, as ConfigurationMap.Set.
+        assert_eq!(labels(&["--node-labels=dedicated"])["dedicated"], "");
     }
 
     /// Upstream `--feature-gates` (component-base featuregate `Set`,

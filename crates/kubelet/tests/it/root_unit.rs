@@ -6,6 +6,7 @@ mod allocation_state;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;
+mod config_k3;
 mod credentialprovider;
 mod credentialprovider_plugin;
 mod downward_api;

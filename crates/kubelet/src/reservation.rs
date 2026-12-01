@@ -49,7 +49,10 @@ fn threshold_quantity(value: &EvictionValue, capacity: &Quantity) -> Quantity {
             // (eviction/api/types.go ThresholdValue) — round-trip through
             // f32 to replicate its exact fraction (0.05 is 0.05000000074...
             // there, not 0.05).
-            let fraction = (*pct / 100.0) as f32 as f64;
+            // Upstream `parsePercentage` (eviction/helpers.go:427-433) rounds
+            // the percentage to float32 FIRST, then divides by 100 in float32:
+            // `float32(value) / 100`.
+            let fraction = (*pct as f32 / 100.0_f32) as f64;
             let bytes = (capacity.value() as f64 * fraction) as i64;
             Quantity::from_value(bytes, Format::BinarySI)
         }

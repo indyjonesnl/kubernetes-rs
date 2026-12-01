@@ -294,6 +294,9 @@ fn reservation_percentage_boundaries() {
     // 0.125 is exact in float32.
     assert_eq!(pct(12.5, "10Gi"), Some(1_342_177_280));
     assert_eq!(pct(50.0, "1000"), Some(500));
+    // float32(17.12345) / 100 in float32 (upstream parsePercentage), not
+    // float32(17.12345 / 100): 1838616320 vs 1838616480 bytes.
+    assert_eq!(pct(17.12345, "10Gi"), Some(1_838_616_320));
 }
 
 /// An unparseable capacity is kept verbatim; other resources still sync.

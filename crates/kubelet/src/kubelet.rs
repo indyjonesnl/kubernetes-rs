@@ -2471,8 +2471,21 @@ impl Kubelet {
             );
             crate::machine_info::set_go_runtime(node_info);
         }
-        sync_allocatable_with_capacity(status);
+        let reservation = self.node_allocatable_reservation(status);
+        sync_allocatable_with_capacity(status, &reservation);
         rebooted
+    }
+
+    /// Hard-eviction reservation for this status sync (`nodeAllocatableReservationFunc`,
+    /// cm/node_container_manager_linux.go:278-297). Read once per sync; the
+    /// eviction-manager lock is released before the status is modified.
+    fn node_allocatable_reservation(
+        &self,
+        status: &kubernetes_rs_common::resources::NodeStatus,
+    ) -> HashMap<String, kubernetes_rs_common::quantity::Quantity> {
+        let capacity = status.capacity.clone().unwrap_or_default();
+        let manager = self.eviction_manager.lock().unwrap();
+        crate::reservation::hard_eviction_reservation(&manager.thresholds, &capacity)
     }
 
     /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`
@@ -2845,11 +2858,7 @@ impl Kubelet {
         // extended resource to `status.capacity` relies on this to see it
         // become schedulable.
         if let Some(status) = node.status.as_mut() {
-            let capacity = status.capacity.clone().unwrap_or_default();
-            let reservation = {
-                let manager = self.eviction_manager.lock().unwrap();
-                crate::reservation::hard_eviction_reservation(&manager.thresholds, &capacity)
-            };
+            let reservation = self.node_allocatable_reservation(status);
             sync_allocatable_with_capacity(status, &reservation);
             if let Some(a) = &status.allocatable {
                 *self

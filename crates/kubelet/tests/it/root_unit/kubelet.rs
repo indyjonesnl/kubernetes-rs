@@ -728,8 +728,15 @@ mod tests {
             "ephemeral-storage missing from {:?}",
             capacity
         );
-        // No hugepages, empty reservation: allocatable copies capacity.
-        assert_eq!(status.allocatable.as_ref().unwrap(), capacity);
+        // No hugepages: allocatable is capacity minus the default hard
+        // eviction reservation (`memory.available<100Mi`,
+        // `nodefs.available<10%` with upstream's float32 fraction);
+        // everything else copies capacity.
+        let allocatable = status.allocatable.as_ref().unwrap();
+        assert_eq!(allocatable["memory"], "1948Mi");
+        assert_eq!(allocatable["ephemeral-storage"], "884538805627");
+        assert_eq!(allocatable["cpu"], capacity["cpu"]);
+        assert_eq!(allocatable["pods"], capacity["pods"]);
 
         let info = status.node_info.as_ref().unwrap();
         assert_eq!(info.machine_id, "wired-machine-id");
@@ -974,7 +981,9 @@ mod tests {
         k.update_node_status().await.unwrap();
         let n = get_node(&storage, "node-shared").await;
         let alloc = n.status.unwrap().allocatable.unwrap();
-        assert_eq!(alloc["memory"], "2Gi");
+        // 2Gi capacity minus the default hard eviction threshold
+        // (`memory.available<100Mi`) reserved from allocatable.
+        assert_eq!(alloc["memory"], "1948Mi");
         assert_eq!(*k.node_allocatable.read().unwrap(), alloc);
     }
 
@@ -1719,7 +1728,12 @@ mod tests {
             ]),
             ..Default::default()
         };
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[
@@ -1734,7 +1748,12 @@ mod tests {
             capacity: resources(&[("memory", "1Mi"), ("hugepages-2Mi", "4Mi")]),
             ..Default::default()
         };
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[("memory", "0"), ("hugepages-2Mi", "4Mi")])

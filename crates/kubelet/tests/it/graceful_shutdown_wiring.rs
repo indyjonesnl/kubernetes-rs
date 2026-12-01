@@ -294,10 +294,19 @@ fn kill_pod_func_stops_with_the_grace_period_and_keeps_the_status() {
         let status = after.status.expect("status persisted");
         assert_eq!(status.phase, Some(Phase::Failed), "{status:?}");
         assert_eq!(status.reason.as_deref(), Some("Terminated"), "{status:?}");
-        assert_eq!(
-            serde_json::to_value(&status.container_statuses).unwrap(),
-            serde_json::to_value(&before_status.container_statuses).unwrap(),
-            "existing container statuses must survive the shutdown mutation"
+        // Reconciled from the runtime read after the stop
+        // (SyncTerminatingPod: GetPodStatus + generateAPIPodStatus), never the
+        // stale pre-shutdown `Running` states.
+        let reconciled = status
+            .container_statuses
+            .as_ref()
+            .expect("container statuses");
+        assert_eq!(reconciled.len(), 1, "{status:?}");
+        assert!(
+            reconciled
+                .iter()
+                .all(|c| { c.state.as_ref().is_some_and(|st| st.running.is_none()) && !c.ready }),
+            "no container may stay Running/ready after shutdown: {reconciled:?}"
         );
         assert_eq!(status.pod_ip, before_status.pod_ip);
         assert_eq!(status.start_time, before_status.start_time);
@@ -434,4 +443,146 @@ async fn start_shutdown_manager_installs_the_real_manager_when_configured() {
         !k.shutdown_manager.lock().unwrap().is_stub(),
         "a configured kubelet must run the real manager"
     );
+}
+
+#[test]
+#[serial_test::serial]
+fn kill_pod_func_fails_and_stays_terminating_when_a_container_will_not_stop() {
+    // `SyncTerminatingPod` returns the `killPod` error and the worker does not
+    // reach `TerminatedPod` (pod_workers.go completeTerminating): the sandbox
+    // stays so the kill can be retried, the status is not rewritten, and the
+    // volumes are not released.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "stuck", "uid-stuck");
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        let key = "/registry/pods/default/stuck";
+        let before: Pod = t.storage.get(key).await.unwrap();
+
+        t.fake.fail_stop_container("runtime cannot kill");
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        let target = before.clone();
+        let err = on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&target, false, Some(1), &mut mutate)
+        })
+        .await
+        .expect_err("a failed StopContainer must fail the kill");
+        assert!(err.contains("failed to stop container"), "{err}");
+
+        assert!(
+            !t.fake.sandboxes().is_empty(),
+            "sandbox must survive for the retry: {:?}",
+            t.fake.called()
+        );
+        let after: Pod = t.storage.get(key).await.unwrap();
+        assert_ne!(
+            after.status.as_ref().and_then(|s| s.phase.clone()),
+            Some(Phase::Failed),
+            "shutdown status must not be persisted on a failed kill"
+        );
+        assert!(
+            matches!(
+                t.kubelet.pod_states.lock().unwrap().get("uid-stuck"),
+                Some(PodWorkerState::TerminatingPod)
+            ),
+            "must stay TerminatingPod so termination is retried"
+        );
+
+        // The retry succeeds once the runtime recovers.
+        t.fake.clear_stop_container_failure();
+        let kill = cb.kill_pod_func.clone();
+        let target = before.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&target, false, Some(1), &mut mutate)
+        })
+        .await
+        .expect("retry succeeds");
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+        assert!(matches!(
+            t.kubelet.pod_states.lock().unwrap().get("uid-stuck"),
+            Some(PodWorkerState::TerminatedPod)
+        ));
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn kill_pod_func_stops_every_sandbox_of_the_pod_uid() {
+    // `killPodWithSyncResult` stops all `runningPod.Sandboxes`; a stale
+    // sandbox next to the live one must not be left behind.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "twice", "uid-twice");
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        t.fake.add_sandbox(
+            "stale-sandbox",
+            &[(
+                kubernetes_rs_kubelet::cri_runtime::translate::labels::POD_UID,
+                "uid-twice",
+            )],
+        );
+        assert_eq!(t.fake.sandboxes().len(), 2);
+        let live: Pod = t.storage.get("/registry/pods/default/twice").await.unwrap();
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(1), &mut mutate)
+        })
+        .await
+        .unwrap();
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn shutdown_racing_a_pod_sync_leaves_nothing_running() {
+    // Shutdown while `sync_pod` is in flight: once both finish, the pod is
+    // `TerminatedPod` and the sync did not resurrect a sandbox or container.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "racy", "uid-racy");
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        let live: Pod = t.storage.get("/registry/pods/default/racy").await.unwrap();
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        let target = live.clone();
+        let killer = on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&target, false, Some(1), &mut mutate)
+        });
+        let kubelet = t.kubelet.clone();
+        let syncing = async move { kubelet.sync_pod(&live).await };
+        let (killed, _synced) = tokio::join!(killer, syncing);
+        killed.expect("kill succeeds");
+
+        assert!(matches!(
+            t.kubelet.pod_states.lock().unwrap().get("uid-racy"),
+            Some(PodWorkerState::TerminatedPod)
+        ));
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+        assert!(
+            t.fake
+                .containers()
+                .iter()
+                .all(|(_, st)| *st != kubernetes_rs_cri::v1::ContainerState::ContainerRunning),
+            "{:?}",
+            t.fake.containers()
+        );
+    });
 }

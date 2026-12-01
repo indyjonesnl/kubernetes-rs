@@ -50,6 +50,15 @@ pub fn reserved_sandbox_id(err: &CriError) -> Option<String> {
     rest.find('"').map(|end| rest[..end].to_string())
 }
 
+/// The runtime-derived container statuses read after a pod's containers were
+/// stopped (`stoppedPodStatus.ContainerStatuses`, `kubelet.go:2243`).
+#[derive(Debug, Clone, Default)]
+pub struct TerminatedPodStatuses {
+    pub container_statuses: Vec<ContainerStatus>,
+    pub init_container_statuses: Option<Vec<ContainerStatus>>,
+    pub ephemeral_container_statuses: Option<Vec<ContainerStatus>>,
+}
+
 /// Marks a failed `CreateContainer` (upstream `ErrCreateContainer` with the
 /// gRPC status message as `msg`, `kuberuntime_container.go:277-282`).
 /// `Display` and `Debug` are those of the underlying CRI error, so the error
@@ -138,6 +147,11 @@ pub enum CriRuntimeError {
         #[source]
         source: anyhow::Error,
     },
+
+    /// `killPodWithSyncResult` / `SyncTerminatingPod` failure: the pod is not
+    /// known to be stopped, so termination must be retried.
+    #[error("failed to kill pod {pod_uid}: {message}")]
+    KillPod { pod_uid: String, message: String },
 
     #[error("no running container {container} for pod uid {pod_uid} to resize")]
     ResizeTargetNotFound { pod_uid: String, container: String },
@@ -3378,48 +3392,122 @@ impl CriContainerRuntime {
     }
 
     /// Gracefully stop a pod: stop each of its containers with `grace_period_seconds`,
-    /// then stop and remove the sandbox. No-op if the pod has no sandbox.
+    /// then stop and remove every sandbox of the pod UID. No-op if the pod has
+    /// no sandbox. See [`Self::terminate_pod_for`] for the failure semantics.
     pub async fn stop_pod_for(&self, pod: &Pod, grace_period_seconds: i64) -> Result<()> {
-        let Some(sandbox_id) = self.sandbox_id_for_pod(pod).await? else {
-            return Ok(());
-        };
-        let mut cri = self.cri.clone();
+        self.terminate_pod_for(pod, grace_period_seconds)
+            .await
+            .map(|_| ())
+    }
 
-        let filter = v1::ContainerFilter {
-            pod_sandbox_id: sandbox_id.clone(),
-            ..Default::default()
-        };
-        for c in cri.list_containers(Some(filter)).await? {
-            // preStop lifecycle hook runs (within the grace period) before the
-            // container is stopped — upstream `kuberuntime_container.go`
-            // killContainer. Best-effort; never block teardown on a hook error.
-            if c.state == v1::ContainerState::ContainerRunning as i32 {
-                if let Some(name) = c
-                    .labels
-                    .get(translate::labels::CONTAINER_NAME)
-                    .or_else(|| c.metadata.as_ref().map(|m| &m.name))
-                {
-                    if let Some(pre) = find_container(pod, name)
-                        .and_then(|spec_c| spec_c.lifecycle.as_ref())
-                        .and_then(|lc| lc.pre_stop.as_ref())
+    /// `killPodWithSyncResult` + the post-kill read of `SyncTerminatingPod`
+    /// (`kuberuntime_manager.go:1925-1944`, `kubelet.go:2243-2273`).
+    ///
+    /// * every container of every sandbox with this pod UID is stopped; a
+    ///   failed `StopContainer` is collected, not dropped
+    ///   (`killContainersWithSyncResult`), and the remaining containers are
+    ///   still attempted;
+    /// * every sandbox is stopped (a pod can hold a stale sandbox next to a
+    ///   newer one), `NotFound` tolerated as upstream does;
+    /// * any failure returns `Err` and leaves the sandboxes in place, so the
+    ///   caller retries and the pod is never reported terminated;
+    /// * the runtime is then read again: a container still running after a
+    ///   "successful" kill is a CRI violation and an error
+    ///   (`detected running containers after a successful KillPod`);
+    /// * only then are the sandboxes removed (upstream leaves that to GC; this
+    ///   kubelet has no GC pass for them), after the statuses were captured,
+    ///   since removal deletes the containers the statuses come from.
+    ///
+    /// Returns the runtime-derived statuses (`stoppedPodStatus`), or `None`
+    /// when the pod had no sandbox.
+    pub async fn terminate_pod_for(
+        &self,
+        pod: &Pod,
+        grace_period_seconds: i64,
+    ) -> Result<Option<TerminatedPodStatuses>> {
+        let mut cri = self.cri.clone();
+        let sandboxes = cri
+            .list_pod_sandbox(Some(sandbox_filter_by_uid(&pod.metadata.uid, None)))
+            .await?;
+        if sandboxes.is_empty() {
+            return Ok(None);
+        }
+
+        let mut errors: Vec<String> = Vec::new();
+        for sandbox in &sandboxes {
+            let filter = v1::ContainerFilter {
+                pod_sandbox_id: sandbox.id.clone(),
+                ..Default::default()
+            };
+            for c in cri.list_containers(Some(filter)).await? {
+                // preStop lifecycle hook runs (within the grace period) before the
+                // container is stopped — upstream `kuberuntime_container.go`
+                // killContainer. Best-effort; never block teardown on a hook error.
+                if c.state == v1::ContainerState::ContainerRunning as i32 {
+                    if let Some(name) = c
+                        .labels
+                        .get(translate::labels::CONTAINER_NAME)
+                        .or_else(|| c.metadata.as_ref().map(|m| &m.name))
                     {
                         if let Some(spec_c) = find_container(pod, name) {
-                            if let Err(e) =
-                                self.run_lifecycle_handler(pod, spec_c, &c.id, pre).await
+                            if let Some(pre) = spec_c
+                                .lifecycle
+                                .as_ref()
+                                .and_then(|lc| lc.pre_stop.as_ref())
                             {
-                                warn!("container {name}: preStop hook failed: {e}");
+                                if let Err(e) =
+                                    self.run_lifecycle_handler(pod, spec_c, &c.id, pre).await
+                                {
+                                    warn!("container {name}: preStop hook failed: {e}");
+                                }
                             }
                         }
                     }
                 }
+                if let Err(e) = cri.stop_container(&c.id, grace_period_seconds).await {
+                    errors.push(format!("failed to stop container {}: {e}", c.id));
+                }
             }
-            // Best-effort: keep tearing down even if one container stop fails.
-            let _ = cri.stop_container(&c.id, grace_period_seconds).await;
+        }
+        for sandbox in &sandboxes {
+            if let Err(e) = cri.stop_pod_sandbox(&sandbox.id).await {
+                if !matches!(&e, CriError::Rpc { source, .. } if source.code() == tonic::Code::NotFound)
+                {
+                    errors.push(format!("failed to stop sandbox {}: {e}", sandbox.id));
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(CriRuntimeError::KillPod {
+                pod_uid: pod.metadata.uid.clone(),
+                message: errors.join("; "),
+            });
         }
 
-        cri.stop_pod_sandbox(&sandbox_id).await?;
-        cri.remove_pod_sandbox(&sandbox_id).await?;
-        Ok(())
+        let container_statuses = self.get_container_statuses(pod).await?;
+        let running: Vec<&str> = container_statuses
+            .iter()
+            .filter(|s| s.state.as_ref().is_some_and(|st| st.running.is_some()))
+            .map(|s| s.name.as_str())
+            .collect();
+        if !running.is_empty() {
+            return Err(CriRuntimeError::KillPod {
+                pod_uid: pod.metadata.uid.clone(),
+                message: format!(
+                    "detected running containers after a successful KillPod, CRI violation: {running:?}"
+                ),
+            });
+        }
+        let statuses = TerminatedPodStatuses {
+            container_statuses,
+            init_container_statuses: self.get_init_container_statuses(pod).await,
+            ephemeral_container_statuses: self.get_ephemeral_container_statuses(pod).await,
+        };
+
+        for sandbox in &sandboxes {
+            cri.remove_pod_sandbox(&sandbox.id).await?;
+        }
+        Ok(Some(statuses))
     }
 
     /// Gracefully stop a pod by name: stop its containers with the grace period,

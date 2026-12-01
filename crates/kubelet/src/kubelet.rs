@@ -1507,7 +1507,7 @@ impl Kubelet {
                 let runtime = runtime.clone();
                 Box::pin(async move {
                     runtime
-                        .stop_pod_for(&pod, grace)
+                        .terminate_pod_for(&pod, grace)
                         .await
                         .map_err(|e| e.to_string())
                 })

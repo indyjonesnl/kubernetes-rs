@@ -64,6 +64,9 @@ struct FakeState {
     reopen_log_error: Option<String>,
     /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
     stop_timeouts: Vec<i64>,
+    /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
+    /// status message every `StopContainer` fails with.
+    stop_container_error: Option<String>,
 }
 
 impl FakeState {
@@ -151,6 +154,31 @@ impl FakeCri {
     /// Make every `PullImage` fail with this status message.
     pub fn fail_pull_image(&self, message: &str) {
         self.state.lock().unwrap().pull_error = Some(message.to_string());
+    }
+
+    /// Make every `StopContainer` fail with this status message (the container
+    /// is left running, as when a runtime cannot kill it).
+    pub fn fail_stop_container(&self, message: &str) {
+        self.state.lock().unwrap().stop_container_error = Some(message.to_string());
+    }
+
+    /// Undo [`FakeCri::fail_stop_container`].
+    pub fn clear_stop_container_failure(&self) {
+        self.state.lock().unwrap().stop_container_error = None;
+    }
+
+    /// Seed a `SANDBOX_READY` sandbox with the given labels (a stale sandbox
+    /// next to the one `RunPodSandbox` made for the same pod UID).
+    pub fn add_sandbox(&self, id: &str, labels: &[(&str, &str)]) {
+        self.state.lock().unwrap().sandboxes.push(v1::PodSandbox {
+            id: id.to_string(),
+            state: v1::PodSandboxState::SandboxReady as i32,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        });
     }
 
     /// RPC names received so far, in order (upstream `Called`).
@@ -403,6 +431,9 @@ fake_runtime_service! {
         let mut st = self.state.lock().unwrap();
         st.record("StopContainer");
         st.stop_timeouts.push(request.timeout);
+        if let Some(message) = st.stop_container_error.clone() {
+            return Err(Status::internal(message));
+        }
         let Some(c) = st.containers.iter_mut().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id} not found")));
         };

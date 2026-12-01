@@ -12,6 +12,7 @@
 //! - `volumeManager.WaitForAllPodsUnmount`
 //!   (`pkg/kubelet/volumemanager/volume_manager.go:513-527`)
 
+use crate::cri_runtime::runtime::TerminatedPodStatuses;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -36,7 +37,11 @@ pub type PodStates = Arc<Mutex<HashMap<String, PodWorkerState>>>;
 /// Stops one pod's containers with the given grace period (preStop hooks
 /// included) and removes its sandbox: `stop_pod_for` on the CRI runtime. Scoped
 /// to the pod's UID.
-pub type StopPodFn = Arc<dyn Fn(Pod, i64) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+pub type StopPodFn = Arc<
+    dyn Fn(Pod, i64) -> BoxFuture<'static, Result<Option<TerminatedPodStatuses>, String>>
+        + Send
+        + Sync,
+>;
 
 /// Waits for one pod's volumes to unmount for at most the given duration:
 /// `VolumeManager::wait_for_unmount_within`.
@@ -238,8 +243,13 @@ const STATUS_UPDATE_ATTEMPTS: usize = 5;
 /// 2. stop it through `stop_pod`, UID-scoped, with
 ///    `gracePeriodOverride` else `terminationGracePeriodSeconds` else 0, within
 ///    `kill_pod_timeout` (exceeding it records `ExceededGracePeriod`);
-/// 3. apply `status_mut` to the status in storage, keeping every other field,
-///    retrying on a write conflict;
+/// 3. reconcile the container statuses from the runtime read after the stop
+///    (`SyncTerminatingPod`: `GetPodStatus` then `generateAPIPodStatus`,
+///    kubelet.go:2243-2288), apply `status_mut`, and write that over the
+///    stored status, keeping every other field (pod IP, start time, ...),
+///    retrying on a write conflict. Stale `Running` states are never kept;
+///    when the pod had no sandbox there is nothing to read and the stored
+///    container statuses are left as they are;
 /// 4. mark it `TerminatedPod`, which lets the volume manager unmount.
 ///
 /// `is_evicted` only selects pod-worker metrics upstream; there is nothing to
@@ -276,22 +286,23 @@ pub fn kill_pod_now(
 
             let stop = stop_pod(pod.clone(), grace_period);
             let timeout = kill_pod_timeout(grace_period);
-            match block_on(
-                &handle,
-                async move { tokio::time::timeout(timeout, stop).await },
-            )? {
-                Err(_elapsed) => {
-                    recorder.event(
-                        &pod_reference(pod),
-                        "Warning",
-                        "ExceededGracePeriod",
-                        "Container runtime did not kill the pod within specified grace period.",
-                    );
-                    return Err(format!("timeout waiting to kill pod {id}"));
-                }
-                Ok(Err(e)) => return Err(format!("failed to kill pod {id}: {e}")),
-                Ok(Ok(())) => {}
-            }
+            let stopped =
+                match block_on(
+                    &handle,
+                    async move { tokio::time::timeout(timeout, stop).await },
+                )? {
+                    Err(_elapsed) => {
+                        recorder.event(
+                            &pod_reference(pod),
+                            "Warning",
+                            "ExceededGracePeriod",
+                            "Container runtime did not kill the pod within specified grace period.",
+                        );
+                        return Err(format!("timeout waiting to kill pod {id}"));
+                    }
+                    Ok(Err(e)) => return Err(format!("failed to kill pod {id}: {e}")),
+                    Ok(Ok(stopped)) => stopped,
+                };
 
             let key = build_key(
                 "pods",
@@ -312,6 +323,16 @@ pub fn kill_pod_now(
                     break;
                 };
                 let mut status: PodStatus = stored.status.take().unwrap_or_default();
+                if let Some(runtime) = &stopped {
+                    status.container_statuses = Some(runtime.container_statuses.clone());
+                    if runtime.init_container_statuses.is_some() {
+                        status.init_container_statuses = runtime.init_container_statuses.clone();
+                    }
+                    if runtime.ephemeral_container_statuses.is_some() {
+                        status.ephemeral_container_statuses =
+                            runtime.ephemeral_container_statuses.clone();
+                    }
+                }
                 status_mut(&mut status);
                 stored.status = Some(status);
 
@@ -562,7 +583,7 @@ mod tests {
         let stop: StopPodFn = Arc::new(|_, _| {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
-                Ok(())
+                Ok(None)
             })
         });
         let kill = kill_with(

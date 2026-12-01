@@ -632,6 +632,9 @@ pub async fn legacy_api_proxy(
 /// (upstream `rootCertPool` + `tlsCache.get`, and the reqwest path below
 /// mirrors the same guarantee).
 pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rustls::ClientConfig> {
+    // Same decision (and errors) as the reqwest path: insecure + CA data is
+    // rejected as in `TLSConfigFor`.
+    ca_trust(target)?;
     if target.insecure_skip_tls_verify {
         return crate::egress_http::tls_client_config(
             None,
@@ -798,7 +801,14 @@ pub(crate) enum CaTrust {
 /// `rootCertPool` (client-go `transport/transport.go`) for a target. An
 /// unusable bundle is an error (`createErrorParsingCAData`), never a fallback.
 pub(crate) fn ca_trust(target: &AggregatorTarget) -> anyhow::Result<CaTrust> {
+    // `TLSConfigFor` (transport.go:81): CA data together with the insecure
+    // flag is a transport build error, not "insecure wins".
     if target.insecure_skip_tls_verify {
+        if target.ca_bundle.as_ref().is_some_and(|b| !b.is_empty()) {
+            anyhow::bail!(
+                "specifying a root certificates file with the insecure flag is not allowed"
+            );
+        }
         return Ok(CaTrust::Insecure);
     }
     let Some(pem) = target.ca_bundle.as_ref() else {
@@ -1166,9 +1176,21 @@ mod ca_trust_tests {
             ca_trust(&target(true, None)).unwrap(),
             CaTrust::Insecure
         ));
-        // insecureSkipTLSVerify wins even when a bundle is present.
+    }
+
+    // `TLSConfigFor` (transport.go:81): "specifying a root certificates file
+    // with the insecure flag is not allowed". An empty bundle is no CA data.
+    #[test]
+    fn insecure_with_ca_bundle_is_an_error() {
+        let err = ca_trust(&target(true, Some(ca_pem("a"))))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("root certificates file with the insecure flag is not allowed"),
+            "unexpected error: {err}"
+        );
         assert!(matches!(
-            ca_trust(&target(true, Some(ca_pem("a")))).unwrap(),
+            ca_trust(&target(true, Some(Vec::new()))).unwrap(),
             CaTrust::Insecure
         ));
     }

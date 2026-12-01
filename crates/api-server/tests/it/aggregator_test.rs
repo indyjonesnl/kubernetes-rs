@@ -785,6 +785,22 @@ async fn discovery_client_uses_bundle_exclusively_and_skips_unusable() {
     .is_none());
 }
 
+/// `TLSConfigFor` (client-go transport.go:81) rejects CA data together with
+/// the insecure flag as a transport build error -> 500, on the reqwest path.
+#[tokio::test]
+async fn forward_to_aggregator_rejects_insecure_with_ca_bundle() {
+    let ca = TestCa::new("pinned");
+    let addr = tls_backend(&ca).await;
+    let mut target = tls_target(addr, Some(ca.pem()));
+    target.insecure_skip_tls_verify = true;
+    let resp = forward_get(&target).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("insecure flag is not allowed"));
+}
+
 // ----- egress selector `Cluster` dial (#3466) --------------------------------
 
 /// A konnectivity-like proxier: records the address asked for and tunnels to

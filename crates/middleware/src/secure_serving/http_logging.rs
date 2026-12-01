@@ -22,10 +22,15 @@
 //!   There is no `hijacked` flag (this chain has no upgrades), and the
 //!   `captureErrorOutput` behaviour (logging error body text on error
 //!   statuses) is dropped; the stack is the diagnostic value.
-//! * No `runtime.Stack` capture on the panic path: a panicking handler unwinds
-//!   through this middleware (its post-processing is skipped, mirroring the
-//!   `defer rl.Log()` in upstream's `withLogging`), so panic recovery logs
-//!   `apiserver panic'd` and the request log line is not emitted for panics.
+//! * Panic / abort path: upstream's `defer rl.Log()` runs while a panic
+//!   unwinds, before `WithPanicRecovery` catches it, logging `resp=0` (no
+//!   status was recorded, so no stack either). The same holds here:
+//!   [`PanicLogGuard`] emits that record from `Drop` when the inner service
+//!   panics, and the panic then continues to the outer recovery layer. A
+//!   dropped (cancelled) request future logs the same way, as a Go handler's
+//!   deferred `Log` runs whenever the handler terminates. On this path there
+//!   is no `Response`, so the record is only emitted as the log line, not
+//!   attached as an [`HttpLogRecord`] response extension.
 //! * `audit-ID` is read from the [`AuditID`] request extension (host apps
 //!   may insert it); the api-server carries the audit ID via a task-local
 //!   context that this crate cannot see, so nothing inserts it and the key is
@@ -37,10 +42,18 @@
 //!   helpers are not ported (no filter in this chain consumes them).
 //! * `request.ReceivedTimestampFrom` is not plumbed; latency is measured
 //!   from the middleware entry, as upstream does without a receipt timestamp.
-//! * `StatusIsNot` and the stacktrace capture are logic-ports; the log line is
-//!   read off the final `Response`, not off a status-recording writer, so the
-//!   stacktrace predicate fires on the completed status (same practical
-//!   result for this chain, which never pre-records a status).
+//! * `statusStack` is captured where the logging layer first observes the
+//!   status, i.e. when `next.run` returns the response. Upstream captures it in
+//!   `recordStatus` (`WriteHeader`/first `Write`), deep inside the handler, so
+//!   its stack shows the code that produced the status. axum builds the
+//!   response inside the handler and hands the finished value up the chain,
+//!   so there is no status-write hook to capture from, and this stack shows the
+//!   logging layer's own poll chain, not the handler's. This is a known,
+//!   Rust-specific loss of diagnostic detail (the predicate, the status and
+//!   the rendering are ported); a handler-side capture would need every
+//!   response producer to record its stack.
+//! * `StatusIsNot` is ported as a predicate type but the middleware always
+//!   uses `DefaultStacktracePred`; `SetStacktracePredicate` is not ported.
 
 use axum::extract::Request;
 use axum::http::{header, Method};
@@ -82,7 +95,8 @@ pub struct HttpLogRecord {
     pub audit_id: String,
     /// `req.RemoteAddr`.
     pub src_ip: String,
-    /// The response status (default 200 if nothing wrote one).
+    /// The response status; `0` when no status was recorded (a panic or an
+    /// aborted request), as upstream's zero-valued `rl.status`.
     pub status: u16,
     /// `"\n" + runtime.Stack(false)` — set when the stacktrace predicate fires.
     pub status_stack: Option<String>,
@@ -140,38 +154,46 @@ impl StatusIsNot {
     }
 }
 
-/// `metrics.NormalizedVerb` for a request with no RequestInfo in context
-/// (the secure-serving chain has none): `CanonicalVerb` with empty scope
-/// (`GET`/`HEAD` → `GET`), then `CleanVerb` with `requestInfo == nil`:
-/// `GET`/`LIST` with an effective `watch` query param → `WATCH`, legacy
-/// `WATCHLIST` → `WATCH`, `PATCH` with `Content-Type: application/apply-patch+yaml`
-/// → `APPLY` (`metrics.go:684-750,793-803`). The apply-patch comparison is an
-/// exact string match, like upstream (`request.Header.Get("Content-Type") ==
-/// string(types.ApplyPatchType)`).
+/// `metrics.NormalizedVerb` (`metrics.go:669-681`) for a request with no
+/// RequestInfo in context, which is what the secure-serving chain has.
+///
+/// Without RequestInfo upstream skips the `strings.ToUpper` + `CanonicalVerb`
+/// step, so the verb is the request method *as sent* (`HEAD` stays `HEAD`, a
+/// lowercase custom method stays lowercase). Only `CleanVerb`
+/// (`metrics.go:734-752`) applies: `getVerbIfWatch` (`:793-803`) turns a
+/// request whose upper-cased method is `GET`/`LIST` and whose first `watch`
+/// query value is not `0`/`false` (case-insensitive) into `WATCH`; the legacy
+/// `WATCHLIST` and a `PATCH` with `Content-Type: application/apply-patch+yaml`
+/// become `WATCH` and `APPLY`. Those last two comparisons are exact,
+/// case-sensitive string matches, as in Go (`verb == MethodWatchList`,
+/// `request.Header.Get("Content-Type") == string(types.ApplyPatchType)`).
 pub fn normalized_verb(method: &Method, query: &str, content_type: &str) -> String {
-    let raw = method.as_str().to_uppercase();
-    // `getVerbIfWatch`: raw method is `GET` or `LIST` and `watch=` is not
-    // "0"/"false" (case-insensitive).
-    if raw == "GET" || raw == "LIST" {
-        if let Some(value) = watch_query_value(query) {
-            if !matches!(value.to_lowercase().as_str(), "0" | "false") {
-                return "WATCH".to_string();
-            }
-        }
+    let verb = method.as_str();
+    let mut reported = verb.to_string();
+    if get_verb_if_watch(method, query) {
+        reported = "WATCH".to_string();
     }
-    // `CanonicalVerb`, empty scope: `GET`/`HEAD` both → `GET`.
-    let verb = match raw.as_str() {
-        "GET" | "HEAD" => "GET".to_string(),
-        _ => raw.clone(),
-    };
-    // `CleanVerb`: legacy `WATCHLIST` → `WATCH`; apply-patch `PATCH` → `APPLY`.
+    // normalize the legacy WATCHLIST to WATCH
     if verb == "WATCHLIST" {
-        return "WATCH".to_string();
+        reported = "WATCH".to_string();
     }
     if verb == "PATCH" && content_type == "application/apply-patch+yaml" {
-        return "APPLY".to_string();
+        reported = "APPLY".to_string();
     }
-    verb
+    reported
+}
+
+/// `getVerbIfWatch` (`metrics.go:793-803`): the upper-cased method is `GET` or
+/// `LIST` and the first `watch` value is not `0`/`false` (case-insensitive).
+fn get_verb_if_watch(method: &Method, query: &str) -> bool {
+    let upper = method.as_str().to_uppercase();
+    if upper != "GET" && upper != "LIST" {
+        return false;
+    }
+    match watch_query_value(query) {
+        Some(value) => !matches!(value.to_lowercase().as_str(), "0" | "false"),
+        None => false,
+    }
 }
 
 /// The raw `watch` value from a query string, using `url::form_urlencoded`
@@ -197,11 +219,64 @@ pub fn truncate_audit_id(audit_id: &str) -> String {
     audit_id[..end].to_string()
 }
 
+/// The request-side fields of a log line, captured at middleware entry.
+struct RequestLog {
+    verb: String,
+    uri: String,
+    user_agent: String,
+    audit_id: String,
+    src_ip: String,
+    start: Instant,
+}
+
+impl RequestLog {
+    fn into_record(self, status: u16, status_stack: Option<String>) -> HttpLogRecord {
+        HttpLogRecord {
+            verb: self.verb,
+            uri: self.uri,
+            latency: self.start.elapsed(),
+            user_agent: self.user_agent,
+            audit_id: self.audit_id,
+            src_ip: self.src_ip,
+            status,
+            status_stack,
+        }
+    }
+}
+
+/// `defer rl.Log()` of upstream's `withLogging` (`httplog.go:130-136`): if the
+/// inner service panics (or the request future is dropped) before a response
+/// exists, `Drop` still emits the log line, with `resp=0` because no status was
+/// recorded, and without a stack (`statusStack` is only set by `recordStatus`).
+/// The panic keeps unwinding to `WithPanicRecovery`.
+struct PanicLogGuard(Option<RequestLog>);
+
+impl PanicLogGuard {
+    /// The inner service returned a response: disarm and hand the fields back.
+    fn disarm(mut self) -> RequestLog {
+        self.0.take().expect("guard disarmed twice")
+    }
+}
+
+impl Drop for PanicLogGuard {
+    fn drop(&mut self) {
+        if let Some(info) = self.0.take() {
+            emit(&info.into_record(0, None));
+        }
+    }
+}
+
+/// `klog.V(3).InfoS("HTTP", ...)`.
+fn emit(record: &HttpLogRecord) {
+    tracing::trace!("HTTP {}", record.render());
+}
+
 /// The middleware: run the rest of the chain and emit one `HTTP` line.
 ///
 /// On success the chain's response is returned with the [`HttpLogRecord`]
-/// attached as a response extension. A request that already carries the
-/// marker panics — upstream panics with `multiple WithLogging calls!`.
+/// attached as a response extension. If the chain panics, [`PanicLogGuard`]
+/// still emits the line (`resp=0`). A request that already carries the marker
+/// panics — upstream panics with `multiple WithLogging calls!`.
 pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
     if req.extensions().get::<LoggingMarker>().is_some() {
         panic!("multiple WithLogging calls!");
@@ -236,28 +311,24 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
         .map(|s| s.0.clone())
         .unwrap_or_default();
 
+    let guard = PanicLogGuard(Some(RequestLog {
+        verb: normalized_verb(&raw_method, &query, &content_type),
+        uri: uri_string,
+        user_agent,
+        audit_id,
+        src_ip,
+        start,
+    }));
+
     let mut req = req;
     req.extensions_mut().insert(LoggingMarker);
     let resp = next.run(req).await;
 
-    let latency = start.elapsed();
+    let info = guard.disarm();
     let status = resp.status().as_u16();
-    let status_stack = if default_stacktrace_pred(status) {
-        Some(capture_stack())
-    } else {
-        None
-    };
-    let record = HttpLogRecord {
-        verb: normalized_verb(&raw_method, &query, &content_type),
-        uri: uri_string,
-        latency,
-        user_agent,
-        audit_id,
-        src_ip,
-        status,
-        status_stack,
-    };
-    tracing::trace!("HTTP {}", record.render());
+    let status_stack = default_stacktrace_pred(status).then(capture_stack);
+    let record = info.into_record(status, status_stack);
+    emit(&record);
 
     let mut resp = resp;
     resp.extensions_mut().insert(record);

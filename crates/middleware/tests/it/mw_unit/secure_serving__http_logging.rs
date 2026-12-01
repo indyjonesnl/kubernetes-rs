@@ -52,7 +52,8 @@ mod tests {
     #[test]
     fn normalized_verb_get_head_and_plain_verbs() {
         assert_eq!(query_verb("GET", "", ""), "GET");
-        assert_eq!(query_verb("HEAD", "", ""), "GET");
+        // No RequestInfo: upstream skips `CanonicalVerb`, so HEAD stays HEAD.
+        assert_eq!(query_verb("HEAD", "", ""), "HEAD");
         assert_eq!(query_verb("GET", "blah=asdf&something=else", ""), "GET");
         assert_eq!(query_verb("DELETE", "", ""), "DELETE");
         assert_eq!(query_verb("POST", "", ""), "POST");
@@ -82,6 +83,28 @@ mod tests {
         // WATCHLIST normalizes to WATCH.
         assert_eq!(query_verb("WATCHLIST", "", ""), "WATCH");
         assert_eq!(query_verb("WATCHLIST", "watch=0", ""), "WATCH");
+    }
+
+    // `NormalizedVerb` only upper-cases the method when RequestInfo is present
+    // (metrics.go:670-677). Without it the method is kept as sent; only
+    // `getVerbIfWatch` upper-cases (for its GET/LIST test), and the
+    // WATCHLIST / apply-patch comparisons are exact.
+    #[test]
+    fn normalized_verb_keeps_method_case_without_request_info() {
+        assert_eq!(query_verb("get", "", ""), "get");
+        assert_eq!(query_verb("delete", "", ""), "delete");
+        assert_eq!(query_verb("FOO", "", ""), "FOO");
+        assert_eq!(query_verb("get", "watch=true", ""), "WATCH");
+        assert_eq!(query_verb("list", "watch=true", ""), "WATCH");
+        assert_eq!(query_verb("get", "watch=false", ""), "get");
+        assert_eq!(query_verb("watchlist", "", ""), "watchlist");
+        assert_eq!(
+            query_verb("patch", "", "application/apply-patch+yaml"),
+            "patch"
+        );
+        // Only the first `watch` value counts (`values[0]`).
+        assert_eq!(query_verb("GET", "watch=false&watch=true", ""), "GET");
+        assert_eq!(query_verb("GET", "watch=true&watch=false", ""), "WATCH");
     }
 
     #[test]
@@ -126,6 +149,24 @@ mod tests {
         assert!(truncated.len() <= 64);
         assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
         assert!(!truncated.ends_with('é'));
+    }
+
+    #[test]
+    fn truncate_audit_id_multibyte_boundaries() {
+        // A multibyte char entirely before the boundary is kept whole.
+        let input = format!("é{}", "x".repeat(100));
+        let t = truncate_audit_id(&input);
+        assert_eq!(t.len(), 64);
+        assert!(t.starts_with('é'));
+        // Exactly 64 bytes ending in a multibyte char is not truncated.
+        let exact = format!("{}é", "x".repeat(62));
+        assert_eq!(exact.len(), 64);
+        assert_eq!(truncate_audit_id(&exact), exact);
+        // Several multibyte chars crossing the boundary (4-byte emoji, 61 + 4).
+        let input = format!("{}😀😀", "x".repeat(61));
+        let t = truncate_audit_id(&input);
+        assert_eq!(t, "x".repeat(61));
+        assert!(t.len() <= 64);
     }
 
     #[test]

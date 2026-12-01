@@ -2842,6 +2842,7 @@ dependencies = [
  "tokio",
  "tower 0.4.13",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "x509-parser",

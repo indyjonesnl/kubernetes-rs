@@ -367,6 +367,40 @@ pub fn validate_finalizer_name(value: &str, fld_path: &Path) -> ErrorList {
     errs
 }
 
+/// Standard (unqualified) finalizer names: `core.FinalizerKubernetes` plus the
+/// metav1 orphan / foreground-deletion finalizers
+/// (`pkg/apis/core/helper/helpers.go:303` `standardFinalizers`).
+const STANDARD_FINALIZER_NAMES: [&str; 3] = ["kubernetes", "orphan", "foregroundDeletion"];
+
+/// Upstream `validateKubeFinalizerName`
+/// (`pkg/apis/core/validation/validation.go:8184`): an unqualified finalizer
+/// name must be a standard one.
+pub fn validate_kube_finalizer_name(value: &str, fld_path: &Path) -> ErrorList {
+    let mut errs = Vec::new();
+    if value.split('/').count() == 1 && !STANDARD_FINALIZER_NAMES.contains(&value) {
+        errs.push(Error::invalid(
+            fld_path,
+            value.to_string(),
+            "name is neither a standard finalizer name nor is it fully qualified",
+        ));
+    }
+    errs
+}
+
+/// The extra loop core `ValidateObjectMeta` / `ValidateObjectMetaUpdate` /
+/// `ValidateObjectMetaWithOpts` run after the apimachinery validation
+/// (`validation.go:421-450`): every kind goes through it.
+fn validate_kube_finalizer_names(finalizers: &Option<Vec<String>>, fld_path: &Path) -> ErrorList {
+    let mut errs = Vec::new();
+    for (i, f) in finalizers.iter().flatten().enumerate() {
+        errs.extend(validate_kube_finalizer_name(
+            f,
+            &fld_path.child("finalizers").index(i),
+        ));
+    }
+    errs
+}
+
 /// Upstream `ValidateFinalizers`. Both validates each finalizer name and
 /// rejects the `orphan` + `foregroundDeletion` combination.
 pub fn validate_finalizers(finalizers: &[String], fld_path: &Path) -> ErrorList {
@@ -602,6 +636,7 @@ pub fn validate_object_meta_accessor_with_opts_common(
             &fld_path.child("managedFields"),
         ));
     }
+    errs.extend(validate_kube_finalizer_names(&meta.finalizers, fld_path));
     errs
 }
 
@@ -705,6 +740,10 @@ pub fn validate_object_meta_update(
             &fld_path.child("managedFields"),
         ));
     }
+    errs.extend(validate_kube_finalizer_names(
+        &new_meta.finalizers,
+        fld_path,
+    ));
     errs
 }
 

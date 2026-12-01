@@ -727,3 +727,159 @@ fn init_and_ephemeral_containers_still_running_after_the_kill_fail_it() {
         });
     }
 }
+
+/// A pod with the named app containers; `pre_stop` containers carry an exec
+/// preStop hook.
+fn multi_container_pod(name: &str, uid: &str, containers: &[(&str, bool)]) -> Pod {
+    let cs: Vec<_> = containers
+        .iter()
+        .map(|(n, pre_stop)| {
+            let mut c = serde_json::json!({"name": n, "image": "busybox"});
+            if *pre_stop {
+                c["lifecycle"] =
+                    serde_json::json!({"preStop": {"exec": {"command": ["sleep", "1"]}}});
+            }
+            c
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": name, "namespace": "default", "uid": uid},
+        "spec": {"nodeName": "node-test", "containers": cs}
+    }))
+    .unwrap()
+}
+
+async fn started(t: &TestKubelet, p: &Pod) -> Pod {
+    store(t, p).await;
+    t.kubelet.sync_pod(p).await.unwrap();
+    t.storage
+        .get(&format!("/registry/pods/default/{}", p.metadata.name))
+        .await
+        .unwrap()
+}
+
+#[test]
+#[serial_test::serial]
+fn containers_are_stopped_concurrently() {
+    // `killContainersWithSyncResult` kills every container at once. With
+    // StopContainer held at its gate, a sequential loop would only ever have
+    // one call in flight; both must arrive before either is released.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let live = started(
+            &t,
+            &multi_container_pod("two", "uid-two", &[("a", false), ("b", false)]),
+        )
+        .await;
+        t.fake.block_rpc("StopContainer");
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        let kill_task = tokio::spawn(on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(30), &mut mutate)
+        }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while count(&t.fake, "StopContainer") < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "StopContainer calls are sequential: {:?}",
+                t.fake.called()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        t.fake.release_rpc("StopContainer");
+        kill_task.await.unwrap().expect("kill succeeds");
+        assert!(t.fake.sandboxes().is_empty());
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_fast_prestop_hook_barely_reduces_the_stop_grace_period() {
+    // executePreStopHook returns whole seconds elapsed: a hook that returns at
+    // once leaves the whole grace period for StopContainer.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let live = started(&t, &multi_container_pod("hook", "uid-hook", &[("a", true)])).await;
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(7), &mut mutate)
+        })
+        .await
+        .unwrap();
+        assert_eq!(count(&t.fake, "ExecSync"), 1, "{:?}", t.fake.called());
+        assert_eq!(t.fake.stop_timeouts(), vec![7], "{:?}", t.fake.called());
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_slow_prestop_hook_is_bounded_by_and_consumes_the_grace_period() {
+    // The hook never returns: it is cut off at the 3s grace period, nothing
+    // is left, so StopContainer gets the 2s minimum
+    // (`minimumGracePeriodInSeconds`), not another full 3s.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let live = started(&t, &multi_container_pod("slow", "uid-slow", &[("a", true)])).await;
+        t.fake.block_rpc("ExecSync");
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        let start = std::time::Instant::now();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(3), &mut mutate)
+        })
+        .await
+        .unwrap();
+        assert!(
+            start.elapsed() >= Duration::from_secs(3),
+            "hook not bounded by grace"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(9),
+            "hook not bounded by grace"
+        );
+        assert_eq!(t.fake.stop_timeouts(), vec![2], "{:?}", t.fake.called());
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_container_that_vanishes_before_its_stop_is_not_a_failure() {
+    // `killContainer` ignores NotFound from StopContainer.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let live = started(
+            &t,
+            &multi_container_pod("gone", "uid-gone", &[("a", false)]),
+        )
+        .await;
+        t.fake.vanish_containers_on_stop();
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(1), &mut mutate)
+        })
+        .await
+        .expect("NotFound from StopContainer is success");
+        assert!(count(&t.fake, "StopContainer") >= 1);
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+        assert!(matches!(
+            t.kubelet.pod_states.lock().unwrap().get("uid-gone"),
+            Some(PodWorkerState::TerminatedPod)
+        ));
+    });
+}

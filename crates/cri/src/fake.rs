@@ -71,7 +71,10 @@ struct FakeState {
     /// `io.kubernetes.container.name` label is the key.
     container_status_errors: HashMap<String, String>,
     /// RPCs held at their entry until released (see [`FakeCri::block_rpc`]).
-    gates: HashMap<String, Arc<tokio::sync::Notify>>,
+    gates: HashMap<String, Arc<tokio::sync::Semaphore>>,
+    /// `StopContainer` removes the container and fails `NotFound` (it
+    /// vanished between `ListContainers` and the stop).
+    vanish_on_stop: bool,
 }
 
 impl FakeState {
@@ -185,13 +188,28 @@ impl FakeCri {
             .lock()
             .unwrap()
             .gates
-            .insert(rpc.to_string(), Arc::new(tokio::sync::Notify::new()));
+            .insert(rpc.to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
     }
 
-    /// Let one held call to `rpc` proceed and stop holding later ones.
+    /// Let every held call to `rpc` proceed and stop holding later ones.
     pub fn release_rpc(&self, rpc: &str) {
         if let Some(gate) = self.state.lock().unwrap().gates.remove(rpc) {
-            gate.notify_one();
+            gate.add_permits(1 << 20);
+        }
+    }
+
+    /// Make `StopContainer` find the container gone: it is removed from the
+    /// store and the call fails `NotFound`.
+    pub fn vanish_containers_on_stop(&self) {
+        self.state.lock().unwrap().vanish_on_stop = true;
+    }
+
+    async fn pass_gate(&self, rpc: &str) {
+        let gate = self.state.lock().unwrap().gates.get(rpc).cloned();
+        if let Some(gate) = gate {
+            if let Ok(permit) = gate.acquire().await {
+                permit.forget();
+            }
         }
     }
 
@@ -343,14 +361,8 @@ fake_runtime_service! {
     ) -> Result<Response<v1::RunPodSandboxResponse>, Status> {
         let config = request.into_inner().config.unwrap_or_default();
         let meta = config.metadata.clone().unwrap_or_default();
-        let gate = {
-            let mut st = self.state.lock().unwrap();
-            st.record("RunPodSandbox");
-            st.gates.get("RunPodSandbox").cloned()
-        };
-        if let Some(gate) = gate {
-            gate.notified().await;
-        }
+        self.state.lock().unwrap().record("RunPodSandbox");
+        self.pass_gate("RunPodSandbox").await;
         let mut st = self.state.lock().unwrap();
         if st.sandboxes.iter().any(|s| s.metadata.as_ref() == Some(&meta)) {
             return Err(Status::already_exists(format!(
@@ -462,15 +474,34 @@ fake_runtime_service! {
         Ok(Response::new(v1::StartContainerResponse {}))
     }
 
+    /// `ExecSync`: records the call, waits at its gate, and succeeds with
+    /// exit code 0 (the fake runs no process).
+    async fn exec_sync(
+        &self,
+        _request: Request<v1::ExecSyncRequest>,
+    ) -> Result<Response<v1::ExecSyncResponse>, Status> {
+        self.state.lock().unwrap().record("ExecSync");
+        self.pass_gate("ExecSync").await;
+        Ok(Response::new(v1::ExecSyncResponse::default()))
+    }
+
     async fn stop_container(
         &self,
         request: Request<v1::StopContainerRequest>,
     ) -> Result<Response<v1::StopContainerResponse>, Status> {
         let request = request.into_inner();
         let id = request.container_id;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.record("StopContainer");
+            st.stop_timeouts.push(request.timeout);
+        }
+        self.pass_gate("StopContainer").await;
         let mut st = self.state.lock().unwrap();
-        st.record("StopContainer");
-        st.stop_timeouts.push(request.timeout);
+        if st.vanish_on_stop {
+            st.containers.retain(|c| c.id != id);
+            return Err(Status::not_found(format!("container {id} not found")));
+        }
         if let Some(message) = st.stop_container_error.clone() {
             return Err(Status::internal(message));
         }
@@ -606,7 +637,6 @@ fake_runtime_service! {
     stubs {
         version: VersionRequest => VersionResponse,
         update_container_resources: UpdateContainerResourcesRequest => UpdateContainerResourcesResponse,
-        exec_sync: ExecSyncRequest => ExecSyncResponse,
         exec: ExecRequest => ExecResponse,
         attach: AttachRequest => AttachResponse,
         port_forward: PortForwardRequest => PortForwardResponse,

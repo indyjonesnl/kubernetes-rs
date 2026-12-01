@@ -50,6 +50,107 @@ pub fn reserved_sandbox_id(err: &CriError) -> Option<String> {
     rest.find('"').map(|end| rest[..end].to_string())
 }
 
+/// A minimal shutdown window for avoiding unnecessary SIGKILLs
+/// (`minimumGracePeriodInSeconds`, kuberuntime_manager.go:84).
+const MINIMUM_GRACE_PERIOD_SECONDS: i64 = 2;
+
+fn is_cri_not_found(e: &CriError) -> bool {
+    matches!(e, CriError::Rpc { source, .. } if source.code() == tonic::Code::NotFound)
+}
+
+/// The Kubernetes container name of a CRI container.
+fn container_spec_name(c: &v1::Container) -> Option<String> {
+    c.labels
+        .get(translate::labels::CONTAINER_NAME)
+        .or_else(|| c.metadata.as_ref().map(|m| &m.name))
+        .cloned()
+}
+
+/// `types.HasRestartableInitContainer`.
+fn pod_has_restartable_init_container(pod: &Pod) -> bool {
+    pod.spec
+        .as_ref()
+        .and_then(|s| s.init_containers.as_ref())
+        .is_some_and(|ics| ics.iter().any(is_restartable_init_container))
+}
+
+/// `terminationOrdering` (kuberuntime_termination_order.go): sidecars
+/// (restartable init containers) terminate after the main containers, and
+/// each after the sidecar declared after it, for as long as the grace period
+/// allows.
+struct TerminationOrdering {
+    terminated: std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>,
+    prereqs: std::collections::HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>,
+}
+
+impl TerminationOrdering {
+    /// `newTerminationOrdering`: a container that is not running has its
+    /// channel pre-closed so nothing waits on it.
+    fn new(pod: &Pod, running: &[String]) -> Self {
+        let mut to = Self {
+            terminated: Default::default(),
+            prereqs: Default::default(),
+        };
+        let channel = |name: &str| {
+            let (tx, rx) = tokio::sync::watch::channel(!running.iter().any(|r| r == name));
+            (tx, rx)
+        };
+        let Some(spec) = pod.spec.as_ref() else {
+            return to;
+        };
+        let mut main_channels = Vec::new();
+        for c in &spec.containers {
+            let (tx, rx) = channel(&c.name);
+            to.terminated.insert(c.name.clone(), tx);
+            main_channels.push(rx);
+        }
+        let mut previous_sidecar: Option<String> = None;
+        for ic in spec.init_containers.iter().flatten().rev() {
+            let (tx, rx) = channel(&ic.name);
+            to.terminated.insert(ic.name.clone(), tx);
+            drop(rx);
+            if is_restartable_init_container(ic) {
+                let mut waits = main_channels.clone();
+                if let Some(prev) = previous_sidecar.as_ref() {
+                    if let Some(tx) = to.terminated.get(prev) {
+                        waits.push(tx.subscribe());
+                    }
+                }
+                to.prereqs.insert(ic.name.clone(), waits);
+                previous_sidecar = Some(ic.name.clone());
+            }
+        }
+        to
+    }
+
+    /// `waitForTurn`: whole seconds spent waiting, at most `grace_period`.
+    async fn wait_for_turn(&self, name: &str, grace_period: i64) -> i64 {
+        if grace_period <= 0 {
+            return 0;
+        }
+        let start = tokio::time::Instant::now();
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(grace_period as u64);
+        for rx in self.prereqs.get(name).into_iter().flatten() {
+            let mut rx = rx.clone();
+            if tokio::time::timeout_at(deadline, rx.wait_for(|done| *done))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        start.elapsed().as_secs() as i64
+    }
+
+    /// `containerTerminated`.
+    fn container_terminated(&self, name: &str) {
+        if let Some(tx) = self.terminated.get(name) {
+            tx.send_replace(true);
+        }
+    }
+}
+
 /// The runtime-derived container statuses read after a pod's containers were
 /// stopped (`stoppedPodStatus.ContainerStatuses`, `kubelet.go:2243`).
 #[derive(Debug, Clone, Default)]
@@ -3465,46 +3566,37 @@ impl CriContainerRuntime {
             return Ok(None);
         }
 
-        let mut errors: Vec<String> = Vec::new();
+        let mut containers: Vec<v1::Container> = Vec::new();
         for sandbox in &sandboxes {
             let filter = v1::ContainerFilter {
                 pod_sandbox_id: sandbox.id.clone(),
                 ..Default::default()
             };
-            for c in cri.list_containers(Some(filter)).await? {
-                // preStop lifecycle hook runs (within the grace period) before the
-                // container is stopped — upstream `kuberuntime_container.go`
-                // killContainer. Best-effort; never block teardown on a hook error.
-                if c.state == v1::ContainerState::ContainerRunning as i32 {
-                    if let Some(name) = c
-                        .labels
-                        .get(translate::labels::CONTAINER_NAME)
-                        .or_else(|| c.metadata.as_ref().map(|m| &m.name))
-                    {
-                        if let Some(spec_c) = find_container(pod, name) {
-                            if let Some(pre) = spec_c
-                                .lifecycle
-                                .as_ref()
-                                .and_then(|lc| lc.pre_stop.as_ref())
-                            {
-                                if let Err(e) =
-                                    self.run_lifecycle_handler(pod, spec_c, &c.id, pre).await
-                                {
-                                    warn!("container {name}: preStop hook failed: {e}");
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Err(e) = cri.stop_container(&c.id, grace_period_seconds).await {
-                    errors.push(format!("failed to stop container {}: {e}", c.id));
-                }
-            }
+            containers.extend(cri.list_containers(Some(filter)).await?);
         }
+
+        // `killContainersWithSyncResult` (kuberuntime_container.go:912-948):
+        // one kill per container, all at once, each result collected. A
+        // sequential loop let early containers spend the whole kill budget
+        // before later ones were even attempted.
+        let ordering = pod_has_restartable_init_container(pod).then(|| {
+            let running: Vec<String> = containers
+                .iter()
+                .filter(|c| c.state == v1::ContainerState::ContainerRunning as i32)
+                .filter_map(container_spec_name)
+                .collect();
+            TerminationOrdering::new(pod, &running)
+        });
+        let results = futures::future::join_all(
+            containers
+                .iter()
+                .map(|c| self.kill_container(pod, c, grace_period_seconds, ordering.as_ref())),
+        )
+        .await;
+        let mut errors: Vec<String> = results.into_iter().filter_map(|r| r.err()).collect();
         for sandbox in &sandboxes {
             if let Err(e) = cri.stop_pod_sandbox(&sandbox.id).await {
-                if !matches!(&e, CriError::Rpc { source, .. } if source.code() == tonic::Code::NotFound)
-                {
+                if !is_cri_not_found(&e) {
                     errors.push(format!("failed to stop sandbox {}: {e}", sandbox.id));
                 }
             }
@@ -3544,6 +3636,87 @@ impl CriContainerRuntime {
             cri.remove_pod_sandbox(&sandbox.id).await?;
         }
         Ok(Some(statuses))
+    }
+
+    /// `killContainer` (kuberuntime_container.go:844-909) for one container of
+    /// a pod being killed, `grace_period` playing `gracePeriodOverride`:
+    ///
+    /// 1. the preStop hook runs bounded by the grace period, and the time it
+    ///    took is subtracted from it (`executePreStopHook`);
+    /// 2. a sidecar waits for its dependents within what is left
+    ///    (`terminationOrdering.waitForTurn`);
+    /// 3. the stop gets at least `minimumGracePeriodInSeconds` (2);
+    /// 4. `NotFound` from `StopContainer` is success: the container went away
+    ///    between the list and the stop.
+    async fn kill_container(
+        &self,
+        pod: &Pod,
+        c: &v1::Container,
+        grace_period: i64,
+        ordering: Option<&TerminationOrdering>,
+    ) -> std::result::Result<(), String> {
+        let name = container_spec_name(c);
+        let mut grace = grace_period;
+        if c.state == v1::ContainerState::ContainerRunning as i32 {
+            if let Some(spec_c) = name.as_deref().and_then(|n| find_container(pod, n)) {
+                if let Some(pre) = spec_c
+                    .lifecycle
+                    .as_ref()
+                    .and_then(|lc| lc.pre_stop.as_ref())
+                    .filter(|_| grace > 0)
+                {
+                    grace -= self
+                        .execute_pre_stop_hook(pod, spec_c, &c.id, pre, grace)
+                        .await;
+                }
+            }
+        }
+        if let (Some(ordering), Some(name)) = (ordering, name.as_deref()) {
+            if grace > 0 {
+                grace -= ordering.wait_for_turn(name, grace).await;
+            }
+        }
+        let grace = grace.max(MINIMUM_GRACE_PERIOD_SECONDS);
+
+        let mut cri = self.cri.clone();
+        match cri.stop_container(&c.id, grace).await {
+            Ok(_) => {}
+            Err(e) if is_cri_not_found(&e) => {}
+            Err(e) => return Err(format!("failed to stop container {}: {e}", c.id)),
+        }
+        if let (Some(ordering), Some(name)) = (ordering, name.as_deref()) {
+            ordering.container_terminated(name);
+        }
+        Ok(())
+    }
+
+    /// `executePreStopHook` (kuberuntime_container.go:764-791): run the hook
+    /// for at most `grace_period` seconds and return the whole seconds it took.
+    /// A failing or overrunning hook never blocks the stop.
+    async fn execute_pre_stop_hook(
+        &self,
+        pod: &Pod,
+        spec_c: &Container,
+        container_id: &str,
+        handler: &kubernetes_rs_common::resources::pod::LifecycleHandler,
+        grace_period: i64,
+    ) -> i64 {
+        let start = std::time::Instant::now();
+        let budget = std::time::Duration::from_secs(grace_period.max(0) as u64);
+        match tokio::time::timeout(
+            budget,
+            self.run_lifecycle_handler(pod, spec_c, container_id, handler),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("container {}: preStop hook failed: {e}", spec_c.name),
+            Err(_) => warn!(
+                "container {}: preStop hook not completed in grace period {grace_period}s",
+                spec_c.name
+            ),
+        }
+        start.elapsed().as_secs() as i64
     }
 
     /// Gracefully stop a pod by name: stop its containers with the grace period,
@@ -3832,5 +4005,72 @@ pub fn create_sub_path_dirs(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod termination_ordering_tests {
+    use super::*;
+
+    fn pod_with_sidecars() -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {
+                "initContainers": [
+                    {"name": "side-a", "image": "i", "restartPolicy": "Always"},
+                    {"name": "side-b", "image": "i", "restartPolicy": "Always"}
+                ],
+                "containers": [{"name": "main", "image": "i"}]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn running(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sidecars_wait_for_main_then_for_the_later_sidecar() {
+        // newTerminationOrdering: side-b (declared last) waits for `main`;
+        // side-a waits for `main` and for side-b.
+        let to = std::sync::Arc::new(TerminationOrdering::new(
+            &pod_with_sidecars(),
+            &running(&["main", "side-a", "side-b"]),
+        ));
+        let waiting_b = {
+            let to = to.clone();
+            tokio::spawn(async move { to.wait_for_turn("side-b", 60).await })
+        };
+        let waiting_a = {
+            let to = to.clone();
+            tokio::spawn(async move { to.wait_for_turn("side-a", 60).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiting_b.is_finished() && !waiting_a.is_finished());
+
+        to.container_terminated("main");
+        waiting_b.await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiting_a.is_finished(), "side-a still waits for side-b");
+        to.container_terminated("side-b");
+        waiting_a.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_container_that_is_not_running_never_blocks_a_sidecar() {
+        let to = TerminationOrdering::new(&pod_with_sidecars(), &running(&["side-a", "side-b"]));
+        // `main` is not running: pre-closed, so side-b does not wait for it.
+        assert_eq!(to.wait_for_turn("side-b", 60).await, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_when_the_grace_period_does() {
+        let to = TerminationOrdering::new(&pod_with_sidecars(), &running(&["main", "side-b"]));
+        // `main` never terminates: side-b gives up after the grace period.
+        assert_eq!(to.wait_for_turn("side-b", 3).await, 3);
+        // No grace period, no wait.
+        assert_eq!(to.wait_for_turn("side-b", 0).await, 0);
     }
 }

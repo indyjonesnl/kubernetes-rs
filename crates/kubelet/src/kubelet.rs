@@ -355,12 +355,17 @@ pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
 
 /// Set `status.allocatable` from `status.capacity`, the `Set Allocatable`
 /// step of `MachineInfo` (pkg/kubelet/nodestatus/setters.go:292-316): drop an
-/// extended resource capacity no longer lists, then copy every capacity entry.
-/// This kubelet reserves nothing (no `--system-reserved`/`--kube-reserved`),
-/// so `nodeAllocatableReservationFunc` is empty and each value copies as is.
+/// extended resource capacity no longer lists, then copy every capacity entry
+/// minus the node-allocatable reservation, clamped at zero.
+///
+/// `reservation` is the [`crate::reservation::hard_eviction_reservation`]
+/// map (resource name → reserved quantity) for this status sync. This kubelet
+/// reserves nothing via `--system-reserved`/`--kube-reserved` (not yet
+/// implemented), so the reservation carries only the eviction thresholds.
 /// Returns whether allocatable changed.
 pub fn sync_allocatable_with_capacity(
     status: &mut kubernetes_rs_common::resources::NodeStatus,
+    reservation: &HashMap<String, kubernetes_rs_common::quantity::Quantity>,
 ) -> bool {
     let capacity = status.capacity.clone().unwrap_or_default();
     let allocatable = status.allocatable.get_or_insert_with(HashMap::new);
@@ -368,11 +373,31 @@ pub fn sync_allocatable_with_capacity(
     allocatable.retain(|k, _| {
         capacity.contains_key(k) || !kubernetes_rs_common::quota::is_extended_resource_name(k)
     });
-    allocatable.extend(capacity.clone());
+    for (k, v) in capacity.iter() {
+        let (k, v) = (k.clone(), v.clone());
+        let mut value = match kubernetes_rs_common::quantity::Quantity::parse(&v) {
+            Ok(q) => q,
+            Err(_) => {
+                // Unparseable entry: keep it verbatim rather than zero it out
+                // (upstream would have rejected it at validation time).
+                allocatable.insert(k, v);
+                continue;
+            }
+        };
+        if let Some(res) = reservation.get(&k) {
+            if let Some(sub) = value.sub(res) {
+                value = sub;
+            }
+        }
+        if value.is_negative() {
+            value = kubernetes_rs_common::quantity::Quantity::from_value(0, value.format());
+        }
+        allocatable.insert(k, value.canonical_string());
+    }
     // "for every huge page reservation, we need to remove it from allocatable
-    // memory" (pkg/kubelet/nodestatus/setters.go:326-337). The reservation is
-    // empty (this kubelet reserves nothing), so only the hugepage subtraction
-    // is applied; hugepage capacity entries stay in allocatable as upstream does.
+    // memory" (pkg/kubelet/nodestatus/setters.go:326-337). Runs AFTER the
+    // reservation loop, on the already-reduced memory, as upstream does;
+    // hugepage capacity entries stay in allocatable as upstream does.
     for (k, v) in capacity.iter() {
         if !k.starts_with("hugepages-") {
             continue;
@@ -2446,8 +2471,21 @@ impl Kubelet {
             );
             crate::machine_info::set_go_runtime(node_info);
         }
-        sync_allocatable_with_capacity(status);
+        let reservation = self.node_allocatable_reservation(status);
+        sync_allocatable_with_capacity(status, &reservation);
         rebooted
+    }
+
+    /// Hard-eviction reservation for this status sync (`nodeAllocatableReservationFunc`,
+    /// cm/node_container_manager_linux.go:278-297). Read once per sync; the
+    /// eviction-manager lock is released before the status is modified.
+    fn node_allocatable_reservation(
+        &self,
+        status: &kubernetes_rs_common::resources::NodeStatus,
+    ) -> HashMap<String, kubernetes_rs_common::quantity::Quantity> {
+        let capacity = status.capacity.clone().unwrap_or_default();
+        let manager = self.eviction_manager.lock().unwrap();
+        crate::reservation::hard_eviction_reservation(&manager.thresholds, &capacity)
     }
 
     /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`
@@ -2812,11 +2850,16 @@ impl Kubelet {
         }
 
         // Allocatable follows capacity on every sync, extended resources
-        // included (nodestatus/setters.go MachineInfo, :292-316). A client
-        // that adds an extended resource to `status.capacity` relies on this
-        // to see it become schedulable.
+        // included (nodestatus/setters.go MachineInfo, :292-316): capacity
+        // minus the node-allocatable reservation, clamped at zero. The
+        // reservation is the eviction manager's hard-threshold reservation
+        // (cm/helpers.go hardEvictionReservation); `--system-reserved`/
+        // `--kube-reserved` are not implemented yet. A client that adds an
+        // extended resource to `status.capacity` relies on this to see it
+        // become schedulable.
         if let Some(status) = node.status.as_mut() {
-            sync_allocatable_with_capacity(status);
+            let reservation = self.node_allocatable_reservation(status);
+            sync_allocatable_with_capacity(status, &reservation);
             if let Some(a) = &status.allocatable {
                 *self
                     .node_allocatable

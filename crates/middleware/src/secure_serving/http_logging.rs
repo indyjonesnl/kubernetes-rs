@@ -134,6 +134,14 @@ pub fn capture_stack() -> String {
     format!("\n{}", std::backtrace::Backtrace::force_capture())
 }
 
+/// The `statusStack` for a response status: captured only when the stacktrace
+/// predicate fires AND the line will be emitted. Upstream skips all logging
+/// work unless V(3) is enabled (`shouldLogRequest`, httplog.go:111); the
+/// backtrace is the costly part, so it is not taken when TRACE is off.
+pub fn status_stack(status: u16, trace_enabled: bool) -> Option<String> {
+    (trace_enabled && default_stacktrace_pred(status)).then(capture_stack)
+}
+
 /// `DefaultStacktracePred`: log a stacktrace for any status < 200 or >= 500,
 /// except 101 (`httplog.go`).
 pub fn default_stacktrace_pred(status: u16) -> bool {
@@ -327,12 +335,7 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
 
     let info = guard.disarm();
     let status = resp.status().as_u16();
-    // Upstream skips all logging work unless V(3) is enabled
-    // (`shouldLogRequest`, httplog.go:111); the backtrace is the costly part,
-    // so only capture it when the line will actually be emitted.
-    let status_stack = (default_stacktrace_pred(status)
-        && tracing::enabled!(tracing::Level::TRACE))
-    .then(capture_stack);
+    let status_stack = status_stack(status, tracing::enabled!(tracing::Level::TRACE));
     let record = info.into_record(status, status_stack);
     emit(&record);
 

@@ -49,7 +49,7 @@ async fn chain_attaches_http_log_record_to_response() {
 #[tokio::test]
 async fn chain_records_status_and_stack_on_error_status() {
     // The stack is only captured when TRACE logging is enabled.
-    let (_cap, _guard) = capture_logs();
+    let _cap = capture_logs();
     let app = app_with_handler(Router::new().route(
         "/fail",
         get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
@@ -71,23 +71,6 @@ async fn chain_records_status_and_stack_on_error_status() {
         "line must render the stack: {line}"
     );
     assert!(!line.contains('\n'), "render must be single-line: {line}");
-}
-
-/// With TRACE disabled (no subscriber) the backtrace is not captured, but the
-/// record and status are still attached.
-#[tokio::test]
-async fn chain_skips_stack_capture_when_trace_disabled() {
-    let app = app_with_handler(Router::new().route(
-        "/fail",
-        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
-    ));
-    let resp = app
-        .oneshot(Request::get("/fail").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let record = resp.extensions().get::<HttpLogRecord>().expect("record");
-    assert_eq!(record.status, 500);
-    assert!(record.status_stack.is_none());
 }
 
 #[tokio::test]
@@ -141,18 +124,36 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
     }
 }
 
-fn capture_logs() -> (Captured, tracing::subscriber::DefaultGuard) {
-    let cap = Captured::default();
-    let sub = tracing_subscriber::fmt()
-        .with_writer(cap.clone())
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .finish();
-    (cap, tracing::subscriber::set_default(sub))
+/// One process-wide subscriber for this test binary. A scoped (thread-local)
+/// subscriber per test is unreliable here: `tracing` caches callsite interest
+/// globally, so parallel tests that run with and without a subscriber race.
+/// Tests therefore read their own lines out of the shared capture by a unique
+/// URI.
+fn capture_logs() -> Captured {
+    static CAPTURE: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+    CAPTURE
+        .get_or_init(|| {
+            let cap = Captured::default();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(cap.clone())
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::set_global_default(sub)
+                .expect("no other test installs a global subscriber");
+            cap
+        })
+        .clone()
 }
 
-fn logged(cap: &Captured) -> String {
-    String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned()
+/// The captured `HTTP verb=...` lines whose URI is `uri`.
+fn lines_for(cap: &Captured, uri: &str) -> Vec<String> {
+    let needle = format!("URI={uri} ");
+    String::from_utf8_lossy(&cap.0.lock().unwrap())
+        .lines()
+        .filter(|l| l.contains("HTTP verb=") && l.contains(&needle))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Upstream's `defer rl.Log()` (httplog.go:130-136) runs while a panic unwinds,
@@ -160,16 +161,16 @@ fn logged(cap: &Captured) -> String {
 /// (no status was recorded, so no stack), then recovery answers 500.
 #[tokio::test]
 async fn chain_logs_request_when_handler_panics() {
-    let (cap, _guard) = capture_logs();
+    let cap = capture_logs();
     let app = app_with_handler(Router::new().route(
-        "/panic",
+        "/panic-logged",
         get(|| async {
             panic!("boom");
         }),
     ));
     let resp = app
         .oneshot(
-            Request::get("/panic?watch=true")
+            Request::get("/panic-logged?watch=true")
                 .header("user-agent", "panic-test/1.0")
                 .body(Body::empty())
                 .unwrap(),
@@ -189,13 +190,10 @@ async fn chain_logs_request_when_handler_panics() {
         "body must mention the panic: {text}"
     );
     // ... and the http_logging line was still emitted, with resp=0 and no stack.
-    let out = logged(&cap);
-    let line = out
-        .lines()
-        .find(|l| l.contains("HTTP verb="))
-        .unwrap_or_else(|| panic!("no HTTP log line emitted; got: {out}"));
+    let lines = lines_for(&cap, "/panic-logged?watch=true");
+    assert_eq!(lines.len(), 1, "one record per request: {lines:?}");
+    let line = &lines[0];
     assert!(line.contains("verb=WATCH"), "{line}");
-    assert!(line.contains("URI=/panic?watch=true"), "{line}");
     assert!(line.contains("userAgent=panic-test/1.0"), "{line}");
     assert!(line.contains("resp=0"), "{line}");
     assert!(
@@ -207,37 +205,36 @@ async fn chain_logs_request_when_handler_panics() {
 /// The ordering with the panic: the log line is emitted exactly once.
 #[tokio::test]
 async fn chain_logs_panicking_request_exactly_once() {
-    let (cap, _guard) = capture_logs();
+    let cap = capture_logs();
     let app = app_with_handler(Router::new().route(
-        "/panic",
+        "/panic-once",
         get(|| async {
             panic!("boom");
         }),
     ));
     let _ = app
-        .oneshot(Request::get("/panic").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/panic-once").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    let n = logged(&cap)
-        .lines()
-        .filter(|l| l.contains("HTTP verb="))
-        .count();
-    assert_eq!(n, 1, "one record per request");
+    assert_eq!(
+        lines_for(&cap, "/panic-once").len(),
+        1,
+        "one record per request"
+    );
 }
 
 /// The successful path logs exactly one line too (guard is disarmed).
 #[tokio::test]
 async fn chain_logs_successful_request_exactly_once() {
-    let (cap, _guard) = capture_logs();
-    let app = app_with_handler(Router::new().route("/ok", get(|| async { "ok" })));
+    let cap = capture_logs();
+    let app = app_with_handler(Router::new().route("/ok-once", get(|| async { "ok" })));
     let resp = app
-        .oneshot(Request::get("/ok").body(Body::empty()).unwrap())
+        .oneshot(Request::get("/ok-once").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let out = logged(&cap);
-    let lines: Vec<_> = out.lines().filter(|l| l.contains("HTTP verb=")).collect();
-    assert_eq!(lines.len(), 1, "{out}");
+    let lines = lines_for(&cap, "/ok-once");
+    assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("resp=200"), "{}", lines[0]);
 }
 

@@ -41,6 +41,15 @@ mod tests {
         }
     }
 
+    // The backtrace is only taken when TRACE is enabled and the predicate fires.
+    #[test]
+    fn status_stack_needs_trace_and_predicate() {
+        assert!(status_stack(500, true).is_some());
+        assert!(status_stack(500, false).is_none());
+        assert!(status_stack(200, true).is_none());
+        assert!(status_stack(404, true).is_none());
+    }
+
     // TestStatusIsNot: {200, []} -> true; {200, [200]} -> false; {201, [200, 202]} -> true.
     #[test]
     fn status_is_not_matches_upstream() {

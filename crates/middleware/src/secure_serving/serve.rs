@@ -635,7 +635,6 @@ struct HandleInner {
     state: watch::Sender<ShutdownState>,
     listening: watch::Sender<Option<Option<std::net::SocketAddr>>>,
     connections: AtomicUsize,
-    idle: Notify,
 }
 
 /// Control handle of a running secure server (`stoppedCh` / `listenerStoppedCh`):
@@ -661,7 +660,6 @@ impl ServeHandle {
                 state: watch::channel(ShutdownState::Running).0,
                 listening: watch::channel(None).0,
                 connections: AtomicUsize::new(0),
-                idle: Notify::new(),
             }),
         }
     }
@@ -718,24 +716,12 @@ impl ServeHandle {
         let _ = rx.wait_for(|s| *s >= at_least).await;
     }
 
+    /// Registers a connection. Called by the accept loop BEFORE the connection
+    /// task is spawned (`axum_server` does the same), so a connection that was
+    /// accepted but not yet scheduled is still counted.
     fn track_connection(&self) -> ConnectionGuard {
         self.inner.connections.fetch_add(1, Ordering::SeqCst);
         ConnectionGuard(self.inner.clone())
-    }
-
-    async fn wait_connections_end(&self) {
-        loop {
-            let idle = self.inner.idle.notified();
-            tokio::pin!(idle);
-            idle.as_mut().enable();
-            if self.connection_count() == 0 {
-                return;
-            }
-            tokio::select! {
-                _ = &mut idle => {}
-                _ = self.wait_state(ShutdownState::Shutdown) => return,
-            }
-        }
     }
 }
 
@@ -743,9 +729,7 @@ struct ConnectionGuard(Arc<HandleInner>);
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        if self.0.connections.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.0.idle.notify_waiters();
-        }
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -763,8 +747,8 @@ async fn serve_connection(
     acceptor: PeerCertAcceptor,
     builder: Arc<hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>>,
     handle: ServeHandle,
+    _guard: ConnectionGuard,
 ) {
-    let _guard = handle.track_connection();
     let close = Arc::new(Notify::new());
     let service = CloseOnResponse {
         inner: handler,
@@ -796,7 +780,32 @@ async fn serve_connection(
     }
 }
 
-/// The accept loop (`http.Server.Serve`): one task per connection.
+/// `Errno.Temporary()` (syscall_unix.go): EINTR, EMFILE, ENFILE, or a timeout
+/// (EAGAIN / EWOULDBLOCK / ETIMEDOUT). Linux errno values.
+fn is_temporary_accept_error(e: &io::Error) -> bool {
+    const EMFILE: i32 = 24;
+    const ENFILE: i32 = 23;
+    matches!(
+        e.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) || matches!(e.raw_os_error(), Some(EMFILE) | Some(ENFILE))
+}
+
+/// A connection that was reset or aborted before `accept` returned it
+/// (`ECONNABORTED`): Go's `netFD.accept` retries these immediately and never
+/// surfaces them to `Serve` (fd_unix.go).
+fn is_aborted_before_accept(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
+    )
+}
+
+/// The accept loop (`http.Server.Serve`, net/http/server.go:3420-3451): one
+/// task per connection, owned by a `JoinSet` so the server only finishes once
+/// every connection task has. A temporary accept error backs off
+/// exponentially (5ms doubling, capped at 1s, reset by a successful accept); a
+/// permanent one ends the loop and is returned to [`ServerHandle::task`].
 async fn accept_loop(
     listener: tokio::net::TcpListener,
     handler: Router,
@@ -804,34 +813,56 @@ async fn accept_loop(
     builder: hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
     handle: ServeHandle,
 ) -> io::Result<()> {
+    const MAX_ACCEPT_DELAY: Duration = Duration::from_secs(1);
     let builder = Arc::new(builder);
     handle.notify_listening(listener.local_addr().ok());
-    loop {
+    let mut connections = tokio::task::JoinSet::new();
+    let mut temp_delay = Duration::ZERO;
+    let result = loop {
         let tcp = tokio::select! {
             biased;
-            _ = handle.wait_state(ShutdownState::Graceful) => break,
+            _ = handle.wait_state(ShutdownState::Graceful) => break Ok(()),
+            // Reap finished connection tasks as we go.
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             r = listener.accept() => match r {
                 Ok((tcp, _addr)) => tcp,
-                Err(e) => {
-                    // `http.Server.Serve`: back off on a temporary accept error.
-                    tracing::warn!("accept error: {e}");
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+                Err(e) if is_aborted_before_accept(&e) => continue,
+                Err(e) if is_temporary_accept_error(&e) => {
+                    temp_delay = if temp_delay.is_zero() {
+                        Duration::from_millis(5)
+                    } else {
+                        (temp_delay * 2).min(MAX_ACCEPT_DELAY)
+                    };
+                    tracing::warn!("http: Accept error: {e}; retrying in {temp_delay:?}");
+                    tokio::time::sleep(temp_delay).await;
                     continue;
                 }
+                Err(e) => break Err(e),
             },
         };
-        tokio::spawn(serve_connection(
+        temp_delay = Duration::ZERO;
+        // Registered before the task exists: a connection accepted just before
+        // a shutdown signal is still counted and joined below.
+        let guard = handle.track_connection();
+        connections.spawn(serve_connection(
             tcp,
             handler.clone(),
             acceptor.clone(),
             builder.clone(),
             handle.clone(),
+            guard,
         ));
-    }
+    };
     // Refuse new connections right away instead of leaving them queued.
     drop(listener);
-    handle.wait_connections_end().await;
-    Ok(())
+    // Graceful: wait for the connections to drain. A hard shutdown (or an
+    // accept failure) makes every connection task return promptly, so this is
+    // bounded either way.
+    if result.is_err() {
+        handle.shutdown();
+    }
+    while connections.join_next().await.is_some() {}
+    result
 }
 
 /// `SecureServingInfo.Serve` (secure_serving.go:~ 150): serve `handler` over

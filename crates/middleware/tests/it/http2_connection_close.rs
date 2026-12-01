@@ -11,6 +11,7 @@
 //! response, or stays usable.
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -122,20 +123,13 @@ impl H2Client {
 
     /// One GET on this connection: the status and the whole body.
     async fn get(&mut self, port: u16, path: &str, user: Option<&str>) -> (StatusCode, String) {
-        let mut req = Request::builder()
-            .method("GET")
-            .uri(format!("https://localhost:{port}{path}"));
-        if let Some(u) = user {
-            req = req.header("x-test-user", u);
-        }
-        let resp = self
-            .sender
-            .send_request(req.body(Empty::<Bytes>::new()).unwrap())
-            .await
-            .expect("the request is sent on this connection");
-        let status = resp.status();
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&body).to_string())
+        get_on(self.sender.clone(), port, path, user).await
+    }
+
+    /// A handle for issuing a request from another task on the same connection
+    /// (an HTTP/2 stream).
+    fn sender(&self) -> SendRequest<Empty<Bytes>> {
+        self.sender.clone()
     }
 
     /// Whether the connection ended within `within`.
@@ -177,6 +171,27 @@ fn serving_options(cert_directory: &str) -> SecureServingOptions {
     serving.server_cert.cert_directory = cert_directory.to_string();
     serving.server_cert.pair_name = "test".into();
     serving
+}
+
+async fn get_on(
+    mut sender: SendRequest<Empty<Bytes>>,
+    port: u16,
+    path: &str,
+    user: Option<&str>,
+) -> (StatusCode, String) {
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(format!("https://localhost:{port}{path}"));
+    if let Some(u) = user {
+        req = req.header("x-test-user", u);
+    }
+    let resp = sender
+        .send_request(req.body(Empty::<Bytes>::new()).unwrap())
+        .await
+        .expect("the request is sent on this connection");
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).to_string())
 }
 
 fn start(router: Router) -> (ServerHandle, u16) {
@@ -223,9 +238,40 @@ impl Drop for GateGuard {
 
 // ---- the transport: a CloseConnection response ends the connection ---------
 
+/// A response body of `chunks` chunks, one every `delay`: still being produced
+/// long after the handler returned the response head.
+fn slow_body(chunks: usize, delay: Duration) -> Body {
+    Body::from_stream(futures::stream::unfold(0usize, move |i| async move {
+        if i >= chunks {
+            return None;
+        }
+        tokio::time::sleep(delay).await;
+        Some((
+            Ok::<_, std::convert::Infallible>(Bytes::from(format!("chunk{i};"))),
+            i + 1,
+        ))
+    }))
+}
+
+fn expected_body(chunks: usize) -> String {
+    (0..chunks).map(|i| format!("chunk{i};")).collect()
+}
+
 fn marker_router() -> Router {
     Router::new()
         .route("/keep", get(|| async { "kept" }))
+        .route(
+            "/slow",
+            get(|| async { slow_body(8, Duration::from_millis(150)).into_response() }),
+        )
+        .route(
+            "/stream-close",
+            get(|| async {
+                let mut resp: Response = slow_body(5, Duration::from_millis(100)).into_response();
+                resp.extensions_mut().insert(CloseConnection);
+                resp
+            }),
+        )
         .route(
             "/close",
             get(|| async {
@@ -280,6 +326,87 @@ async fn close_marker_ends_only_its_own_connection() {
     assert_eq!(other.get(port, "/keep", None).await.0, StatusCode::OK);
     assert!(!other.ended_within(Duration::from_millis(300)).await);
     stop(server).await;
+}
+
+/// The close signal fires when the response HEAD is returned, while the body is
+/// still being produced: GOAWAY must not cut the body short.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_marker_does_not_truncate_a_streaming_body() {
+    let (server, port) = start(marker_router());
+    let mut client = H2Client::connect(port).await;
+    let (status, body) = client.get(port, "/stream-close", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        expected_body(5),
+        "every chunk arrives after the signal"
+    );
+    assert!(client.ended_within(Duration::from_secs(3)).await);
+    stop(server).await;
+}
+
+/// Two streams on one connection: one response asks for the close while the
+/// other is still producing its body. GOAWAY leaves the in-flight stream alone;
+/// the connection ends once it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_marker_lets_a_concurrent_stream_finish() {
+    let (server, port) = start(marker_router());
+    let client = H2Client::connect(port).await;
+    let slow_sender = client.sender();
+    let slow = tokio::spawn(async move { get_on(slow_sender, port, "/slow", None).await });
+    // Let the slow stream start before the closing request.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, body) = get_on(client.sender(), port, "/stream-close", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, expected_body(5));
+    let (status, body) = slow.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, expected_body(8), "the in-flight stream completes");
+    assert!(client.ended_within(Duration::from_secs(3)).await);
+    stop(server).await;
+}
+
+// ---- the server lifecycle ---------------------------------------------------
+
+/// `http.Server.Close`: a hard shutdown stops accepting, ends the open
+/// connections, and only then does the server task finish.
+#[tokio::test(flavor = "multi_thread")]
+async fn hard_shutdown_ends_open_connections_and_the_task() {
+    let (server, port) = start(marker_router());
+    let client = H2Client::connect(port).await;
+    // Registered when accepted, not when the connection task first runs.
+    assert_eq!(server.handle.connection_count(), 1);
+    server.handle.shutdown();
+    let finished = tokio::time::timeout(Duration::from_secs(5), server.task).await;
+    assert!(
+        finished.is_ok(),
+        "the server task finishes after shutdown()"
+    );
+    assert!(client.ended_within(Duration::from_secs(3)).await);
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err(),
+        "the listener is gone"
+    );
+}
+
+/// `http.Server.Shutdown`: a graceful shutdown stops accepting and drains; an
+/// idle HTTP/2 connection gets a GOAWAY and ends, so the task finishes without
+/// a deadline.
+#[tokio::test(flavor = "multi_thread")]
+async fn graceful_shutdown_drains_an_idle_connection() {
+    let (server, port) = start(marker_router());
+    let mut client = H2Client::connect(port).await;
+    assert_eq!(client.get(port, "/keep", None).await.0, StatusCode::OK);
+    server.handle.graceful_shutdown(None);
+    let finished = tokio::time::timeout(Duration::from_secs(5), server.task).await;
+    assert!(
+        finished.is_ok(),
+        "the task finishes once the connection drained"
+    );
+    assert!(client.ended_within(Duration::from_secs(3)).await);
+    assert_eq!(server.handle.connection_count(), 0);
 }
 
 // ---- the filter chain: who gets their connection ended ---------------------

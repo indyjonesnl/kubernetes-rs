@@ -297,22 +297,6 @@ mod tests {
         assert_eq!(back, ms);
     }
 
-    #[test]
-    fn memory_swap_empty_is_skipped_in_serialization() {
-        // An unset/empty memorySwap must not appear in the YAML.
-        let yaml = serde_yaml::to_string(&KubeletConfiguration::default()).unwrap();
-        assert!(!yaml.contains("memorySwap"), "yaml: {yaml}");
-
-        let c = KubeletConfiguration {
-            memory_swap: Some(MemorySwapConfiguration {
-                swap_behavior: String::new(),
-            }),
-            ..Default::default()
-        };
-        let yaml = serde_yaml::to_string(&c).unwrap();
-        assert!(!yaml.contains("memorySwap"), "yaml: {yaml}");
-    }
-
     // ---- kubeReserved / systemReserved (stored verbatim, no validation) ----
 
     #[test]
@@ -341,7 +325,7 @@ mod tests {
         assert!(!c.effective_serialize_image_pulls());
         assert_eq!(c.max_parallel_image_pulls, Some(2));
         assert!(!c.effective_fail_swap_on());
-        assert_eq!(c.memory_swap.as_ref().unwrap().swap_behavior, "NoSwap");
+        assert_eq!(c.memory_swap.swap_behavior, "NoSwap");
         let taints = c.register_with_taints.as_ref().expect("taints");
         assert_eq!(taints.len(), 1);
         assert_eq!(taints[0].key, "foo");
@@ -353,7 +337,7 @@ mod tests {
         back.validate().unwrap();
         assert_eq!(back.max_pods, Some(110));
         assert_eq!(back.fail_swap_on, Some(false));
-        assert_eq!(back.memory_swap.as_ref().unwrap().swap_behavior, "NoSwap");
+        assert_eq!(back.memory_swap.swap_behavior, "NoSwap");
         assert_eq!(
             back.register_with_taints.as_ref().expect("taints")[0].key,
             "foo"
@@ -404,9 +388,9 @@ mod tests {
         assert!(e.contains("locked to true"), "{e}");
 
         let mut cfg = KubeletConfiguration {
-            memory_swap: Some(MemorySwapConfiguration {
+            memory_swap: MemorySwapConfiguration {
                 swap_behavior: "LimitedSwap".into(),
-            }),
+            },
             feature_gates: Some(on),
             ..Default::default()
         };
@@ -416,22 +400,43 @@ mod tests {
         // The gate-off validation arm stays covered by validate_memory_swap(.., false).
     }
 
-    /// `MemorySwap` is a value type upstream (v1beta1/types.go:649,
-    /// `json:"memorySwap,omitempty"`), so a zero struct is omitted when encoding.
+    /// `MemorySwap` is a value type upstream (v1beta1/types.go:649). Go's
+    /// `omitempty` never drops a struct, so the zero value encodes as
+    /// `memorySwap: {}` (as in a real kubelet's /configz).
     #[test]
-    fn memory_swap_zero_value_omitted_like_upstream() {
+    fn memory_swap_zero_value_serialized_like_upstream() {
+        let cfg = KubeletConfiguration::default();
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["memorySwap"], serde_json::json!({}));
+        let back: KubeletConfiguration = serde_json::from_value(json).unwrap();
+        assert_eq!(back.memory_swap, MemorySwapConfiguration::default());
         let cfg = KubeletConfiguration {
-            memory_swap: Some(MemorySwapConfiguration::default()),
-            ..Default::default()
-        };
-        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("memorySwap"));
-        let cfg = KubeletConfiguration {
-            memory_swap: Some(MemorySwapConfiguration {
+            memory_swap: MemorySwapConfiguration {
                 swap_behavior: "NoSwap".into(),
-            }),
+            },
             ..Default::default()
         };
-        assert!(serde_yaml::to_string(&cfg).unwrap().contains("memorySwap"));
+        assert_eq!(
+            serde_json::to_value(&cfg).unwrap()["memorySwap"]["swapBehavior"],
+            "NoSwap"
+        );
+    }
+
+    /// Validation resolves gates on a copy (validation.go:58-64): it must not
+    /// change the process gate state.
+    #[test]
+    fn validation_does_not_mutate_global_gates() {
+        use std::collections::BTreeMap;
+        let before = kubernetes_rs_common::feature_gates::gate_enabled("NodeSwap");
+        let cfg = KubeletConfiguration {
+            feature_gates: Some(BTreeMap::from([("NodeSwap".to_string(), true)])),
+            ..Default::default()
+        };
+        cfg.validate().unwrap();
+        assert_eq!(
+            kubernetes_rs_common::feature_gates::gate_enabled("NodeSwap"),
+            before
+        );
     }
 
     #[test]

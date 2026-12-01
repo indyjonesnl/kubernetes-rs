@@ -82,15 +82,6 @@ pub struct MemorySwapConfiguration {
     pub swap_behavior: String,
 }
 
-/// `is_empty` — the zero `MemorySwapConfiguration` (upstream omits the
-/// `memorySwap` field when it is the zero value; a set-but-empty struct is
-/// equivalent to an unset field, see validation.go's NodeSwap rule).
-fn memory_swap_is_empty(ms: &Option<MemorySwapConfiguration>) -> bool {
-    ms.as_ref()
-        .map(|m| m.swap_behavior.is_empty())
-        .unwrap_or(true)
-}
-
 /// KubeletConfiguration contains the configuration for the Kubelet
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -509,8 +500,10 @@ pub struct KubeletConfiguration {
 
     /// `memorySwap` (v1beta1/types.go:649, NodeSwap feature gate): swap memory
     /// available to container workloads. Zero value (unset) means never set.
-    #[serde(default, skip_serializing_if = "memory_swap_is_empty")]
-    pub memory_swap: Option<MemorySwapConfiguration>,
+    /// A value type upstream (`json:"memorySwap,omitempty"`): Go's omitempty
+    /// never drops a struct, so the zero value encodes as `memorySwap: {}`.
+    #[serde(default)]
+    pub memory_swap: MemorySwapConfiguration,
 
     /// `systemReserved` (v1beta1/types.go:694): reserved resources for system
     /// daemons (`ResourceName=ResourceQuantity` pairs). Stored verbatim.
@@ -982,7 +975,7 @@ impl Default for KubeletConfiguration {
             serialize_image_pulls: None,
             max_parallel_image_pulls: None,
             fail_swap_on: None,
-            memory_swap: None,
+            memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
             kube_reserved: None,
             register_with_taints: None,
@@ -1633,7 +1626,7 @@ impl KubeletConfiguration {
         // validation.go:206-216 (memorySwap): NodeSwap resolved on the local
         // gate copy that already merged this config's featureGates (:58-64).
         if let Err(e) = validate_memory_swap(
-            self.memory_swap.as_ref(),
+            Some(&self.memory_swap),
             local_gates.enabled_by_name("NodeSwap"),
         ) {
             errs.push(e.to_string());

@@ -2288,12 +2288,26 @@ impl CriContainerRuntime {
     /// has no init containers. Errors are swallowed to `None` to match the
     /// bollard runtime's contract.
     pub async fn get_init_container_statuses(&self, pod: &Pod) -> Option<Vec<ContainerStatus>> {
-        let init = pod.spec.as_ref()?.init_containers.as_ref()?;
+        self.try_get_init_container_statuses(pod)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// [`Self::get_init_container_statuses`] that tells "no init containers"
+    /// (`Ok(None)`) from a runtime failure (`Err`).
+    pub async fn try_get_init_container_statuses(
+        &self,
+        pod: &Pod,
+    ) -> Result<Option<Vec<ContainerStatus>>> {
+        let Some(init) = pod.spec.as_ref().and_then(|s| s.init_containers.as_ref()) else {
+            return Ok(None);
+        };
         if init.is_empty() {
-            return None;
+            return Ok(None);
         }
         let names: Vec<String> = init.iter().map(|c| c.name.clone()).collect();
-        let mut statuses = self.statuses_for(pod, &names).await.ok()?;
+        let mut statuses = self.statuses_for(pod, &names).await?;
         // A successfully-terminated plain init container is Ready=true (upstream
         // prober_manager); statuses_for derives ready from RUNNING only, so a
         // completed init container would otherwise report ready=false and fail
@@ -2314,7 +2328,7 @@ impl CriContainerRuntime {
         // should not start app containers if init containers fail on a
         // RestartAlways pod" gets the expected `waiting.reason`.
         fix_not_started_init_waiting_reason(&mut statuses);
-        Some(statuses)
+        Ok(Some(statuses))
     }
 
     /// Statuses for the pod's ephemeral containers, in spec order. `None` if the
@@ -2323,12 +2337,30 @@ impl CriContainerRuntime {
         &self,
         pod: &Pod,
     ) -> Option<Vec<ContainerStatus>> {
-        let ecs = pod.spec.as_ref()?.ephemeral_containers.as_ref()?;
+        self.try_get_ephemeral_container_statuses(pod)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// [`Self::get_ephemeral_container_statuses`] that tells "no ephemeral
+    /// containers" (`Ok(None)`) from a runtime failure (`Err`).
+    pub async fn try_get_ephemeral_container_statuses(
+        &self,
+        pod: &Pod,
+    ) -> Result<Option<Vec<ContainerStatus>>> {
+        let Some(ecs) = pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.ephemeral_containers.as_ref())
+        else {
+            return Ok(None);
+        };
         if ecs.is_empty() {
-            return None;
+            return Ok(None);
         }
         let names: Vec<String> = ecs.iter().map(|c| c.name.clone()).collect();
-        self.statuses_for(pod, &names).await.ok()
+        Ok(Some(self.statuses_for(pod, &names).await?))
     }
 
     /// Decide init-container progress: `(all_init_done, next_index_to_start,
@@ -3484,9 +3516,18 @@ impl CriContainerRuntime {
             });
         }
 
-        let container_statuses = self.get_container_statuses(pod).await?;
-        let running: Vec<&str> = container_statuses
+        // Every group is read fallibly: a runtime error must not read as
+        // "no statuses" and leave stale `Running` states behind.
+        let statuses = TerminatedPodStatuses {
+            container_statuses: self.get_container_statuses(pod).await?,
+            init_container_statuses: self.try_get_init_container_statuses(pod).await?,
+            ephemeral_container_statuses: self.try_get_ephemeral_container_statuses(pod).await?,
+        };
+        let running: Vec<&str> = statuses
+            .container_statuses
             .iter()
+            .chain(statuses.init_container_statuses.iter().flatten())
+            .chain(statuses.ephemeral_container_statuses.iter().flatten())
             .filter(|s| s.state.as_ref().is_some_and(|st| st.running.is_some()))
             .map(|s| s.name.as_str())
             .collect();
@@ -3498,11 +3539,6 @@ impl CriContainerRuntime {
                 ),
             });
         }
-        let statuses = TerminatedPodStatuses {
-            container_statuses,
-            init_container_statuses: self.get_init_container_statuses(pod).await,
-            ephemeral_container_statuses: self.get_ephemeral_container_statuses(pod).await,
-        };
 
         for sandbox in &sandboxes {
             cri.remove_pod_sandbox(&sandbox.id).await?;

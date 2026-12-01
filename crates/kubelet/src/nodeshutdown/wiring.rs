@@ -29,6 +29,7 @@ use tracing::warn;
 
 use super::{Context, ContextError, EventRecorder, KillPodFunc, PodStatusFn};
 use crate::kubelet::{stored_pod_of, PodWorkerState};
+use crate::sync_locks::SyncLocks;
 
 /// The kubelet's `podWorkers` state by pod UID. Pods that never left
 /// `SyncPod` have no entry.
@@ -240,7 +241,9 @@ const STATUS_UPDATE_ATTEMPTS: usize = 5;
 ///
 /// 1. mark the pod `TerminatingPod` (termination requested: the sync loop
 ///    stops restarting its containers, and it counts as active until done);
-/// 2. stop it through `stop_pod`, UID-scoped, with
+/// 2. wait for the pod's in-flight `sync_pod` (the shared `SyncLocks` key), so
+///    the kill is serialized after it, as a `SyncPodKill` queued on the pod's
+///    one worker is, then stop it through `stop_pod`, UID-scoped, with
 ///    `gracePeriodOverride` else `terminationGracePeriodSeconds` else 0, within
 ///    `kill_pod_timeout` (exceeding it records `ExceededGracePeriod`);
 /// 3. reconcile the container statuses from the runtime read after the stop
@@ -250,7 +253,8 @@ const STATUS_UPDATE_ATTEMPTS: usize = 5;
 ///    retrying on a write conflict. Stale `Running` states are never kept;
 ///    when the pod had no sandbox there is nothing to read and the stored
 ///    container statuses are left as they are;
-/// 4. mark it `TerminatedPod`, which lets the volume manager unmount.
+/// 4. mark it `TerminatedPod`, which lets the volume manager unmount, only if
+///    step 3 succeeded; otherwise it stays `TerminatingPod` for a retry.
 ///
 /// `is_evicted` only selects pod-worker metrics upstream; there is nothing to
 /// select here.
@@ -258,6 +262,7 @@ pub fn kill_pod_now(
     handle: Handle,
     storage: Arc<impl Storage + 'static>,
     pod_states: PodStates,
+    sync_locks: Arc<SyncLocks>,
     stop_pod: StopPodFn,
     recorder: Arc<dyn EventRecorder>,
 ) -> KillPodFunc {
@@ -284,7 +289,23 @@ pub fn kill_pod_now(
                 }
             }
 
-            let stop = stop_pod(pod.clone(), grace_period);
+            // The kill runs after any in-flight `sync_pod` of this pod, never
+            // beside it (one pod worker per pod upstream): a sync that already
+            // passed its terminating check would otherwise create the sandbox
+            // and containers after the kill found nothing to stop. The wait
+            // counts against `kill_pod_timeout`, as `killPodNow` waits on the
+            // worker.
+            let lock_key = format!(
+                "{}/{}",
+                pod.metadata.namespace.as_deref().unwrap_or("default"),
+                pod.metadata.name
+            );
+            let stop_inner = stop_pod(pod.clone(), grace_period);
+            let locks = sync_locks.clone();
+            let stop = async move {
+                let _serialized = locks.acquire(lock_key).await;
+                stop_inner.await
+            };
             let timeout = kill_pod_timeout(grace_period);
             let stopped =
                 match block_on(
@@ -356,12 +377,19 @@ pub fn kill_pod_now(
                 warn!("{e}");
             }
 
-            // The containers are stopped whatever happened to the status
-            // write: the worker is done with this pod.
-            pod_states
-                .lock()
-                .unwrap()
-                .insert(uid, PodWorkerState::TerminatedPod);
+            // `TerminatedPod` only once the status reconciliation landed
+            // (`completeTerminating` follows a successful
+            // `SyncTerminatingPod`, whose last step is the status write). A
+            // failed write leaves the pod `TerminatingPod`: it stays active,
+            // so the shutdown manager's next pass kills it again and the
+            // status is retried. Stopping the containers does not make the
+            // API status current.
+            if result.is_ok() {
+                pod_states
+                    .lock()
+                    .unwrap()
+                    .insert(uid, PodWorkerState::TerminatedPod);
+            }
             result
         },
     )
@@ -548,7 +576,14 @@ mod tests {
         stop: StopPodFn,
         events: Arc<Events>,
     ) -> KillPodFunc {
-        kill_pod_now(rt.handle().clone(), storage, st, stop, events)
+        kill_pod_now(
+            rt.handle().clone(),
+            storage,
+            st,
+            Arc::new(SyncLocks::new()),
+            stop,
+            events,
+        )
     }
 
     #[test]
@@ -570,6 +605,60 @@ mod tests {
         assert!(err.contains("runtime down"), "{err}");
         assert!(is_pod_termination_requested(&st, "u-w"));
         assert!(!is_pod_known_terminated(&st, "u-w"));
+    }
+
+    #[test]
+    fn a_failed_status_write_leaves_the_pod_terminating() {
+        // Every CAS attempt loses to a concurrent writer (the status function
+        // itself bumps the stored resourceVersion): the containers are
+        // stopped but the API status is not current, so the pod must not
+        // read as `TerminatedPod` and must stay active for a retry.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let storage = Arc::new(StorageBackend::new_memory());
+        let p = pod("c", "u-c");
+        rt.block_on(storage.create("/registry/pods/default/c", &p))
+            .unwrap();
+        let st = states();
+        let stop: StopPodFn = Arc::new(|_, _| Box::pin(async { Ok(None) }));
+        let kill = kill_with(
+            &rt,
+            storage.clone(),
+            st.clone(),
+            stop,
+            Arc::new(Events(Mutex::new(vec![]))),
+        );
+        let handle = rt.handle().clone();
+        let racing = storage.clone();
+        let mut mutate = move |_: &mut PodStatus| {
+            let racing = racing.clone();
+            handle.block_on(async move {
+                let mut fresh: Pod = racing.get("/registry/pods/default/c").await.unwrap();
+                fresh
+                    .metadata
+                    .annotations
+                    .get_or_insert_with(Default::default)
+                    .insert("bump".into(), uuid_like());
+                racing
+                    .update("/registry/pods/default/c", &fresh)
+                    .await
+                    .unwrap();
+            });
+        };
+        let err = kill(&p, false, Some(1), &mut mutate).unwrap_err();
+        assert!(err.contains("failed to update status of pod"), "{err}");
+        assert!(is_pod_termination_requested(&st, "u-c"));
+        assert!(
+            !is_pod_known_terminated(&st, "u-c"),
+            "a failed status write must not mark the pod TerminatedPod"
+        );
+        let active = filter_out_inactive_pods(vec![Arc::new(p.clone())], &st);
+        assert_eq!(active.len(), 1, "the pod stays active for the retry");
+    }
+
+    fn uuid_like() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        N.fetch_add(1, Ordering::Relaxed).to_string()
     }
 
     #[test]

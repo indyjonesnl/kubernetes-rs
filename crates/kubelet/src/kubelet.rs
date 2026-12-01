@@ -482,7 +482,7 @@ pub struct Kubelet {
     /// same-fullname barrier exists only for static pods (allowStaticPodStart,
     /// startedStaticPodsByFullname). Our name-keyed skip-and-retry is a
     /// kubernetes-rs-specific serialization achieving the same effect.
-    pub pod_sync_locks: crate::sync_locks::SyncLocks,
+    pub pod_sync_locks: Arc<crate::sync_locks::SyncLocks>,
     /// Per-container CrashLoopBackOff state, keyed by
     /// `"{namespace}/{pod}/{container}"`. Source of truth for restartCount +
     /// restart pacing. See [`RestartBackoff`].
@@ -1090,7 +1090,7 @@ impl Kubelet {
             pods_synced,
             volume_manager,
             terminal_finalize_failures: Mutex::new(HashMap::new()),
-            pod_sync_locks: crate::sync_locks::SyncLocks::new(),
+            pod_sync_locks: Arc::new(crate::sync_locks::SyncLocks::new()),
             restart_backoff: Mutex::new(HashMap::new()),
             recently_deleted: Arc::new(Mutex::new(HashMap::new())),
             pod_workers: Arc::new(Mutex::new(HashMap::new())),
@@ -1517,6 +1517,7 @@ impl Kubelet {
             handle.clone(),
             self.storage.clone(),
             self.pod_states.clone(),
+            self.pod_sync_locks.clone(),
             stop_pod,
             recorder,
         );

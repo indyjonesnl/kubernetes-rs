@@ -67,6 +67,11 @@ struct FakeState {
     /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
     /// status message every `StopContainer` fails with.
     stop_container_error: Option<String>,
+    /// `ContainerStatus` fails with this message for containers whose
+    /// `io.kubernetes.container.name` label is the key.
+    container_status_errors: HashMap<String, String>,
+    /// RPCs held at their entry until released (see [`FakeCri::block_rpc`]).
+    gates: HashMap<String, Arc<tokio::sync::Notify>>,
 }
 
 impl FakeState {
@@ -160,6 +165,34 @@ impl FakeCri {
     /// is left running, as when a runtime cannot kill it).
     pub fn fail_stop_container(&self, message: &str) {
         self.state.lock().unwrap().stop_container_error = Some(message.to_string());
+    }
+
+    /// Make `ContainerStatus` fail with `message` for every container whose
+    /// `io.kubernetes.container.name` label is `container_name`.
+    pub fn fail_container_status_for(&self, container_name: &str, message: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .container_status_errors
+            .insert(container_name.to_string(), message.to_string());
+    }
+
+    /// Hold every call to `rpc` (e.g. `"RunPodSandbox"`) at its entry, after it
+    /// is recorded in [`FakeCri::called`], until [`FakeCri::release_rpc`]:
+    /// a deterministic stand-in for a slow runtime, for race tests.
+    pub fn block_rpc(&self, rpc: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .gates
+            .insert(rpc.to_string(), Arc::new(tokio::sync::Notify::new()));
+    }
+
+    /// Let one held call to `rpc` proceed and stop holding later ones.
+    pub fn release_rpc(&self, rpc: &str) {
+        if let Some(gate) = self.state.lock().unwrap().gates.remove(rpc) {
+            gate.notify_one();
+        }
     }
 
     /// Undo [`FakeCri::fail_stop_container`].
@@ -310,8 +343,15 @@ fake_runtime_service! {
     ) -> Result<Response<v1::RunPodSandboxResponse>, Status> {
         let config = request.into_inner().config.unwrap_or_default();
         let meta = config.metadata.clone().unwrap_or_default();
+        let gate = {
+            let mut st = self.state.lock().unwrap();
+            st.record("RunPodSandbox");
+            st.gates.get("RunPodSandbox").cloned()
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         let mut st = self.state.lock().unwrap();
-        st.record("RunPodSandbox");
         if st.sandboxes.iter().any(|s| s.metadata.as_ref() == Some(&meta)) {
             return Err(Status::already_exists(format!(
                 "failed to reserve sandbox name \"{}_{}_{}_{}\"",
@@ -470,6 +510,13 @@ fake_runtime_service! {
         let Some(c) = st.containers.iter().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id:?} not found")));
         };
+        if let Some(message) = c
+            .labels
+            .get("io.kubernetes.container.name")
+            .and_then(|n| st.container_status_errors.get(n))
+        {
+            return Err(Status::internal(message.clone()));
+        }
         let (started_at, finished_at) = st.container_times.get(&id).copied().unwrap_or_default();
         let image_ref = c
             .image

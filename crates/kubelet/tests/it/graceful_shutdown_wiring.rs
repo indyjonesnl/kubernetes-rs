@@ -547,35 +547,67 @@ fn kill_pod_func_stops_every_sandbox_of_the_pod_uid() {
 
 #[test]
 #[serial_test::serial]
-fn shutdown_racing_a_pod_sync_leaves_nothing_running() {
-    // Shutdown while `sync_pod` is in flight: once both finish, the pod is
-    // `TerminatedPod` and the sync did not resurrect a sandbox or container.
+fn shutdown_waits_for_an_in_flight_sync_and_nothing_starts_after_it() {
+    // Deterministic race: `sync_pod` has passed its terminating check and is
+    // held inside RunPodSandbox (a slow runtime). Shutdown starts meanwhile.
+    // The kill must wait for that sync (one worker per pod) and then stop what
+    // it created; nothing may be created after the kill began stopping.
     run(|| async {
         let t = new_test_kubelet().await;
         let p = pod("default", "racy", "uid-racy");
         store(&t, &p).await;
-        t.kubelet.sync_pod(&p).await.unwrap();
-        let live: Pod = t.storage.get("/registry/pods/default/racy").await.unwrap();
+        t.fake.block_rpc("RunPodSandbox");
+
+        let kubelet = t.kubelet.clone();
+        let to_sync = p.clone();
+        let sync = tokio::spawn(async move { kubelet.sync_pod(&to_sync).await });
+        while count(&t.fake, "RunPodSandbox") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
 
         let cb = t
             .kubelet
             .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
         let kill = cb.kill_pod_func.clone();
-        let target = live.clone();
-        let killer = on_thread(move || {
+        let target = p.clone();
+        let kill_task = tokio::spawn(on_thread(move || {
             let mut mutate = mark_shutdown;
             kill(&target, false, Some(1), &mut mutate)
-        });
-        let kubelet = t.kubelet.clone();
-        let syncing = async move { kubelet.sync_pod(&live).await };
-        let (killed, _synced) = tokio::join!(killer, syncing);
-        killed.expect("kill succeeds");
+        }));
+        let state_of = |t: &TestKubelet| {
+            t.kubelet
+                .pod_states
+                .lock()
+                .unwrap()
+                .get("uid-racy")
+                .cloned()
+        };
+        while !matches!(state_of(&t), Some(PodWorkerState::TerminatingPod)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !kill_task.is_finished() && count(&t.fake, "StopContainer") == 0,
+            "the kill must wait for the in-flight sync: {:?}",
+            t.fake.called()
+        );
 
-        assert!(matches!(
-            t.kubelet.pod_states.lock().unwrap().get("uid-racy"),
-            Some(PodWorkerState::TerminatedPod)
-        ));
-        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+        t.fake.release_rpc("RunPodSandbox");
+        sync.await.unwrap().ok();
+        kill_task.await.unwrap().expect("kill succeeds");
+
+        let called = t.fake.called();
+        let last_create = called.iter().rposition(|c| c == "CreateContainer");
+        let first_stop = called.iter().position(|c| c == "StopContainer");
+        assert!(
+            last_create.is_some() && first_stop.is_some(),
+            "the sync created containers and the kill stopped them: {called:?}"
+        );
+        assert!(
+            last_create < first_stop,
+            "created after the kill began: {called:?}"
+        );
+        assert!(t.fake.sandboxes().is_empty(), "{called:?}");
         assert!(
             t.fake
                 .containers()
@@ -584,5 +616,114 @@ fn shutdown_racing_a_pod_sync_leaves_nothing_running() {
             "{:?}",
             t.fake.containers()
         );
+        assert!(matches!(state_of(&t), Some(PodWorkerState::TerminatedPod)));
     });
+}
+
+/// Started pod `name`/`uid`, plus a kill target whose spec also lists an
+/// init or ephemeral container `extra` that the runtime reports `Running`.
+async fn started_pod_with_extra_container(
+    t: &TestKubelet,
+    name: &str,
+    uid: &str,
+    field: &str,
+    extra: &str,
+) -> Pod {
+    use kubernetes_rs_kubelet::cri_runtime::translate::labels;
+    let p = pod("default", name, uid);
+    store(t, &p).await;
+    t.kubelet.sync_pod(&p).await.unwrap();
+    let mut target: Pod = t
+        .storage
+        .get(&format!("/registry/pods/default/{name}"))
+        .await
+        .unwrap();
+    let mut spec = serde_json::to_value(target.spec.as_ref().unwrap()).unwrap();
+    spec[field] = serde_json::json!([{"name": extra, "image": "busybox"}]);
+    target.spec = Some(serde_json::from_value(spec).unwrap());
+    t.fake.add_container(
+        &format!("{extra}-id"),
+        &[(labels::POD_UID, uid), (labels::CONTAINER_NAME, extra)],
+        kubernetes_rs_cri::v1::ContainerState::ContainerRunning,
+    );
+    target
+}
+
+async fn kill_expecting_error(t: &TestKubelet, target: Pod) -> String {
+    let cb = t
+        .kubelet
+        .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+    let kill = cb.kill_pod_func.clone();
+    on_thread(move || {
+        let mut mutate = mark_shutdown;
+        kill(&target, false, Some(1), &mut mutate)
+    })
+    .await
+    .expect_err("the kill must fail")
+}
+
+#[test]
+#[serial_test::serial]
+fn init_and_ephemeral_status_retrieval_failures_fail_the_kill() {
+    // A runtime error reading init/ephemeral statuses is not "no statuses":
+    // it would keep stale `Running` states, so the kill fails, the pod stays
+    // `TerminatingPod` and the status is not rewritten.
+    for (field, extra, uid) in [
+        ("initContainers", "init-x", "uid-init-err"),
+        ("ephemeralContainers", "debug-x", "uid-eph-err"),
+    ] {
+        run(move || async move {
+            let t = new_test_kubelet().await;
+            let name = format!("err-{extra}");
+            let target = started_pod_with_extra_container(&t, &name, uid, field, extra).await;
+            t.fake.fail_container_status_for(extra, "status boom");
+            let err = kill_expecting_error(&t, target).await;
+            assert!(err.contains("status boom"), "{field}: {err}");
+            assert!(
+                matches!(
+                    t.kubelet.pod_states.lock().unwrap().get(uid),
+                    Some(PodWorkerState::TerminatingPod)
+                ),
+                "{field}: must stay TerminatingPod"
+            );
+            let stored: Pod = t
+                .storage
+                .get(&format!("/registry/pods/default/{name}"))
+                .await
+                .unwrap();
+            assert_ne!(
+                stored.status.as_ref().and_then(|s| s.phase.clone()),
+                Some(Phase::Failed),
+                "{field}"
+            );
+        });
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn init_and_ephemeral_containers_still_running_after_the_kill_fail_it() {
+    // `detected running containers after a successful KillPod, CRI
+    // violation` covers every container group, not just the app containers.
+    for (field, extra, uid) in [
+        ("initContainers", "init-y", "uid-init-run"),
+        ("ephemeralContainers", "debug-y", "uid-eph-run"),
+    ] {
+        run(move || async move {
+            let t = new_test_kubelet().await;
+            let name = format!("run-{extra}");
+            let target = started_pod_with_extra_container(&t, &name, uid, field, extra).await;
+            let err = kill_expecting_error(&t, target).await;
+            assert!(err.contains("CRI violation"), "{field}: {err}");
+            assert!(err.contains(extra), "{field}: {err}");
+            assert!(
+                !t.fake.sandboxes().is_empty(),
+                "{field}: sandbox stays for the retry"
+            );
+            assert!(matches!(
+                t.kubelet.pod_states.lock().unwrap().get(uid),
+                Some(PodWorkerState::TerminatingPod)
+            ));
+        });
+    }
 }

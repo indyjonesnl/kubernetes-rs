@@ -416,6 +416,24 @@ mod tests {
         // The gate-off validation arm stays covered by validate_memory_swap(.., false).
     }
 
+    /// `MemorySwap` is a value type upstream (v1beta1/types.go:649,
+    /// `json:"memorySwap,omitempty"`), so a zero struct is omitted when encoding.
+    #[test]
+    fn memory_swap_zero_value_omitted_like_upstream() {
+        let cfg = KubeletConfiguration {
+            memory_swap: Some(MemorySwapConfiguration::default()),
+            ..Default::default()
+        };
+        assert!(!serde_yaml::to_string(&cfg).unwrap().contains("memorySwap"));
+        let cfg = KubeletConfiguration {
+            memory_swap: Some(MemorySwapConfiguration {
+                swap_behavior: "NoSwap".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(serde_yaml::to_string(&cfg).unwrap().contains("memorySwap"));
+    }
+
     #[test]
     fn register_with_taints_empty_effect_accepted_like_upstream() {
         // CheckTaintValidation (pkg/util/taints/taints.go:273) skips an empty effect.

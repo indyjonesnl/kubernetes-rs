@@ -950,6 +950,27 @@ mod feature_gates_flag_tests {
         assert!(Args::try_parse_from(["kubelet", "--node-name", "n"]).is_err());
     }
 
+    /// `--node-labels` (options.go:110) is a `ConfigurationMap`: the comma form
+    /// and the repeated flag both accumulate into the same label map.
+    #[test]
+    fn node_labels_flag_comma_and_repeated_forms_agree() {
+        let labels = |argv: &[&str]| {
+            let mut v = vec!["kubelet", "--hostname-override", "n"];
+            v.extend_from_slice(argv);
+            config::parse_node_labels(&Args::try_parse_from(v).unwrap().node_labels).unwrap()
+        };
+        let comma = labels(&["--node-labels=environment=production,region=eu"]);
+        let repeated = labels(&[
+            "--node-labels=environment=production",
+            "--node-labels=region=eu",
+        ]);
+        assert_eq!(comma, repeated);
+        assert_eq!(comma["environment"], "production");
+        assert_eq!(comma["region"], "eu");
+        // No `=`: empty value, as ConfigurationMap.Set.
+        assert_eq!(labels(&["--node-labels=dedicated"])["dedicated"], "");
+    }
+
     /// Upstream `--feature-gates` (component-base featuregate `Set`,
     /// feature_gate.go:340-359) is applied process-wide from the flag.
     #[test]

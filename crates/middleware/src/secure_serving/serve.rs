@@ -780,25 +780,30 @@ async fn serve_connection(
     }
 }
 
-/// `Errno.Temporary()` (syscall_unix.go): EINTR, EMFILE, ENFILE, or a timeout
-/// (EAGAIN / EWOULDBLOCK / ETIMEDOUT). Linux errno values.
+/// What `FD.Accept` retries inside `net.Listener.Accept`, never surfacing it
+/// to `Serve` (internal/poll/fd_unix.go:616-628): `EINTR`, `EAGAIN` (after the
+/// poller wait) and `ECONNABORTED` ("a socket on the listen queue was closed
+/// before we Accept()ed it; it's a silly error, so try again").
+fn is_retried_inside_accept(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionAborted
+    )
+}
+
+/// An accept error `Serve` backs off on (net/http/server.go:3429,
+/// `ne.Temporary()`): `OpError.Temporary` (net/net.go:547-552) treats
+/// `ECONNRESET` and `ECONNABORTED` from `accept` as temporary, and
+/// `Errno.Temporary()` (syscall_unix.go) is `EINTR`, `EMFILE`, `ENFILE` or a
+/// timeout. `ECONNRESET` is not retried inside `Accept`, so it reaches this
+/// backoff. Linux errno values.
 fn is_temporary_accept_error(e: &io::Error) -> bool {
     const EMFILE: i32 = 24;
     const ENFILE: i32 = 23;
     matches!(
         e.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
     ) || matches!(e.raw_os_error(), Some(EMFILE) | Some(ENFILE))
-}
-
-/// A connection that was reset or aborted before `accept` returned it
-/// (`ECONNABORTED`): Go's `netFD.accept` retries these immediately and never
-/// surfaces them to `Serve` (fd_unix.go).
-fn is_aborted_before_accept(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
-    )
 }
 
 /// The accept loop (`http.Server.Serve`, net/http/server.go:3420-3451): one
@@ -806,6 +811,13 @@ fn is_aborted_before_accept(e: &io::Error) -> bool {
 /// every connection task has. A temporary accept error backs off
 /// exponentially (5ms doubling, capped at 1s, reset by a successful accept); a
 /// permanent one ends the loop and is returned to [`ServerHandle::task`].
+///
+/// Deliberate divergence from Go: on a permanent accept error `Serve` returns
+/// and leaves the accepted connections running as detached goroutines. Here the
+/// connection tasks are owned by this loop (a dropped `JoinSet` would abort
+/// them), so the error triggers a hard shutdown and a join, which keeps the
+/// server task bounded instead of leaving a broken listener's connections
+/// ownerless.
 async fn accept_loop(
     listener: tokio::net::TcpListener,
     handler: Router,
@@ -826,7 +838,7 @@ async fn accept_loop(
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             r = listener.accept() => match r {
                 Ok((tcp, _addr)) => tcp,
-                Err(e) if is_aborted_before_accept(&e) => continue,
+                Err(e) if is_retried_inside_accept(&e) => continue,
                 Err(e) if is_temporary_accept_error(&e) => {
                     temp_delay = if temp_delay.is_zero() {
                         Duration::from_millis(5)
@@ -922,4 +934,60 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
         }
     });
     Ok(ServerHandle { handle, task })
+}
+
+#[cfg(test)]
+mod accept_error_tests {
+    //! `http.Server.Serve` accept-error classification (net/http/server.go:3420-3451,
+    //! internal/poll/fd_unix.go:616-628, net/net.go:547-552).
+    use super::*;
+
+    fn kind(k: io::ErrorKind) -> io::Error {
+        io::Error::from(k)
+    }
+
+    #[test]
+    fn retried_inside_accept_is_immediate() {
+        for k in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionAborted,
+        ] {
+            assert!(is_retried_inside_accept(&kind(k)), "{k:?}");
+            assert!(!is_temporary_accept_error(&kind(k)), "{k:?} has no backoff");
+        }
+    }
+
+    #[test]
+    fn connection_reset_backs_off_instead_of_spinning() {
+        // ECONNRESET reaches `Serve`, which treats it as temporary.
+        let e = kind(io::ErrorKind::ConnectionReset);
+        assert!(!is_retried_inside_accept(&e));
+        assert!(is_temporary_accept_error(&e));
+    }
+
+    #[test]
+    fn fd_exhaustion_and_timeouts_back_off() {
+        for e in [
+            io::Error::from_raw_os_error(24), // EMFILE
+            io::Error::from_raw_os_error(23), // ENFILE
+            kind(io::ErrorKind::TimedOut),
+        ] {
+            assert!(is_temporary_accept_error(&e), "{e:?}");
+            assert!(!is_retried_inside_accept(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_permanent() {
+        for k in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::NotConnected,
+        ] {
+            let e = kind(k);
+            assert!(!is_retried_inside_accept(&e), "{k:?}");
+            assert!(!is_temporary_accept_error(&e), "{k:?}");
+        }
+    }
 }

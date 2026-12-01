@@ -877,46 +877,11 @@ pub fn service_account_token_manager(
     )
 }
 
-/// The `volumeManager.WaitForAllPodsUnmount` shim. Upstream runs one
-/// goroutine per pod and waits for all of them (`volume_manager.go:513-535`);
-/// this runs the waits sequentially — a documented deviation — while keeping
-/// the per-pod timeout equal to the remaining time on the shutdown context
-/// (`nodeshutdown_manager.go:166-206`).
-struct VolumeUnmountShim {
-    handle: Handle,
-    volume_manager: Arc<crate::volume_manager::VolumeManager>,
-}
-
-impl crate::nodeshutdown::VolumeManager for VolumeUnmountShim {
-    fn wait_for_all_pods_unmount(
-        &self,
-        ctx: &crate::nodeshutdown::Context,
-        pods: &[Arc<Pod>],
-    ) -> Result<(), String> {
-        for pod in pods {
-            if let Some(err) = ctx.err() {
-                return Err(err.to_string());
-            }
-            let Some(remaining) = ctx.deadline_remaining() else {
-                return Err("context done".to_string());
-            };
-            let pod_clone = pod.clone();
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            let vm = self.volume_manager.clone();
-            self.handle.spawn(async move {
-                let _ = vm.wait_for_unmount_within(&pod_clone, remaining).await;
-                let _ = tx.send(());
-            });
-            // Block until the spawned wait finishes (or the task is lost):
-            // the same first-wins `select` upstream gets from WaitForUnmount
-            // plus wg.Wait().
-            let _ = rx.recv();
-        }
-        if let Some(err) = ctx.err() {
-            return Err(err.to_string());
-        }
-        Ok(())
-    }
+/// What [`Kubelet::shutdown_callbacks`] hands the shutdown manager.
+pub struct ShutdownCallbacks {
+    pub get_pods_func: crate::nodeshutdown::ActivePodsFunc,
+    pub kill_pod_func: crate::nodeshutdown::KillPodFunc,
+    pub volume_manager: Arc<dyn crate::nodeshutdown::VolumeManager>,
 }
 
 /// A sync `EventRecorder` shim over the storage-backed recorder. Events are
@@ -1509,6 +1474,75 @@ impl Kubelet {
         true
     }
 
+    /// The callbacks the graceful node shutdown manager runs on, built from
+    /// this kubelet's pod workers, storage, CRI runtime and volume manager.
+    /// Public so tests can drive them directly.
+    pub fn shutdown_callbacks(
+        &self,
+        handle: Handle,
+        recorder: Arc<dyn crate::nodeshutdown::EventRecorder>,
+    ) -> ShutdownCallbacks {
+        use crate::nodeshutdown::wiring;
+
+        // `Kubelet.GetActivePods` (kubelet_pods.go:207).
+        let get_pods_func: crate::nodeshutdown::ActivePodsFunc = {
+            let pod_cache = self.pod_cache.clone();
+            let node_name = self.node_name.clone();
+            let pod_states = self.pod_states.clone();
+            Arc::new(move || {
+                let node_pods = crate::podcertificate::PodManager::get_pods(&*pod_cache)
+                    .into_iter()
+                    .filter(|p| {
+                        p.spec.as_ref().and_then(|s| s.node_name.as_deref())
+                            == Some(node_name.as_str())
+                    })
+                    .collect();
+                wiring::filter_out_inactive_pods(node_pods, &pod_states)
+            })
+        };
+
+        let stop_pod: wiring::StopPodFn = {
+            let runtime = self.runtime.clone();
+            Arc::new(move |pod: Pod, grace: i64| {
+                let runtime = runtime.clone();
+                Box::pin(async move {
+                    runtime
+                        .stop_pod_for(&pod, grace)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+            })
+        };
+        let kill_pod_func = wiring::kill_pod_now(
+            handle.clone(),
+            self.storage.clone(),
+            self.pod_states.clone(),
+            stop_pod,
+            recorder,
+        );
+
+        let wait_for_unmount: wiring::WaitForUnmountFn = {
+            let volume_manager = self.volume_manager.clone();
+            Arc::new(move |pod: Arc<Pod>, timeout: Duration| {
+                let volume_manager = volume_manager.clone();
+                Box::pin(async move {
+                    volume_manager
+                        .wait_for_unmount_within(&pod, timeout)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+            })
+        };
+        let volume_manager: Arc<dyn crate::nodeshutdown::VolumeManager> =
+            Arc::new(wiring::VolumeUnmountShim::new(handle, wait_for_unmount));
+
+        ShutdownCallbacks {
+            get_pods_func,
+            kill_pod_func,
+            volume_manager,
+        }
+    }
+
     /// Build and start the graceful node shutdown manager
     /// (`pkg/kubelet/kubelet.go:1092-1106` + `:1771`, `:1060`): mirrors upstream
     /// `initializeRuntimeDependentModules`, which runs after the runtime is up
@@ -1518,27 +1552,18 @@ impl Kubelet {
     /// `start` spawns the D-Bus watch loop; the manager is a stub when the
     /// `GracefulNodeShutdown` gate is off or the configuration is empty, which
     /// keeps this a no-op on such nodes (nodeshutdown_manager.go:66-122).
-    fn start_shutdown_manager(self: &Arc<Self>) {
+    pub fn start_shutdown_manager(self: &Arc<Self>) {
         let handle = Handle::current();
-        let pod_cache = self.pod_cache.clone();
-        let node_name = self.node_name.clone();
-        let get_pods_func: crate::nodeshutdown::ActivePodsFunc = {
-            let node_name = node_name.clone();
-            Arc::new(move || {
-                crate::podcertificate::PodManager::get_pods(&*pod_cache)
-                    .into_iter()
-                    .filter(|p| {
-                        p.spec.as_ref().and_then(|s| s.node_name.as_deref())
-                            == Some(node_name.as_str())
-                            && p.metadata.deletion_timestamp.is_none()
-                            && !matches!(
-                                p.status.as_ref().and_then(|s| s.phase.as_ref()),
-                                Some(Phase::Succeeded) | Some(Phase::Failed)
-                            )
-                    })
-                    .collect()
-            })
-        };
+        let recorder = Arc::new(StorageEventRecorder {
+            recorder: self.node_event_recorder.clone(),
+            node_name: self.node_name.clone(),
+            handle: handle.clone(),
+        });
+        let ShutdownCallbacks {
+            get_pods_func,
+            kill_pod_func,
+            volume_manager,
+        } = self.shutdown_callbacks(handle.clone(), recorder.clone());
 
         let weak = Arc::downgrade(self);
         let sync_handle = handle.clone();
@@ -1548,63 +1573,6 @@ impl Kubelet {
                     let _ = k.update_node_status().await;
                 });
             }
-        });
-
-        let runtime = self.runtime.clone();
-        let storage = self.storage.clone();
-        let handle2 = handle.clone();
-        let kill_pod_func: crate::nodeshutdown::KillPodFunc = Arc::new(
-            move |pod: &Pod,
-                  _is_evicted: bool,
-                  _grace_period: Option<i64>,
-                  status_mut: crate::nodeshutdown::PodStatusFn<'_>|
-                  -> Result<(), String> {
-                // `killPodNow` (pkg/kubelet/pod_workers.go:1683-1718) drives the
-                // pod worker to `SyncPodKill`; there is no pod-worker state
-                // machine here, so the honest equivalent is: stop and remove
-                // the pod's sandboxes via the CRI, then best-effort persist a
-                // status with the mutation applied (upstream persists the
-                // status through the worker; see the PR description).
-                let mut synthetic = PodStatus::default();
-                status_mut(&mut synthetic);
-                let pod_clone = pod.clone();
-                let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-                let runtime = runtime.clone();
-                let storage = storage.clone();
-                let kill_handle = handle2.clone();
-                kill_handle.spawn(async move {
-                    if let Err(e) = runtime.stop_and_remove_pod_for(&pod_clone).await {
-                        let _ = tx.send(Err(e.to_string()));
-                        return;
-                    }
-                    // Best-effort status persist: the synthetic status is
-                    // applied to the stored pod (same pattern as eviction's
-                    // kill path), keyed by build_key("pods", ns, name).
-                    let key = build_key(
-                        "pods",
-                        pod_clone.metadata.namespace.as_deref(),
-                        &pod_clone.metadata.name,
-                    );
-                    if let Ok(mut stored) = storage.get::<Pod>(&key).await {
-                        stored.status = Some(synthetic.clone());
-                        let _ = storage.update_status(&key, &stored).await;
-                    }
-                    let _ = tx.send(Ok(()));
-                });
-                rx.recv()
-                    .unwrap_or(Err("kill worker thread died".to_string()))
-            },
-        );
-
-        let volume_manager = Arc::new(VolumeUnmountShim {
-            handle: handle.clone(),
-            volume_manager: self.volume_manager.clone(),
-        });
-
-        let recorder = Arc::new(StorageEventRecorder {
-            recorder: self.node_event_recorder.clone(),
-            node_name: self.node_name.clone(),
-            handle: handle.clone(),
         });
 
         let cfg = crate::nodeshutdown::Config {

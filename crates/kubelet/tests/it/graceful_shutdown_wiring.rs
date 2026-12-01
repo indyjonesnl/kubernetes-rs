@@ -221,3 +221,217 @@ fn sync_pod_rejects_pending_pod_when_shutdown_manager_rejects() {
         );
     });
 }
+
+// ---- the callbacks handed to the shutdown manager --------------------------
+
+use kubernetes_rs_common::resources::PodStatus;
+use kubernetes_rs_kubelet::kubelet::PodWorkerState;
+use kubernetes_rs_kubelet::nodeshutdown::EventRecorder;
+
+struct NoEvents;
+impl EventRecorder for NoEvents {
+    fn event(
+        &self,
+        _object: &kubernetes_rs_common::resources::ObjectReference,
+        _event_type: &str,
+        _reason: &str,
+        _message: &str,
+    ) {
+    }
+}
+
+/// Run a blocking shutdown callback the way the manager does: on a plain
+/// thread, while the kubelet's runtime keeps serving the tasks it spawns.
+async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+fn mark_shutdown(status: &mut PodStatus) {
+    status.phase = Some(Phase::Failed);
+    status.reason = Some("Terminated".to_string());
+    status.message = Some("Pod was terminated in response to imminent node shutdown.".to_string());
+}
+
+#[test]
+#[serial_test::serial]
+fn kill_pod_func_stops_with_the_grace_period_and_keeps_the_status() {
+    // `killPodNow`: the grace period reaches the CRI `StopContainer`, the
+    // sandbox is removed, the status function runs on the stored status (not
+    // an empty one), and the pod ends `TerminatedPod`.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "web-0", "uid-kill");
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        let key = "/registry/pods/default/web-0";
+        let before: Pod = t.storage.get(key).await.unwrap();
+        let before_status = before.status.clone().expect("sync_pod persists a status");
+        assert!(
+            before_status
+                .container_statuses
+                .as_ref()
+                .is_some_and(|c| !c.is_empty()),
+            "precondition: the started pod reports container statuses: {before_status:?}"
+        );
+        assert_eq!(t.fake.sandboxes().len(), 1, "{:?}", t.fake.called());
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        let target = before.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&target, false, Some(7), &mut mutate)
+        })
+        .await
+        .expect("kill succeeds");
+
+        assert_eq!(t.fake.stop_timeouts(), vec![7], "{:?}", t.fake.called());
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.called());
+
+        let after: Pod = t.storage.get(key).await.unwrap();
+        let status = after.status.expect("status persisted");
+        assert_eq!(status.phase, Some(Phase::Failed), "{status:?}");
+        assert_eq!(status.reason.as_deref(), Some("Terminated"), "{status:?}");
+        assert_eq!(
+            serde_json::to_value(&status.container_statuses).unwrap(),
+            serde_json::to_value(&before_status.container_statuses).unwrap(),
+            "existing container statuses must survive the shutdown mutation"
+        );
+        assert_eq!(status.pod_ip, before_status.pod_ip);
+        assert_eq!(status.start_time, before_status.start_time);
+        assert!(matches!(
+            t.kubelet.pod_states.lock().unwrap().get("uid-kill"),
+            Some(PodWorkerState::TerminatedPod)
+        ));
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn kill_pod_func_falls_back_to_the_pods_termination_grace_period() {
+    // `gracePeriodOverride` else `spec.terminationGracePeriodSeconds`
+    // (pod_workers.go:1685-1691).
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let mut p = pod("default", "web-1", "uid-tgp");
+        p.spec.as_mut().unwrap().termination_grace_period_seconds = Some(11);
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        let live: Pod = t.storage.get("/registry/pods/default/web-1").await.unwrap();
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, None, &mut mutate)
+        })
+        .await
+        .unwrap();
+        assert_eq!(t.fake.stop_timeouts(), vec![11], "{:?}", t.fake.called());
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn kill_pod_func_leaves_a_recreated_pod_alone() {
+    // A pod recreated under the same name has a new UID: the old pod's
+    // shutdown status must not land on it (status_manager.go:1051-1060).
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let old = pod("default", "web-2", "uid-old");
+        let new = pod("default", "web-2", "uid-new");
+        store(&t, &new).await;
+
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&old, false, Some(1), &mut mutate)
+        })
+        .await
+        .unwrap();
+        let stored: Pod = t.storage.get("/registry/pods/default/web-2").await.unwrap();
+        assert!(
+            stored.status.as_ref().and_then(|s| s.phase.clone()) != Some(Phase::Failed),
+            "{:?}",
+            stored.status
+        );
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn active_pods_follow_the_pod_worker_not_the_api_deletion() {
+    // `GetActivePods` (kubelet_pods.go:207, :1128-1155): a pod with a
+    // deletionTimestamp is still active while its worker has not finished it;
+    // a worker-finished pod and an idle terminal pod are not.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let mk = |name: &str, uid: &str, phase: Option<Phase>, deleting: bool| {
+            let mut p = pod("default", name, uid);
+            p.metadata.deletion_timestamp = deleting.then(chrono::Utc::now);
+            p.status = phase.map(|ph| PodStatus {
+                phase: Some(ph),
+                ..Default::default()
+            });
+            p
+        };
+        let pods = [
+            mk("running", "u-run", Some(Phase::Running), false),
+            mk("deleting", "u-del", Some(Phase::Running), true),
+            mk("done", "u-done", Some(Phase::Succeeded), false),
+            mk("terminal-terminating", "u-tt", Some(Phase::Failed), false),
+            mk("worker-finished", "u-fin", Some(Phase::Running), true),
+        ];
+        for p in &pods {
+            t.kubelet
+                .pod_cache
+                .handle_pod_update(p.clone(), &*t.kubelet.pod_certificate_manager);
+        }
+        {
+            let mut states = t.kubelet.pod_states.lock().unwrap();
+            states.insert("u-tt".into(), PodWorkerState::TerminatingPod);
+            states.insert("u-fin".into(), PodWorkerState::TerminatedPod);
+        }
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let mut names: Vec<String> = (cb.get_pods_func)()
+            .iter()
+            .map(|p| p.metadata.name.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["deleting", "running", "terminal-terminating"]);
+    });
+}
+
+#[serial_test::serial]
+#[tokio::test]
+async fn start_shutdown_manager_installs_the_real_manager_when_configured() {
+    // `kl.shutdownManager.Start()` with a non-empty configuration: the stub
+    // is replaced. D-Bus is unreachable here, which upstream logs and
+    // survives (kubelet.go:1771), so the manager stays installed.
+    let t = new_test_kubelet().await;
+    let k = Arc::new(
+        Arc::try_unwrap(t.kubelet)
+            .ok()
+            .expect("sole owner")
+            .with_shutdown_grace_periods(
+                Some(Duration::from_secs(30)),
+                Some(Duration::from_secs(10)),
+                None,
+            ),
+    );
+    assert!(k.shutdown_manager.lock().unwrap().is_stub());
+    k.start_shutdown_manager();
+    assert!(
+        !k.shutdown_manager.lock().unwrap().is_stub(),
+        "a configured kubelet must run the real manager"
+    );
+}

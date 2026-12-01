@@ -9,6 +9,7 @@
 pub mod linux;
 pub mod storage;
 pub mod systemd;
+pub mod wiring;
 
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};

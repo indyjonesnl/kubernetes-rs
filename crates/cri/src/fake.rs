@@ -62,6 +62,8 @@ struct FakeState {
     log_paths: HashMap<String, String>,
     /// Upstream `FakeRuntimeService.InjectError("ReopenContainerLog", ..)`.
     reopen_log_error: Option<String>,
+    /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
+    stop_timeouts: Vec<i64>,
 }
 
 impl FakeState {
@@ -160,6 +162,11 @@ impl FakeCri {
     /// The `sandbox_config` of every `PullImage` call, in order.
     pub fn pull_sandbox_configs(&self) -> Vec<Option<v1::PodSandboxConfig>> {
         self.state.lock().unwrap().pull_sandbox_configs.clone()
+    }
+
+    /// The `timeout` (grace period, seconds) of every `StopContainer`, in order.
+    pub fn stop_timeouts(&self) -> Vec<i64> {
+        self.state.lock().unwrap().stop_timeouts.clone()
     }
 
     pub fn called(&self) -> Vec<String> {
@@ -391,9 +398,11 @@ fake_runtime_service! {
         &self,
         request: Request<v1::StopContainerRequest>,
     ) -> Result<Response<v1::StopContainerResponse>, Status> {
-        let id = request.into_inner().container_id;
+        let request = request.into_inner();
+        let id = request.container_id;
         let mut st = self.state.lock().unwrap();
         st.record("StopContainer");
+        st.stop_timeouts.push(request.timeout);
         let Some(c) = st.containers.iter_mut().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id} not found")));
         };

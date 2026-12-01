@@ -535,11 +535,6 @@ pub fn node_log_query_gate_enabled() -> bool {
     kubernetes_rs_common::feature_gates::gate_enabled("NodeLogQuery").unwrap_or(false)
 }
 
-/// `utilfeature.DefaultFeatureGate.Enabled(features.NodeSwap)`.
-pub fn node_swap_gate_enabled() -> bool {
-    kubernetes_rs_common::feature_gates::gate_enabled("NodeSwap").unwrap_or(false)
-}
-
 /// Validate the `memorySwap` config (validation.go:206-216). `swap_gate_on` is
 /// the resolved NodeSwap gate value; passed explicitly so the gate-off path is
 /// testable without a global gate setter.
@@ -618,24 +613,18 @@ pub fn is_kubelet_label(key: &str) -> bool {
 }
 
 /// Parse `--node-labels` items (comma-separated `key=value` pairs) into a map.
-/// Each item must contain a `=` and a non-empty key; a parse failure is an
-/// error, mirroring upstream's ConfigurationMap parse errors (options.go:300-301).
+/// Port of `ConfigurationMap.Set`: an item without `=` gets an empty value; an
+/// empty key is rejected later by `validate_node_labels` (IsQualifiedName), as upstream.
 pub fn parse_node_labels(items: &[String]) -> Result<HashMap<String, String>> {
     let mut out = HashMap::new();
     for item in items {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
+        if item.is_empty() {
             continue;
         }
-        let (k, v) = trimmed.split_once('=').ok_or_else(|| {
-            anyhow::anyhow!("invalid --node-labels entry '{trimmed}': expected key=value")
-        })?;
-        let k = k.trim();
-        let v = v.trim();
-        if k.is_empty() {
-            anyhow::bail!("invalid --node-labels entry '{trimmed}': expected key=value");
-        }
-        out.insert(k.to_string(), v.to_string());
+        // ConfigurationMap.Set (component-base/cli/flag/configuration_map.go:36-49):
+        // SplitN(s, "=", 2); no "=" -> empty value; both sides TrimSpace'd.
+        let (k, v) = item.split_once('=').unwrap_or((item, ""));
+        out.insert(k.trim().to_string(), v.trim().to_string());
     }
     Ok(out)
 }

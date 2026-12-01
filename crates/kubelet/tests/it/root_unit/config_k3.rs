@@ -369,9 +369,63 @@ mod tests {
         assert_eq!(map.get("a").map(String::as_str), Some("b"));
         assert_eq!(map.get("c").map(String::as_str), Some("d"));
 
-        assert!(parse_node_labels(&["no-equals".to_string()]).is_err());
-        assert!(parse_node_labels(&["=".to_string()]).is_err());
-        assert!(parse_node_labels(&["a=b".to_string(), " ".to_string()]).is_ok());
+        // ConfigurationMap.Set: no "=" -> empty value; whitespace trimmed; later dup wins.
+        let m = parse_node_labels(&["dedicated".to_string()]).unwrap();
+        assert_eq!(m.get("dedicated").map(String::as_str), Some(""));
+        let m =
+            parse_node_labels(&[" a = b ".to_string(), "a=c".to_string(), "".to_string()]).unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("a").map(String::as_str), Some("c"));
+        // Empty key parses; validate_node_labels rejects it (IsQualifiedName).
+        let m = parse_node_labels(&["=".to_string()]).unwrap();
+        assert!(validate_node_labels(&m).is_err());
+    }
+
+    #[test]
+    fn node_swap_gate_resolved_from_config_feature_gates() {
+        use std::collections::BTreeMap;
+        let on = BTreeMap::from([("NodeSwap".to_string(), true)]);
+        let off = BTreeMap::from([("NodeSwap".to_string(), false)]);
+        let bad = BTreeMap::from([("NoSuchGate".to_string(), true)]);
+        assert!(KubeletConfiguration {
+            feature_gates: Some(bad),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        // NodeSwap is GA and LockToDefault in 1.35: SetFromMap rejects `false`.
+        let e = KubeletConfiguration {
+            feature_gates: Some(off.clone()),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("locked to true"), "{e}");
+
+        let mut cfg = KubeletConfiguration {
+            memory_swap: Some(MemorySwapConfiguration {
+                swap_behavior: "LimitedSwap".into(),
+            }),
+            feature_gates: Some(on),
+            ..Default::default()
+        };
+        cfg.validate().unwrap();
+        cfg.feature_gates = Some(off);
+        assert!(cfg.validate().is_err());
+        // The gate-off validation arm stays covered by validate_memory_swap(.., false).
+    }
+
+    #[test]
+    fn register_with_taints_empty_effect_accepted_like_upstream() {
+        // CheckTaintValidation (pkg/util/taints/taints.go:273) skips an empty effect.
+        let t = Taint {
+            key: "dedicated".into(),
+            value: Some("workloads".into()),
+            effect: String::new(),
+            time_added: None,
+        };
+        validate_register_with_taint(&t).unwrap();
     }
 
     // ---- validate_node_labels ----

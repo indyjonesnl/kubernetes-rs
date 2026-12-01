@@ -42,6 +42,12 @@ impl FieldSelector {
                 });
             };
             let value = unescape_value(rhs)?;
+            // `hasTerm`/`notHasTerm` `Transform` (selector.go:99-108,147-156)
+            // turn a term with empty field and value into `Everything()`, which
+            // `andTerm.Transform` then drops.
+            if lhs.is_empty() && value.is_empty() {
+                continue;
+            }
             requirements.push(FieldRequirement {
                 field: lhs.to_string(),
                 operator: if op == "!=" {
@@ -89,28 +95,14 @@ pub struct FieldRequirement {
 }
 
 impl FieldRequirement {
-    /// Check if a resource matches this requirement
+    /// `hasTerm.Matches` / `notHasTerm.Matches` (fields/selector.go): compare
+    /// against the object's selectable value, where an absent field is the
+    /// typed zero value (see [`selectable_value`]), never "missing".
     fn matches(&self, resource: &Value) -> bool {
-        let field_value = extract_field_value(resource, &self.field);
-
+        let value = selectable_value(resource, &self.field);
         match &self.operator {
-            FieldOperator::Equals => {
-                if let Some(ref fv) = field_value {
-                    fv == &self.value
-                } else {
-                    // Field is missing/null. In Kubernetes, missing boolean fields
-                    // default to false, missing string fields default to "".
-                    self.value == "false" || self.value.is_empty()
-                }
-            }
-            FieldOperator::NotEquals => {
-                if let Some(ref fv) = field_value {
-                    fv != &self.value
-                } else {
-                    // Missing field: treat as "false" or "" for comparison
-                    self.value != "false" && !self.value.is_empty()
-                }
-            }
+            FieldOperator::Equals => value == self.value,
+            FieldOperator::NotEquals => value != self.value,
         }
     }
 
@@ -225,6 +217,39 @@ impl fmt::Display for FieldOperator {
     }
 }
 
+/// The value upstream's per-resource `ToSelectableFields` would put in the
+/// flat `fields.Set` for `field_path`, read from the resource's JSON.
+///
+/// An absent field is the typed zero value, because upstream formats typed
+/// Go fields: bools as `"false"` (`pod/strategy.go:515-518` hostNetwork,
+/// `node/strategy.go:222` unschedulable), ints as `"0"`
+/// (`replicaset/strategy.go` and `replicationcontroller/strategy.go`
+/// `status.replicas`, `job/strategy.go` `status.successful`, which reads
+/// `Status.Succeeded`), everything else as `""`. `fields.Set.Get` of a key
+/// that is not in the set is also `""`.
+pub fn selectable_value(resource: &Value, field_path: &str) -> String {
+    // job/strategy.go: `"status.successful": strconv.Itoa(job.Status.Succeeded)`.
+    let is_job = resource.get("kind").and_then(Value::as_str) == Some("Job");
+    let lookup = if field_path == "status.successful" && is_job {
+        "status.succeeded"
+    } else {
+        field_path
+    };
+    match extract_field_value(resource, lookup) {
+        Some(v) => v,
+        // The typed zero value exists only for the kind whose
+        // `ToSelectableFields` emits the key; every other kind has no such
+        // key, so `fields.Set.Get` yields "".
+        None => match (resource.get("kind").and_then(Value::as_str), field_path) {
+            (Some("Pod"), "spec.hostNetwork") | (Some("Node"), "spec.unschedulable") => "false",
+            (Some("ReplicaSet" | "ReplicationController"), "status.replicas")
+            | (Some("Job"), "status.successful") => "0",
+            _ => "",
+        }
+        .to_string(),
+    }
+}
+
 /// Extract a field value from a JSON object using a path
 ///
 /// Supports nested fields like "status.phase" or "metadata.namespace"
@@ -286,7 +311,8 @@ pub fn extract_field_value(resource: &Value, field_path: &str) -> Option<String>
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
-        Value::Null => Some("null".to_string()),
+        // A JSON null is an absent value (a nil Go pointer/omitted field).
+        Value::Null => None,
         _ => None, // Objects and arrays don't convert to simple strings
     }
 }

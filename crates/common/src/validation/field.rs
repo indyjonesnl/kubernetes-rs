@@ -21,6 +21,10 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Segment {
+    /// A nil `*field.Path` (renders `<nil>`, `Path.String` path.go:92-95).
+    /// Only ever the sole segment; `child`/`index`/`key` drop it, as calling
+    /// them on a nil Go pointer yields a fresh path.
+    Nil,
     Field(String),
     Index(usize),
     /// Map key, rendered as `[key]` upstream — same as Index but quoted as a
@@ -38,23 +42,37 @@ impl Path {
         }
     }
 
+    /// A nil `*field.Path`, distinct from the empty path: it renders as
+    /// `<nil>` (upstream `Path.String` on a nil receiver).
+    pub fn nil() -> Self {
+        Self {
+            segments: vec![Segment::Nil],
+        }
+    }
+
+    fn without_nil(&self) -> Self {
+        let mut next = self.clone();
+        next.segments.retain(|s| *s != Segment::Nil);
+        next
+    }
+
     /// Append a dotted child segment. Mirrors `Path.Child`.
     pub fn child(&self, name: impl Into<String>) -> Self {
-        let mut next = self.clone();
+        let mut next = self.without_nil();
         next.segments.push(Segment::Field(name.into()));
         next
     }
 
     /// Append an `[i]` indexer. Mirrors `Path.Index`.
     pub fn index(&self, i: usize) -> Self {
-        let mut next = self.clone();
+        let mut next = self.without_nil();
         next.segments.push(Segment::Index(i));
         next
     }
 
     /// Append a `[key]` map indexer. Mirrors `Path.Key`.
     pub fn key(&self, k: impl Into<String>) -> Self {
-        let mut next = self.clone();
+        let mut next = self.without_nil();
         next.segments.push(Segment::Key(k.into()));
         next
     }
@@ -65,6 +83,7 @@ impl fmt::Display for Path {
         let mut first = true;
         for seg in &self.segments {
             match seg {
+                Segment::Nil => f.write_str("<nil>")?,
                 Segment::Field(s) => {
                     if !first {
                         f.write_str(".")?;

@@ -23,18 +23,22 @@
 //! ([`crate::negotiated_error`]): json / yaml / protobuf per the request's
 //! `Accept` header (#3532).
 //!
-//! Not ported yet: the `UnauthenticatedHTTP2DOSMitigation`
-//! `Connection: close` for HTTP/2.
+//! `UnauthenticatedHTTP2DOSMitigation` (`authentication.go:115-142`, feature
+//! gate of the same name, Beta, default true since 1.29, read per request):
+//! the success path ends the HTTP/2 connection only for anonymous users; the
+//! auth-failure path ends it for every HTTP/2 request. The connection is ended
+//! with a GOAWAY ([`CloseConnection`], see [`super::serve`]).
 
 use super::authn::{
     clear_authentication_headers, AuthRequest, RequestAuthenticator, ALL_UNAUTHENTICATED,
     ANONYMOUS_USER,
 };
+use super::serve::CloseConnection;
 use crate::negotiated_error::{error_negotiated, respond_with_error};
 use crate::PeerCertificates;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Version};
 use axum::middleware::{from_fn, Next};
 use axum::response::Response;
 use axum::Router;
@@ -194,6 +198,31 @@ pub fn authorizer_attributes(
     RequestAttributes::new_non_resource(user, method.as_str().to_lowercase(), path)
 }
 
+/// Name of the gate behind the mitigation (kube_features.go:275,
+/// `UnauthenticatedHTTP2DOSMitigation`: Beta, default true from 1.29).
+const HTTP2_DOS_MITIGATION_GATE: &str = "UnauthenticatedHTTP2DOSMitigation";
+
+/// `utilfeature.DefaultFeatureGate.Enabled(UnauthenticatedHTTP2DOSMitigation)`,
+/// read per request like upstream (authentication.go:118, :135).
+fn http2_dos_mitigation_enabled() -> bool {
+    kubernetes_rs_common::feature_gates::gate_enabled(HTTP2_DOS_MITIGATION_GATE).unwrap_or(true)
+}
+
+/// `w.Header().Set("Connection", "close")` on an `HTTP/2` response: the client
+/// is limited to this request and the connection is torn down after it
+/// (authentication.go:118-121 and :135-138, after
+/// https://github.com/golang/net/commit/97aa3a539ec716117a9d15a4659a911f50d13c3c).
+///
+/// Go's http2 server turns that header into a GOAWAY and hides it from the
+/// client; hyper strips the header and keeps the connection, so the intent is
+/// carried as the [`CloseConnection`] response extension instead, which the
+/// serving layer ([`super::serve`]) turns into `graceful_shutdown`.
+fn insert_connection_close(resp: &mut Response) {
+    if http2_dos_mitigation_enabled() {
+        resp.extensions_mut().insert(CloseConnection);
+    }
+}
+
 /// `isAnonymousUser` (authentication.go:131-141).
 pub fn is_anonymous_user(u: &UserInfo) -> bool {
     u.username == ANONYMOUS_USER || u.groups.iter().any(|g| g == ALL_UNAUTHENTICATED)
@@ -268,11 +297,17 @@ pub async fn authentication_middleware(
             }
             // `Unauthorized` (authentication.go:127-140):
             // `ErrorNegotiated(NewUnauthorized("Unauthorized"), ...)`.
-            return error_negotiated(
+            let mut response = error_negotiated(
                 &to_status(unauthorized_status()),
                 &request_headers,
                 query.as_deref(),
             );
+            // `UnauthenticatedHTTP2DOSMitigation` (authentication.go:133-142):
+            // every HTTP/2 request rejected here gets `Connection: close`.
+            if parts.version == Version::HTTP_2 {
+                insert_connection_close(&mut response);
+            }
+            return response;
         }
     };
     // authorization header is not required anymore in case of a successful authentication.
@@ -285,8 +320,16 @@ pub async fn authentication_middleware(
         &["X-Remote-Group".to_string()],
         &["X-Remote-Extra-".to_string()],
     );
+    let is_http2 = parts.version == Version::HTTP_2;
+    let anonymous = is_anonymous_user(&resp.user);
     parts.extensions.insert(AuthenticatedUser(resp.user));
-    next.run(Request::from_parts(parts, body)).await
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    // `UnauthenticatedHTTP2DOSMitigation` (authentication.go:115-122):
+    // anonymous users on HTTP/2 are limited to this request.
+    if is_http2 && anonymous {
+        insert_connection_close(&mut response);
+    }
+    response
 }
 
 /// `WithAuthorization`: the middleware itself.

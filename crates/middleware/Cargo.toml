@@ -35,6 +35,7 @@ flate2 = "1"
 http-body = "1"
 prometheus.workspace = true
 axum-server = { version = "0.7", features = ["tls-rustls"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service", "http1", "http2"] } # per-connection accept loop (GOAWAY on UnauthenticatedHTTP2DOSMitigation)
 rustls = { workspace = true }
 rustls-pemfile = "2.1"
 futures = { workspace = true }
@@ -55,3 +56,5 @@ tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 tower = { workspace = true }
 tempfile = "3"
 reqwest = { workspace = true }
+hyper = { workspace = true, features = ["client", "http2"] } # HTTP/2 client for the GOAWAY end-to-end tests
+tokio-rustls = { workspace = true }

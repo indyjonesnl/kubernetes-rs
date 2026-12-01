@@ -10,11 +10,23 @@
 | Rust test | `crates/kubelet/tests/it/oracle_allocation.rs` |
 
 ## Inputs (`cases.json`, seeded by `gen_cases.py`)
-357 cases: 90 `update` (allocation round trip), 70 `order` (queue ordering,
+464 cases: 90 `update` (allocation round trip), 70 `order` (queue ordering,
 distinct total-order keys), 120 `resize` (admit/defer/infeasible/in-progress
 across CPU/memory manager policies, swap, exclusive CPU/memory gates, pod-level
 resources), 45 `conditions` + 12 `backfill` (status manager), 20 `events`
-(message strings).
+(message strings), 107 `lifecycle` (multi-step, below).
+
+## Lifecycle cases (`kind: lifecycle`)
+One manager driven through steps (`set_ready`, `push`, `retry`, `set_pod`,
+`set_allocated`, `drop_pod`, `remove_pod`, `remove_orphaned`, `add_pod`), with a
+snapshot after every step: trigger-sync calls, events, `HasPendingResizes`, and
+per pod allocation, conditions, deferred/infeasible. Covers
+`RetryPendingResizes` source-ready gating, deferred retention,
+infeasible and vanished pods leaving the queue, sync triggers on
+allocation or status change, `AddPod` admission and checkpointing
+`RemovePod`/`RemoveOrphanedPods`. 7 hand-written scenarios plus 100
+seeded random sequences; priorities are distinct so no case depends on
+equal-key ordering.
 
 ## Compared per case
 Allocated resources and `UpdatePodFromAllocation` result, order of
@@ -41,8 +53,12 @@ without checking the second (not a strict weak order). Rust breaks ties by UID
 - Equal-key comparator ties (unspecified upstream, see above).
 - Actuation (`computePodResizeAction`, `doPodResizeAction`): not ported yet.
 
-## Follow-up oracle work (does not imply full lifecycle parity)
-The cases cover allocation decisions, not the whole manager lifecycle. Still to
-cover: `RetryPendingResizes` source-ready gating, retention of deferred
-resizes, removal of infeasible ones from the queue, retry scheduling, and
-pod-sync triggering on allocation/status change; `AddPod` admission; actuation.
+## Follow-up oracle work (does not imply full parity)
+- Actuation: `computePodResizeAction` / `doPodResizeAction` live in
+  `pkg/kubelet/kuberuntime` and are unexported methods of
+  `kubeGenericRuntimeManager`, so a standalone oracle program cannot call them.
+  Needs an in-tree `_test.go` harness or an overlay; not done.
+- Retry scheduling (`Run`'s ticker, `initialRetryDelay`/`retryDelay`): timing,
+  not observable through the manager API.
+- `InPlacePodLevelResourcesVerticalScaling` + exclusive CPU/memory gates in
+  lifecycle sequences (covered only by the single-step `resize` cases).

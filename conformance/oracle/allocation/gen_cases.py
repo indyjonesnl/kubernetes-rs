@@ -289,6 +289,111 @@ def grow(p, cpu):
 # is non-increasing without checking the second, which is not a strict weak
 # order. Pinning the Go output for either would pin an incidental result.
 
+# --- 7. lifecycle: multi-step manager scenarios -------------------------------------------
+# Steps: set_ready, push, retry, set_pod (new desired spec), set_allocated, drop_pod,
+# remove_pod, remove_orphaned, add_pod. Priorities are distinct per pod so queue
+# order never depends on equal-key sorting (unspecified upstream).
+def lc_pod(uid, k, cpu, acpu, gen=1, mem="256Mi"):
+    d = pod(uid, [("c", res(cpu, mem))], priority=30 - 10 * k, gen=gen)
+    a = copy.deepcopy(d)
+    a["spec"]["containers"][0]["resources"] = res(acpu, mem)
+    return {"pod": d, "allocated": a}
+
+def lc_case(id_, pods, steps, alloc=None, admit_limit=None):
+    c = dict(id=id_, kind="lifecycle", gates={"ippvs": True, "plr": False},
+             allocatable=alloc or {"cpu": "4", "memory": "8Gi"},
+             cpu_policy="none", memory_policy="None", pods=pods, steps=steps)
+    if admit_limit:
+        c["cpu_admit_limit_milli"] = admit_limit
+    cases.append(c)
+
+def grown(p, cpu, gen):
+    q = copy.deepcopy(p["pod"])
+    q["spec"]["containers"][0]["resources"]["requests"]["cpu"] = cpu
+    q["metadata"]["generation"] = gen
+    return q
+
+# sources not ready: retry is a no-op, queue untouched; ready: processed
+pa, pb = lc_pod("a", 0, "1", "500m"), lc_pod("b", 1, "1", "500m")
+lc_case("life-sources-gate", [pa, pb], [
+    {"op": "push", "uid": "a"}, {"op": "push", "uid": "b"},
+    {"op": "set_ready", "ready": False}, {"op": "retry"},
+    {"op": "set_ready", "ready": True}, {"op": "retry"}, {"op": "retry"}])
+
+# deferred is retained and retried; capacity freed by a shrink lets it through
+pa = lc_pod("a", 0, "3", "1")            # wants 3, node has 4, b holds 3
+pb = lc_pod("b", 1, "3", "3")
+lc_case("life-deferred-then-freed", [pa, pb], [
+    {"op": "push", "uid": "a"}, {"op": "retry"}, {"op": "retry"},
+    {"op": "set_pod", "pod": grown(pb, "500m", 2)}, {"op": "push", "uid": "b"},
+    {"op": "retry"}, {"op": "retry"}], admit_limit=4000)
+
+# infeasible leaves the queue for good
+pa = lc_pod("a", 0, "16", "1")
+lc_case("life-infeasible-leaves-queue", [pa], [
+    {"op": "push", "uid": "a"}, {"op": "retry"}, {"op": "retry"}])
+
+# pod vanishes from the kubelet's view while queued
+pa, pb = lc_pod("a", 0, "2", "1"), lc_pod("b", 1, "2", "1")
+lc_case("life-pod-vanishes", [pa, pb], [
+    {"op": "push", "uid": "a"}, {"op": "push", "uid": "b"},
+    {"op": "drop_pod", "uid": "a"}, {"op": "retry"}, {"op": "retry"}])
+
+# RemovePod / RemoveOrphanedPods drop the allocation
+pa, pb = lc_pod("a", 0, "1", "1"), lc_pod("b", 1, "1", "1")
+lc_case("life-remove-and-orphans", [pa, pb], [
+    {"op": "remove_pod", "uid": "a"},
+    {"op": "remove_orphaned", "remaining": ["a"]},
+    {"op": "remove_orphaned", "remaining": ["a", "b"]}])
+
+# AddPod admission: fits, rejected by the handler, fits again
+pa = lc_pod("a", 0, "2", "2")
+lc_case("life-add-pod", [pa], [
+    {"op": "add_pod", "pod": lc_pod("n1", 1, "1", "1")["pod"], "active": ["a"]},
+    {"op": "add_pod", "pod": lc_pod("n2", 2, "2", "2")["pod"], "active": ["a", "n1"]},
+    {"op": "add_pod", "pod": lc_pod("n3", 3, "100m", "100m")["pod"], "active": ["a", "n1"]}],
+    admit_limit=3500)
+lc_case("life-add-pod-handler", [pa], [
+    {"op": "add_pod", "pod": lc_pod("n1", 1, "1", "1")["pod"], "active": ["a"]},
+    {"op": "add_pod", "pod": lc_pod("n2", 2, "1", "1")["pod"], "active": ["a"]}],
+    admit_limit=3000)
+
+for i in range(100):
+    n = R.randint(2, 3)
+    pods = []
+    for k in range(n):
+        acpu = R.choice(["250m", "500m", "1"])
+        cpu = R.choice(["250m", "500m", "1", "2", "3", "3", "3", "16"])
+        pods.append(lc_pod("p%d" % k, k, cpu, acpu, gen=R.randint(1, 3)))
+    uids = [p["pod"]["metadata"]["uid"] for p in pods]
+    steps, extra = [], 0
+    for _ in range(R.randint(4, 9)):
+        op = R.choice(["push", "push", "push", "retry", "retry", "retry", "set_ready", "set_pod",
+                       "set_allocated", "drop_pod", "remove_pod", "remove_orphaned", "add_pod"])
+        u = R.choice(uids)
+        if op == "push":
+            steps.append({"op": op, "uid": u})
+        elif op == "retry":
+            steps.append({"op": op})
+        elif op == "set_ready":
+            steps.append({"op": op, "ready": R.random() < 0.6})
+        elif op in ("set_pod", "set_allocated"):
+            base = next(p for p in pods if p["pod"]["metadata"]["uid"] == u)
+            steps.append({"op": op, "pod": grown(base, R.choice(["250m", "500m", "1", "2", "5"]),
+                                                 R.randint(2, 6))})
+        elif op in ("drop_pod", "remove_pod"):
+            steps.append({"op": op, "uid": u})
+        elif op == "remove_orphaned":
+            steps.append({"op": op, "remaining": R.sample(uids, R.randint(0, len(uids)))})
+        else:
+            extra += 1
+            nu = "x%d" % extra
+            steps.append({"op": op, "uid": nu, "active": R.sample(uids, R.randint(0, len(uids))),
+                          "pod": lc_pod(nu, 5 + extra, R.choice(["250m", "1", "2", "3"]), "1")["pod"]})
+    lc_case("life-%03d" % i, pods, steps,
+            alloc=R.choice([{"cpu": "4", "memory": "8Gi"}, {"cpu": "2", "memory": "8Gi"}]),
+            admit_limit=R.choice([None, 3000, 4000, 4000, 5000]))
+
 json.dump(cases, open(sys.argv[1], "w"), separators=(",", ":"), sort_keys=True)
 open(sys.argv[1], "a").write("\n")
 print(len(cases), "cases", file=sys.stderr)

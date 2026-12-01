@@ -261,6 +261,33 @@ pub fn serviceaccount_metrics() -> &'static ServiceAccountMetrics {
 #[derive(Clone, Debug)]
 pub struct PeerCertificates(pub Arc<Vec<Vec<u8>>>);
 
+/// `clientCertificateExpirationHistogram` (x509.go:183-184): observe the
+/// remaining lifetime of the presented leaf certificate,
+/// `PeerCertificates[0].NotAfter.Sub(time.Now()).Seconds()`. Signed (negative
+/// once expired) and with sub-second precision like Go's `time.Duration`.
+///
+/// Every x509 authenticator calls this, as every upstream process that
+/// builds `x509.NewDynamic` shares the histogram (kube-apiserver,
+/// kube-controller-manager, kube-scheduler, kubelet), once per request and
+/// BEFORE verifying the chain, so a certificate that then fails verification
+/// is observed too. An unparsable leaf cannot be observed (upstream's
+/// `PeerCertificates` are already parsed).
+pub fn observe_client_cert_expiration(der_chain: &[Vec<u8>]) {
+    let Some(leaf) = der_chain.first() else {
+        return;
+    };
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(leaf) else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    authentication_metrics::observe_client_certificate_expiration(
+        cert.validity().not_after.timestamp() as f64 - now,
+    );
+}
+
 /// Map a verified client-certificate chain to a user, mirroring upstream's
 /// `CommonNameUserConversion`
 /// (staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go):
@@ -274,19 +301,6 @@ pub struct PeerCertificates(pub Arc<Vec<Vec<u8>>>);
 pub fn user_from_client_cert_der(der_chain: &[Vec<u8>]) -> Option<UserInfo> {
     let leaf = der_chain.first()?;
     let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
-    // `clientCertificateExpirationHistogram` (x509.go:183-184): record the
-    // leaf's remaining lifetime before anything else reads the cert. Upstream
-    // observes before `Verify`; here the chain is rustls-verified at the TLS
-    // layer, so the only faithful analog of "the chain is present" is a leaf
-    // that parses -- an unparseable leaf is not observable. Signed, so an
-    // already-expired leaf records a negative value as upstream does.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    crate::authentication_metrics::observe_client_certificate_expiration(
-        (cert.validity().not_after.timestamp() - now) as f64,
-    );
     let common_name = cert
         .subject()
         .iter_common_name()
@@ -1177,7 +1191,10 @@ pub async fn auth_middleware(
         request
             .extensions()
             .get::<PeerCertificates>()
-            .and_then(|certs| user_from_client_cert_der(&certs.0))
+            .and_then(|certs| {
+                observe_client_cert_expiration(&certs.0);
+                user_from_client_cert_der(&certs.0)
+            })
     } else {
         None
     };

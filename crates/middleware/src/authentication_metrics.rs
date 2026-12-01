@@ -10,7 +10,7 @@
 //!   (`requestLatency`, `requestCount`, `fetchCount`, `activeFetchCount`) and
 //!   `statsCollector.{authenticating,blocking,fetching}`.
 //! - `authentication/request/x509/x509.go`: `clientCertificateExpirationHistogram`
-//!   (:49-76, :184), observed from the x509 authn path in `user_from_client_cert_der`.
+//!   (:49-76, :184), observed by each x509 authenticator via `observe_client_cert_expiration` before `Verify`.
 //!
 //! The collectors are registered in the process-wide default registry (this
 //! port's `legacyregistry`) on first use or by [`register_metrics`]. The
@@ -135,18 +135,25 @@ static CLIENT_CERTIFICATE_EXPIRATION: LazyLock<Histogram> = LazyLock::new(|| {
 });
 
 /// Observe the leaf cert's remaining lifetime in seconds, signed (x509.go:184).
-/// Negative when the leaf is already expired -- upstream observes before
-/// `Verify`, so it does not gate on the cert verifying. The Rust x509 path
-/// only runs after the chain was verified by rustls, and only observes when
-/// the leaf parses.
+/// Negative when the leaf is already expired. Callers go through
+/// [`crate::observe_client_cert_expiration`], which does so before `Verify`.
 pub fn observe_client_certificate_expiration(remaining_seconds: f64) {
     CLIENT_CERTIFICATE_EXPIRATION.observe(remaining_seconds);
 }
 
-/// Test aid: total observations on the client-certificate expiration histogram.
+/// Test aid: cumulative count of the client-certificate expiration histogram's
+/// bucket with the given upper bound (`le`). Lets tests tell their own
+/// observations apart from those of tests running in parallel.
 #[doc(hidden)]
-pub fn client_certificate_expiration_sample_count() -> u64 {
-    CLIENT_CERTIFICATE_EXPIRATION.get_sample_count()
+pub fn client_certificate_expiration_bucket_count(le: f64) -> u64 {
+    use prometheus::core::Collector;
+    CLIENT_CERTIFICATE_EXPIRATION
+        .collect()
+        .iter()
+        .flat_map(|f| f.get_metric().iter())
+        .flat_map(|m| m.get_histogram().get_bucket().iter())
+        .find(|b| b.upper_bound() == le)
+        .map_or(0, |b| b.cumulative_count())
 }
 
 /// Register every collector, so they are exposed before the first request.

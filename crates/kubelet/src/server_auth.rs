@@ -986,6 +986,8 @@ impl RequestAuthenticator for X509Authenticator {
         let Some((leaf, rest)) = chain.split_first() else {
             return Ok(None);
         };
+        // x509.go:183-184: observed before `Verify`, whatever its verdict.
+        kubernetes_rs_middleware::observe_client_cert_expiration(chain);
         let leaf_der = CertificateDer::from(leaf.as_slice());
         let intermediates: Vec<CertificateDer<'_>> = rest
             .iter()

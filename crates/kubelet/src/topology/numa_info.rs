@@ -40,22 +40,39 @@ pub struct NUMAInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("error getting NUMA distances from cadvisor")]
-pub struct MissingNUMADistancesError;
+pub enum NUMAInfoError {
+    #[error("error getting NUMA distances from cadvisor")]
+    MissingDistances,
+    /// Not in upstream: `NewNUMAInfo` accepts any id and
+    /// `DefaultAffinityMask` drops the `NewBitMask` error, which turns a
+    /// topology with an id outside 0-63 into an empty default mask. Reject it
+    /// where the topology enters instead.
+    #[error("NUMA node id {0} is outside the supported range 0-63")]
+    InvalidNodeId(i32),
+}
 
 /// `NewNUMAInfo`: build the topology view from the node list.
 pub fn new_numa_info(
     topology: &[NUMANode],
     opts: &PolicyOptions,
-) -> Result<NUMAInfo, MissingNUMADistancesError> {
+) -> Result<NUMAInfo, NUMAInfoError> {
     let mut numa_nodes = Vec::new();
     let mut distances = BTreeMap::new();
     for node in topology {
-        numa_nodes.push(node.id);
-        if opts.prefer_closest_numa {
-            let d = node.distances.clone().ok_or(MissingNUMADistancesError)?;
-            distances.insert(node.id, d);
+        if !(0..64).contains(&node.id) {
+            return Err(NUMAInfoError::InvalidNodeId(node.id));
         }
+        numa_nodes.push(node.id);
+        // Upstream stores an entry for every node; without PreferClosestNUMA
+        // its value is a nil slice.
+        let node_distance = if opts.prefer_closest_numa {
+            node.distances
+                .clone()
+                .ok_or(NUMAInfoError::MissingDistances)?
+        } else {
+            Vec::new()
+        };
+        distances.insert(node.id, node_distance);
     }
     Ok(NUMAInfo {
         nodes: numa_nodes,
@@ -96,6 +113,8 @@ impl NUMAInfo {
 
     /// `DefaultAffinityMask`: all NUMA nodes.
     pub fn default_affinity_mask(&self) -> BitMask {
+        // Ids are range-checked by `new_numa_info`; the fallback only covers
+        // a hand-built `NUMAInfo`.
         BitMask::new(&self.nodes).unwrap_or_else(|_| BitMask::empty())
     }
 }

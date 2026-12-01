@@ -204,7 +204,9 @@ fn bitmask_iterate_bitmasks_subsets() {
 fn numa_info_no_prefer_closest_has_empty_distances() {
     let info = three_node_info_defaults();
     assert_eq!(info.nodes, vec![0, 1, 2]);
-    assert!(info.numa_distances.0.is_empty());
+    // Upstream stores a (nil) entry for every node even without distances.
+    assert_eq!(info.numa_distances.0.len(), 3);
+    assert!(info.numa_distances.0.values().all(|d| d.is_empty()));
 }
 
 #[test]
@@ -677,4 +679,142 @@ fn topo_hint_less_than_prefers_preferred_and_narrower() {
     let narrow = hint(&[0], false);
     let wide = hint(&[0, 1], false);
     assert!(narrow.less_than(&wide));
+}
+
+// ----- review: Go parity and edge cases -----
+
+#[test]
+fn policy_options_bool_accepts_every_go_parse_bool_spelling() {
+    for (spelling, want) in [
+        ("1", true),
+        ("t", true),
+        ("T", true),
+        ("TRUE", true),
+        ("true", true),
+        ("True", true),
+        ("0", false),
+        ("f", false),
+        ("F", false),
+        ("FALSE", false),
+        ("false", false),
+        ("False", false),
+    ] {
+        let mut map = BTreeMap::new();
+        map.insert(PREFER_CLOSEST_NUMA_NODES.to_string(), spelling.to_string());
+        let opts = new_policy_options(&map).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+        assert_eq!(opts.prefer_closest_numa, want, "{spelling}");
+    }
+}
+
+#[test]
+fn policy_options_bool_rejects_what_go_rejects_with_its_message() {
+    for bad in ["", "yes", "tRUE", "TrUe", "fAlse", "2", " true", "on"] {
+        let mut map = BTreeMap::new();
+        map.insert(PREFER_CLOSEST_NUMA_NODES.to_string(), bad.to_string());
+        let err = new_policy_options(&map).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "bad value for option \"prefer-closest-numa-nodes\": strconv.ParseBool: parsing {bad:?}: invalid syntax"
+            )
+        );
+    }
+}
+
+fn node(id: i32) -> NUMANode {
+    NUMANode {
+        id,
+        distances: None,
+    }
+}
+
+#[test]
+fn numa_info_accepts_node_ids_zero_and_sixty_three() {
+    let opts = kubernetes_rs_kubelet::topology::policy_options::PolicyOptions::default();
+    let info = new_numa_info(&[node(0), node(63)], &opts).unwrap();
+    assert_eq!(info.default_affinity_mask(), mask(&[0, 63]));
+}
+
+#[test]
+fn numa_info_rejects_node_ids_outside_the_bitmask_range() {
+    let opts = kubernetes_rs_kubelet::topology::policy_options::PolicyOptions::default();
+    for bad in [64, -1, i32::MAX, i32::MIN] {
+        let err = new_numa_info(&[node(0), node(bad)], &opts).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("NUMA node id {bad} is outside the supported range 0-63")
+        );
+    }
+}
+
+#[test]
+fn numa_info_empty_topology_has_an_empty_default_affinity() {
+    let opts = kubernetes_rs_kubelet::topology::policy_options::PolicyOptions::default();
+    let info = new_numa_info(&[], &opts).unwrap();
+    assert!(info.nodes.is_empty());
+    assert!(info.numa_distances.0.is_empty());
+    assert_eq!(info.default_affinity_mask(), BitMask::empty());
+}
+
+#[test]
+#[should_panic(expected = "missing entry")]
+fn numa_distances_missing_entry_panics_like_go_index_out_of_range() {
+    // `d[node1][node2]` with a short row: Go panics (index out of range).
+    let topology = vec![NUMANode {
+        id: 0,
+        distances: Some(vec![10]),
+    }];
+    let opts = kubernetes_rs_kubelet::topology::policy_options::PolicyOptions {
+        prefer_closest_numa: true,
+        ..Default::default()
+    };
+    let info = new_numa_info(&topology, &opts).unwrap();
+    info.numa_distances.calculate_average_for(&mask(&[0, 1]));
+}
+
+#[test]
+#[should_panic]
+fn numa_distances_missing_row_panics_like_go_index_out_of_range() {
+    // `d[node1]` is nil for an unknown node, and indexing nil panics in Go.
+    let info = three_node_info(true);
+    info.numa_distances.calculate_average_for(&mask(&[5]));
+}
+
+#[test]
+fn alignment_guarantee_accepts_trait_objects() {
+    let info = three_node_info_defaults();
+    let opts = kubernetes_rs_kubelet::topology::policy_options::PolicyOptions::default();
+    let policies: Vec<Box<dyn Policy>> = vec![
+        Box::new(NonePolicy),
+        Box::new(BestEffortPolicy::new(info.clone(), opts.clone())),
+        Box::new(RestrictedPolicy::new(info.clone(), opts.clone())),
+        Box::new(SingleNumaNodePolicy::new(info, opts)),
+    ];
+    let guaranteed: Vec<bool> = policies
+        .iter()
+        .map(|p| is_alignment_guaranteed(p.as_ref()))
+        .collect();
+    assert_eq!(guaranteed, vec![false, false, false, true]);
+}
+
+#[test]
+fn hint_merger_equal_counts_different_masks_is_order_independent() {
+    // Two preferred candidates of equal width: the lower mask wins whichever
+    // comes first (`Narrowest` tie-break: IsLessThan).
+    let info = three_node_info_defaults();
+    for hints in [
+        vec![vec![hint(&[1], true), hint(&[0], true)]],
+        vec![vec![hint(&[0], true), hint(&[1], true)]],
+        vec![vec![hint(&[2], true), hint(&[1], true), hint(&[0], true)]],
+    ] {
+        let merged = HintMerger::new(
+            &info,
+            hints,
+            POLICY_BEST_EFFORT,
+            kubernetes_rs_kubelet::topology::policy_options::PolicyOptions::default(),
+        )
+        .merge();
+        assert_eq!(merged.numa_node_affinity, Some(mask(&[0])));
+        assert!(merged.preferred);
+    }
 }

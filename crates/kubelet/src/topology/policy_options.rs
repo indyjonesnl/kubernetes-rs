@@ -26,11 +26,27 @@ pub enum PolicyOptionError {
     #[error("unknown Topology Manager Policy option: {0:?}")]
     UnknownOption(String),
     #[error("bad value for option {0:?}: {1}")]
-    InvalidBool(String, std::str::ParseBoolError),
+    InvalidBool(String, GoParseBoolError),
     #[error("unable to convert policy option to integer {0:?}: {1}")]
     InvalidInt(String, std::num::ParseIntError),
     #[error("the minimum value of {0:?} should not be less than {1}")]
     TooSmall(String, i32),
+}
+
+/// The error of Go's `strconv.ParseBool`, message included.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("strconv.ParseBool: parsing {0:?}: invalid syntax")]
+pub struct GoParseBoolError(pub String);
+
+/// `strconv.ParseBool`: accepts exactly `1, t, T, TRUE, true, True` and
+/// `0, f, F, FALSE, false, False`. Rust's `bool::from_str` takes only the
+/// lowercase words, so a configuration valid upstream would be rejected.
+pub fn parse_bool(value: &str) -> Result<bool, GoParseBoolError> {
+    match value {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Ok(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Ok(false),
+        _ => Err(GoParseBoolError(value.to_string())),
+    }
 }
 
 /// `PolicyOptions`: the parsed policy options.
@@ -52,8 +68,7 @@ pub fn new_policy_options(
     for (name, value) in policy_options {
         match name.as_str() {
             PREFER_CLOSEST_NUMA_NODES => {
-                let parsed: bool = value
-                    .parse()
+                let parsed = parse_bool(value)
                     .map_err(|e| PolicyOptionError::InvalidBool(name.clone(), e))?;
                 opts.prefer_closest_numa = parsed;
             }

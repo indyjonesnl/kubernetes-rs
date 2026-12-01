@@ -22,7 +22,7 @@ pub mod policy;
 pub mod policy_options;
 
 pub use bitmask::{and, iterate_bitmasks, or, BitMask, BitMaskError};
-pub use numa_info::{new_numa_info, MissingNUMADistancesError, NUMADistances, NUMAInfo, NUMANode};
+pub use numa_info::{new_numa_info, NUMADistances, NUMAInfo, NUMAInfoError, NUMANode};
 pub use policy::{
     filter_providers_hints, filter_single_numa_hints, is_alignment_guaranteed,
     iterate_all_provider_topology_hints, max_of_min_affinity_counts, merge_permutation,

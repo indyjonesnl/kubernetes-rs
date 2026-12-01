@@ -103,7 +103,7 @@ pub trait Policy: std::fmt::Debug + Sync {
 /// `IsAlignmentGuaranteed`: true when the policy guarantees that the compute
 /// resources are allocated within a NUMA boundary, or the allocation will
 /// fail at all.
-pub fn is_alignment_guaranteed<P: Policy>(p: &P) -> bool {
+pub fn is_alignment_guaranteed<P: Policy + ?Sized>(p: &P) -> bool {
     p.name() == POLICY_SINGLE_NUMA_NODE
 }
 

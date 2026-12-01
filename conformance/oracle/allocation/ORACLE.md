@@ -24,7 +24,7 @@ per pod allocation, conditions, deferred/infeasible. Covers
 `RetryPendingResizes` source-ready gating, deferred retention,
 infeasible and vanished pods leaving the queue, sync triggers on
 allocation or status change, `AddPod` admission and checkpointing
-(:527), `RemovePod`/`RemoveOrphanedPods`. 7 hand-written scenarios plus 100
+`RemovePod`/`RemoveOrphanedPods`. 7 hand-written scenarios plus 100
 seeded random sequences; priorities are distinct so no case depends on
 equal-key ordering.
 

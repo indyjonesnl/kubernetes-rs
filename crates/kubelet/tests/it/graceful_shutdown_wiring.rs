@@ -978,3 +978,65 @@ async fn register_node_applies_node_labels_and_taints() {
     let taints = node.spec.unwrap().taints.unwrap_or_default();
     assert!(taints.iter().any(|t| t.key == "dedicated"));
 }
+
+/// `initialNode` (kubelet_node_status.go:323-333): with an external cloud
+/// provider the `registerWithTaints` taints are kept and the
+/// `node.cloudprovider.kubernetes.io/uninitialized` taint is appended after
+/// them; custom labels, default labels and the taints all survive `register_node`.
+#[tokio::test]
+async fn register_node_appends_external_cloud_taint_after_register_with_taints() {
+    use kubernetes_rs_common::resources::{Node, Taint};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("fake-cri.sock");
+    let fake = FakeCri::new();
+    let _server = fake.serve(&sock);
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    let storage = Arc::new(StorageBackend::new_memory());
+    let kubelet = Kubelet::new_with_eviction(
+        "node-cloud".into(),
+        storage.clone(),
+        10,
+        dir.path().join("vols").display().to_string(),
+        "10.96.0.10".into(),
+        "cluster.local".into(),
+        "bridge".into(),
+        String::new(),
+        dir.path().to_path_buf(),
+        kubernetes_rs_kubelet::eviction::EvictionManager::new(),
+        10250,
+        Vec::new(),
+        Vec::new(),
+        true, // --cloud-provider=external
+        kubernetes_rs_kubelet::kubelet::service_account_token_manager(&Default::default()).unwrap(),
+    )
+    .await
+    .unwrap()
+    .with_node_labels(std::collections::HashMap::from([(
+        "node.kubernetes.io/pool".to_string(),
+        "edge".to_string(),
+    )]))
+    .with_register_with_taints(vec![Taint {
+        key: "dedicated".into(),
+        value: Some("workloads".into()),
+        effect: "NoSchedule".into(),
+        time_added: None,
+    }]);
+    kubelet.register_node().await.unwrap();
+
+    let node: Node = storage.get("/registry/nodes/node-cloud").await.unwrap();
+    let taints = node.spec.unwrap().taints.unwrap();
+    let keys: Vec<&str> = taints.iter().map(|t| t.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "dedicated",
+            "node.cloudprovider.kubernetes.io/uninitialized"
+        ]
+    );
+    let labels = node.metadata.labels.unwrap();
+    assert_eq!(labels["node.kubernetes.io/pool"], "edge");
+    assert!(labels.contains_key("kubernetes.io/hostname"));
+}

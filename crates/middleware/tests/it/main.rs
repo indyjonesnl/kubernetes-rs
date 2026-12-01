@@ -18,6 +18,7 @@ mod filter_latency;
 mod gzip_response;
 mod healthz_handler;
 mod hsts_filter;
+mod http2_connection_close;
 mod http_logging_chain;
 mod legacy_token_observations;
 mod lifecycle_filters;
@@ -27,3 +28,7 @@ mod retry_after_filter;
 mod secure_serving;
 mod upstream_golden;
 mod warning_request_recorder;
+
+/// Serializes the tests that read or flip the process-global
+/// `UnauthenticatedHTTP2DOSMitigation` gate (read per request, like upstream).
+pub(crate) static HTTP2_DOS_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -40,9 +40,11 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{watch, Notify};
 use tower::Layer;
 
 /// How often the serving certificate and the client CA hints are re-read.
@@ -562,10 +564,274 @@ where
     }
 }
 
+/// Response extension that asks the server to end the HTTP/2 connection after
+/// this response: a GOAWAY, then the connection closes once its in-flight
+/// streams finish.
+///
+/// Go's http2 server turns a handler-set `Connection: close` response header
+/// into exactly that (`http2/server.go:2601-2609`: "respect Connection ==
+/// close to mean sending a GOAWAY and tearing down the TCP connection",
+/// `rws.conn.startGracefulShutdown()`), and the header never reaches the
+/// client. hyper does the opposite: `strip_connection_headers`
+/// (`proto/h2/mod.rs`) deletes `Connection` from an HTTP/2 message and the
+/// connection stays open, so a header cannot carry the intent here. The
+/// filters set this marker instead; [`CloseOnResponse`] turns it into
+/// `Connection::graceful_shutdown` (a GOAWAY) on the connection that served
+/// the response.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CloseConnection;
+
+/// Wraps the per-connection service: when a response carries
+/// [`CloseConnection`], signal the connection task to shut the connection
+/// down gracefully (the response itself is still delivered).
+#[derive(Clone)]
+struct CloseOnResponse<S> {
+    inner: S,
+    close: Arc<Notify>,
+}
+
+impl<S, B> tower::Service<axum::http::Request<B>> for CloseOnResponse<S>
+where
+    S: tower::Service<axum::http::Request<B>, Response = axum::response::Response>,
+    S::Future: Send + 'static,
+    S::Error: Send + 'static,
+{
+    type Response = axum::response::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: axum::http::Request<B>) -> Self::Future {
+        let fut = self.inner.call(req);
+        let close = self.close.clone();
+        Box::pin(async move {
+            let resp = fut.await?;
+            if resp.extensions().get::<CloseConnection>().is_some() {
+                // `notify_one` stores a permit, so a signal raised before the
+                // connection task starts waiting is not lost.
+                close.notify_one();
+            }
+            Ok(resp)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ShutdownState {
+    Running,
+    /// Stop accepting; connections drain (`http.Server.Shutdown`).
+    Graceful,
+    /// Drop every connection now (`http.Server.Close`).
+    Shutdown,
+}
+
+struct HandleInner {
+    state: watch::Sender<ShutdownState>,
+    listening: watch::Sender<Option<Option<std::net::SocketAddr>>>,
+    connections: AtomicUsize,
+    idle: Notify,
+}
+
+/// Control handle of a running secure server (`stoppedCh` / `listenerStoppedCh`):
+/// the same surface the `axum_server::Handle` it replaces offered. The accept
+/// loop is ours because a per-connection GOAWAY needs the hyper connection
+/// (`Connection::graceful_shutdown`), which `axum_server` only drives from its
+/// global handle.
+#[derive(Clone)]
+pub struct ServeHandle {
+    inner: Arc<HandleInner>,
+}
+
+impl Default for ServeHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServeHandle {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(HandleInner {
+                state: watch::channel(ShutdownState::Running).0,
+                listening: watch::channel(None).0,
+                connections: AtomicUsize::new(0),
+                idle: Notify::new(),
+            }),
+        }
+    }
+
+    /// Connections currently being served.
+    pub fn connection_count(&self) -> usize {
+        self.inner.connections.load(Ordering::SeqCst)
+    }
+
+    /// Drop every connection immediately.
+    pub fn shutdown(&self) {
+        self.inner.state.send_replace(ShutdownState::Shutdown);
+    }
+
+    /// Stop accepting and let the connections drain; with a duration, drop
+    /// whatever is left after it.
+    pub fn graceful_shutdown(&self, duration: Option<Duration>) {
+        self.inner.state.send_if_modified(|s| {
+            let modified = *s == ShutdownState::Running;
+            if modified {
+                *s = ShutdownState::Graceful;
+            }
+            modified
+        });
+        if let Some(d) = duration {
+            let handle = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(d).await;
+                handle.shutdown();
+            });
+        }
+    }
+
+    /// The bound address once the server listens; `None` when it never did.
+    pub async fn listening(&self) -> Option<std::net::SocketAddr> {
+        let mut rx = self.inner.listening.subscribe();
+        loop {
+            if let Some(addr) = *rx.borrow_and_update() {
+                return addr;
+            }
+            if rx.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    fn notify_listening(&self, addr: Option<std::net::SocketAddr>) {
+        self.inner.listening.send_replace(Some(addr));
+    }
+
+    /// Resolves once the state is at least `at_least`.
+    async fn wait_state(&self, at_least: ShutdownState) {
+        let mut rx = self.inner.state.subscribe();
+        let _ = rx.wait_for(|s| *s >= at_least).await;
+    }
+
+    fn track_connection(&self) -> ConnectionGuard {
+        self.inner.connections.fetch_add(1, Ordering::SeqCst);
+        ConnectionGuard(self.inner.clone())
+    }
+
+    async fn wait_connections_end(&self) {
+        loop {
+            let idle = self.inner.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.connection_count() == 0 {
+                return;
+            }
+            tokio::select! {
+                _ = &mut idle => {}
+                _ = self.wait_state(ShutdownState::Shutdown) => return,
+            }
+        }
+    }
+}
+
+struct ConnectionGuard(Arc<HandleInner>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.0.connections.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
 /// Handle on a running secure server (`stoppedCh` / `listenerStoppedCh`).
 pub struct ServerHandle {
-    pub handle: axum_server::Handle,
+    pub handle: ServeHandle,
     pub task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+/// One connection: TLS handshake, then hyper serves it until the peer closes,
+/// the server shuts down, or a response carries [`CloseConnection`] (GOAWAY).
+async fn serve_connection(
+    tcp: tokio::net::TcpStream,
+    handler: Router,
+    acceptor: PeerCertAcceptor,
+    builder: Arc<hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>>,
+    handle: ServeHandle,
+) {
+    let _guard = handle.track_connection();
+    let close = Arc::new(Notify::new());
+    let service = CloseOnResponse {
+        inner: handler,
+        close: close.clone(),
+    };
+    let Ok((stream, service)) = acceptor.accept(tcp, service).await else {
+        return;
+    };
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let conn = builder
+        .serve_connection_with_upgrades(io, hyper_util::service::TowerToHyperService::new(service));
+    tokio::pin!(conn);
+    let mut draining = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = handle.wait_state(ShutdownState::Shutdown) => return,
+            _ = handle.wait_state(ShutdownState::Graceful), if !draining => {
+                conn.as_mut().graceful_shutdown();
+                draining = true;
+            }
+            _ = close.notified(), if !draining => {
+                // GOAWAY, then the connection ends when its streams do.
+                conn.as_mut().graceful_shutdown();
+                draining = true;
+            }
+            _ = &mut conn => return,
+        }
+    }
+}
+
+/// The accept loop (`http.Server.Serve`): one task per connection.
+async fn accept_loop(
+    listener: tokio::net::TcpListener,
+    handler: Router,
+    acceptor: PeerCertAcceptor,
+    builder: hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    handle: ServeHandle,
+) -> io::Result<()> {
+    let builder = Arc::new(builder);
+    handle.notify_listening(listener.local_addr().ok());
+    loop {
+        let tcp = tokio::select! {
+            biased;
+            _ = handle.wait_state(ShutdownState::Graceful) => break,
+            r = listener.accept() => match r {
+                Ok((tcp, _addr)) => tcp,
+                Err(e) => {
+                    // `http.Server.Serve`: back off on a temporary accept error.
+                    tracing::warn!("accept error: {e}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    continue;
+                }
+            },
+        };
+        tokio::spawn(serve_connection(
+            tcp,
+            handler.clone(),
+            acceptor.clone(),
+            builder.clone(),
+            handle.clone(),
+        ));
+    }
+    // Refuse new connections right away instead of leaving them queued.
+    drop(listener);
+    handle.wait_connections_end().await;
+    Ok(())
 }
 
 /// `SecureServingInfo.Serve` (secure_serving.go:~ 150): serve `handler` over
@@ -578,26 +844,28 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
     info.listener
         .set_nonblocking(true)
         .map_err(|e| format!("unable to set the listener non-blocking: {e}"))?;
-    let handle = axum_server::Handle::new();
-    let mut server = axum_server::from_tcp(
+    let listener = tokio::net::TcpListener::from_std(
         info.listener
             .try_clone()
             .map_err(|e| format!("unable to clone the listener: {e}"))?,
     )
-    .acceptor(PeerCertAcceptor::new(rustls_config.clone()))
-    .handle(handle.clone());
+    .map_err(|e| format!("unable to use the listener: {e}"))?;
+    let handle = ServeHandle::new();
+    let mut builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     if !info.disable_http2 {
         let (streams, stream_window, connection_window) =
             http2_settings(info.http2_max_streams_per_connection);
-        server
-            .http_builder()
+        builder
             .http2()
             .max_concurrent_streams(streams)
             .initial_stream_window_size(stream_window)
             .max_frame_size(stream_window)
             .initial_connection_window_size(connection_window);
     }
+    let acceptor = PeerCertAcceptor::new(rustls_config.clone());
     let reload_config = rustls_config.clone();
+    let serve_handle = handle.clone();
     let task = tokio::spawn(async move {
         let reload = async move {
             let mut last = info.fingerprint();
@@ -618,7 +886,7 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
             }
         };
         tokio::select! {
-            r = server.serve(handler.into_make_service()) => r,
+            r = accept_loop(listener, handler, acceptor, builder, serve_handle) => r,
             _ = reload => Ok(()),
         }
     });

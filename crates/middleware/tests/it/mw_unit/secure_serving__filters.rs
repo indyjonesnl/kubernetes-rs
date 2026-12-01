@@ -32,6 +32,7 @@ mod tests {
         AuthRequest, AuthResult, Response as AuthResponse, ALL_AUTHENTICATED,
     };
     use kubernetes_rs_middleware::secure_serving::filters::*;
+    use kubernetes_rs_middleware::secure_serving::serve::CloseConnection;
     use kubernetes_rs_middleware::PeerCertificates;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,6 +264,49 @@ mod tests {
         get_req_version(path, Version::HTTP_2)
     }
 
+    /// `w.Header().Set("Connection", "close")`: hyper strips that header from
+    /// an HTTP/2 response, so the intent is the `CloseConnection` extension
+    /// the serving layer turns into a GOAWAY.
+    async fn call_closed(app: Router, req: Request) -> (StatusCode, bool, String) {
+        let resp = app.oneshot(req).await.unwrap();
+        let closed = resp.extensions().get::<CloseConnection>().is_some();
+        assert!(
+            resp.headers().get("connection").is_none(),
+            "a Connection header is illegal in HTTP/2 and is stripped by hyper"
+        );
+        let (parts, body) = resp.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (
+            parts.status,
+            closed,
+            String::from_utf8_lossy(&bytes).to_string(),
+        )
+    }
+
+    /// Hold the gate lock with the gate at `enabled`; restores the default.
+    struct GateGuard(std::sync::MutexGuard<'static, ()>);
+    impl GateGuard {
+        fn new(enabled: bool) -> Self {
+            let g = crate::HTTP2_DOS_GATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            kubernetes_rs_common::feature_gates::reset_to_defaults();
+            if !enabled {
+                kubernetes_rs_common::feature_gates::set_from_map(&[(
+                    "UnauthenticatedHTTP2DOSMitigation".to_string(),
+                    false,
+                )])
+                .unwrap();
+            }
+            Self(g)
+        }
+    }
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            kubernetes_rs_common::feature_gates::reset_to_defaults();
+        }
+    }
+
     #[tokio::test]
     async fn unauthenticated_http2_request_is_closed() {
         // authentication.go:133-142 — the failed handler closes the
@@ -272,10 +316,11 @@ mod tests {
             Arc::new(Authn(|_r: &mut AuthRequest<'_>| Err("failure".to_string()))),
         ] {
             let hits = Arc::new(AtomicUsize::new(0));
+            let _gate = GateGuard::new(true);
             let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-            let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+            let (status, closed, _body) = call_closed(router, get_req_http2("/metrics")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
-            assert_eq!(headers["connection"], "close");
+            assert!(closed);
             assert_eq!(hits.load(Ordering::SeqCst), 0);
         }
     }
@@ -285,10 +330,11 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let authn: Arc<dyn RequestAuthenticator> =
             Arc::new(Authn(|_r: &mut AuthRequest<'_>| Ok(None)));
+        let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-        let (status, headers, _body) = call(router, get_req("/metrics")).await;
+        let (status, closed, _body) = call_closed(router, get_req("/metrics")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(headers.get("connection").is_none());
+        assert!(!closed);
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
@@ -302,10 +348,11 @@ mod tests {
                 user: user(ANONYMOUS_USER),
             }))
         }));
+        let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        let (status, closed, _body) = call_closed(router, get_req_http2("/metrics")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["connection"], "close");
+        assert!(closed);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
@@ -319,10 +366,11 @@ mod tests {
             u.groups = vec![ALL_UNAUTHENTICATED.into()];
             Ok(Some(AuthResponse { user: u }))
         }));
+        let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        let (status, closed, _body) = call_closed(router, get_req_http2("/metrics")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["connection"], "close");
+        assert!(closed);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
@@ -332,10 +380,11 @@ mod tests {
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
             Ok(Some(AuthResponse { user: user("bob") }))
         }));
+        let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-        let (status, headers, _body) = call(router, get_req_http2("/metrics")).await;
+        let (status, closed, _body) = call_closed(router, get_req_http2("/metrics")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(headers.get("connection").is_none());
+        assert!(!closed);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
@@ -347,11 +396,36 @@ mod tests {
                 user: user(ANONYMOUS_USER),
             }))
         }));
+        let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
-        let (status, headers, _body) = call(router, get_req("/metrics")).await;
+        let (status, closed, _body) = call_closed(router, get_req("/metrics")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(headers.get("connection").is_none());
+        assert!(!closed);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    // `utilfeature.DefaultFeatureGate.Enabled(UnauthenticatedHTTP2DOSMitigation)`
+    // (authentication.go:118, :135): with the gate off neither path closes.
+    #[tokio::test]
+    async fn gate_off_http2_requests_are_not_closed() {
+        let _gate = GateGuard::new(false);
+        let anonymous: Arc<dyn RequestAuthenticator> =
+            Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
+                Ok(Some(AuthResponse {
+                    user: user(ANONYMOUS_USER),
+                }))
+            }));
+        let router = build_handler_chain(app(Arc::new(AtomicUsize::new(0))), None, Some(anonymous));
+        let (status, closed, _b) = call_closed(router, get_req_http2("/metrics")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!closed, "success path, gate off");
+
+        let failing: Arc<dyn RequestAuthenticator> =
+            Arc::new(Authn(|_r: &mut AuthRequest<'_>| Ok(None)));
+        let router = build_handler_chain(app(Arc::new(AtomicUsize::new(0))), None, Some(failing));
+        let (status, closed, _b) = call_closed(router, get_req_http2("/metrics")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!closed, "failure path, gate off");
     }
 
     // TestAuthenticateRequestClearHeaders + authentication.go:90-97: the

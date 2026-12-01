@@ -261,3 +261,71 @@ fn sync_allocatable_retains_extended_resources() {
     assert_eq!(a.len(), 1);
     assert_eq!(a["scheduling.k8s.io/foo"], "5");
 }
+
+/// A later zero threshold overwrites an earlier non-zero one, and the zero is
+/// then filtered (`hardEvictionReservation` assigns, then
+/// `GetNodeAllocatableReservation` drops zero entries).
+#[test]
+fn reservation_duplicate_thresholds_last_zero_wins() {
+    let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
+    let res = hard_eviction_reservation(
+        &[
+            memory_hard(EvictionValue::Absolute(100 * 1024 * 1024)),
+            memory_hard(EvictionValue::Absolute(0)),
+        ],
+        &capacity,
+    );
+    assert!(!res.contains_key(MEMORY_RESOURCE));
+}
+
+/// Percentage boundaries and a capacity that is not a whole GiB.
+#[test]
+fn reservation_percentage_boundaries() {
+    let pct = |p: f64, cap: &str| {
+        hard_eviction_reservation(
+            &[memory_hard(EvictionValue::Percentage(p))],
+            &capacity(&[(MEMORY_RESOURCE, cap)]),
+        )
+        .get(MEMORY_RESOURCE)
+        .map(|q| q.value())
+    };
+    assert_eq!(pct(0.0, "10Gi"), None);
+    assert_eq!(pct(100.0, "10Gi"), Some(10 * 1024 * 1024 * 1024));
+    // 0.125 is exact in float32.
+    assert_eq!(pct(12.5, "10Gi"), Some(1_342_177_280));
+    assert_eq!(pct(50.0, "1000"), Some(500));
+}
+
+/// An unparseable capacity is kept verbatim; other resources still sync.
+#[test]
+fn sync_allocatable_keeps_invalid_capacity_verbatim() {
+    let mut status = NodeStatus {
+        capacity: Some(capacity(&[(MEMORY_RESOURCE, "bogus"), ("cpu", "4")])),
+        ..Default::default()
+    };
+    let reservation = HashMap::from([(
+        MEMORY_RESOURCE.to_string(),
+        Quantity::from_value(1024, Format::BinarySI),
+    )]);
+    sync_allocatable_with_capacity(&mut status, &reservation);
+    let a = status.allocatable.as_ref().unwrap();
+    assert_eq!(a[MEMORY_RESOURCE], "bogus");
+    assert_eq!(a["cpu"], "4");
+}
+
+/// Syncing twice must not subtract the reservation twice.
+#[test]
+fn sync_allocatable_is_idempotent() {
+    let mut status = NodeStatus {
+        capacity: Some(capacity(&[(MEMORY_RESOURCE, "8Gi")])),
+        ..Default::default()
+    };
+    let reservation = HashMap::from([(
+        MEMORY_RESOURCE.to_string(),
+        Quantity::from_value(100 * 1024 * 1024, Format::BinarySI),
+    )]);
+    assert!(sync_allocatable_with_capacity(&mut status, &reservation));
+    let first = status.allocatable.clone();
+    assert!(!sync_allocatable_with_capacity(&mut status, &reservation));
+    assert_eq!(status.allocatable, first);
+}

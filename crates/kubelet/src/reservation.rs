@@ -83,10 +83,12 @@ pub fn hard_eviction_reservation(
             .and_then(|s| Quantity::parse(s).ok())
             .unwrap_or_else(|| Quantity::from_value(0, Format::BinarySI));
         let value = threshold_quantity(threshold_value, &capacity_value);
-        if value.is_zero() {
-            continue;
-        }
+        // Assign even a zero value: upstream's `ret[resource] = *value` lets a
+        // later zero threshold overwrite an earlier non-zero one.
         out.insert(resource.to_string(), value);
     }
+    // The zero filter lives in `GetNodeAllocatableReservation`
+    // (node_container_manager_linux.go:292), AFTER the assignment loop.
+    out.retain(|_, value| !value.is_zero());
     out
 }

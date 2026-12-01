@@ -54,6 +54,7 @@ mod machine_info_test;
 mod node_registration_preserves_spec;
 mod nodeshutdown;
 mod oom_watcher;
+mod oracle_allocation;
 mod pc_unit;
 mod pluginmanager_unit;
 mod pod_overhead_test;

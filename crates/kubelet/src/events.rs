@@ -243,7 +243,20 @@ pub fn make_resource_summary_from_spec(
         generation,
         error: error_message,
     };
-    serde_json::to_string(&summary)
+    serde_json::to_string(&summary).map(|s| go_json_html_escape(&s))
+}
+
+/// Go's `json.Marshal` escapes `<`, `>`, `&`, U+2028 and U+2029 inside
+/// strings (`encoding/json` `escapeHTML` default), so
+/// `makeResourceSummaryFromSpec` (events/resize.go:75) emits them as
+/// `\u003c` and friends; serde_json does not. In compact JSON these
+/// characters only occur inside string literals, so a plain replace is exact.
+fn go_json_html_escape(s: &str) -> String {
+    s.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn pod_resize_message(pod: &Pod, generation: i64, error_message: &str, prefix: &str) -> String {

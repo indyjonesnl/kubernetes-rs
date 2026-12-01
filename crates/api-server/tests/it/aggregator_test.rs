@@ -756,6 +756,33 @@ async fn dialer_path_trusts_bundle_and_rejects_outside_ca() {
     );
 }
 
+/// The dialer path runs the same `TLSConfigFor` check (transport.go:81) through
+/// `proxy_tls_config()`: insecure + CA data is a transport build error (500),
+/// before any dial. Guards the `ca_trust(target)?` call in `proxy_tls_config`.
+#[tokio::test]
+async fn dialer_path_rejects_insecure_with_ca_bundle() {
+    use kubernetes_rs_api_server::egress_selector::Dialer;
+    let ca = TestCa::new("pinned");
+    let addr = tls_backend(&ca).await;
+    let mut target = tls_target(addr, Some(ca.pem()));
+    target.insecure_skip_tls_verify = true;
+    let resp = kubernetes_rs_api_server::handlers::aggregator::forward_to_aggregator_with_dialer(
+        &target,
+        &test_user("system:anonymous", &[], &[]),
+        Method::GET,
+        "/apis/wardle.example.com/v1alpha1",
+        &HeaderMap::new(),
+        Vec::new(),
+        Some(Dialer::Direct),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("insecure flag is not allowed"));
+}
+
 /// The discovery client follows the same rules: valid bundle -> a client
 /// that verifies against it only; unusable bundle -> `None` (group skipped).
 #[tokio::test]
@@ -783,6 +810,22 @@ async fn discovery_client_uses_bundle_exclusively_and_skips_unusable() {
         Some(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_vec())
     ))
     .is_none());
+}
+
+/// `TLSConfigFor` (client-go transport.go:81) rejects CA data together with
+/// the insecure flag as a transport build error -> 500, on the reqwest path.
+#[tokio::test]
+async fn forward_to_aggregator_rejects_insecure_with_ca_bundle() {
+    let ca = TestCa::new("pinned");
+    let addr = tls_backend(&ca).await;
+    let mut target = tls_target(addr, Some(ca.pem()));
+    target.insecure_skip_tls_verify = true;
+    let resp = forward_get(&target).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("insecure flag is not allowed"));
 }
 
 // ----- egress selector `Cluster` dial (#3466) --------------------------------

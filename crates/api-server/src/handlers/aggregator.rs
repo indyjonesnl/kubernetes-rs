@@ -632,6 +632,9 @@ pub async fn legacy_api_proxy(
 /// (upstream `rootCertPool` + `tlsCache.get`, and the reqwest path below
 /// mirrors the same guarantee).
 pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rustls::ClientConfig> {
+    // Same decision (and errors) as the reqwest path: insecure + CA data is
+    // rejected as in `TLSConfigFor`.
+    ca_trust(target)?;
     if target.insecure_skip_tls_verify {
         return crate::egress_http::tls_client_config(
             None,
@@ -763,11 +766,53 @@ fn apply_ca_trust(
     builder: reqwest::ClientBuilder,
     target: &AggregatorTarget,
 ) -> anyhow::Result<reqwest::ClientBuilder> {
+    Ok(match ca_trust(target)? {
+        CaTrust::Insecure => builder.danger_accept_invalid_certs(true),
+        CaTrust::DefaultRoots => builder,
+        // Exclusive trust: disable the built-in roots, then add every bundle cert.
+        CaTrust::Exclusive(certs) => {
+            let mut builder = builder.tls_built_in_root_certs(false);
+            for der in certs {
+                let cert = reqwest::tls::Certificate::from_der(der.as_ref())
+                    .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
+                builder = builder.add_root_certificate(cert);
+            }
+            builder
+        }
+    })
+}
+
+/// The trust decision for an APIService target: what client-go's
+/// `transport.TLSConfigFor` encodes in `tls.Config` (`InsecureSkipVerify`,
+/// `RootCAs`). Split from [`apply_ca_trust`] so it can be asserted the way
+/// upstream's `TestNew` asserts `RootCAs` (`transport_test.go`: nil for the
+/// default roots, non-nil when `CAData` is given).
+#[derive(Debug)]
+pub(crate) enum CaTrust {
+    /// `InsecureSkipVerify`: any certificate is accepted.
+    Insecure,
+    /// `RootCAs == nil`: the system roots (empty `CAData`).
+    DefaultRoots,
+    /// `RootCAs` = a fresh pool of exactly these certificates (`rootCertPool`
+    /// with non-empty `CAData`); the system roots are NOT consulted.
+    Exclusive(Vec<rustls::pki_types::CertificateDer<'static>>),
+}
+
+/// `rootCertPool` (client-go `transport/transport.go`) for a target. An
+/// unusable bundle is an error (`createErrorParsingCAData`), never a fallback.
+pub(crate) fn ca_trust(target: &AggregatorTarget) -> anyhow::Result<CaTrust> {
+    // `TLSConfigFor` (transport.go:81): CA data together with the insecure
+    // flag is a transport build error, not "insecure wins".
     if target.insecure_skip_tls_verify {
-        return Ok(builder.danger_accept_invalid_certs(true));
+        if target.ca_bundle.as_ref().is_some_and(|b| !b.is_empty()) {
+            anyhow::bail!(
+                "specifying a root certificates file with the insecure flag is not allowed"
+            );
+        }
+        return Ok(CaTrust::Insecure);
     }
     let Some(pem) = target.ca_bundle.as_ref() else {
-        return Ok(builder);
+        return Ok(CaTrust::DefaultRoots);
     };
     let certs = rustls_pemfile::certs(&mut pem.as_slice())
         .collect::<Result<Vec<_>, _>>()
@@ -775,14 +820,7 @@ fn apply_ca_trust(
     if certs.is_empty() {
         anyhow::bail!("unable to load root certificates: no valid certificates found");
     }
-    // Exclusive trust: disable the built-in roots, then add every bundle cert.
-    let mut builder = builder.tls_built_in_root_certs(false);
-    for der in certs {
-        let cert = reqwest::tls::Certificate::from_der(der.as_ref())
-            .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
-        builder = builder.add_root_certificate(cert);
-    }
-    Ok(builder)
+    Ok(CaTrust::Exclusive(certs))
 }
 
 /// Build a reqwest client configured to reach an aggregated backend: TLS trust
@@ -1099,5 +1137,107 @@ pub async fn availability_discovery_request(
     match tokio::time::timeout(std::time::Duration::from_secs(6), attempt).await {
         Ok(result) => result,
         Err(_) => Err(format!("timed out waiting for {url}")),
+    }
+}
+
+#[cfg(test)]
+mod ca_trust_tests {
+    //! Ports the root-CA cases of client-go `transport/transport_test.go`
+    //! `TestNew` (`DefaultRoots` / `Insecure` / error), which assert
+    //! `TLSClientConfig.RootCAs` is nil only for the default roots and
+    //! non-nil when `CAData` is given.
+    use super::*;
+
+    fn target(insecure: bool, ca_bundle: Option<Vec<u8>>) -> AggregatorTarget {
+        AggregatorTarget {
+            host: "127.0.0.1".to_string(),
+            port: 443,
+            insecure_skip_tls_verify: insecure,
+            ca_bundle,
+            scheme: "https",
+            server_name: None,
+        }
+    }
+
+    fn ca_pem(cn: &str) -> Vec<u8> {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, cn);
+        params.self_signed(&key).unwrap().pem().into_bytes()
+    }
+
+    // TestNew "insecure": InsecureSkipVerify, no pinned roots.
+    #[test]
+    fn insecure_accepts_any_certificate() {
+        assert!(matches!(
+            ca_trust(&target(true, None)).unwrap(),
+            CaTrust::Insecure
+        ));
+    }
+
+    // `TLSConfigFor` (transport.go:81): "specifying a root certificates file
+    // with the insecure flag is not allowed". An empty bundle is no CA data.
+    #[test]
+    fn insecure_with_ca_bundle_is_an_error() {
+        let err = ca_trust(&target(true, Some(ca_pem("a"))))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("root certificates file with the insecure flag is not allowed"),
+            "unexpected error: {err}"
+        );
+        assert!(matches!(
+            ca_trust(&target(true, Some(Vec::new()))).unwrap(),
+            CaTrust::Insecure
+        ));
+    }
+
+    // TestNew "server name": no CAData -> DefaultRoots (RootCAs == nil).
+    #[test]
+    fn no_ca_bundle_uses_default_roots() {
+        assert!(matches!(
+            ca_trust(&target(false, None)).unwrap(),
+            CaTrust::DefaultRoots
+        ));
+    }
+
+    // TestNew "ca transport": CAData -> non-nil RootCAs. This is the decision
+    // that disables the system roots (#4781): `Exclusive`, never `DefaultRoots`.
+    #[test]
+    fn ca_bundle_pins_exclusive_roots_not_default_roots() {
+        match ca_trust(&target(false, Some(ca_pem("a")))).unwrap() {
+            CaTrust::Exclusive(certs) => assert_eq!(certs.len(), 1),
+            other => panic!("expected Exclusive, got {other:?}"),
+        }
+    }
+
+    // `AppendCertsFromPEM` appends every certificate block.
+    #[test]
+    fn multi_ca_bundle_keeps_every_certificate() {
+        let mut bundle = ca_pem("old");
+        bundle.extend_from_slice(&ca_pem("new"));
+        match ca_trust(&target(false, Some(bundle))).unwrap() {
+            CaTrust::Exclusive(certs) => assert_eq!(certs.len(), 2),
+            other => panic!("expected Exclusive, got {other:?}"),
+        }
+    }
+
+    // `rootCertPool` -> `createErrorParsingCAData`: no usable certificate is an
+    // error, never a fallback to default roots or insecure.
+    #[test]
+    fn unusable_ca_bundle_is_an_error() {
+        for bad in [
+            b"### not a PEM ###".to_vec(),
+            b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_vec(),
+        ] {
+            let err = ca_trust(&target(false, Some(bad))).unwrap_err().to_string();
+            assert!(
+                err.contains("unable to load root certificates"),
+                "unexpected error: {err}"
+            );
+        }
     }
 }

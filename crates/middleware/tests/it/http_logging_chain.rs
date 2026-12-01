@@ -48,6 +48,8 @@ async fn chain_attaches_http_log_record_to_response() {
 
 #[tokio::test]
 async fn chain_records_status_and_stack_on_error_status() {
+    // The stack is only captured when TRACE logging is enabled.
+    let (_cap, _guard) = capture_logs();
     let app = app_with_handler(Router::new().route(
         "/fail",
         get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
@@ -69,6 +71,23 @@ async fn chain_records_status_and_stack_on_error_status() {
         "line must render the stack: {line}"
     );
     assert!(!line.contains('\n'), "render must be single-line: {line}");
+}
+
+/// With TRACE disabled (no subscriber) the backtrace is not captured, but the
+/// record and status are still attached.
+#[tokio::test]
+async fn chain_skips_stack_capture_when_trace_disabled() {
+    let app = app_with_handler(Router::new().route(
+        "/fail",
+        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+    ));
+    let resp = app
+        .oneshot(Request::get("/fail").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let record = resp.extensions().get::<HttpLogRecord>().expect("record");
+    assert_eq!(record.status, 500);
+    assert!(record.status_stack.is_none());
 }
 
 #[tokio::test]

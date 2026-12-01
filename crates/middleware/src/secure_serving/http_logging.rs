@@ -98,7 +98,8 @@ pub struct HttpLogRecord {
     /// The response status; `0` when no status was recorded (a panic or an
     /// aborted request), as upstream's zero-valued `rl.status`.
     pub status: u16,
-    /// `"\n" + runtime.Stack(false)` — set when the stacktrace predicate fires.
+    /// `"\n" + runtime.Stack(false)` — set when the stacktrace predicate fires
+    /// and TRACE logging is enabled (capturing is skipped otherwise).
     pub status_stack: Option<String>,
 }
 
@@ -326,7 +327,12 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
 
     let info = guard.disarm();
     let status = resp.status().as_u16();
-    let status_stack = default_stacktrace_pred(status).then(capture_stack);
+    // Upstream skips all logging work unless V(3) is enabled
+    // (`shouldLogRequest`, httplog.go:111); the backtrace is the costly part,
+    // so only capture it when the line will actually be emitted.
+    let status_stack = (default_stacktrace_pred(status)
+        && tracing::enabled!(tracing::Level::TRACE))
+    .then(capture_stack);
     let record = info.into_record(status, status_stack);
     emit(&record);
 

@@ -1,18 +1,18 @@
 //! Port of `pkg/kubelet/nodeshutdown/systemd/inhibit_linux.go` (and
 //! `inhibit_others.go`).
 //!
-//! Only the parts that do not need a D-Bus client are ported: the logind
-//! constants, [`InhibitLock`], `ReleaseInhibitLock` (a `close(2)` on the lock
-//! fd) and `OverrideInhibitDelay` (a logind drop-in file). Upstream's
-//! `DBusCon` talks to logind/systemd over the system bus with
-//! `github.com/godbus/dbus/v5`; this workspace has no D-Bus client crate, so
-//! `NewDBusCon`, `CurrentInhibitDelay`, `InhibitShutdown`, `ReloadLogindConf`
-//! and `MonitorShutdown` are NOT ported. The shutdown manager runs against
-//! the `DbusInhibiter` trait exactly as upstream does and the default
-//! `systemDbus` factory reports that no D-Bus connection is available.
+//! [`DBusCon`] is upstream's `DBusCon`: it talks to logind and systemd over
+//! the system bus (`github.com/godbus/dbus/v5` upstream, `zbus` here) to read
+//! the inhibit delay, take a `shutdown` delay inhibitor, reload logind and
+//! monitor `PrepareForShutdown`. The functions that need no bus
+//! (`ReleaseInhibitLock`, a `close(2)` on the lock fd, and
+//! `OverrideInhibitDelay`, a logind drop-in file) are free functions.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
+
+use zbus::blocking::{proxy::SignalIterator, Connection, Proxy};
 
 /// `logindService` (inhibit_linux.go:34).
 pub const LOGIND_SERVICE: &str = "org.freedesktop.login1";
@@ -75,4 +75,145 @@ pub fn override_inhibit_delay_in(dir: &Path, inhibit_delay_max: Duration) -> Res
     // os.WriteFile(…, 0644) applies the mode on create (subject to umask).
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
     Ok(())
+}
+
+/// `systemdService`, `systemdObject`, `systemdInterface`
+/// (`ReloadLogindConf`, inhibit_linux.go:119-121).
+const SYSTEMD_SERVICE: &str = "org.freedesktop.systemd1";
+const SYSTEMD_OBJECT: &str = "/org/freedesktop/systemd1";
+const SYSTEMD_INTERFACE: &str = "org.freedesktop.systemd1.Manager";
+
+/// `DBusCon` (inhibit_linux.go:49-51): a connection to the system bus.
+pub struct DBusCon {
+    system_bus: Connection,
+}
+
+impl DBusCon {
+    /// `NewDBusCon` (inhibit_linux.go:53-62): connect to the system bus.
+    pub fn new() -> Result<Self, String> {
+        let conn = Connection::system().map_err(|e| e.to_string())?;
+        Ok(Self::with_connection(conn))
+    }
+
+    /// A `DBusCon` over an existing connection (tests use a private bus).
+    pub fn with_connection(system_bus: Connection) -> Self {
+        Self { system_bus }
+    }
+
+    /// `bus.SystemBus.Object(dest, path)`. Properties are read live, not
+    /// cached: `InhibitDelayMaxUSec` changes when logind reloads.
+    fn object(
+        &self,
+        dest: &'static str,
+        path: &'static str,
+        iface: &'static str,
+    ) -> zbus::Result<Proxy<'static>> {
+        zbus::blocking::proxy::Builder::new(&self.system_bus)
+            .destination(dest)?
+            .path(path)?
+            .interface(iface)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+    }
+
+    /// `CurrentInhibitDelay` (inhibit_linux.go:67-82): logind's
+    /// `InhibitDelayMaxUSec` property, in microseconds.
+    pub fn current_inhibit_delay(&self) -> Result<Duration, String> {
+        let obj = self
+            .object(LOGIND_SERVICE, LOGIND_OBJECT, LOGIND_INTERFACE)
+            .map_err(|e| e.to_string())?;
+        let delay: u64 = obj
+            .get_property("InhibitDelayMaxUSec")
+            .map_err(|e| format!("failed reading InhibitDelayMaxUSec property from logind: {e}"))?;
+        Ok(Duration::from_micros(delay))
+    }
+
+    /// `InhibitShutdown` (inhibit_linux.go:84-105): logind `Inhibit(shutdown,
+    /// kubelet, ..., delay)`; the returned fd is the lock, kept open until
+    /// [`release_inhibit_lock`].
+    pub fn inhibit_shutdown(&self) -> Result<InhibitLock, String> {
+        use std::os::fd::{IntoRawFd, OwnedFd};
+        let obj = self
+            .object(LOGIND_SERVICE, LOGIND_OBJECT, LOGIND_INTERFACE)
+            .map_err(|e| format!("failed creating systemd inhibitor: {e}"))?;
+        let fd: zbus::zvariant::OwnedFd = obj
+            .call(
+                "Inhibit",
+                &(
+                    "shutdown",
+                    "kubelet",
+                    "Kubelet needs time to handle node shutdown",
+                    "delay",
+                ),
+            )
+            .map_err(|e| format!("failed creating systemd inhibitor: {e}"))?;
+        Ok(InhibitLock(OwnedFd::from(fd).into_raw_fd() as u32))
+    }
+
+    /// `ReloadLogindConf` (inhibit_linux.go:117-135): `KillUnit` of
+    /// `systemd-logind.service` with SIGHUP, so logind rereads its config.
+    pub fn reload_logind_conf(&self) -> Result<(), String> {
+        let obj = self
+            .object(SYSTEMD_SERVICE, SYSTEMD_OBJECT, SYSTEMD_INTERFACE)
+            .map_err(|e| format!("unable to reload logind conf: {e}"))?;
+        obj.call::<_, _, ()>("KillUnit", &("systemd-logind.service", "all", 1i32))
+            .map_err(|e| format!("unable to reload logind conf: {e}"))
+    }
+
+    /// `MonitorShutdown` (inhibit_linux.go:137-175): subscribe to logind's
+    /// `PrepareForShutdown` and forward each boolean. The channel closes when
+    /// the bus connection ends. Malformed events are logged and skipped.
+    pub fn monitor_shutdown(&self) -> Result<Receiver<bool>, String> {
+        let obj = self
+            .object(LOGIND_SERVICE, LOGIND_OBJECT, LOGIND_INTERFACE)
+            .map_err(|e| e.to_string())?;
+        let signals: SignalIterator<'static> = obj
+            .receive_signal("PrepareForShutdown")
+            .map_err(|e| e.to_string())?;
+        // Buffer of one, as upstream's `make(chan bool, 1)`.
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        std::thread::Builder::new()
+            .name("logind-prepare-for-shutdown".into())
+            .spawn(move || {
+                for msg in signals {
+                    let body = msg.body();
+                    match body.deserialize::<bool>() {
+                        Ok(active) => {
+                            if tx.send(active).is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => tracing::error!(
+                            "Failed obtaining shutdown event, PrepareForShutdown event was not a bool as expected: {e}"
+                        ),
+                    }
+                }
+                // Dropping the sender closes the channel: the connection ended.
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+}
+
+impl super::linux::DbusInhibiter for DBusCon {
+    fn current_inhibit_delay(&self) -> Result<Duration, String> {
+        DBusCon::current_inhibit_delay(self)
+    }
+    fn inhibit_shutdown(&self) -> Result<InhibitLock, String> {
+        DBusCon::inhibit_shutdown(self)
+    }
+    fn release_inhibit_lock(&self, lock: InhibitLock) -> Result<(), String> {
+        release_inhibit_lock(lock)
+    }
+    fn reload_logind_conf(&self) -> Result<(), String> {
+        DBusCon::reload_logind_conf(self)
+    }
+    fn monitor_shutdown(&self, _logger: &dyn super::Logger) -> Result<Receiver<bool>, String> {
+        // The listener thread outlives the borrowed logger, so it logs through
+        // `tracing` directly, which is what the manager's logger is.
+        DBusCon::monitor_shutdown(self)
+    }
+    fn override_inhibit_delay(&self, inhibit_delay_max: Duration) -> Result<(), String> {
+        override_inhibit_delay(inhibit_delay_max)
+    }
 }

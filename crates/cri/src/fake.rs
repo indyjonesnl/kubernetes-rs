@@ -62,6 +62,19 @@ struct FakeState {
     log_paths: HashMap<String, String>,
     /// Upstream `FakeRuntimeService.InjectError("ReopenContainerLog", ..)`.
     reopen_log_error: Option<String>,
+    /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
+    stop_timeouts: Vec<i64>,
+    /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
+    /// status message every `StopContainer` fails with.
+    stop_container_error: Option<String>,
+    /// `ContainerStatus` fails with this message for containers whose
+    /// `io.kubernetes.container.name` label is the key.
+    container_status_errors: HashMap<String, String>,
+    /// RPCs held at their entry until released (see [`FakeCri::block_rpc`]).
+    gates: HashMap<String, Arc<tokio::sync::Semaphore>>,
+    /// `StopContainer` removes the container and fails `NotFound` (it
+    /// vanished between `ListContainers` and the stop).
+    vanish_on_stop: bool,
 }
 
 impl FakeState {
@@ -111,6 +124,26 @@ impl FakeCri {
         });
     }
 
+    /// Seed a container that belongs to `sandbox_id`.
+    pub fn add_container_in_sandbox(
+        &self,
+        id: &str,
+        sandbox_id: &str,
+        labels: &[(&str, &str)],
+        state: v1::ContainerState,
+    ) {
+        self.state.lock().unwrap().containers.push(v1::Container {
+            id: id.to_string(),
+            pod_sandbox_id: sandbox_id.to_string(),
+            state: state as i32,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        });
+    }
+
     /// Seed a container whose `ContainerStatus.LogPath` is `log_path`
     /// (upstream `FakeContainer{ContainerStatus: {Id, State, LogPath}}`).
     pub fn add_container_with_log_path(&self, id: &str, state: v1::ContainerState, log_path: &str) {
@@ -151,6 +184,74 @@ impl FakeCri {
         self.state.lock().unwrap().pull_error = Some(message.to_string());
     }
 
+    /// Make every `StopContainer` fail with this status message (the container
+    /// is left running, as when a runtime cannot kill it).
+    pub fn fail_stop_container(&self, message: &str) {
+        self.state.lock().unwrap().stop_container_error = Some(message.to_string());
+    }
+
+    /// Make `ContainerStatus` fail with `message` for every container whose
+    /// `io.kubernetes.container.name` label is `container_name`.
+    pub fn fail_container_status_for(&self, container_name: &str, message: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .container_status_errors
+            .insert(container_name.to_string(), message.to_string());
+    }
+
+    /// Hold every call to `rpc` (e.g. `"RunPodSandbox"`) at its entry, after it
+    /// is recorded in [`FakeCri::called`], until [`FakeCri::release_rpc`]:
+    /// a deterministic stand-in for a slow runtime, for race tests.
+    pub fn block_rpc(&self, rpc: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .gates
+            .insert(rpc.to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Let every held call to `rpc` proceed and stop holding later ones.
+    pub fn release_rpc(&self, rpc: &str) {
+        if let Some(gate) = self.state.lock().unwrap().gates.remove(rpc) {
+            gate.add_permits(1 << 20);
+        }
+    }
+
+    /// Make `StopContainer` find the container gone: it is removed from the
+    /// store and the call fails `NotFound`.
+    pub fn vanish_containers_on_stop(&self) {
+        self.state.lock().unwrap().vanish_on_stop = true;
+    }
+
+    async fn pass_gate(&self, rpc: &str) {
+        let gate = self.state.lock().unwrap().gates.get(rpc).cloned();
+        if let Some(gate) = gate {
+            if let Ok(permit) = gate.acquire().await {
+                permit.forget();
+            }
+        }
+    }
+
+    /// Undo [`FakeCri::fail_stop_container`].
+    pub fn clear_stop_container_failure(&self) {
+        self.state.lock().unwrap().stop_container_error = None;
+    }
+
+    /// Seed a `SANDBOX_READY` sandbox with the given labels (a stale sandbox
+    /// next to the one `RunPodSandbox` made for the same pod UID).
+    pub fn add_sandbox(&self, id: &str, labels: &[(&str, &str)]) {
+        self.state.lock().unwrap().sandboxes.push(v1::PodSandbox {
+            id: id.to_string(),
+            state: v1::PodSandboxState::SandboxReady as i32,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        });
+    }
+
     /// RPC names received so far, in order (upstream `Called`).
     /// The `auth` of every `PullImage` call, in order.
     pub fn pull_auths(&self) -> Vec<Option<v1::AuthConfig>> {
@@ -160,6 +261,11 @@ impl FakeCri {
     /// The `sandbox_config` of every `PullImage` call, in order.
     pub fn pull_sandbox_configs(&self) -> Vec<Option<v1::PodSandboxConfig>> {
         self.state.lock().unwrap().pull_sandbox_configs.clone()
+    }
+
+    /// The `timeout` (grace period, seconds) of every `StopContainer`, in order.
+    pub fn stop_timeouts(&self) -> Vec<i64> {
+        self.state.lock().unwrap().stop_timeouts.clone()
     }
 
     pub fn called(&self) -> Vec<String> {
@@ -243,6 +349,7 @@ fake_runtime_service! {
             .filter(|c| {
                 filter.pod_sandbox_id.is_empty() || c.pod_sandbox_id == filter.pod_sandbox_id
             })
+            .filter(|c| filter.state.as_ref().is_none_or(|v| c.state == v.state))
             .filter(|c| labels_match(&c.labels, &filter.label_selector))
             .cloned()
             .collect();
@@ -275,8 +382,9 @@ fake_runtime_service! {
     ) -> Result<Response<v1::RunPodSandboxResponse>, Status> {
         let config = request.into_inner().config.unwrap_or_default();
         let meta = config.metadata.clone().unwrap_or_default();
+        self.state.lock().unwrap().record("RunPodSandbox");
+        self.pass_gate("RunPodSandbox").await;
         let mut st = self.state.lock().unwrap();
-        st.record("RunPodSandbox");
         if st.sandboxes.iter().any(|s| s.metadata.as_ref() == Some(&meta)) {
             return Err(Status::already_exists(format!(
                 "failed to reserve sandbox name \"{}_{}_{}_{}\"",
@@ -387,13 +495,37 @@ fake_runtime_service! {
         Ok(Response::new(v1::StartContainerResponse {}))
     }
 
+    /// `ExecSync`: records the call, waits at its gate, and succeeds with
+    /// exit code 0 (the fake runs no process).
+    async fn exec_sync(
+        &self,
+        _request: Request<v1::ExecSyncRequest>,
+    ) -> Result<Response<v1::ExecSyncResponse>, Status> {
+        self.state.lock().unwrap().record("ExecSync");
+        self.pass_gate("ExecSync").await;
+        Ok(Response::new(v1::ExecSyncResponse::default()))
+    }
+
     async fn stop_container(
         &self,
         request: Request<v1::StopContainerRequest>,
     ) -> Result<Response<v1::StopContainerResponse>, Status> {
-        let id = request.into_inner().container_id;
+        let request = request.into_inner();
+        let id = request.container_id;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.record("StopContainer");
+            st.stop_timeouts.push(request.timeout);
+        }
+        self.pass_gate("StopContainer").await;
         let mut st = self.state.lock().unwrap();
-        st.record("StopContainer");
+        if st.vanish_on_stop {
+            st.containers.retain(|c| c.id != id);
+            return Err(Status::not_found(format!("container {id} not found")));
+        }
+        if let Some(message) = st.stop_container_error.clone() {
+            return Err(Status::internal(message));
+        }
         let Some(c) = st.containers.iter_mut().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id} not found")));
         };
@@ -430,6 +562,13 @@ fake_runtime_service! {
         let Some(c) = st.containers.iter().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id:?} not found")));
         };
+        if let Some(message) = c
+            .labels
+            .get("io.kubernetes.container.name")
+            .and_then(|n| st.container_status_errors.get(n))
+        {
+            return Err(Status::internal(message.clone()));
+        }
         let (started_at, finished_at) = st.container_times.get(&id).copied().unwrap_or_default();
         let image_ref = c
             .image
@@ -519,7 +658,6 @@ fake_runtime_service! {
     stubs {
         version: VersionRequest => VersionResponse,
         update_container_resources: UpdateContainerResourcesRequest => UpdateContainerResourcesResponse,
-        exec_sync: ExecSyncRequest => ExecSyncResponse,
         exec: ExecRequest => ExecResponse,
         attach: AttachRequest => AttachResponse,
         port_forward: PortForwardRequest => PortForwardResponse,

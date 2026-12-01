@@ -48,6 +48,21 @@ impl SyncLocks {
         Some(SyncLockGuard { locks: self, key })
     }
 
+    /// Wait for `key` to be free, then hold it: the blocking counterpart of
+    /// [`Self::try_acquire`] for work that must not be skipped, i.e. a kill
+    /// (`SyncPodKill`) that has to run after the in-flight sync of the same
+    /// pod instead of beside it. A sync that starts meanwhile skips and
+    /// retries, as it does against any other holder.
+    pub async fn acquire(&self, key: impl Into<String>) -> SyncLockGuard<'_> {
+        let key = key.into();
+        loop {
+            if let Some(guard) = self.try_acquire(key.clone()) {
+                return guard;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// Test-only: whether `key` is currently held.
     pub fn is_held(&self, key: &str) -> bool {
         self.held.lock().unwrap().contains(key)

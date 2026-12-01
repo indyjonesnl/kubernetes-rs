@@ -10,6 +10,7 @@
 pub mod authn;
 pub mod authz;
 pub mod filters;
+pub mod http_logging;
 pub mod options;
 pub mod serve;
 pub mod server_filters;

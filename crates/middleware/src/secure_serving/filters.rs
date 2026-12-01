@@ -23,8 +23,8 @@
 //! ([`crate::negotiated_error`]): json / yaml / protobuf per the request's
 //! `Accept` header (#3532).
 //!
-//! Not ported yet: `WithHTTPLogging` (V(3) request logs) and the
-//! `UnauthenticatedHTTP2DOSMitigation` `Connection: close` for HTTP/2.
+//! Not ported yet: the `UnauthenticatedHTTP2DOSMitigation`
+//! `Connection: close` for HTTP/2.
 
 use super::authn::{
     clear_authentication_headers, AuthRequest, RequestAuthenticator, ALL_UNAUTHENTICATED,
@@ -402,6 +402,8 @@ pub fn build_handler_chain_with_timeout(
         }));
     }
     handler = handler.layer(from_fn(cache_control_middleware));
-    // WithHTTPLogging is not ported.
+    // WithHTTPLogging (wrap.go:62-64): between cache control and panic
+    // recovery, like the upstream chain. Log only via `tracing::trace!`.
+    handler = handler.layer(from_fn(super::http_logging::http_logging_middleware));
     handler.layer(from_fn(panic_recovery_middleware))
 }

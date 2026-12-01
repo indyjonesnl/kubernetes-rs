@@ -124,6 +124,26 @@ impl FakeCri {
         });
     }
 
+    /// Seed a container that belongs to `sandbox_id`.
+    pub fn add_container_in_sandbox(
+        &self,
+        id: &str,
+        sandbox_id: &str,
+        labels: &[(&str, &str)],
+        state: v1::ContainerState,
+    ) {
+        self.state.lock().unwrap().containers.push(v1::Container {
+            id: id.to_string(),
+            pod_sandbox_id: sandbox_id.to_string(),
+            state: state as i32,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        });
+    }
+
     /// Seed a container whose `ContainerStatus.LogPath` is `log_path`
     /// (upstream `FakeContainer{ContainerStatus: {Id, State, LogPath}}`).
     pub fn add_container_with_log_path(&self, id: &str, state: v1::ContainerState, log_path: &str) {
@@ -329,6 +349,7 @@ fake_runtime_service! {
             .filter(|c| {
                 filter.pod_sandbox_id.is_empty() || c.pod_sandbox_id == filter.pod_sandbox_id
             })
+            .filter(|c| filter.state.as_ref().is_none_or(|v| c.state == v.state))
             .filter(|c| labels_match(&c.labels, &filter.label_selector))
             .cloned()
             .collect();

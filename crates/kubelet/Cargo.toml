@@ -68,6 +68,8 @@ prost.workspace = true
 prost-types.workspace = true
 http = "1"
 sysinfo = "0.32"
+# logind / systemd D-Bus client for graceful node shutdown (upstream: godbus/dbus).
+zbus = "5"
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 async-trait = { workspace = true }

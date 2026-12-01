@@ -3568,8 +3568,15 @@ impl CriContainerRuntime {
 
         let mut containers: Vec<v1::Container> = Vec::new();
         for sandbox in &sandboxes {
+            // Only running containers are killed: upstream builds the pod to
+            // kill from `getKubeletContainers(ctx, false)` (CONTAINER_RUNNING;
+            // `ConvertPodStatusToRunningPod`), and a runtime may reject a stop
+            // of an exited container with something other than NotFound.
             let filter = v1::ContainerFilter {
                 pod_sandbox_id: sandbox.id.clone(),
+                state: Some(v1::ContainerStateValue {
+                    state: v1::ContainerState::ContainerRunning as i32,
+                }),
                 ..Default::default()
             };
             containers.extend(cri.list_containers(Some(filter)).await?);

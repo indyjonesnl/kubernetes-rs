@@ -883,3 +883,50 @@ fn a_container_that_vanishes_before_its_stop_is_not_a_failure() {
         ));
     });
 }
+
+#[test]
+#[serial_test::serial]
+fn only_running_containers_are_stopped() {
+    // `getKubeletContainers(ctx, false)`: an exited container of the pod is
+    // not part of the kill (a runtime may reject stopping it).
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let live = started(
+            &t,
+            &multi_container_pod("mixed", "uid-mixed", &[("a", false)]),
+        )
+        .await;
+        let sandbox_id = t.fake.sandboxes()[0].0.clone();
+        t.fake.add_container_in_sandbox(
+            "exited-id",
+            &sandbox_id,
+            &[
+                (
+                    kubernetes_rs_kubelet::cri_runtime::translate::labels::POD_UID,
+                    "uid-mixed",
+                ),
+                (
+                    kubernetes_rs_kubelet::cri_runtime::translate::labels::CONTAINER_NAME,
+                    "old",
+                ),
+            ],
+            kubernetes_rs_cri::v1::ContainerState::ContainerExited,
+        );
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        let kill = cb.kill_pod_func.clone();
+        on_thread(move || {
+            let mut mutate = mark_shutdown;
+            kill(&live, false, Some(5), &mut mutate)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            count(&t.fake, "StopContainer"),
+            1,
+            "only the running container is stopped: {:?}",
+            t.fake.called()
+        );
+    });
+}

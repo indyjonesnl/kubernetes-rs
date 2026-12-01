@@ -488,38 +488,10 @@ pub async fn forward_to_aggregator_with_dialer(
                 client_builder.resolve(url_host, std::net::SocketAddr::new(ip, target.port));
         }
     }
-    if target.insecure_skip_tls_verify {
-        client_builder = client_builder.danger_accept_invalid_certs(true);
-    } else if let Some(ref pem) = target.ca_bundle {
-        // Fail closed (upstream `rootCertPool` + `tlsCache.get`): a caBundle
-        // that yields no usable certificates is a hard error, never a
-        // reason to accept a certificate. `Certificate::from_pem` does not
-        // validate under rustls (the PEM is stored as-is and parsed lazily at
-        // `build()` time, silently ignoring a bundle with no blocks), so the
-        // bundle is validated here with the same rule as `tls_client_config`.
-        match rustls_pemfile::certs(&mut pem.as_slice()).collect::<Result<Vec<_>, _>>() {
-            Ok(certs) if !certs.is_empty() => {}
-            Ok(_) => {
-                return service_unavailable_response(
-                    "aggregator client error: unable to load root certificates: no valid certificates found",
-                );
-            }
-            Err(e) => {
-                return service_unavailable_response(&format!(
-                    "aggregator client error: unable to load root certificates: {e}"
-                ));
-            }
-        }
-        match reqwest::tls::Certificate::from_pem(pem) {
-            Ok(cert) => client_builder = client_builder.add_root_certificate(cert),
-            Err(e) => {
-                // Unreachable under rustls (the PEM was validated above);
-                // still fail closed rather than fall back.
-                return service_unavailable_response(&format!(
-                    "aggregator client error: unable to load root certificates: {e}"
-                ));
-            }
-        }
+    match apply_ca_trust(client_builder, target) {
+        Ok(b) => client_builder = b,
+        // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
+        Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
     }
     // No caBundle and not insecure: reqwest's default verifier (host roots,
     // matching `rootCertPool`'s empty-CAData path) is kept.
@@ -691,7 +663,8 @@ async fn forward_via_dialer(
 ) -> Response {
     let tls = match proxy_tls_config(target) {
         Ok(t) => t,
-        Err(e) => return service_unavailable_response(&format!("aggregator client error: {e}")),
+        // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
+        Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
     };
     // Connect to the endpoint address; the URL host is the verification name.
     let connect_url = {
@@ -769,6 +742,49 @@ pub fn current_proxy_client_identity_pem() -> Option<Vec<u8>> {
     proxy_client_identity_pem()
 }
 
+/// Apply the APIService TLS trust to a reqwest client, as upstream's
+/// `transport.TLSConfigFor` does with `rootCertPool` (client-go
+/// `transport/transport.go`):
+///
+/// - `insecureSkipTLSVerify` -> accept any certificate;
+/// - a non-empty `caBundle` -> that bundle is the ONLY trust anchor set
+///   (`x509.NewCertPool` + `AppendCertsFromPEM`); the built-in/host roots are
+///   disabled so a public-CA certificate is not accepted when a private CA is
+///   pinned;
+/// - no `caBundle` -> reqwest's default roots (`RootCAs == nil`, the system
+///   pool);
+/// - a bundle with no usable certificate is an error (`rootCertPool` ->
+///   `createErrorParsingCAData`), never a fallback.
+///
+/// `Certificate::from_pem` does not validate under rustls (the PEM is stored
+/// as-is and parsed lazily at `build()`), so the bundle is validated here with
+/// the same rule as `egress_http::tls_client_config`.
+fn apply_ca_trust(
+    builder: reqwest::ClientBuilder,
+    target: &AggregatorTarget,
+) -> anyhow::Result<reqwest::ClientBuilder> {
+    if target.insecure_skip_tls_verify {
+        return Ok(builder.danger_accept_invalid_certs(true));
+    }
+    let Some(pem) = target.ca_bundle.as_ref() else {
+        return Ok(builder);
+    };
+    let certs = rustls_pemfile::certs(&mut pem.as_slice())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
+    if certs.is_empty() {
+        anyhow::bail!("unable to load root certificates: no valid certificates found");
+    }
+    // Exclusive trust: disable the built-in roots, then add every bundle cert.
+    let mut builder = builder.tls_built_in_root_certs(false);
+    for der in certs {
+        let cert = reqwest::tls::Certificate::from_der(der.as_ref())
+            .map_err(|e| anyhow::anyhow!("unable to load root certificates: {e}"))?;
+        builder = builder.add_root_certificate(cert);
+    }
+    Ok(builder)
+}
+
 /// Build a reqwest client configured to reach an aggregated backend: TLS trust
 /// per the APIService (caBundle / insecure), and DNS of the service name pinned
 /// to the resolved pod IP (so the cert — issued for the service DNS name — still
@@ -782,21 +798,8 @@ pub fn build_aggregator_client(target: &AggregatorTarget) -> Option<reqwest::Cli
             b = b.resolve(name, std::net::SocketAddr::new(ip, target.port));
         }
     }
-    if target.insecure_skip_tls_verify {
-        b = b.danger_accept_invalid_certs(true);
-    } else if let Some(pem) = target.ca_bundle.as_ref() {
-        // Fail closed (upstream `rootCertPool` + `tlsCache.get`): an unusable
-        // caBundle never falls back to insecure. `None` here means the
-        // caller skips this group (discovery) rather than proxying.
-        // The bundle is validated with the same rule as `tls_client_config`
-        // because `Certificate::from_pem` does not validate under rustls.
-        match rustls_pemfile::certs(&mut pem.as_slice()).collect::<Result<Vec<_>, _>>() {
-            Ok(certs) if !certs.is_empty() => {}
-            _ => return None,
-        }
-        let cert = reqwest::tls::Certificate::from_pem(pem).ok()?;
-        b = b.add_root_certificate(cert);
-    }
+    // An unusable caBundle skips the group (`None`) rather than proxying.
+    b = apply_ca_trust(b, target).ok()?;
     // No caBundle and not insecure: reqwest's default verifier (host roots,
     // matching `rootCertPool`'s empty-CAData path) is kept.
     // Present the front-proxy client cert (upstream --proxy-client-cert-file)

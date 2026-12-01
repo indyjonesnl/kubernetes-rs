@@ -94,6 +94,18 @@ fn responder_error(message: &str) -> Response {
     http_error(message, StatusCode::SERVICE_UNAVAILABLE)
 }
 
+/// `proxyHandler.ServeHTTP`'s `transportBuildingError` branch
+/// (handler_proxy.go:127-130): `proxyError(w, req, err.Error(),
+/// http.StatusInternalServerError)`. Reserved for a transport that cannot be
+/// built (e.g. an unusable caBundle); an unreachable backend stays a 503
+/// ([`responder_error`]).
+pub(crate) fn transport_building_error(err: &impl std::fmt::Display) -> Response {
+    http_error(
+        &format!("aggregator client error: {err}"),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
 /// `httpstream.IsUpgradeRequest`: a `Connection` header value containing `upgrade`.
 pub fn is_upgrade_request(headers: &HeaderMap) -> bool {
     headers.get_all(header::CONNECTION).iter().any(|v| {
@@ -401,10 +413,9 @@ async fn connect(
     target: &AggregatorTarget,
     host: &str,
     dialer: Option<Dialer>,
+    tls: rustls::ClientConfig,
 ) -> Result<hyper::client::conn::http1::SendRequest<Body>, String> {
     use tower::Service;
-    let tls = crate::handlers::aggregator::proxy_tls_config(target)
-        .map_err(|e| format!("aggregator client error: {e}"))?;
     let mut connector = crate::egress_http::EgressConnector::new(
         dialer.unwrap_or(Dialer::Direct),
         tls,
@@ -507,8 +518,7 @@ fn pooled_client(
     if let Some(c) = cache.get(&key) {
         return Ok(c.clone());
     }
-    let tls = crate::handlers::aggregator::proxy_tls_config(target)
-        .map_err(|e| format!("aggregator client error: {e}"))?;
+    let tls = crate::handlers::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
     let connector = TimedConnector(crate::egress_http::EgressConnector::new(
         dialer.unwrap_or(Dialer::Direct),
         tls,
@@ -549,7 +559,7 @@ async fn reverse_proxy(
         Ok(c) => c,
         Err(e) => {
             warn!("aggregator proxy: {e}");
-            return unreachable(e);
+            return transport_building_error(&e);
         }
     };
     let mut out = match hyper::Request::builder()
@@ -625,7 +635,14 @@ async fn try_upgrade(
 ) -> Response {
     // `DialForUpgrade` -> `dial`: "error dialing backend: %v" /
     // "error sending request: %v".
-    let mut sender = match connect(target, host, dialer).await {
+    // A transport that cannot be built (`transportBuildingError`) is reported
+    // by `proxyHandler.ServeHTTP` as a 500 before any dial
+    // (handler_proxy.go:127-130), not as an unreachable backend.
+    let tls = match crate::handlers::aggregator::proxy_tls_config(target) {
+        Ok(t) => t,
+        Err(e) => return transport_building_error(&e),
+    };
+    let mut sender = match connect(target, host, dialer, tls).await {
         Ok(s) => s,
         Err(e) => {
             warn!("aggregator proxy upgrade: {e}");

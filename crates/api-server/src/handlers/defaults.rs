@@ -24,6 +24,22 @@ fn is_unset_or_empty(s: &Option<String>) -> bool {
     s.as_deref().is_none_or(str::is_empty)
 }
 
+/// `Always` for a `latest` tag, otherwise `IfNotPresent`
+/// (`SetDefaults_Container`, pkg/apis/core/v1/defaults.go:83-93). The tag comes
+/// from `parsers.ParseImageName`, which supplies `latest` when neither tag nor
+/// digest is given; its error is ignored, leaving an empty tag.
+fn default_image_pull_policy(image: &str) -> String {
+    let tag = kubernetes_rs_common::image_name::parse_image_name(image)
+        .map(|p| p.tag)
+        .unwrap_or_default();
+    if tag == "latest" {
+        "Always"
+    } else {
+        "IfNotPresent"
+    }
+    .to_string()
+}
+
 /// Apply K8s defaults to a PodSpec.
 /// Matches SetDefaults_PodSpec from pkg/apis/core/v1/defaults.go
 pub fn apply_pod_spec_defaults(spec: &mut PodSpec) {
@@ -126,6 +142,55 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
     if let Some(i) = vol.iscsi.as_mut() {
         i.set_defaults();
     }
+    // SetDefaults_DownwardAPIVolumeSource -> SetDefaults_ObjectFieldSelector
+    // on every item's fieldRef (zz_generated.defaults.go: DownwardAPI arm).
+    if let Some(d) = vol.downward_api.as_mut() {
+        for f in d.items.iter_mut().flatten() {
+            if let Some(fr) = f.field_ref.as_mut() {
+                default_field_selector(fr);
+            }
+        }
+    }
+    // Projected sources: serviceAccountToken expiry and downwardAPI fieldRefs.
+    if let Some(p) = vol.projected.as_mut() {
+        for src in p.sources.iter_mut().flatten() {
+            if let Some(t) = src.service_account_token.as_mut() {
+                // SetDefaults_ServiceAccountTokenProjection: one hour.
+                t.expiration_seconds.get_or_insert(3600);
+            }
+            if let Some(d) = src.downward_api.as_mut() {
+                for f in d.items.iter_mut().flatten() {
+                    if let Some(fr) = f.field_ref.as_mut() {
+                        default_field_selector(fr);
+                    }
+                }
+            }
+        }
+    }
+    // SetDefaults_Volume (ImageVolume, beta/on): pullPolicy from the tag.
+    if let Some(img) = vol.image.as_mut() {
+        if is_unset_or_empty(&img.pull_policy) {
+            img.pull_policy = Some(default_image_pull_policy(
+                img.reference.as_deref().unwrap_or(""),
+            ));
+        }
+    }
+    // SetDefaults_PersistentVolumeClaimSpec runs on the ephemeral claim
+    // template's spec.
+    if let Some(t) = vol
+        .ephemeral
+        .as_mut()
+        .and_then(|e| e.volume_claim_template.as_mut())
+    {
+        apply_pvc_spec_defaults(&mut t.spec);
+    }
+}
+
+/// `SetDefaults_ObjectFieldSelector` (defaults.go:355-359).
+fn default_field_selector(fr: &mut kubernetes_rs_common::resources::pod::ObjectFieldSelector) {
+    if fr.api_version.as_deref().is_none_or(str::is_empty) {
+        fr.api_version = Some("v1".to_string());
+    }
 }
 
 /// Apply K8s defaults to an EphemeralContainer. Mirrors the
@@ -135,18 +200,14 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
 fn apply_ephemeral_container_defaults(
     ec: &mut kubernetes_rs_common::resources::pod::EphemeralContainer,
 ) {
-    if ec.termination_message_path.is_none() {
+    if is_unset_or_empty(&ec.termination_message_path) {
         ec.termination_message_path = Some("/dev/termination-log".to_string());
     }
-    if ec.termination_message_policy.is_none() {
+    if is_unset_or_empty(&ec.termination_message_policy) {
         ec.termination_message_policy = Some("File".to_string());
     }
-    if ec.image_pull_policy.is_none() {
-        if ec.image.contains(":latest") || !ec.image.contains(':') {
-            ec.image_pull_policy = Some("Always".to_string());
-        } else {
-            ec.image_pull_policy = Some("IfNotPresent".to_string());
-        }
+    if is_unset_or_empty(&ec.image_pull_policy) {
+        ec.image_pull_policy = Some(default_image_pull_policy(&ec.image));
     }
     if let Some(ref mut ports) = ec.ports {
         for port in ports.iter_mut() {
@@ -160,18 +221,14 @@ fn apply_ephemeral_container_defaults(
 /// Apply K8s defaults to a Container.
 /// Matches SetDefaults_Container from pkg/apis/core/v1/defaults.go
 pub fn apply_container_defaults(container: &mut kubernetes_rs_common::resources::Container) {
-    if container.termination_message_path.is_none() {
+    if is_unset_or_empty(&container.termination_message_path) {
         container.termination_message_path = Some("/dev/termination-log".to_string());
     }
-    if container.termination_message_policy.is_none() {
+    if is_unset_or_empty(&container.termination_message_policy) {
         container.termination_message_policy = Some("File".to_string());
     }
-    if container.image_pull_policy.is_none() {
-        if container.image.contains(":latest") || !container.image.contains(':') {
-            container.image_pull_policy = Some("Always".to_string());
-        } else {
-            container.image_pull_policy = Some("IfNotPresent".to_string());
-        }
+    if is_unset_or_empty(&container.image_pull_policy) {
+        container.image_pull_policy = Some(default_image_pull_policy(&container.image));
     }
 
     // K8s: SetDefaults_ObjectFieldSelector — an env `valueFrom.fieldRef` with no
@@ -287,6 +344,21 @@ pub fn apply_pod_defaults(spec: &mut PodSpec) {
         spec.enable_service_links = Some(true);
     }
     kubernetes_rs_common::defaults::default_pod_requests_from_limits(spec);
+    // `SetDefaults_Pod` (defaults.go:206-209): with host networking every
+    // container port defaults hostPort to its containerPort. Pod-only.
+    if spec.host_network == Some(true) {
+        let ports = spec
+            .containers
+            .iter_mut()
+            .chain(spec.init_containers.iter_mut().flatten())
+            .filter_map(|c| c.ports.as_mut())
+            .flatten();
+        for p in ports {
+            if p.host_port.is_none_or(|h| h == 0) {
+                p.host_port = Some(p.container_port);
+            }
+        }
+    }
 }
 
 /// Apply K8s defaults to a PodTemplateSpec (used by workload resources).
@@ -380,6 +452,11 @@ pub fn apply_deployment_defaults(deploy: &mut kubernetes_rs_common::resources::D
 /// Apply StatefulSet-specific defaults.
 /// Matches SetDefaults_StatefulSet from pkg/apis/apps/v1/defaults.go
 pub fn apply_statefulset_defaults(ss: &mut kubernetes_rs_common::resources::StatefulSet) {
+    // SetObjectDefaults_StatefulSet: SetDefaults_PersistentVolumeClaim(Spec)
+    // on every volumeClaimTemplate.
+    for pvc in ss.spec.volume_claim_templates.iter_mut().flatten() {
+        apply_pvc_spec_defaults(&mut pvc.spec);
+    }
     if ss.spec.pod_management_policy.is_none() {
         ss.spec.pod_management_policy = Some("OrderedReady".to_string());
     }
@@ -470,7 +547,7 @@ pub fn apply_job_defaults(job: &mut kubernetes_rs_common::resources::Job) {
 /// Apply CronJob-specific defaults.
 /// Matches SetDefaults_CronJob from pkg/apis/batch/v1/defaults.go
 pub fn apply_cronjob_defaults(cj: &mut kubernetes_rs_common::resources::CronJob) {
-    if cj.spec.concurrency_policy.is_none() {
+    if is_unset_or_empty(&cj.spec.concurrency_policy) {
         cj.spec.concurrency_policy = Some("Allow".to_string());
     }
     if cj.spec.suspend.is_none() {
@@ -482,8 +559,28 @@ pub fn apply_cronjob_defaults(cj: &mut kubernetes_rs_common::resources::CronJob)
     if cj.spec.failed_jobs_history_limit.is_none() {
         cj.spec.failed_jobs_history_limit = Some(1);
     }
-    // Apply job defaults to the job template
-    apply_job_defaults_to_spec(&mut cj.spec.job_template.spec);
+    // `SetObjectDefaults_CronJob` (batch/v1 zz_generated.defaults.go:42-): the
+    // jobTemplate gets only the pod-template defaults and the podFailurePolicy
+    // pattern status. `SetDefaults_Job` does NOT run on a JobTemplateSpec.
+    let jt = &mut cj.spec.job_template.spec;
+    default_pod_failure_policy_status(jt);
+    apply_pod_template_defaults(&mut jt.template);
+}
+
+/// `SetDefaults_PodFailurePolicyOnPodConditionsPattern` (batch/v1
+/// defaults.go:91-95): status defaults to `True`.
+fn default_pod_failure_policy_status(spec: &mut kubernetes_rs_common::resources::JobSpec) {
+    for rule in spec
+        .pod_failure_policy
+        .iter_mut()
+        .flat_map(|p| p.rules.iter_mut())
+    {
+        for pat in &mut rule.on_pod_conditions {
+            if pat.status.as_deref().is_none_or(str::is_empty) {
+                pat.status = Some("True".to_string());
+            }
+        }
+    }
 }
 
 /// Apply Job spec defaults (without the Job-level wrapper)
@@ -525,6 +622,7 @@ fn apply_job_defaults_to_spec(spec: &mut kubernetes_rs_common::resources::JobSpe
             "TerminatingOrFailed".to_string()
         });
     }
+    default_pod_failure_policy_status(spec);
     apply_pod_template_defaults(&mut spec.template);
 }
 

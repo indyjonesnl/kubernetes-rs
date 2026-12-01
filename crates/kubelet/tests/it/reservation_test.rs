@@ -56,10 +56,12 @@ fn reservation_absolute_memory() {
 }
 
 /// Upstream `hardEvictionReservation` with a percentage memory threshold:
-/// 5% of a 10Gi capacity. Upstream's expected value (694157312-ish bytes,
-/// see `node_container_manager_linux_test.go`) reflects the float32
-/// rounding of `Percentage: 0.05`; the Rust convention stores 5.0 (whole
-/// percent), and rounds through f32 the same way.
+/// 5% of a 10Gi capacity. Upstream's `TestNodeAllocatableReservationForScheduling`
+/// (`node_container_manager_linux_test.go:55-63`) expects 694157320 in total:
+/// kube-reserved 100Mi + system-reserved 50Mi (157286400, not implemented
+/// here) + the eviction part, 536870920. That is 5% of 10Gi (536870912) plus 8
+/// from the float32 rounding of `Percentage: 0.05`; the Rust convention
+/// stores 5.0 (whole percent), and rounds through f32 the same way.
 #[test]
 fn reservation_percentage_memory() {
     let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
@@ -67,6 +69,32 @@ fn reservation_percentage_memory() {
     let memory = res.get(MEMORY_RESOURCE).unwrap();
     // 10Gi = 10737418240 bytes; 5% of it, through upstream's float32 path.
     assert_eq!(memory.value(), 536_870_920);
+    // Upstream's oracle total: 150Mi (kube + system reserved) + eviction part.
+    assert_eq!(memory.value() + 150 * 1024 * 1024, 694_157_320);
+}
+
+/// An absolute threshold above i64::MAX saturates instead of wrapping negative.
+#[test]
+fn reservation_absolute_overflow_saturates() {
+    let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
+    let res =
+        hard_eviction_reservation(&[memory_hard(EvictionValue::Absolute(u64::MAX))], &capacity);
+    assert_eq!(res.get(MEMORY_RESOURCE).unwrap().value(), i64::MAX.into());
+}
+
+/// Several thresholds for one resource: the last one wins, as upstream's
+/// `ret[v1.ResourceMemory] = *value` assignment does.
+#[test]
+fn reservation_duplicate_thresholds_last_wins() {
+    let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
+    let res = hard_eviction_reservation(
+        &[
+            memory_hard(EvictionValue::Absolute(100 * 1024 * 1024)),
+            memory_hard(EvictionValue::Absolute(200 * 1024 * 1024)),
+        ],
+        &capacity,
+    );
+    assert_eq!(res.get(MEMORY_RESOURCE).unwrap().value(), 200 * 1024 * 1024);
 }
 
 /// Upstream `hardEvictionReservation` with an absolute ephemeral-storage

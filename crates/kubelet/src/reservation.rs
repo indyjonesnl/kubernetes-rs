@@ -38,7 +38,12 @@ pub const EPHEMERAL_STORAGE_RESOURCE: &str = "ephemeral-storage";
 /// match upstream.
 fn threshold_quantity(value: &EvictionValue, capacity: &Quantity) -> Quantity {
     match value {
-        EvictionValue::Absolute(bytes) => Quantity::from_value(*bytes as i64, Format::BinarySI),
+        // Saturate: a u64 above i64::MAX must not wrap negative (a negative
+        // reservation would GROW allocatable). Go's `Quantity.Value()` is an
+        // int64 and saturates the same way.
+        EvictionValue::Absolute(bytes) => {
+            Quantity::from_value(i64::try_from(*bytes).unwrap_or(i64::MAX), Format::BinarySI)
+        }
         EvictionValue::Percentage(pct) => {
             // Upstream stores the percentage as `float32`
             // (eviction/api/types.go ThresholdValue) — round-trip through

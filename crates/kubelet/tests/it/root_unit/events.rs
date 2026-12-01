@@ -116,9 +116,9 @@ mod tests {
             "spec": {"containers": [{"name": "c", "image": "i"}]}
         }))
         .unwrap();
-        let msg = pod_resize_error_msg(&pod, 1, "a<b>c&d\u{2028}");
+        let msg = pod_resize_error_msg(&pod, 1, "a<b>c&d\u{2028}\u{2029}");
         assert!(
-            msg.ends_with(r#""error":"a\u003cb\u003ec\u0026d\u2028"}"#),
+            msg.ends_with(r#""error":"a\u003cb\u003ec\u0026d\u2028\u2029"}"#),
             "{msg}"
         );
     }

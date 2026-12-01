@@ -10,11 +10,11 @@
 | Rust test | `crates/kubelet/tests/it/oracle_allocation.rs` |
 
 ## Inputs (`cases.json`, seeded by `gen_cases.py`)
-363 cases: 90 `update` (allocation round trip), 70 `order` (queue ordering,
+357 cases: 90 `update` (allocation round trip), 70 `order` (queue ordering,
 distinct total-order keys), 120 `resize` (admit/defer/infeasible/in-progress
 across CPU/memory manager policies, swap, exclusive CPU/memory gates, pod-level
 resources), 45 `conditions` + 12 `backfill` (status manager), 20 `events`
-(message strings), 3 hand-written comparator tie probes.
+(message strings).
 
 ## Compared per case
 Allocated resources and `UpdatePodFromAllocation` result, order of
@@ -27,13 +27,22 @@ pod-level allocation, `HasPendingResizes`.
   U+2028/9; Rust did not. Fixed in `events.rs` (`go_json_html_escape`) with
   regression test `resize_message_html_escapes_like_go_json_marshal`.
 
-## Known divergences (`known-divergences.json`, 2 cases)
-- `tie-two-untimed`, `tie-three-untimed`: pods tying on every key with no
-  PodResizePending time. Upstream keeps push order; Rust orders by UID. Only
-  trigger order differs. Origin: PR #4735.
+## Known divergences (`known-divergences.json`, 0 cases)
+None. The earlier push-order ties were dropped: upstream `sortPendingResizes`
+uses `slices.SortFunc` (not stable), so the order of pods that compare equal is
+unspecified, and its comparator returns -1 for a non-increasing first pod
+without checking the second (not a strict weak order). Rust breaks ties by UID
+(PR #4735); that is a deliberate, valid refinement and is not pinned here. The
+`order` cases use distinct total-order keys only.
 
 ## Not covered
 - `InPlacePodVerticalScaling=false`: the gate is GA and locked on in 1.35.
 - `AddPod` admission through the predicate handler, metrics.
-- Equal-timestamp comparator ties (real Go cannot produce them).
+- Equal-key comparator ties (unspecified upstream, see above).
 - Actuation (`computePodResizeAction`, `doPodResizeAction`): not ported yet.
+
+## Follow-up oracle work (does not imply full lifecycle parity)
+The cases cover allocation decisions, not the whole manager lifecycle. Still to
+cover: `RetryPendingResizes` source-ready gating, retention of deferred
+resizes, removal of infeasible ones from the queue, retry scheduling, and
+pod-sync triggering on allocation/status change; `AddPod` admission; actuation.

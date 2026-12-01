@@ -132,7 +132,7 @@ for i in range(70):
         prio = R.choice([None, 0, 10, 100])
         qos = "Guaranteed" if guaranteed else None
         ckey = (prio or 0, guaranteed)
-        # one non-increasing pod at most (ties among them are a known divergence)
+        # one non-increasing pod at most (ties among them are unspecified upstream, so not probed)
         nonincr = (not nonincr_used) and R.random() < 0.25
         if nonincr:
             nonincr_used = True
@@ -283,20 +283,11 @@ def grow(p, cpu):
     p["pod"]["spec"]["containers"][0]["resources"]["requests"]["cpu"] = cpu
     return p
 
-# two non-increasing resizes (cpu shrinks): upstream comparator returns Less both ways
-c = probe("tie-two-nonincreasing", ["t2", "t1"], ["t2", "t1"])
-for p in c["pods"]:
-    p["allocated"]["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "500m"
-cases.append(c)
-# two increasing resizes with identical keys and no pending condition
-c = probe("tie-two-untimed", ["t2", "t1"], ["t2", "t1"])
-for p in c["pods"]:
-    grow(p, "1")
-cases.append(c)
-c = probe("tie-three-untimed", ["t3", "t1", "t2"], ["t3", "t1", "t2"])
-for p in c["pods"]:
-    grow(p, "1")
-cases.append(c)
+# Equal-key ordering is deliberately NOT probed. Upstream sortPendingResizes uses
+# slices.SortFunc, which is not stable, so the order of pods whose comparator
+# returns 0 is unspecified; and its comparator returns -1 whenever the first pod
+# is non-increasing without checking the second, which is not a strict weak
+# order. Pinning the Go output for either would pin an incidental result.
 
 json.dump(cases, open(sys.argv[1], "w"), separators=(",", ":"), sort_keys=True)
 open(sys.argv[1], "a").write("\n")

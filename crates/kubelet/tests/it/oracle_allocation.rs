@@ -313,6 +313,199 @@ async fn run_scenario(c: &Value) -> Value {
     })
 }
 
+/// Mutable kubelet view shared with the manager's injected closures.
+#[derive(Default)]
+struct World {
+    by_uid: HashMap<String, Pod>,
+    active: Vec<Pod>,
+    known: BTreeMap<String, Pod>,
+    ready: bool,
+}
+
+impl World {
+    fn set(&mut self, p: Pod) {
+        let uid = p.metadata.uid.clone();
+        self.by_uid.insert(uid.clone(), p.clone());
+        self.known.insert(uid.clone(), p.clone());
+        match self.active.iter_mut().find(|a| a.metadata.uid == uid) {
+            Some(slot) => *slot = p,
+            None => self.active.push(p),
+        }
+    }
+}
+
+fn pod_snapshot(m: &Manager, status: &InMemoryResizeConditionManager, p: &Pod) -> Value {
+    let uid = &p.metadata.uid;
+    let mut allocated = Map::new();
+    if let Some(spec) = p.spec.as_ref() {
+        for ctr in spec
+            .containers
+            .iter()
+            .chain(spec.init_containers.iter().flatten())
+        {
+            if let Some(r) = m.get_container_resource_allocation(uid, &ctr.name) {
+                allocated.insert(ctr.name.clone(), res(&r));
+            }
+        }
+    }
+    let (pod_level, found) = match m.get_pod_level_resource_allocation(uid) {
+        Some(Some(r)) => (res(&r), true),
+        Some(None) => (Value::Null, true),
+        None => (Value::Null, false),
+    };
+    json!({
+        "conditions": conds(&status.get_pod_resize_conditions(uid)),
+        "allocated": allocated,
+        "pod_level": pod_level,
+        "pod_level_found": found,
+        "deferred": status.is_pod_resize_deferred(uid),
+        "infeasible": status.is_pod_resize_infeasible(uid),
+    })
+}
+
+/// Multi-step manager lifecycle (see `runLifecycle` in oracle.go).
+async fn run_lifecycle(c: &Value) -> Value {
+    let g = &c["gates"];
+    let gates = Gates {
+        in_place_pod_vertical_scaling: true,
+        in_place_pod_level_resources_vertical_scaling: g["plr"].as_bool().unwrap_or(false),
+    };
+    let mut m = Manager::new_in_memory(gates);
+    m.set_resize_config(ResizeConfig {
+        cpu_manager_policy: c["cpu_policy"].as_str().unwrap().to_string(),
+        memory_manager_policy: c["memory_policy"].as_str().unwrap().to_string(),
+        node_allocatable_absolute: rl(&c["allocatable"]),
+        in_place_pod_vertical_scaling_exclusive_cpus: false,
+        in_place_pod_vertical_scaling_exclusive_memory: false,
+        memory_manager: true,
+    });
+    if let Some(limit) = c["cpu_admit_limit_milli"].as_i64() {
+        m.add_pod_admit_handlers(vec![Arc::new(CpuLimitHandler(limit))]);
+    }
+    let world = Arc::new(Mutex::new(World {
+        ready: true,
+        ..Default::default()
+    }));
+    for pc in c["pods"].as_array().unwrap() {
+        world.lock().unwrap().set(pod(&pc["pod"]));
+    }
+    let status = Arc::new(InMemoryResizeConditionManager::new());
+    let recorder = Arc::new(Recorder::default());
+    let triggers: Arc<Mutex<Vec<String>>> = Default::default();
+    m.set_resize_dependencies(ResizeDeps {
+        status_manager: Some(status.clone()),
+        recorder: Some(recorder.clone()),
+        trigger_pod_sync: Some({
+            let t = triggers.clone();
+            Arc::new(move |p: &Pod| t.lock().unwrap().push(p.metadata.uid.clone()))
+        }),
+        get_active_pods: Some({
+            let w = world.clone();
+            Arc::new(move || w.lock().unwrap().active.clone())
+        }),
+        get_pod_by_uid: Some({
+            let w = world.clone();
+            Arc::new(move |u: &str| w.lock().unwrap().by_uid.get(u).cloned())
+        }),
+        sources_ready: Some({
+            let w = world.clone();
+            Arc::new(move || w.lock().unwrap().ready)
+        }),
+        swap_behavior: Some(Arc::new(|_p, _c| SwapBehavior::NoSwap)),
+    });
+    for pc in c["pods"].as_array().unwrap() {
+        let a = if pc["allocated"].is_null() {
+            pod(&pc["pod"])
+        } else {
+            pod(&pc["allocated"])
+        };
+        m.set_allocated_resources(&a).unwrap();
+    }
+    for uid in c["pending_order"].as_array().into_iter().flatten() {
+        let p = world.lock().unwrap().by_uid[uid.as_str().unwrap()].clone();
+        status.set_pod_resize_pending_condition(
+            &p.metadata.uid,
+            "Deferred",
+            "pending",
+            p.metadata.generation.unwrap_or(0),
+        );
+        std::thread::sleep(Duration::from_millis(3));
+    }
+
+    let mut steps = Vec::new();
+    for st in c["steps"].as_array().unwrap() {
+        triggers.lock().unwrap().clear();
+        recorder.events.lock().unwrap().clear();
+        let op = st["op"].as_str().unwrap();
+        let uid = st["uid"].as_str().unwrap_or("");
+        let mut extra = Map::new();
+        match op {
+            "set_ready" => world.lock().unwrap().ready = st["ready"].as_bool().unwrap_or(false),
+            "push" => m.push_pending_resize(uid),
+            "retry" => {
+                m.retry_pending_resizes(TRIGGER_REASON_POD_UPDATED).await;
+            }
+            "set_pod" => world.lock().unwrap().set(pod(&st["pod"])),
+            "set_allocated" => m.set_allocated_resources(&pod(&st["pod"])).unwrap(),
+            "drop_pod" => {
+                let mut w = world.lock().unwrap();
+                w.by_uid.remove(uid);
+                w.active.retain(|p| p.metadata.uid != uid);
+            }
+            "remove_pod" => m.remove_pod(uid),
+            "remove_orphaned" => {
+                let rem: HashSet<String> = st["remaining"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|u| u.as_str().unwrap().to_string())
+                    .collect();
+                m.remove_orphaned_pods(&rem);
+            }
+            "add_pod" => {
+                let act: Vec<Pod> = {
+                    let w = world.lock().unwrap();
+                    st["active"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|u| w.by_uid.get(u.as_str().unwrap()).cloned())
+                        .collect()
+                };
+                let p = pod(&st["pod"]);
+                let (ok, reason, message) = m.add_pod(&act, &p);
+                extra.insert(
+                    "admit".into(),
+                    json!({"ok": ok, "reason": reason, "message": message}),
+                );
+                let mut w = world.lock().unwrap();
+                if ok {
+                    w.set(p);
+                } else {
+                    w.known.insert(p.metadata.uid.clone(), p);
+                }
+            }
+            other => panic!("bad step {other}"),
+        }
+        let pods: Map<String, Value> = {
+            let w = world.lock().unwrap();
+            w.known
+                .iter()
+                .map(|(u, p)| (u.clone(), pod_snapshot(&m, &status, p)))
+                .collect()
+        };
+        steps.push(json!({
+            "op": op,
+            "extra": extra,
+            "triggers": triggers.lock().unwrap().clone(),
+            "events": recorder.events.lock().unwrap().clone(),
+            "has_pending": m.has_pending_resizes(),
+            "pods": pods,
+        }));
+    }
+    json!({"steps": steps})
+}
+
 fn find(cs: &[PodCondition], t: &str) -> Option<PodCondition> {
     cs.iter().find(|c| c.condition_type == t).cloned()
 }
@@ -412,6 +605,7 @@ async fn allocation_matches_upstream() {
         let id = c["id"].as_str().unwrap();
         let got = match c["kind"].as_str().unwrap() {
             "scenario" => run_scenario(c).await,
+            "lifecycle" => run_lifecycle(c).await,
             "conditions" => run_conditions(c),
             "event_msgs" => run_event_msgs(c),
             k => panic!("bad kind {k}"),

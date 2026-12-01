@@ -61,6 +61,9 @@ type Case struct {
 	Push               []string          `json:"push"`
 	Retry              bool              `json:"retry"`
 
+	// lifecycle
+	Steps []Step `json:"steps"`
+
 	// conditions
 	Ops []Op `json:"ops"`
 
@@ -69,6 +72,15 @@ type Case struct {
 	Generation int64   `json:"generation"`
 	Reason     string  `json:"reason"`
 	Message    string  `json:"message"`
+}
+
+type Step struct {
+	Op        string   `json:"op"`
+	UID       string   `json:"uid"`
+	Ready     bool     `json:"ready"`
+	Pod       *v1.Pod  `json:"pod"`
+	Active    []string `json:"active"`
+	Remaining []string `json:"remaining"`
 }
 
 type Op struct {
@@ -274,6 +286,166 @@ func runScenario(c Case) map[string]any {
 	}
 }
 
+// runLifecycle drives one manager through a sequence of steps, snapshotting
+// after each: RetryPendingResizes gating on source readiness, retention of
+// deferred resizes, removal of infeasible/vanished pods from the queue,
+// AddPod admission, RemovePod/RemoveOrphanedPods.
+func runLifecycle(c Case) map[string]any {
+	setGates(c.Gates)
+	sm := newStatus()
+	byUID := map[types.UID]*v1.Pod{}
+	known := map[string]*v1.Pod{} // every pod ever seen, latest spec
+	var active []*v1.Pod
+	setWorld := func(p *v1.Pod) {
+		byUID[p.UID] = p
+		known[string(p.UID)] = p
+		for i := range active {
+			if active[i].UID == p.UID {
+				active[i] = p
+				return
+			}
+		}
+		active = append(active, p)
+	}
+	for i := range c.Pods {
+		setWorld(c.Pods[i].Pod.DeepCopy())
+	}
+	ready := true
+	var triggers []string
+	alloc := v1.ResourceList{}
+	for k, v := range c.Allocatable {
+		alloc[v1.ResourceName(k)] = resource.MustParse(v)
+	}
+	rec := record.NewFakeRecorder(1000)
+	nc := cm.NodeConfig{}
+	nc.CPUManagerPolicy = c.CPUPolicy
+	nc.MemoryManagerPolicy = c.MemoryPolicy
+	mgr := allocation.NewInMemoryManager(nc, alloc, sm,
+		func(p *v1.Pod) { triggers = append(triggers, string(p.UID)) },
+		func() []*v1.Pod { return active },
+		func(uid types.UID) (*v1.Pod, bool) { p, ok := byUID[uid]; return p, ok },
+		config.NewSourcesReady(func(_ sets.Set[string]) bool { return ready }),
+		rec)
+	mgr.SetContainerRuntime(&containertest.FakeRuntime{SwapBehavior: map[string]kubetypes.SwapBehavior{}})
+	if c.CPUAdmitLimitMilli > 0 {
+		mgr.AddPodAdmitHandlers(lifecycle.PodAdmitHandlers{cpuLimitHandler{c.CPUAdmitLimitMilli}})
+	}
+	for _, pc := range c.Pods {
+		a := &pc.Pod
+		if pc.Allocated != nil {
+			a = pc.Allocated
+		}
+		if err := mgr.SetAllocatedResources(a); err != nil {
+			panic(err)
+		}
+	}
+	for _, uid := range c.PendingOrder {
+		p := byUID[types.UID(uid)]
+		sm.SetPodResizePendingCondition(p.UID, v1.PodReasonDeferred, "pending", p.Generation)
+		time.Sleep(3 * time.Millisecond)
+	}
+	snapshot := func() map[string]any {
+		out := map[string]any{}
+		for uid, p := range known {
+			u := types.UID(uid)
+			ac := map[string]Res{}
+			for _, ctr := range append(append([]v1.Container{}, p.Spec.Containers...), p.Spec.InitContainers...) {
+				if r, ok := mgr.GetContainerResourceAllocation(u, ctr.Name); ok {
+					ac[ctr.Name] = res(r)
+				}
+			}
+			var pl *Res
+			plFound := false
+			if r, ok := mgr.GetPodLevelResourceAllocation(u); ok {
+				plFound = true
+				if r != nil {
+					x := res(*r)
+					pl = &x
+				}
+			}
+			out[uid] = map[string]any{
+				"conditions": conds(sm.GetPodResizeConditions(u)), "allocated": ac,
+				"pod_level": pl, "pod_level_found": plFound,
+				"deferred": sm.IsPodResizeDeferred(u), "infeasible": sm.IsPodResizeInfeasible(u),
+			}
+		}
+		return out
+	}
+	drain := func() []map[string]string {
+		evs := []map[string]string{}
+		for done := false; !done; {
+			select {
+			case e := <-rec.Events:
+				parts := strings.SplitN(e, " ", 3)
+				evs = append(evs, map[string]string{"type": parts[0], "reason": parts[1], "message": parts[2]})
+			default:
+				done = true
+			}
+		}
+		return evs
+	}
+	steps := []any{}
+	for _, st := range c.Steps {
+		triggers = nil
+		extra := map[string]any{}
+		switch st.Op {
+		case "set_ready":
+			ready = st.Ready
+		case "push":
+			mgr.PushPendingResize(types.UID(st.UID))
+		case "retry":
+			mgr.RetryPendingResizes(allocation.TriggerReasonPodUpdated)
+		case "set_pod":
+			setWorld(st.Pod.DeepCopy())
+		case "set_allocated":
+			if err := mgr.SetAllocatedResources(st.Pod); err != nil {
+				panic(err)
+			}
+		case "drop_pod": // the kubelet no longer knows the pod; allocation untouched
+			delete(byUID, types.UID(st.UID))
+			for i := range active {
+				if string(active[i].UID) == st.UID {
+					active = append(active[:i], active[i+1:]...)
+					break
+				}
+			}
+		case "remove_pod":
+			mgr.RemovePod(types.UID(st.UID))
+		case "remove_orphaned":
+			rem := sets.New[types.UID]()
+			for _, u := range st.Remaining {
+				rem.Insert(types.UID(u))
+			}
+			mgr.RemoveOrphanedPods(rem)
+		case "add_pod":
+			var act []*v1.Pod
+			for _, u := range st.Active {
+				if p, ok := byUID[types.UID(u)]; ok {
+					act = append(act, p)
+				}
+			}
+			p := st.Pod.DeepCopy()
+			ok, reason, msg := mgr.AddPod(act, p)
+			extra["admit"] = map[string]any{"ok": ok, "reason": reason, "message": msg}
+			if ok {
+				setWorld(p)
+			} else {
+				known[string(p.UID)] = p
+			}
+		default:
+			panic("bad step " + st.Op)
+		}
+		if triggers == nil {
+			triggers = []string{}
+		}
+		steps = append(steps, map[string]any{
+			"op": st.Op, "extra": extra, "triggers": triggers, "events": drain(),
+			"has_pending": mgr.HasPendingResizes(), "pods": snapshot(),
+		})
+	}
+	return map[string]any{"steps": steps}
+}
+
 // transition classifies a condition's lastTransitionTime relative to the previous step.
 func tr(prev, cur *v1.PodCondition) string {
 	switch {
@@ -372,6 +544,8 @@ func main() {
 		switch c.Kind {
 		case "scenario":
 			out[c.ID] = runScenario(c)
+		case "lifecycle":
+			out[c.ID] = runLifecycle(c)
 		case "conditions":
 			out[c.ID] = runConditions(c)
 		case "event_msgs":

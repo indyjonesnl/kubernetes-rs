@@ -1475,6 +1475,23 @@ pub fn resolve_kind_to_resource(group: &str, version: &str, kind: &str) -> Optio
         .and_then(|r| r["resource"].as_str().map(str::to_string))
 }
 
+/// [`resolve_kind_to_resource`] plus whether the resource is namespaced (the
+/// `RESTMapping.Scope` the VAP param informer needs,
+/// policy/generic/policy_source.go `ParamScope`).
+pub fn resolve_kind_to_resource_scoped(
+    group: &str,
+    version: &str,
+    kind: &str,
+) -> Option<(String, bool)> {
+    let resource = resolve_kind_to_resource(group, version, kind)?;
+    let namespaced = get_aggregated_resources_for_group_uncategorized(group, version)
+        .iter()
+        .find(|r| r["resource"].as_str() == Some(resource.as_str()))
+        .map(|r| r["scope"].as_str() == Some("Namespaced"))
+        .unwrap_or(true);
+    Some((resource, namespaced))
+}
+
 /// One `RegisterKindFor` call (installer.go:1127) for a built-in resource or
 /// subresource this server serves.
 #[derive(Debug, Clone, PartialEq, Eq)]

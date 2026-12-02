@@ -2523,307 +2523,300 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             });
             let _ = context.add_json_variable("request", &request_val);
 
-            // Add params from the binding's paramRef (if present)
-            if let Some(param_ref) = binding.get("spec").and_then(|s| s.get("paramRef")) {
-                let param_ns = param_ref
-                    .get("namespace")
-                    .and_then(|n| n.as_str())
-                    .or(namespace);
-                let param_name = param_ref.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let param_kind = param_ref.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-                let param_api_group = param_ref
-                    .get("apiGroup")
-                    .and_then(|g| g.as_str())
-                    .unwrap_or("");
-
-                if !param_name.is_empty() {
-                    // Try to load the param resource from storage
-                    let resource_type = format!("{}s", param_kind.to_lowercase());
-                    let param_key = if let Some(ns) = param_ns {
-                        format!("/registry/{}/{}/{}", resource_type, ns, param_name)
-                    } else {
-                        format!("/registry/{}/{}", resource_type, param_name)
-                    };
-                    if let Ok(param_val) = self.storage.get::<serde_json::Value>(&param_key).await {
-                        let _ = context.add_json_variable("params", &param_val);
-                    } else {
-                        // Try as CRD instance
-                        let crd_key = format!(
-                            "/registry/{}.{}/{}/{}",
-                            resource_type,
-                            param_api_group,
-                            param_ns.unwrap_or(""),
-                            param_name
-                        );
-                        if let Ok(param_val) = self.storage.get::<serde_json::Value>(&crd_key).await
-                        {
-                            let _ = context.add_json_variable("params", &param_val);
-                        } else {
-                            let _ = context.add_json_variable("params", &serde_json::Value::Null);
-                        }
-                    }
-                } else {
-                    let _ = context.add_json_variable("params", &serde_json::Value::Null);
-                }
-            } else {
-                let _ = context.add_json_variable("params", &serde_json::Value::Null);
-            }
-
-            // Add namespaceObject — the Namespace object for the request's namespace.
-            // K8s conformance tests use expressions like `namespaceObject.metadata.name`.
-            if let Some(ns) = namespace {
-                if !ns.is_empty() {
-                    let ns_key = format!("/registry/namespaces/{}", ns);
-                    if let Ok(ns_val) = self.storage.get::<serde_json::Value>(&ns_key).await {
-                        let _ = context.add_json_variable(
-                            "namespaceObject",
-                            &serde_json::to_value(&ns_val).unwrap_or(serde_json::Value::Null),
-                        );
-                    } else {
-                        // If namespace not found in storage, provide a minimal object
-                        // so that expressions like namespaceObject.metadata.name don't error.
-                        let minimal_ns = serde_json::json!({
-                            "apiVersion": "v1",
-                            "kind": "Namespace",
-                            "metadata": {
-                                "name": ns,
-                            }
-                        });
-                        let _ = context.add_json_variable("namespaceObject", &minimal_ns);
-                    }
-                }
-            }
-
-            // activation.go:52-55: `authorizer` and `authorizer.requestResource`
-            // exist only when `inputs.Authorizer != nil`; plugin.go:118 and
-            // validator.go:85, 104 give them to the variables, matchConditions,
-            // validations and auditAnnotations.
-            if let Some(a) = authz {
-                crate::cel_evaluators::bind_authorizer(
-                    &mut context,
-                    a,
-                    &gvk.group,
-                    &derived_resource,
-                    namespace.unwrap_or(""),
-                    request_name,
-                );
-            }
-
-            // `spec.variables` are composited lazily per activation
-            // (`cel/composition.go`, `cel_evaluators::validate_budgeted`):
-            // each is evaluated the first time an expression reads it.
-            let variable_defs: Vec<(String, String)> = policy
-                .get("spec")
-                .and_then(|s| s.get("variables"))
-                .and_then(|v| v.as_array())
-                .map(|vars| {
-                    vars.iter()
-                        .filter_map(|v| {
-                            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                            let expr = v.get("expression").and_then(|e| e.as_str()).unwrap_or("");
-                            (!name.is_empty() && !expr.is_empty())
-                                .then(|| (name.to_string(), expr.to_string()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // `messageExpression` is compiled with `HasAuthorizer: false`
-            // (plugin.go:119) and bound without it (validator.go:105, 122).
-            let mut message_context = context.clone();
-            message_context
-                .variables
-                .remove(kubernetes_rs_common::cel_authz_library::AUTHORIZER_VAR);
-            message_context
-                .variables
-                .remove(kubernetes_rs_common::cel_authz_library::REQUEST_RESOURCE_AUTHORIZER_VAR);
-
-            // Check failure policy
-            let failure_policy = policy
-                .get("spec")
-                .and_then(|s| s.get("failurePolicy"))
-                .and_then(|f| f.as_str())
-                .unwrap_or("Fail");
-
-            // Evaluate validations, then auditAnnotations, under the shared
-            // RuntimeCELCostBudget. Source of truth: `validating/validator.go`
-            // `Validate`, see `crate::cel_evaluators::validate_budgeted`.
-            let validation_nodes: Vec<&serde_json::Value> = policy
-                .get("spec")
-                .and_then(|s| s.get("validations"))
-                .and_then(|v| v.as_array())
-                .map(|v| {
-                    v.iter()
-                        .filter(|x| {
-                            !x.get("expression")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("")
-                                .is_empty()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let validation_items: Vec<crate::cel_evaluators::ValidationItem<'_>> = validation_nodes
-                .iter()
-                .map(|v| crate::cel_evaluators::ValidationItem {
-                    expression: v.get("expression").and_then(|e| e.as_str()).unwrap_or(""),
-                    message_expression: v.get("messageExpression").and_then(|m| m.as_str()),
-                    message: v.get("message").and_then(|m| m.as_str()),
-                })
-                .collect();
-            let audit_items: Vec<(&str, &str)> = policy
-                .get("spec")
-                .and_then(|s| s.get("auditAnnotations"))
-                .and_then(|a| a.as_array())
-                .map(|a| {
-                    a.iter()
-                        .map(|x| {
-                            (
-                                x.get("key").and_then(|k| k.as_str()).unwrap_or(""),
-                                x.get("valueExpression")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(""),
-                            )
-                        })
-                        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // validator.go:108-119, 185-195: running out of budget is the one
-            // decision, an error handled by `failurePolicy`
-            // (`policyDecisionActionForError`); it replaces every other decision.
-            let evaluated = crate::cel_evaluators::validate_budgeted(
-                &validation_items,
-                &mut evaluator,
-                &context,
-                &message_context,
-                &variable_defs,
-            )
-            .and_then(|outcomes| {
-                crate::cel_evaluators::audit_annotations_budgeted(
-                    &audit_items,
-                    &mut evaluator,
-                    &context,
-                    &variable_defs,
-                )
-                .map(|audits| (outcomes, audits))
-            });
-            let (validation_outcomes, audit_outcomes) = match evaluated {
-                Ok(r) => r,
+            // `CollectParams` (policy/generic/policy_dispatcher.go:267-380): the
+            // params this binding evaluates with; an error is a config error
+            // that `failurePolicy` decides on (:127-139, :222-238).
+            let param_values = match self.collect_vap_params(policy, binding, namespace).await {
+                Ok(v) => v,
                 Err(message) => {
-                    tracing::warn!(
-                        "CEL evaluation error for policy {}: {}",
-                        policy_name,
-                        message
-                    );
-                    if failure_policy == "Fail" {
+                    let ignore = policy
+                        .get("spec")
+                        .and_then(|s| s.get("failurePolicy"))
+                        .and_then(|f| f.as_str())
+                        == Some("Ignore");
+                    tracing::warn!("VAP {} param error: {}", policy_name, message);
+                    if !ignore {
                         return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                            "ValidatingAdmissionPolicy {} evaluation error: {}",
+                            "ValidatingAdmissionPolicy {} param error: {}",
                             policy_name, message
                         )));
                     }
                     continue;
                 }
             };
+            // Each param is evaluated separately (:187-196); none (a
+            // `parameterNotFoundAction: Allow` miss) evaluates nothing.
+            for param_val in param_values {
+                let mut context = context.clone();
+                let _ = context.add_json_variable("params", &param_val);
 
-            {
-                for (validation, outcome) in validation_nodes.into_iter().zip(validation_outcomes) {
-                    let expression = validation
-                        .get("expression")
-                        .and_then(|e| e.as_str())
-                        .unwrap_or("");
-                    match outcome {
-                        crate::cel_evaluators::ValidationOutcome::Pass => {
-                            tracing::debug!(
-                                "VAP {} expression '{}' passed",
-                                policy_name,
-                                expression
+                // Add namespaceObject — the Namespace object for the request's namespace.
+                // K8s conformance tests use expressions like `namespaceObject.metadata.name`.
+                if let Some(ns) = namespace {
+                    if !ns.is_empty() {
+                        let ns_key = format!("/registry/namespaces/{}", ns);
+                        if let Ok(ns_val) = self.storage.get::<serde_json::Value>(&ns_key).await {
+                            let _ = context.add_json_variable(
+                                "namespaceObject",
+                                &serde_json::to_value(&ns_val).unwrap_or(serde_json::Value::Null),
                             );
+                        } else {
+                            // If namespace not found in storage, provide a minimal object
+                            // so that expressions like namespaceObject.metadata.name don't error.
+                            let minimal_ns = serde_json::json!({
+                                "apiVersion": "v1",
+                                "kind": "Namespace",
+                                "metadata": {
+                                    "name": ns,
+                                }
+                            });
+                            let _ = context.add_json_variable("namespaceObject", &minimal_ns);
                         }
-                        crate::cel_evaluators::ValidationOutcome::Fail { message } => {
-                            tracing::info!(
-                                "VAP {} expression '{}' DENIED for {} in ns {:?}",
-                                policy_name,
-                                expression,
-                                derived_resource,
-                                namespace
-                            );
-                            // Check validation actions: first from the binding, then from
-                            // the validation rule itself, defaulting to Deny if neither set.
-                            let actions = binding
-                                .get("spec")
-                                .and_then(|s| s.get("validationActions"))
-                                .and_then(|a| a.as_array())
-                                .or_else(|| {
-                                    validation
-                                        .get("validationActions")
-                                        .and_then(|a| a.as_array())
-                                });
-                            let has_deny = actions
-                                .is_none_or(|acts| acts.iter().any(|a| a.as_str() == Some("Deny")));
-                            if has_deny {
-                                return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                                    "ValidatingAdmissionPolicy {} denied: {}",
-                                    policy_name, message
-                                )));
+                    }
+                }
+
+                // activation.go:52-55: `authorizer` and `authorizer.requestResource`
+                // exist only when `inputs.Authorizer != nil`; plugin.go:118 and
+                // validator.go:85, 104 give them to the variables, matchConditions,
+                // validations and auditAnnotations.
+                if let Some(a) = authz {
+                    crate::cel_evaluators::bind_authorizer(
+                        &mut context,
+                        a,
+                        &gvk.group,
+                        &derived_resource,
+                        namespace.unwrap_or(""),
+                        request_name,
+                    );
+                }
+
+                // `spec.variables` are composited lazily per activation
+                // (`cel/composition.go`, `cel_evaluators::validate_budgeted`):
+                // each is evaluated the first time an expression reads it.
+                let variable_defs: Vec<(String, String)> = policy
+                    .get("spec")
+                    .and_then(|s| s.get("variables"))
+                    .and_then(|v| v.as_array())
+                    .map(|vars| {
+                        vars.iter()
+                            .filter_map(|v| {
+                                let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                                let expr =
+                                    v.get("expression").and_then(|e| e.as_str()).unwrap_or("");
+                                (!name.is_empty() && !expr.is_empty())
+                                    .then(|| (name.to_string(), expr.to_string()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                // `messageExpression` is compiled with `HasAuthorizer: false`
+                // (plugin.go:119) and bound without it (validator.go:105, 122).
+                let mut message_context = context.clone();
+                message_context
+                    .variables
+                    .remove(kubernetes_rs_common::cel_authz_library::AUTHORIZER_VAR);
+                message_context.variables.remove(
+                    kubernetes_rs_common::cel_authz_library::REQUEST_RESOURCE_AUTHORIZER_VAR,
+                );
+
+                // Check failure policy
+                let failure_policy = policy
+                    .get("spec")
+                    .and_then(|s| s.get("failurePolicy"))
+                    .and_then(|f| f.as_str())
+                    .unwrap_or("Fail");
+
+                // Evaluate validations, then auditAnnotations, under the shared
+                // RuntimeCELCostBudget. Source of truth: `validating/validator.go`
+                // `Validate`, see `crate::cel_evaluators::validate_budgeted`.
+                let validation_nodes: Vec<&serde_json::Value> = policy
+                    .get("spec")
+                    .and_then(|s| s.get("validations"))
+                    .and_then(|v| v.as_array())
+                    .map(|v| {
+                        v.iter()
+                            .filter(|x| {
+                                !x.get("expression")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("")
+                                    .is_empty()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let validation_items: Vec<crate::cel_evaluators::ValidationItem<'_>> =
+                    validation_nodes
+                        .iter()
+                        .map(|v| crate::cel_evaluators::ValidationItem {
+                            expression: v.get("expression").and_then(|e| e.as_str()).unwrap_or(""),
+                            message_expression: v.get("messageExpression").and_then(|m| m.as_str()),
+                            message: v.get("message").and_then(|m| m.as_str()),
+                        })
+                        .collect();
+                let audit_items: Vec<(&str, &str)> = policy
+                    .get("spec")
+                    .and_then(|s| s.get("auditAnnotations"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .map(|x| {
+                                (
+                                    x.get("key").and_then(|k| k.as_str()).unwrap_or(""),
+                                    x.get("valueExpression")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(""),
+                                )
+                            })
+                            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                // validator.go:108-119, 185-195: running out of budget is the one
+                // decision, an error handled by `failurePolicy`
+                // (`policyDecisionActionForError`); it replaces every other decision.
+                let evaluated = crate::cel_evaluators::validate_budgeted(
+                    &validation_items,
+                    &mut evaluator,
+                    &context,
+                    &message_context,
+                    &variable_defs,
+                )
+                .and_then(|outcomes| {
+                    crate::cel_evaluators::audit_annotations_budgeted(
+                        &audit_items,
+                        &mut evaluator,
+                        &context,
+                        &variable_defs,
+                    )
+                    .map(|audits| (outcomes, audits))
+                });
+                let (validation_outcomes, audit_outcomes) = match evaluated {
+                    Ok(r) => r,
+                    Err(message) => {
+                        tracing::warn!(
+                            "CEL evaluation error for policy {}: {}",
+                            policy_name,
+                            message
+                        );
+                        if failure_policy == "Fail" {
+                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                                "ValidatingAdmissionPolicy {} evaluation error: {}",
+                                policy_name, message
+                            )));
+                        }
+                        continue;
+                    }
+                };
+
+                {
+                    for (validation, outcome) in
+                        validation_nodes.into_iter().zip(validation_outcomes)
+                    {
+                        let expression = validation
+                            .get("expression")
+                            .and_then(|e| e.as_str())
+                            .unwrap_or("");
+                        match outcome {
+                            crate::cel_evaluators::ValidationOutcome::Pass => {
+                                tracing::debug!(
+                                    "VAP {} expression '{}' passed",
+                                    policy_name,
+                                    expression
+                                );
                             }
-                        }
-                        crate::cel_evaluators::ValidationOutcome::Error { message } => {
-                            tracing::warn!(
-                                "CEL evaluation error for policy {}: {}",
-                                policy_name,
-                                message
-                            );
-                            // On error, honour the policy's failure policy.
-                            if failure_policy == "Fail" {
-                                return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                                    "ValidatingAdmissionPolicy {} evaluation error: {}",
-                                    policy_name, message
-                                )));
+                            crate::cel_evaluators::ValidationOutcome::Fail { message } => {
+                                tracing::info!(
+                                    "VAP {} expression '{}' DENIED for {} in ns {:?}",
+                                    policy_name,
+                                    expression,
+                                    derived_resource,
+                                    namespace
+                                );
+                                // Check validation actions: first from the binding, then from
+                                // the validation rule itself, defaulting to Deny if neither set.
+                                let actions = binding
+                                    .get("spec")
+                                    .and_then(|s| s.get("validationActions"))
+                                    .and_then(|a| a.as_array())
+                                    .or_else(|| {
+                                        validation
+                                            .get("validationActions")
+                                            .and_then(|a| a.as_array())
+                                    });
+                                let has_deny = actions.is_none_or(|acts| {
+                                    acts.iter().any(|a| a.as_str() == Some("Deny"))
+                                });
+                                if has_deny {
+                                    return Err(kubernetes_rs_common::Error::InvalidResource(
+                                        format!(
+                                            "ValidatingAdmissionPolicy {} denied: {}",
+                                            policy_name, message
+                                        ),
+                                    ));
+                                }
+                            }
+                            crate::cel_evaluators::ValidationOutcome::Error { message } => {
+                                tracing::warn!(
+                                    "CEL evaluation error for policy {}: {}",
+                                    policy_name,
+                                    message
+                                );
+                                // On error, honour the policy's failure policy.
+                                if failure_policy == "Fail" {
+                                    return Err(kubernetes_rs_common::Error::InvalidResource(
+                                        format!(
+                                            "ValidatingAdmissionPolicy {} evaluation error: {}",
+                                            policy_name, message
+                                        ),
+                                    ));
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Report auditAnnotations (evaluated above).
-            //
-            // Upstream emits resolved annotations on the audit event under
-            // `<policy-name>/<key>` once we have an audit sink, we will plumb
-            // these through; for now they're logged at info level so the
-            // expression is exercised (catching regressions) without being
-            // silently dropped. A `valueExpression` returning `null` skips the
-            // annotation per upstream `validator.go`.
-            {
-                for outcome in audit_outcomes {
-                    match outcome {
-                        crate::cel_evaluators::AuditAnnotationOutcome::Emit { key, value } => {
-                            tracing::info!(
-                                "VAP {} audit annotation {}/{} = {}",
-                                policy_name,
-                                policy_name,
-                                key,
-                                value
-                            );
-                        }
-                        crate::cel_evaluators::AuditAnnotationOutcome::Skip => {
-                            tracing::debug!(
+                // Report auditAnnotations (evaluated above).
+                //
+                // Upstream emits resolved annotations on the audit event under
+                // `<policy-name>/<key>` once we have an audit sink, we will plumb
+                // these through; for now they're logged at info level so the
+                // expression is exercised (catching regressions) without being
+                // silently dropped. A `valueExpression` returning `null` skips the
+                // annotation per upstream `validator.go`.
+                {
+                    for outcome in audit_outcomes {
+                        match outcome {
+                            crate::cel_evaluators::AuditAnnotationOutcome::Emit { key, value } => {
+                                tracing::info!(
+                                    "VAP {} audit annotation {}/{} = {}",
+                                    policy_name,
+                                    policy_name,
+                                    key,
+                                    value
+                                );
+                            }
+                            crate::cel_evaluators::AuditAnnotationOutcome::Skip => {
+                                tracing::debug!(
                                 "VAP {} audit annotation skipped (valueExpression returned null)",
                                 policy_name
                             );
-                        }
-                        crate::cel_evaluators::AuditAnnotationOutcome::Error { message } => {
-                            tracing::warn!(
-                                "VAP {} audit annotation error: {}",
-                                policy_name,
-                                message
-                            );
-                            if failure_policy == "Fail" {
-                                return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                            }
+                            crate::cel_evaluators::AuditAnnotationOutcome::Error { message } => {
+                                tracing::warn!(
+                                    "VAP {} audit annotation error: {}",
+                                    policy_name,
+                                    message
+                                );
+                                if failure_policy == "Fail" {
+                                    return Err(kubernetes_rs_common::Error::InvalidResource(
+                                        format!(
                                     "ValidatingAdmissionPolicy {} auditAnnotation error: {}",
                                     policy_name, message
-                                )));
+                                ),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -2831,6 +2824,150 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             }
         }
         Ok(())
+    }
+
+    /// Port of `CollectParams` (policy/generic/policy_dispatcher.go:267-380)
+    /// over the stored params. `Value::Null` is the nil param.
+    async fn collect_vap_params(
+        &self,
+        policy: &Value,
+        binding: &Value,
+        request_namespace: Option<&str>,
+    ) -> std::result::Result<Vec<Value>, String> {
+        let (Some(param_kind), Some(param_ref)) = (
+            policy.pointer("/spec/paramKind").filter(|v| !v.is_null()),
+            binding.pointer("/spec/paramRef").filter(|v| !v.is_null()),
+        ) else {
+            // ParamKind unset, or the binding does not use it: nil params.
+            return Ok(vec![Value::Null]);
+        };
+        let api_version = param_kind
+            .get("apiVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let kind = param_kind
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+        let Some((resource_prefix, namespaced)) =
+            self.resolve_param_resource(group, version, kind).await
+        else {
+            return Err(format!(
+                "paramKind kind `{api_version}, Kind={kind}` not known"
+            ));
+        };
+        let ref_ns = param_ref
+            .get("namespace")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let ref_name = param_ref
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let selector = param_ref.get("selector").filter(|v| !v.is_null());
+        let base = if namespaced {
+            let ns = ref_ns
+                .or(request_namespace.filter(|s| !s.is_empty()))
+                .ok_or_else(|| {
+                    "cannot use namespaced paramRef in policy binding that matches cluster-scoped resources"
+                        .to_string()
+                })?;
+            format!("/registry/{resource_prefix}/{ns}")
+        } else {
+            if ref_ns.is_some() {
+                return Err(
+                    "paramRef.namespace must not be provided for a cluster-scoped `paramKind`"
+                        .to_string(),
+                );
+            }
+            format!("/registry/{resource_prefix}")
+        };
+        let params: Vec<Value> = if let Some(name) = ref_name {
+            if selector.is_some() {
+                return Err("paramRef.name and paramRef.selector are mutually exclusive".into());
+            }
+            match self.storage.get::<Value>(&format!("{base}/{name}")).await {
+                Ok(v) => vec![v],
+                Err(kubernetes_rs_common::Error::NotFound(_)) => Vec::new(),
+                Err(e) => return Err(e.to_string()),
+            }
+        } else if let Some(sel) = selector {
+            let sel: kubernetes_rs_common::types::LabelSelector =
+                serde_json::from_value(sel.clone()).map_err(|e| e.to_string())?;
+            let parsed = kubernetes_rs_common::types::label_selector_as_selector(Some(&sel))
+                .map_err(|e| e.to_string())?;
+            let all: Vec<Value> = self
+                .storage
+                .list(&format!("{base}/"))
+                .await
+                .map_err(|e| e.to_string())?;
+            all.into_iter()
+                .filter(|o| {
+                    let labels: std::collections::HashMap<String, String> = o
+                        .pointer("/metadata/labels")
+                        .and_then(|l| serde_json::from_value(l.clone()).ok())
+                        .unwrap_or_default();
+                    parsed.matches(Some(&labels))
+                })
+                .collect()
+        } else {
+            return Err("one of name or selector must be provided".into());
+        };
+        if params.is_empty()
+            && param_ref
+                .get("parameterNotFoundAction")
+                .and_then(|v| v.as_str())
+                == Some("Deny")
+        {
+            return Err(
+                "no params found for policy binding with `Deny` parameterNotFoundAction".into(),
+            );
+        }
+        Ok(params)
+    }
+
+    /// The storage key segment and scope of the resource a `paramKind` names:
+    /// a built-in via discovery (`discoveryResourceResolver`,
+    /// pkg/registry/admissionregistration/resolver/resolver.go:36-60), else a
+    /// served CRD.
+    async fn resolve_param_resource(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Option<(String, bool)> {
+        if let Some(r) =
+            kubernetes_rs_discovery::resolve_kind_to_resource_scoped(group, version, kind)
+        {
+            return Some(r);
+        }
+        let crds: Vec<Value> = self
+            .storage
+            .list("/registry/customresourcedefinitions/")
+            .await
+            .ok()?;
+        crds.iter().find_map(|crd| {
+            (crd.pointer("/spec/group").and_then(|v| v.as_str()) == Some(group)
+                && crd.pointer("/spec/names/kind").and_then(|v| v.as_str()) == Some(kind)
+                && crd
+                    .pointer("/spec/versions")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|vs| {
+                        vs.iter()
+                            .any(|v| v.get("name").and_then(|n| n.as_str()) == Some(version))
+                    }))
+            .then(|| {
+                let plural = crd.pointer("/spec/names/plural")?.as_str()?;
+                let namespaced =
+                    crd.pointer("/spec/scope").and_then(|v| v.as_str()) != Some("Cluster");
+                Some((
+                    format!("{}_{}", group.replace('.', "_"), plural),
+                    namespaced,
+                ))
+            })
+            .flatten()
+        })
     }
 
     /// Evaluate matchConditions for a VAP. `Matched` if all conditions pass
@@ -4022,6 +4159,131 @@ mod tests {
             result.is_ok(),
             "Should pass because resource type doesn't match"
         );
+    }
+
+    /// Runs a CREATE of a ConfigMap `test` in `default` against a VAP whose
+    /// `paramKind` is ConfigMap, with the given `paramRef`, over `params`
+    /// stored as ConfigMaps in `default` (policy/generic/policy_dispatcher.go
+    /// `CollectParams`).
+    async fn run_param_vap(
+        param_ref: serde_json::Value,
+        params: &[(&str, serde_json::Value)],
+    ) -> Result<()> {
+        let storage = Arc::new(MemoryStorage::new());
+        let manager = AdmissionWebhookManager::new(storage.clone());
+        storage
+            .create::<serde_json::Value>(
+                "/registry/validatingadmissionpolicies/p",
+                &json!({
+                    "apiVersion": "admissionregistration.k8s.io/v1",
+                    "kind": "ValidatingAdmissionPolicy",
+                    "metadata": {"name": "p", "creationTimestamp": chrono::Utc::now().to_rfc3339()},
+                    "spec": {
+                        "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
+                        "matchConstraints": {"resourceRules": [{
+                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                        "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        storage
+            .create::<serde_json::Value>(
+                "/registry/validatingadmissionpolicybindings/b",
+                &json!({
+                    "apiVersion": "admissionregistration.k8s.io/v1",
+                    "kind": "ValidatingAdmissionPolicyBinding",
+                    "metadata": {"name": "b", "creationTimestamp": (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339()},
+                    "spec": {"policyName": "p", "paramRef": param_ref, "validationActions": ["Deny"]}
+                }),
+            )
+            .await
+            .unwrap();
+        for (name, cm) in params {
+            storage
+                .create::<serde_json::Value>(&format!("/registry/configmaps/default/{name}"), cm)
+                .await
+                .unwrap();
+        }
+        let gvk = GroupVersionKind {
+            group: "".to_string(),
+            version: "v1".to_string(),
+            kind: "ConfigMap".to_string(),
+        };
+        manager
+            .run_validating_admission_policies_ext(
+                &Operation::Create,
+                &gvk,
+                Some(&json!({"metadata": {"name": "test"}})),
+                None,
+                Some("configmaps"),
+                Some("default"),
+            )
+            .await
+    }
+
+    fn param_cm(name: &str, allowed: &str, labels: serde_json::Value) -> serde_json::Value {
+        json!({"apiVersion": "v1", "kind": "ConfigMap",
+               "metadata": {"name": name, "namespace": "default", "labels": labels},
+               "data": {"allowed": allowed}})
+    }
+
+    #[tokio::test]
+    async fn vap_param_by_name_uses_the_paramkind_resource() {
+        let ok = [("pc", param_cm("pc", "test", json!({})))];
+        assert!(run_param_vap(
+            json!({"name": "pc", "parameterNotFoundAction": "Deny"}),
+            &ok
+        )
+        .await
+        .is_ok());
+        let no = [("pc", param_cm("pc", "other", json!({})))];
+        assert!(run_param_vap(
+            json!({"name": "pc", "parameterNotFoundAction": "Deny"}),
+            &no
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn vap_param_not_found_action_deny_and_allow() {
+        let deny = run_param_vap(
+            json!({"name": "missing", "parameterNotFoundAction": "Deny"}),
+            &[],
+        )
+        .await;
+        let msg = deny.unwrap_err().to_string();
+        assert!(
+            msg.contains("no params found for policy binding with `Deny` parameterNotFoundAction"),
+            "{msg}"
+        );
+        // Allow: nothing to evaluate, the request is admitted.
+        assert!(run_param_vap(
+            json!({"name": "missing", "parameterNotFoundAction": "Allow"}),
+            &[]
+        )
+        .await
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn vap_param_selector_evaluates_every_match() {
+        let both = [
+            ("a", param_cm("a", "test", json!({"env": "x"}))),
+            ("b", param_cm("b", "test", json!({"env": "x"}))),
+            ("c", param_cm("c", "nope", json!({"env": "y"}))),
+        ];
+        let sel =
+            json!({"selector": {"matchLabels": {"env": "x"}}, "parameterNotFoundAction": "Deny"});
+        assert!(run_param_vap(sel.clone(), &both).await.is_ok());
+        // One matching param rejects the request: each is evaluated.
+        let one_bad = [
+            ("a", param_cm("a", "test", json!({"env": "x"}))),
+            ("b", param_cm("b", "nope", json!({"env": "x"}))),
+        ];
+        assert!(run_param_vap(sel, &one_bad).await.is_err());
     }
 
     #[tokio::test]

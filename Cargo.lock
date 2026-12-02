@@ -2547,6 +2547,7 @@ dependencies = [
  "chrono",
  "futures",
  "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
  "kubernetes-rs-storage",
  "prometheus",
  "rand 0.9.4",

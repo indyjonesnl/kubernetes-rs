@@ -788,12 +788,20 @@ async fn serve_connection(
     handle: ServeHandle,
     _guard: ConnectionGuard,
 ) {
+    let local_ip = tcp.local_addr().ok().map(|a| a.ip());
     let close = Arc::new(Notify::new());
     let service = CloseOnResponse {
         inner: handler,
         close: close.clone(),
     };
-    let Ok((stream, service)) = acceptor.accept(tcp, service).await else {
+    // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
+    // destination IP for the certificate resolver during the handshake.
+    let handshake = acceptor.accept(tcp, service);
+    let accepted = match local_ip {
+        Some(ip) => super::sni::CONNECTION_LOCAL_IP.scope(ip, handshake).await,
+        None => handshake.await,
+    };
+    let Ok((stream, service)) = accepted else {
         return;
     };
     let io = hyper_util::rt::TokioIo::new(stream);

@@ -170,6 +170,14 @@ pub fn certificate_names(cert: &X509Certificate) -> Vec<String> {
     names
 }
 
+tokio::task_local! {
+    /// The local (destination) IP of the connection whose TLS handshake is
+    /// running. rustls' `ClientHello` does not expose it, so the accept path
+    /// scopes it around the handshake for [`NamedCertResolver`]
+    /// (`GetConfigForClient` reads `clientHello.Conn.LocalAddr()`).
+    pub static CONNECTION_LOCAL_IP: IpAddr;
+}
+
 /// `tls.Config` name-match semantics (Go tls.go `getCertificate`): exact
 /// match on the lowercased server name, then a wildcard on the first label
 /// only, otherwise the default.
@@ -280,6 +288,16 @@ impl NamedCertResolver {
 impl ResolvesServerCert for NamedCertResolver {
     fn resolve(&self, client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = client_hello.server_name().unwrap_or("");
+        // `GetConfigForClient` (tlsconfig.go:102-119): when the client sent no
+        // SNI, choose a certificate by the IP it connected to, if that IP is
+        // specifically mapped by name (`NameToCertificate[host]`, exact match).
+        if name.is_empty() {
+            if let Ok(Some(idx)) = CONNECTION_LOCAL_IP
+                .try_with(|ip| self.by_name.get(&ip.to_canonical().to_string()).copied())
+            {
+                return self.certs.get(idx).cloned();
+            }
+        }
         let idx = select_cert_index(&self.by_name, self.default, name);
         self.certs.get(idx).cloned()
     }

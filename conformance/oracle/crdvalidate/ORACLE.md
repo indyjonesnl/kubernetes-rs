@@ -9,11 +9,11 @@
 | Rust test | `crates/common/tests/it/oracle_crdvalidate.rs` |
 
 ## Inputs
-6585 cases (`gen_cases.py`): type/nullable/int-or-string, string
+6843 cases (`gen_cases.py`): type/nullable/int-or-string, string
 length+pattern, enums, numbers+multipleOf, every supported format with valid
 and invalid values, arrays/uniqueItems/additionalItems, objects/required/
-additionalProperties/dependencies, allOf/anyOf/oneOf/not, path shapes, plus 400
-seeded random schemas x 4 values.
+additionalProperties/dependencies, allOf/anyOf/oneOf/not, path shapes, the anyOf/oneOf MatchCount arithmetic (a typed vs an untyped branch picks
+different best failures), plus 400 seeded random schemas x 4 values.
 
 ## Compared per case
 The full sorted `field.ErrorList` `Error()` strings (exact text, every error).
@@ -28,4 +28,5 @@ Old `SchemaValidator`: 5627 text mismatches and 774 decision mismatches
 Replaced on the create path by a faithful port.
 
 ## Not covered (follow-up)
-Ratcheting update path and `defaulting.rs` still use the old validator.
+The update path is covered by `../crdratchet/`. `defaulting.rs` does not use the
+validator (it is `apply_defaults`; see the defaulting oracle).

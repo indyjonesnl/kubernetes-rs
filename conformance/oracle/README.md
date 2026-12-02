@@ -58,7 +58,8 @@ finds.
 | API error responses (`metav1.Status`) | P0 | done (`api-errors/`, ~1,470 cases, 245 pinned live-helper divergences) |
 | API defaulting | P0 | next |
 | CRD structural schema (prune, default, list-type, validate decision) | P1 | done (`crd/`, 195 cases, 0 pinned) |
-| CRD schema validation exact error text (`ValidateCustomResource`, formats, combinators) | P1 | done (`crdvalidate/`, 6585 cases, 0 pinned, 16 Go panics skipped) |
+| CRD schema validation exact error text (`ValidateCustomResource`, formats, combinators) | P1 | done (`crdvalidate/`, 6843 cases, 0 pinned, 16 Go panics skipped) |
+| CRD schema validation on UPDATE with ratcheting (`ValidateCustomResourceUpdate`, `CorrelatedObject`) | P1 | done (`crdratchet/`, 4156 cases, 0 pinned) |
 | CRD CEL `x-kubernetes-validations` (errors, ratcheting warnings, cost budget) | P1 | done (`crdcel/`, 370 cases incl. quantity/url libs, 12 pinned) |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |

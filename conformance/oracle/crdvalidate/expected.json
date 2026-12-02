@@ -5792,6 +5792,1247 @@
   "id": "pattern-all-42"
  },
  {
+  "errors": [],
+  "id": "mc-anyof-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-2"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 0:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-3"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-4"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: -1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-5"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 2:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-6"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 3:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-7"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-9"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-10"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-11"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: -100:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-12"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-13"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 1.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-14"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 2.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-15"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.25:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-16"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-18"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-19"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-20"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-21"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-22"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-23"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-24"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-25"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-26"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-27"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-28"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-42"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-2"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 0:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-3"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-4"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: -1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-5"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 2:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-6"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 3:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-7"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-9"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-10"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-11"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: -100:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-12"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-13"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 1.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-14"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 2.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-15"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.25:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-16"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-anyof-rev-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-18"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-19"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-20"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-21"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-22"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-23"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-24"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-25"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-26"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-27"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-28"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-rev-42"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-2"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-3"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-4"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-5"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-6"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-7"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-9"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-10"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-11"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-12"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-13"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-14"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-15"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-16"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-18"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-19"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\":  in body should match '^z'",
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)"
+  ],
+  "id": "mc-anyof-str-20"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"a\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-21"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"ab\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-22"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"abc\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-23"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-24"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-25"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"xyz\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-26"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"A\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-27"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"1\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-28"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"2\":  in body should match '^z'"
+  ],
+  "id": "mc-anyof-str-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-str-42"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-2"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 0:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-3"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-4"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: -1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-5"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 2:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-6"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 3:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-7"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 7:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-9"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-10"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-11"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: -100:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-12"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-13"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 1.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-14"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 2.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-15"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.25:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-16"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-18"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-19"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-20"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-21"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-22"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-23"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-24"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-25"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-26"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-27"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-28"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-42"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-2"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 0:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-3"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-4"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: -1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-5"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 2:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-6"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 3:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-7"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 7:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-9"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-rev-10"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-rev-11"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: -100:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-12"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: 1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-13"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 1.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-14"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 2.5:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-15"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.25:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-16"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"number\":  in body must be of type integer: \"number\"",
+   "<nil>: Invalid value: 0.1:  in body should be greater than or equal to 10"
+  ],
+  "id": "mc-oneof-rev-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-18"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate one and only one schema (oneOf). Found 2 valid alternatives"
+  ],
+  "id": "mc-oneof-rev-19"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-20"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-21"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-22"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-23"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-24"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-25"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-26"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-27"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-28"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-oneof-rev-42"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-0"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-1"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-2"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-3"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-4"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-5"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-6"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-7"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-8"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-9"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-10"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-11"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-12"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-13"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-14"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-15"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-16"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-17"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-18"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-19"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-20"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-21"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"ab\":  in body must be of type date: \"ab\""
+  ],
+  "id": "mc-anyof-three-22"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"abc\":  in body must be of type date: \"abc\"",
+   "<nil>: Too long: may not be more than 2 bytes"
+  ],
+  "id": "mc-anyof-three-23"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"abcdefgh\":  in body must be of type date: \"abcdefgh\"",
+   "<nil>: Too long: may not be more than 2 bytes"
+  ],
+  "id": "mc-anyof-three-24"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"abcdefghi\":  in body must be of type date: \"abcdefghi\"",
+   "<nil>: Too long: may not be more than 2 bytes"
+  ],
+  "id": "mc-anyof-three-25"
+ },
+ {
+  "errors": [
+   "<nil>: Invalid value: \"\": \"\" must validate at least one schema (anyOf)",
+   "<nil>: Invalid value: \"xyz\":  in body must be of type date: \"xyz\"",
+   "<nil>: Too long: may not be more than 2 bytes"
+  ],
+  "id": "mc-anyof-three-26"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-27"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-28"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-29"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-30"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-31"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-32"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-33"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-34"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-35"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-36"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-37"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-38"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-39"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-40"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-41"
+ },
+ {
+  "errors": [],
+  "id": "mc-anyof-three-42"
+ },
+ {
   "errors": [
    "<nil>: Invalid value: \"null\":  in body must be of type string: \"null\"",
    "<nil>: Unsupported value: null: supported values: \"a\", \"b\", \"abc\""

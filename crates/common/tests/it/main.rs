@@ -127,6 +127,7 @@ mod field_selector_escape;
 mod networking_store_policy_class_validation;
 mod oracle_selectable_fields;
 mod oracle_crd;
+mod oracle_crdratchet;
 mod oracle_crdvalidate;
 mod oracle_selectors;
 mod wait_backoff;

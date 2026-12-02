@@ -19,6 +19,7 @@
 //! (`as_i64` vs float), so `Int`/`Float` below mirror Go's `reflect.Int64`/
 //! `reflect.Float64` kinds, and `null` is Go's `nil`.
 
+use crate::correlated::Corr;
 use crate::resources::crd::{
     JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
@@ -165,7 +166,7 @@ fn go_json_f64(f: f64) -> String {
 }
 
 /// `strconv.Quote`.
-fn go_quote(s: &str) -> String {
+pub(crate) fn go_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -491,7 +492,7 @@ fn eff_types(s: &JSONSchemaProps) -> Vec<&str> {
 // ---------------------------------------------------------------------------
 
 /// `SchemaValidator.Validate`.
-fn validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
+fn validate(schema: &JSONSchemaProps, path: &str, data: &Value, ctx: Ctx<'_>) -> Res {
     let mut result = Res::default();
     let kind = kind_of(data);
     if kind == Kind::Nil {
@@ -504,7 +505,7 @@ fn validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
         result.merge(type_validate(schema, path, data));
         result.match_count += 1;
     }
-    result.merge(props_validate(schema, path, data));
+    result.merge(props_validate(schema, path, data, ctx));
     result.match_count += 1;
     if kind == Kind::Str {
         result.merge(string_validate(schema, path, data));
@@ -519,13 +520,13 @@ fn validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
         result.match_count += 1;
     }
     if kind == Kind::Slice {
-        result.merge(slice_validate(schema, path, data));
+        result.merge(slice_validate(schema, path, data, ctx));
         result.match_count += 1;
     }
     result.merge(common_validate(schema, path, data));
     result.match_count += 1;
     if kind == Kind::Map {
-        result.merge(object_validate(schema, path, data));
+        result.merge(object_validate(schema, path, data, ctx));
         result.match_count += 1;
     }
     result.match_count += 1;
@@ -867,7 +868,7 @@ fn number_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
     res
 }
 
-fn slice_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
+fn slice_validate(schema: &JSONSchemaProps, path: &str, data: &Value, ctx: Ctx<'_>) -> Res {
     let mut result = Res::default();
     let Value::Array(arr) = data else {
         return result;
@@ -876,7 +877,7 @@ fn slice_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
     let items = schema.items.as_deref();
     if let Some(JSONSchemaPropsOrArray::Schema(item)) = items {
         for (i, v) in arr.iter().enumerate() {
-            result.merge(validate(item, &format!("{path}[{i}]"), v));
+            result.merge(index_validate(ctx, i, item, &format!("{path}[{i}]"), v));
         }
     }
     let mut items_size = 0;
@@ -887,7 +888,7 @@ fn slice_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
                 if arr.len() <= i {
                     break;
                 }
-                result.merge(validate(s, &format!("{path}[{i}]"), &arr[i]));
+                result.merge(index_validate(ctx, i, s, &format!("{path}[{i}]"), &arr[i]));
             }
         }
     }
@@ -904,7 +905,7 @@ fn slice_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
                 // Upstream's loop bound is `size-itemsSize+1` (kept as is).
                 let end = (size as i64 - items_size as i64 + 1).max(0) as usize;
                 for (i, v) in arr.iter().enumerate().take(end).skip(items_size) {
-                    result.merge(validate(extra, &format!("{path}[{i}]"), v));
+                    result.merge(index_validate(ctx, i, extra, &format!("{path}[{i}]"), v));
                 }
             }
         }
@@ -958,7 +959,7 @@ fn go_regex_matches(pattern: &str, s: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
+fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value, ctx: Ctx<'_>) -> Res {
     let Value::Object(val) = data else {
         return Res::default();
     };
@@ -1015,13 +1016,25 @@ fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
                 for (k, sch) in pp {
                     if go_regex_matches(k, key) {
                         matched = true;
-                        res.merge(validate(sch, &format!("{path}.{key}"), value));
+                        res.merge(field_validate(
+                            ctx,
+                            key,
+                            sch,
+                            &format!("{path}.{key}"),
+                            value,
+                        ));
                     }
                 }
             }
             if !(regular || matched) {
                 if let Some(JSONSchemaPropsOrBool::Schema(extra)) = additional {
-                    res.merge(validate(extra, &format!("{path}.{key}"), value));
+                    res.merge(field_validate(
+                        ctx,
+                        key,
+                        extra,
+                        &format!("{path}.{key}"),
+                        value,
+                    ));
                 }
             }
         }
@@ -1035,7 +1048,7 @@ fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
                 format!("{path}.{name}")
             };
             if let Some(v) = val.get(name) {
-                res.merge(validate(sch, &r_name, v));
+                res.merge(field_validate(ctx, name, sch, &r_name, v));
             }
         }
     }
@@ -1060,7 +1073,7 @@ fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
             if !regular && matched {
                 for pname in patterns {
                     if let Some(v) = pp.get(pname) {
-                        res.merge(validate(v, &format!("{path}.{key}"), value));
+                        res.merge(field_validate(ctx, key, v, &format!("{path}.{key}"), value));
                     }
                 }
             }
@@ -1069,7 +1082,7 @@ fn object_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
     res
 }
 
-fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
+fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value, ctx: Ctx<'_>) -> Res {
     let mut main = Res::default();
     let any_of = schema.any_of.as_deref().unwrap_or(&[]);
     let one_of = schema.one_of.as_deref().unwrap_or(&[]);
@@ -1080,7 +1093,7 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
         let mut first_success: Option<Res> = None;
         let mut succeeded = false;
         for sub in any_of {
-            let result = validate(sub, path, data);
+            let result = validate(sub, path, data, ctx);
             if result.is_valid() {
                 best = None;
                 succeeded = true;
@@ -1114,7 +1127,7 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
         let mut first_success: Option<Res> = None;
         let mut validated = 0;
         for sub in one_of {
-            let result = validate(sub, path, data);
+            let result = validate(sub, path, data, ctx);
             if result.is_valid() {
                 validated += 1;
                 best = None;
@@ -1152,7 +1165,7 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
     if !all_of.is_empty() {
         let mut validated = 0;
         for sub in all_of {
-            let result = validate(sub, path, data);
+            let result = validate(sub, path, data, ctx);
             if result.is_valid() {
                 validated += 1;
             }
@@ -1172,7 +1185,7 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
     }
 
     if let Some(not) = schema.not.as_deref() {
-        if validate(not, path, data).is_valid() {
+        if validate(not, path, data, ctx).is_valid() {
             main.add_error(OaError::composite(format!(
                 "{} must not validate the schema (not)",
                 go_quote(path)
@@ -1184,7 +1197,7 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
         for key in obj.keys() {
             match deps.get(key) {
                 Some(JSONSchemaPropsOrStringArray::Schema(s)) => {
-                    main.merge(validate(s, &format!("{path}.{key}"), data));
+                    main.merge(validate(s, &format!("{path}.{key}"), data, None));
                 }
                 Some(JSONSchemaPropsOrStringArray::Strings(props)) => {
                     for dep in props {
@@ -1203,6 +1216,105 @@ fn props_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
 
     main.match_count += 1;
     main
+}
+
+// ---------------------------------------------------------------------------
+// Ratcheting (apiextensions-apiserver `validation/ratcheting.go`)
+// ---------------------------------------------------------------------------
+
+/// The `validate.Option` a `ratchetingValueValidator` injects into the
+/// `SchemaValidator` it runs (`getValidateOption`): sub-property and
+/// sub-index validators come from the node's `SubPropertyValidator` /
+/// `SubIndexValidator`. `None` is the default option set (plain validators
+/// all the way down, as `SchemaValidatorOptions.Options()` returns nothing).
+#[derive(Clone, Copy)]
+struct Opts<'a> {
+    corr: Corr<'a>,
+    /// `ratchetingValueValidator.path == ""` (only the root).
+    root: bool,
+}
+
+type Ctx<'a> = Option<Opts<'a>>;
+
+/// `ratchetingValueValidator.Validate`: run the validator with this node's
+/// options, then ratchet: an invalid result whose value equals its old value
+/// keeps only its match count (`MergeAsWarnings` into an empty `Result`).
+fn ratchet_validate(corr: Corr<'_>, schema: &JSONSchemaProps, path: &str) -> Res {
+    let ctx = Some(Opts {
+        corr,
+        root: path.is_empty(),
+    });
+    let res = validate(schema, path, corr.new, ctx);
+    if res.is_valid() {
+        return res;
+    }
+    if corr.deep_equal() {
+        return Res {
+            errors: Vec::new(),
+            match_count: res.match_count,
+        };
+    }
+    res
+}
+
+/// `Options.NewValidatorForField` (`SubPropertyValidator`): a ratcheting
+/// child when the old value correlates, a plain validator otherwise. The root
+/// object's `kind`/`apiVersion` are never ratcheted.
+fn field_validate(
+    ctx: Ctx<'_>,
+    field: &str,
+    schema: &JSONSchemaProps,
+    path: &str,
+    data: &Value,
+) -> Res {
+    let Some(r) = ctx else {
+        return validate(schema, path, data, None);
+    };
+    let child = r.corr.key(field);
+    match child {
+        Some(c) if !(r.root && (field == "kind" || field == "apiVersion")) => {
+            ratchet_validate(c, schema, path)
+        }
+        _ => validate(schema, path, data, None),
+    }
+}
+
+/// `Options.NewValidatorForIndex` (`SubIndexValidator`).
+fn index_validate(
+    ctx: Ctx<'_>,
+    i: usize,
+    schema: &JSONSchemaProps,
+    path: &str,
+    data: &Value,
+) -> Res {
+    let Some(r) = ctx else {
+        return validate(schema, path, data, None);
+    };
+    match r.corr.index(i) {
+        Some(c) => ratchet_validate(c, schema, path),
+        None => validate(schema, path, data, None),
+    }
+}
+
+/// `validation.ValidateCustomResourceUpdate(nil, new, old, validator,
+/// WithRatcheting(NewCorrelatedObject(new, old, structural)))` with the
+/// `CRDValidationRatcheting` gate on (beta, default true in 1.35): the full
+/// error list, with errors on unchanged correlatable sub-trees dropped.
+pub fn validate_custom_resource_update(
+    schema: &JSONSchemaProps,
+    custom_resource: &Value,
+    old: &Value,
+) -> Vec<FieldError> {
+    let corr = Corr {
+        schema,
+        new: custom_resource,
+        old,
+    };
+    let result = ratchet_validate(corr, schema, "");
+    if result.is_valid() {
+        return Vec::new();
+    }
+    to_field_errors(&Path::nil(), result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1336,7 +1448,7 @@ pub fn validate_custom_resource(
     schema: &JSONSchemaProps,
     custom_resource: &Value,
 ) -> Vec<FieldError> {
-    let result = validate(schema, "", custom_resource);
+    let result = validate(schema, "", custom_resource, None);
     if result.is_valid() {
         return Vec::new();
     }

@@ -141,6 +141,7 @@ mod custom_resource_scope_mismatch_test;
 mod custom_resource_store_test;
 mod custom_resource_table_jsonpath_test;
 mod custom_resource_table_test;
+mod custom_resource_update_validation_test;
 mod custom_resource_webhook_pruning_test;
 mod daemonset_generic_store_test;
 mod daemonset_handler_test;

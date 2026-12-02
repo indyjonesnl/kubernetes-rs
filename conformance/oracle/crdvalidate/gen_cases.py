@@ -53,6 +53,16 @@ scalar_cases("pattern-bad", {"type": "string", "pattern": "(unclosed"})
 scalar_cases("pattern-bad2", {"type": "string", "pattern": "a**"})
 scalar_cases("pattern-all", {"type": "string", "pattern": "^a+$", "minLength": 5, "maxLength": 2})
 
+# --- MatchCount decides the "best" failing branch of anyOf/oneOf: a branch with a
+# type contributes one more count than a type-less one. Equal counts keep the
+# first branch, so these cases pin the count arithmetic.
+scalar_cases("mc-anyof", {"anyOf": [{"minimum": 5}, {"type": "integer", "minimum": 10}]})
+scalar_cases("mc-anyof-rev", {"anyOf": [{"type": "integer", "minimum": 10}, {"minimum": 5}]})
+scalar_cases("mc-anyof-str", {"anyOf": [{"minLength": 5}, {"type": "string", "pattern": "^z"}]})
+scalar_cases("mc-oneof", {"oneOf": [{"minimum": 50}, {"type": "integer", "minimum": 10}]})
+scalar_cases("mc-oneof-rev", {"oneOf": [{"type": "integer", "minimum": 10}, {"minimum": 50}]})
+scalar_cases("mc-anyof-three", {"anyOf": [{"maxLength": 0}, {"type": "string", "maxLength": 1}, {"type": "string", "format": "date", "maxLength": 2}]})
+
 # --- enum
 scalar_cases("enum-str", {"type": "string", "enum": ["a", "b", "abc"]}, ["b"])
 scalar_cases("enum-int", {"type": "integer", "enum": [1, 2, 3]})

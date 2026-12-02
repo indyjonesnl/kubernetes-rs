@@ -31,6 +31,7 @@ pub mod cel_versions;
 pub mod clusterauthenticationtrust;
 pub mod compat_version_metrics;
 pub mod compatibility;
+pub mod correlated;
 pub mod csi_migration;
 pub mod csi_translation;
 pub mod defaults;

@@ -19,7 +19,7 @@ use kubernetes_rs_scheduler::healthz::{
 use kubernetes_rs_scheduler::scheduler::Scheduler;
 use kubernetes_rs_scheduler::{data_plane, profile, scheduler_config};
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -432,9 +432,9 @@ async fn main() -> Result<()> {
     });
 
     // cmd/kube-scheduler/app/server.go:183-204 + options.go:373-374: the
-    // `leaderElection` watchdog watches the elector; `handlers_synced` flips
-    // just before the scheduler runs (approximation of
-    // WaitForHandlersSync, which the Rust scheduling loop does not have).
+    // `leaderElection` watchdog watches the elector; `handlers_synced` is set by
+    // `Scheduler::start_informers` once `WaitForHandlersSync` returns
+    // (server.go:284-289).
     let handlers_synced = Arc::new(AtomicBool::new(false));
     let watchdog = le
         .enabled
@@ -510,8 +510,15 @@ async fn main() -> Result<()> {
 
         let scheduler = Arc::new(
             Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone()),
+                .with_extenders(extenders.clone())
+                .with_handlers_synced(handlers_synced.clone()),
         );
+        // server.go:291-293: with `DelayCacheUntilActive=false` the informers
+        // start and sync before leader election.
+        if !start_informers_or_cancel(&scheduler, &ctx).await {
+            let _ = election.await;
+            return Ok(());
+        }
         loop {
             while !elector.is_leader() {
                 tokio::select! {
@@ -524,7 +531,6 @@ async fn main() -> Result<()> {
                 }
             }
             info!("Scheduler starting (leader acquired)");
-            handlers_synced.store(true, Ordering::SeqCst);
             tokio::select! {
                 r = Arc::clone(&scheduler).run() => {
                     if let Err(e) = r {
@@ -553,9 +559,12 @@ async fn main() -> Result<()> {
         warn!("Leader election disabled - running in single-instance mode");
         let scheduler = Arc::new(
             Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone()),
+                .with_extenders(extenders.clone())
+                .with_handlers_synced(handlers_synced.clone()),
         );
-        handlers_synced.store(true, Ordering::SeqCst);
+        if !start_informers_or_cancel(&scheduler, &ctx).await {
+            return Ok(());
+        }
         tokio::select! {
             r = scheduler.run() => r?,
             _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
@@ -563,6 +572,25 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// `startInformersAndWaitForSync(ctx)` (server.go:271-290): the informer
+/// start + cache sync + handler sync, abandoned when `ctx` is cancelled
+/// (`WaitForCacheSync(ctx.Done())`). `false` means the context ended first.
+async fn start_informers_or_cancel<S>(
+    scheduler: &Arc<Scheduler<S>>,
+    ctx: &kubernetes_rs_common::signal::ShutdownContext,
+) -> bool
+where
+    S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
+{
+    tokio::select! {
+        _ = scheduler.start_informers() => true,
+        _ = ctx.cancelled() => {
+            info!("Requested to terminate, exiting");
+            false
+        }
+    }
 }
 
 /// Run the scheduler as an api-server client (in-cluster static pod). Resolves
@@ -659,10 +687,13 @@ async fn run_api_mode(
     let backend = data_plane::ApiBackend::new(client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
-            .with_extenders(extenders),
+            .with_extenders(extenders)
+            .with_handlers_synced(handlers_synced.clone()),
     );
     info!("Scheduler starting (API mode, single instance, no leader election)");
-    handlers_synced.store(true, Ordering::SeqCst);
+    if !start_informers_or_cancel(&scheduler, &ctx).await {
+        return Ok(());
+    }
     tokio::select! {
         r = scheduler.run() => r?,
         _ = ctx.cancelled() => info!("Requested to terminate, exiting"),

@@ -238,6 +238,14 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// a cycle is driven directly, where the listers fall back to an
     /// in-process list. API mode keeps its reflectors in the `DataPlane`.
     pub(crate) storage_volumes: std::sync::OnceLock<Arc<crate::data_plane::VolumeReflectors>>,
+    /// The scheduling queue, built by [`Scheduler::start_informers`] together
+    /// with the event handlers and informers feeding it (`New` +
+    /// `InformerFactory.Start`, once per process).
+    informers: tokio::sync::OnceCell<Arc<PriorityQueue>>,
+    /// Read by `/readyz`'s `sched-handler-sync` check: set once
+    /// `WaitForHandlersSync` has returned (server.go:285-289,
+    /// `handlerSyncReadyCh`).
+    handlers_synced: Arc<std::sync::atomic::AtomicBool>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
 }
@@ -270,6 +278,8 @@ impl Scheduler<StorageBackend> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            informers: tokio::sync::OnceCell::new(),
+            handlers_synced: Arc::default(),
             extenders: Vec::new(),
         }
     }
@@ -307,6 +317,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            informers: tokio::sync::OnceCell::new(),
+            handlers_synced: Arc::default(),
             extenders: Vec::new(),
         }
     }
@@ -574,6 +586,99 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
     }
 
+    /// `New` (scheduler.go:282-341) + `addAllEventHandlers` + the informer
+    /// factory's `Start`/`WaitForCacheSync` + `sched.WaitForHandlersSync`
+    /// (cmd/kube-scheduler/app/server.go:271-289). Runs once per process,
+    /// before leader election, as upstream does with the default
+    /// `DelayCacheUntilActive=false` (server.go:291-293): a standby replica
+    /// has synced caches and reports `/readyz` ready. Returns the scheduling
+    /// queue; later calls (and [`Scheduler::run`]) get the same one.
+    pub async fn start_informers(self: &Arc<Self>) -> Arc<PriorityQueue> {
+        let _ = self.weak_self.set(Arc::downgrade(self));
+        self.informers
+            .get_or_init(|| async {
+                // `New` (scheduler.go:282-341): the per-profile QueueingHintMap feeds
+                // the scheduling queue; PrioritySort is the only queue-sort plugin.
+                // The DynamicResources hints read claims through this lister, which the
+                // ResourceClaim feed keeps current.
+                let claim_cache = crate::queue::dra_hints::ResourceClaimCache::default();
+                let queueing_hint_map =
+                    hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
+                // `unionedGVKs` (scheduler.go:635-647) decides which resource
+                // handlers `addAllEventHandlers` installs below.
+                let gvk_map = crate::resource_events::unioned_gvks(&queueing_hint_map);
+                // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
+                // (scheduler.go:407); every profile agrees on it (validated in
+                // `Map::new_map`).
+                let queue = PriorityQueue::new(
+                    self.profiles
+                        .profiles()
+                        .next()
+                        .map(|p| p.framework.queue_sort_func())
+                        .unwrap_or_else(priority_sort_less),
+                    PriorityQueueOptions {
+                        queueing_hint_map,
+                        // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
+                        // stay out of activeQ.
+                        pre_enqueue_plugin_map:
+                            crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
+                                self.profiles.profiles(),
+                                Some(&self.preemption),
+                            ),
+                        // Upstream default (5m): pods rejected by the volume plugins
+                        // are requeued by the PV/PVC/StorageClass/CSI* events fed by
+                        // `add_resource_event_handlers`, not by a short flush.
+                        ..Default::default()
+                    },
+                );
+                let handlers = crate::resource_events::add_resource_event_handlers(
+                    &self.data,
+                    &queue,
+                    &gvk_map,
+                    self.interval,
+                    &claim_cache,
+                );
+                // `cc.InformerFactory.Start` + `WaitForCacheSync`
+                // (server.go:271-278). Pods only enter the queue from the
+                // event loop in `run`, so no cycle runs before the listers
+                // (notably NodeVolumeLimits') are populated.
+                match &self.data {
+                    DataPlane::Api(api) => {
+                        let pods = Arc::clone(&api.pods);
+                        let nodes = Arc::clone(&api.nodes);
+                        tokio::spawn(async move { pods.run().await });
+                        tokio::spawn(async move { nodes.run().await });
+                        api.volumes.spawn();
+                        api.wait_for_cache_sync().await;
+                    }
+                    DataPlane::Storage(storage) => {
+                        let volumes =
+                            Arc::new(crate::data_plane::VolumeReflectors::for_storage(storage));
+                        volumes.spawn();
+                        volumes.wait_for_cache_sync().await;
+                        let _ = self.storage_volumes.set(volumes);
+                    }
+                }
+                // `sched.WaitForHandlersSync(ctx)` then
+                // `close(handlerSyncReadyCh)` (server.go:284-289).
+                crate::resource_events::wait_for_handlers_sync(&handlers).await;
+                self.handlers_synced
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                info!("Handlers synced");
+                queue
+            })
+            .await
+            .clone()
+    }
+
+    /// Share the flag behind `/readyz`'s `sched-handler-sync` check
+    /// (`handlerSyncReadyCh`): [`Scheduler::start_informers`] sets it once the
+    /// handlers have synced.
+    pub fn with_handlers_synced(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.handlers_synced = flag;
+        self
+    }
+
     pub async fn run(self: Arc<Self>) -> kubernetes_rs_common::Result<()> {
         use futures::StreamExt;
 
@@ -607,47 +712,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             self.interval
         );
 
-        // `New` (scheduler.go:282-341): the per-profile QueueingHintMap feeds
-        // the scheduling queue; PrioritySort is the only queue-sort plugin.
-        // The DynamicResources hints read claims through this lister, which the
-        // ResourceClaim feed keeps current.
-        let claim_cache = crate::queue::dra_hints::ResourceClaimCache::default();
-        let queueing_hint_map =
-            hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
-        // `unionedGVKs` (scheduler.go:635-647) decides which resource
-        // handlers `addAllEventHandlers` installs below.
-        let gvk_map = crate::resource_events::unioned_gvks(&queueing_hint_map);
-        // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
-        // (scheduler.go:407); every profile agrees on it (validated in
-        // `Map::new_map`).
-        let queue = PriorityQueue::new(
-            self.profiles
-                .profiles()
-                .next()
-                .map(|p| p.framework.queue_sort_func())
-                .unwrap_or_else(priority_sort_less),
-            PriorityQueueOptions {
-                queueing_hint_map,
-                // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
-                // stay out of activeQ.
-                pre_enqueue_plugin_map:
-                    crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
-                        self.profiles.profiles(),
-                        Some(&self.preemption),
-                    ),
-                // Upstream default (5m): pods rejected by the volume plugins
-                // are requeued by the PV/PVC/StorageClass/CSI* events fed by
-                // `add_resource_event_handlers`, not by a short flush.
-                ..Default::default()
-            },
-        );
-        crate::resource_events::add_resource_event_handlers(
-            &self.data,
-            &queue,
-            &gvk_map,
-            self.interval,
-            &claim_cache,
-        );
+        let queue = self.start_informers().await;
         queue.run();
 
         let worker_queue = Arc::clone(&queue);
@@ -664,17 +729,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // API mode: drive the queue from the pods/nodes reflectors instead of
         // a storage watch.
         if let DataPlane::Api(api) = &self.data {
-            let pods = Arc::clone(&api.pods);
-            let nodes = Arc::clone(&api.nodes);
-            tokio::spawn(async move { pods.run().await });
-            tokio::spawn(async move { nodes.run().await });
-            api.volumes.spawn();
-            // Upstream starts the informers, then WaitForCacheSync before
-            // `sched.Run` (cmd/kube-scheduler/app/server.go:271-285). Pods only
-            // enter the queue from the loop below, so no cycle runs before the
-            // listers (notably NodeVolumeLimits') are populated.
-            api.wait_for_cache_sync().await;
-
             let mut pod_sub = api.pods.subscribe();
             let mut node_sub = api.nodes.subscribe();
             let mut resync = tokio::time::interval(self.interval);
@@ -718,15 +772,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             DataPlane::Storage(s) => Arc::clone(s),
             DataPlane::Api(_) => unreachable!("API mode handled above"),
         };
-        // The informer factory's Start + WaitForCacheSync for the volume
-        // listers (cmd/kube-scheduler/app/server.go:271-285), over the
-        // in-process store.
-        {
-            let volumes = Arc::new(crate::data_plane::VolumeReflectors::for_storage(&storage));
-            volumes.spawn();
-            volumes.wait_for_cache_sync().await;
-            let _ = self.storage_volumes.set(volumes);
-        }
         loop {
             self.resync(&queue, &mut seen).await;
 

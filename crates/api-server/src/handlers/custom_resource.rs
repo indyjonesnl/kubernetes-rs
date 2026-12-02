@@ -29,7 +29,6 @@ use kubernetes_rs_common::validation::crd::is_crd_condition_true;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{CustomResource, CustomResourceDefinition, Scale},
-    schema_validation::SchemaValidator,
     List, Result,
 };
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
@@ -902,15 +901,12 @@ pub fn has_cel_rules(crd: &CustomResourceDefinition, version: &str) -> bool {
 /// Ratcheting-aware validation used on UPDATE/PATCH. Walks each top-level
 /// property schema (spec/status/extra) twice:
 ///
-///   1. Schema-issue pass — collects every JSONSchema failure with its
-///      structural path, then drops issues whose old/new sub-tree
-///      correlates AND is equal.
-///   2. CEL-rule pass — evaluates every `x-kubernetes-validations` rule at
-///      every reachable schema/data instance, ratcheting the non-transition
-///      failures with the same predicate.
-///
-/// If any unratcheted issue remains, returns the first one as an error so
-/// the response carries the offending path & message.
+///   1. Schema pass — one `ValidateCustomResourceUpdate` over the whole
+///      object (`openapi_validate::validate_custom_resource_update`), which
+///      drops errors on sub-trees that correlate with, and equal, the old
+///      object, and reports the full upstream `field.ErrorList`.
+///   2. CEL-rule pass — `celValidator.Validate` with its own
+///      `CorrelatedObject` ratcheting; transition rules never ratchet.
 fn validate_custom_resource_with_ratcheting(
     crd: &CustomResourceDefinition,
     version: &str,
@@ -918,9 +914,6 @@ fn validate_custom_resource_with_ratcheting(
     old_cr: &CustomResource,
     phase: CrPhase,
 ) -> Result<()> {
-    use crate::handlers::ratcheting::is_ratcheted;
-    use kubernetes_rs_common::schema_validation::ValidationIssue;
-
     let Some(crd_version) = crd.spec.versions.iter().find(|v| v.name == version) else {
         return Err(kubernetes_rs_common::Error::InvalidResource(format!(
             "Version {} not found in CRD",
@@ -957,81 +950,32 @@ fn validate_custom_resource_with_ratcheting(
         return Ok(());
     }
 
-    let Some(ref properties) = root_schema.properties else {
-        return Ok(());
+    // `customResourceValidator.ValidateUpdate` runs one
+    // `ValidateCustomResourceUpdate(nil, new, old, schemaValidator,
+    // WithRatcheting(NewCorrelatedObject(new, old, structural)))` over the
+    // whole object (`registry/customresource/validator.go`), and reports the
+    // full `field.ErrorList` as `errors.NewInvalid` (see `openapi_validate`).
+    let encode = |c: &CustomResource| {
+        serde_json::to_value(c).map_err(|e| {
+            kubernetes_rs_common::Error::InvalidResource(format!(
+                "cannot encode custom resource: {e}"
+            ))
+        })
     };
-
-    // For each top-level property, collect schema + CEL failures, ratchet
-    // those that resolve to an unchanged correlatable sub-tree.
-    let new_extra_specs: HashMap<&str, &serde_json::Value> =
-        cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    let old_extra_specs: HashMap<&str, &serde_json::Value> =
-        old_cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    for (key, prop_schema) in properties {
-        let (new_val, old_val) = match key.as_str() {
-            "spec" => (cr.spec.as_ref(), old_cr.spec.as_ref()),
-            "status" => (cr.status.as_ref(), old_cr.status.as_ref()),
-            "metadata" | "apiVersion" | "kind" => continue,
-            k => (
-                new_extra_specs.get(k).copied(),
-                old_extra_specs.get(k).copied(),
-            ),
-        };
-        let Some(new_val) = new_val else { continue };
-        let old_val = old_val.cloned();
-        let old_val_ref = old_val.as_ref();
-
-        // Schema issues.
-        let issues: Vec<ValidationIssue> = SchemaValidator::collect_issues(prop_schema, new_val);
-        for issue in issues {
-            let ratcheted = match old_val_ref {
-                Some(old) => is_ratcheted(prop_schema, old, new_val, &issue.path),
-                None => false,
-            };
-            if !ratcheted {
-                return Err(kubernetes_rs_common::Error::InvalidResource(
-                    render_issue_message(&issue.path, &issue.message),
-                ));
-            }
-        }
+    let errs = kubernetes_rs_common::openapi_validate::validate_custom_resource_update(
+        root_schema,
+        &encode(cr)?,
+        &encode(old_cr)?,
+    );
+    if !errs.is_empty() {
+        return Err(kubernetes_rs_common::Error::new_invalid(
+            &crd.spec.group,
+            &crd.spec.names.kind,
+            &cr.metadata.name,
+            errs,
+        ));
     }
-
     Ok(())
-}
-
-/// Render the K8s-style path for a sub-tree issue. Object segments under a
-/// `additionalProperties` parent would appear as `[key]` in upstream's
-/// messages; we render every key with dot notation since paths are
-/// structural and the K8s test only matches substrings (`field`,
-/// `list[0].field`, etc.).
-fn render_full_path(path: &[kubernetes_rs_common::schema_validation::PathSeg]) -> String {
-    let mut out = String::new();
-    for seg in path {
-        match seg {
-            kubernetes_rs_common::schema_validation::PathSeg::Key(k) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(k);
-            }
-            kubernetes_rs_common::schema_validation::PathSeg::Index(i) => {
-                out.push_str(&format!("[{}]", i));
-            }
-        }
-    }
-    out
-}
-
-fn render_issue_message(
-    path: &[kubernetes_rs_common::schema_validation::PathSeg],
-    msg: &str,
-) -> String {
-    let p = render_full_path(path);
-    if p.is_empty() || msg.starts_with(&p) {
-        msg.to_string()
-    } else {
-        format!("{}: {}", p, msg)
-    }
 }
 
 /// Schema-only portion of CR validation, kept as a separate helper so the

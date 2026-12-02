@@ -117,6 +117,12 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
+/// gRPC max receive message size, 16 MiB. Port of `maxMsgSize` in
+/// staging/src/k8s.io/cri-client/pkg/utils.go:25-27, applied as
+/// `grpc.MaxCallRecvMsgSize(maxMsgSize)` in remote_runtime.go:98 and
+/// remote_image.go:66 (tonic's default decode limit is 4 MiB).
+pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
+
 pub fn with_deadline<T>(msg: T, deadline: Option<Duration>) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
     if let Some(d) = deadline {
@@ -169,8 +175,9 @@ impl CriClient {
         }));
 
         Ok(Self {
-            runtime: RuntimeServiceClient::new(channel.clone()),
-            image: ImageServiceClient::new(channel),
+            runtime: RuntimeServiceClient::new(channel.clone())
+                .max_decoding_message_size(MAX_MSG_SIZE),
+            image: ImageServiceClient::new(channel).max_decoding_message_size(MAX_MSG_SIZE),
             socket,
             timeout: DEFAULT_RUNTIME_REQUEST_TIMEOUT,
         })
@@ -886,6 +893,27 @@ mod tests {
             }
             other => panic!("expected deadline exceeded, got {other}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A >4 MiB ListImages response must decode (upstream raises the receive
+    /// limit to 16 MiB, cri-client/pkg/utils.go:25-27).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn accepts_response_larger_than_tonic_default() {
+        let dir = std::env::temp_dir().join(format!("cri-bigmsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        for i in 0..6 {
+            fake.add_image(&format!("{i}-{}", "x".repeat(1024 * 1024)));
+        }
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        let images = client.list_images().await.expect("large response decodes");
+        assert_eq!(images.len(), 6);
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

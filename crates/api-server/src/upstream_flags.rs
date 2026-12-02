@@ -5,9 +5,9 @@
 //! - security-relevant and would change what the operator thinks is enforced
 //!   (`--encryption-provider-config`): refuse to start, never silently store
 //!   plaintext;
-//! - everything else: accept and log a WARN naming the flag
-//!   (`--anonymous-auth=false` is called out as SECURITY because ignoring it
-//!   is fail-open). `--tls-min-version` and `--tls-cipher-suites` are enforced.
+//! - everything else: accept and log a WARN naming the flag.
+//!   `--tls-min-version`, `--tls-cipher-suites` and `--anonymous-auth` are
+//!   enforced.
 //!
 //! Flag names/types: apiserver/pkg/server/options/{serving,etcd,feature,
 //! api_enablement}.go, cmd/kube-apiserver/app/options/options.go,
@@ -35,8 +35,8 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
 
-    /// `--anonymous-auth` (authentication.go:359, default true). Accepted;
-    /// `false` is not enforced.
+    /// `--anonymous-auth` (authentication.go:359, default true). Enforced via
+    /// [`Self::anonymous_enabled`].
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub anonymous_auth: Option<bool>,
 
@@ -189,6 +189,13 @@ impl UpstreamCompatArgs {
         ]
     }
 
+    /// `--anonymous-auth` (authentication.go:359, :600): whether
+    /// unauthenticated requests are admitted as `system:anonymous`. Upstream
+    /// default: true. `false` rejects them with 401.
+    pub fn anonymous_enabled(&self) -> bool {
+        self.anonymous_auth.unwrap_or(true)
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is
@@ -226,7 +233,7 @@ impl UpstreamCompatArgs {
             ),
             (self.cloud_provider.is_some(), "--cloud-provider"),
         ];
-        let mut out: Vec<String> = given
+        let out: Vec<String> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| {
@@ -235,14 +242,6 @@ impl UpstreamCompatArgs {
                 )
             })
             .collect();
-        // Ignoring these leaves the server less strict than asked.
-        if self.anonymous_auth == Some(false) {
-            out.push(
-                "SECURITY: --anonymous-auth=false is accepted but NOT enforced; \
-                 unauthenticated requests are handled as before"
-                    .into(),
-            );
-        }
         out
     }
 }
@@ -283,6 +282,23 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn anonymous_auth_is_enforced() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        // Absent: upstream default, anonymous allowed.
+        assert!(parse(&[]).anonymous_enabled());
+        // Explicit true.
+        assert!(parse(&["--anonymous-auth=true"]).anonymous_enabled());
+        // Bare flag: default_missing_value = "true".
+        assert!(parse(&["--anonymous-auth"]).anonymous_enabled());
+        // Explicit false: unauthenticated requests are rejected.
+        assert!(!parse(&["--anonymous-auth=false"]).anonymous_enabled());
     }
 
     #[test]
@@ -353,7 +369,8 @@ mod tests {
             "0.0.0.0:6443"
         );
         let ignored = a.upstream.ignored_flags().join("\n");
-        assert!(ignored.contains("SECURITY: --anonymous-auth=false"));
+        // Enforced now, so it is not reported as ignored.
+        assert!(!ignored.contains("--anonymous-auth"));
         // Enforced now, so no longer reported as ignored.
         assert!(!ignored.contains("--tls-min-version"));
         // --profiling=false is a no-op, not a warning.

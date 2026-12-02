@@ -1169,6 +1169,11 @@ pub async fn auth_middleware(
     // `union.New` collects an authenticator's error and moves on; if nothing
     // succeeds the errors fail the request (`union.NewFailOnError` with
     // anonymous, config.go:242-246), so an error is a 401, never anonymous.
+    // `--anonymous-auth` (authentication.go:359, :600): whether an
+    // unauthenticated request is allowed in as `system:anonymous`. Present
+    // in the request extensions (wired by the router); absent means the
+    // upstream default, anonymous enabled.
+    let anonymous_enabled = request.extensions().get::<bool>().copied().unwrap_or(true);
     let front_proxy = request
         .extensions()
         .get::<Option<request_header::FrontProxyConnection>>()
@@ -1304,10 +1309,22 @@ pub async fn auth_middleware(
             filter_latency::track_failed(&request);
             return Err(unauthorized(&request));
         }
-    } else {
+    } else if anonymous_enabled {
         // Anonymous user
         debug!("Anonymous request");
         UserInfo::anonymous()
+    } else {
+        // `--anonymous-auth=false`: no anonymous authenticator in the chain
+        // (config.go:242-246). Nothing authenticated, so the request fails —
+        // the same negotiated 401 as every other authentication failure.
+        // Upstream records this as `failure` (union.New returns err=nil,
+        // ok=false for an empty error list, NewAggregate([]) -> nil).
+        warn!("Rejecting unauthenticated request: anonymous auth is disabled");
+        record_failure(false);
+        {
+            filter_latency::track_failed(&request);
+            return Err(unauthorized(&request));
+        }
     };
     // `WithAuthentication` rejects a request whose response audiences do not
     // intersect the API audiences, even when the authenticator accepted it

@@ -1012,7 +1012,8 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
-            .with_prometheus_client(prometheus_client),
+            .with_prometheus_client(prometheus_client)
+            .with_anonymous_enabled(args.upstream.anonymous_enabled()),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

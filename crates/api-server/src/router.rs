@@ -3200,7 +3200,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             ))
             .layer(Extension(state.token_manager.clone()))
             .layer(Extension(state.storage.clone()))
-            .layer(Extension(state.unfiltered_authorizer.clone()));
+            .layer(Extension(state.unfiltered_authorizer.clone()))
+            // `--anonymous-auth`, read by auth_middleware so an unauthenticated
+            // request is admitted as `system:anonymous` only when it is allowed.
+            .layer(Extension(state.anonymous_enabled));
     }
 
     // Combine routes and add shared state.

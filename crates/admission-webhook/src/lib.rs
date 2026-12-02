@@ -3364,7 +3364,9 @@ mod tests {
 
         let patch = PatchOperation {
             op: kubernetes_rs_common::admission::PatchOp::Replace,
-            path: "/".to_string(),
+            // evanphx/json-patch v4 patch.go replace: only `""` names the root;
+            // `"/"` is the empty-named key (RFC 6901).
+            path: "".to_string(),
             value: Some(new_obj.clone()),
             from: None,
         };

@@ -5,6 +5,61 @@ use serde_json::{json, Value};
 #[path = "debug_profiles.rs"]
 pub mod profiles;
 
+/// The container-shaping flags of `kubectl debug` (debug.go `DebugOptions`:
+/// `Interactive`, `TTY`, `TargetContainer`, `ArgsOnly`, `Env`, `PullPolicy`).
+#[derive(Debug, Clone, Default)]
+pub struct DebugContainerOptions {
+    pub interactive: bool,
+    pub tty: bool,
+    pub target_container: Option<String>,
+    /// `--arguments-only`: the trailing args become `args` instead of `command`.
+    pub args_only: bool,
+    /// `--env KEY=VALUE`.
+    pub env: Vec<String>,
+    /// `--image-pull-policy`.
+    pub pull_policy: String,
+}
+
+/// The `EphemeralContainer` of `generateDebugContainer` (debug.go:670-690):
+/// stdin/TTY follow `-i`/`-t`, termination message policy `File`, env, pull
+/// policy, target container, and `Command` or (with `--arguments-only`)
+/// `Args`.
+pub fn build_ephemeral_container(
+    name: &str,
+    image: &str,
+    args: &[String],
+    o: &DebugContainerOptions,
+) -> Result<Value> {
+    let mut ec = json!({
+        "name": name,
+        "image": image,
+        "terminationMessagePolicy": "File",
+    });
+    if o.interactive {
+        ec["stdin"] = json!(true);
+    }
+    if o.tty {
+        ec["tty"] = json!(true);
+    }
+    if !o.pull_policy.is_empty() {
+        crate::commands::run::verify_image_pull_policy(&o.pull_policy)
+            .map_err(|_| anyhow::anyhow!("invalid image pull policy: {}", o.pull_policy))?;
+        ec["imagePullPolicy"] = json!(o.pull_policy);
+    }
+    let env = crate::commands::run::parse_envs(&o.env)?;
+    if !env.is_empty() {
+        ec["env"] = json!(env);
+    }
+    if let Some(t) = o.target_container.as_deref().filter(|t| !t.is_empty()) {
+        ec["targetContainerName"] = json!(t);
+    }
+    if !args.is_empty() {
+        let key = if o.args_only { "args" } else { "command" };
+        ec[key] = json!(args);
+    }
+    Ok(ec)
+}
+
 /// Create debugging sessions for troubleshooting workloads and nodes.
 ///
 /// Adds an ephemeral container to a running pod for debugging.
@@ -21,6 +76,34 @@ pub async fn execute(
     target_container: Option<&str>,
     command: &[String],
 ) -> Result<()> {
+    let opts = DebugContainerOptions {
+        interactive,
+        tty,
+        target_container: target_container.map(str::to_string),
+        ..Default::default()
+    };
+    execute_with(
+        client,
+        target,
+        namespace,
+        image,
+        container_name,
+        command,
+        &opts,
+    )
+    .await
+}
+
+/// `kubectl debug` with the container-shaping flags.
+pub async fn execute_with(
+    client: &ApiClient,
+    target: &str,
+    namespace: &str,
+    image: &str,
+    container_name: Option<&str>,
+    command: &[String],
+    opts: &DebugContainerOptions,
+) -> Result<()> {
     // Parse target: could be "pod/name" or just "name" (defaults to pod)
     let (resource_type, pod_name) = parse_target(target)?;
 
@@ -32,15 +115,13 @@ pub async fn execute(
                 namespace,
                 image,
                 container_name,
-                interactive,
-                tty,
-                target_container,
                 command,
+                opts,
             )
             .await
         }
         "node" | "nodes" | "no" => {
-            debug_node(client, pod_name, image, container_name, interactive, tty).await
+            debug_node(client, pod_name, image, container_name, command, opts).await
         }
         _ => anyhow::bail!(
             "unsupported resource type for debug: {}. Supported: pod, node",
@@ -58,17 +139,14 @@ pub fn parse_target(target: &str) -> Result<(String, &str)> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn debug_pod(
     client: &ApiClient,
     pod_name: &str,
     namespace: &str,
     image: &str,
     container_name: Option<&str>,
-    _interactive: bool,
-    _tty: bool,
-    target_container: Option<&str>,
     command: &[String],
+    opts: &DebugContainerOptions,
 ) -> Result<()> {
     // Verify the pod exists
     let pod_path = format!("/api/v1/namespaces/{}/pods/{}", namespace, pod_name);
@@ -82,21 +160,9 @@ async fn debug_pod(
         .map(|s| s.to_string())
         .unwrap_or_else(|| generate_debug_container_name(&pod));
 
-    // Build the ephemeral container spec
-    let mut ephemeral_container = json!({
-        "name": debug_container_name,
-        "image": image,
-        "stdin": true,
-        "tty": true,
-    });
-
-    if let Some(target) = target_container {
-        ephemeral_container["targetContainerName"] = json!(target);
-    }
-
-    if !command.is_empty() {
-        ephemeral_container["command"] = json!(command);
-    }
+    // Build the ephemeral container spec (`generateDebugContainer`)
+    let ephemeral_container =
+        build_ephemeral_container(&debug_container_name, image, command, opts)?;
 
     // Get existing ephemeral containers
     let existing_ephemeral = pod
@@ -154,8 +220,8 @@ async fn debug_node(
     node_name: &str,
     image: &str,
     container_name: Option<&str>,
-    _interactive: bool,
-    _tty: bool,
+    command: &[String],
+    opts: &DebugContainerOptions,
 ) -> Result<()> {
     // Verify the node exists
     let node_path = format!("/api/v1/nodes/{}", node_name);
@@ -166,6 +232,14 @@ async fn debug_node(
 
     let debug_pod_name = format!("node-debugger-{}-{}", node_name, generate_suffix());
     let cname = container_name.unwrap_or("debugger");
+    // `generateNodeDebugPod` (debug.go:727-760): Stdin/TTY, Env, PullPolicy,
+    // Command/Args follow the flags.
+    let mut container = build_ephemeral_container(cname, image, command, opts)?;
+    container["securityContext"] = json!({"privileged": true});
+    container["volumeMounts"] = json!([{"name": "host-root", "mountPath": "/host"}]);
+    if let Some(m) = container.as_object_mut() {
+        m.remove("targetContainerName");
+    }
 
     // Create a pod that runs in the node's host namespaces
     let pod = json!({
@@ -174,24 +248,13 @@ async fn debug_node(
         "metadata": {
             "name": debug_pod_name,
             "namespace": "default",
+            "labels": {"app.kubernetes.io/managed-by": "kubectl-debug"},
         },
         "spec": {
             "nodeName": node_name,
             "hostPID": true,
             "hostNetwork": true,
-            "containers": [{
-                "name": cname,
-                "image": image,
-                "stdin": true,
-                "tty": true,
-                "securityContext": {
-                    "privileged": true,
-                },
-                "volumeMounts": [{
-                    "name": "host-root",
-                    "mountPath": "/host",
-                }],
-            }],
+            "containers": [container],
             "volumes": [{
                 "name": "host-root",
                 "hostPath": {

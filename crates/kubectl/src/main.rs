@@ -869,6 +869,18 @@ enum Commands {
         #[arg(skip)]
         namespace: Option<String>,
 
+        /// If specified, everything after -- will be passed to the new container as Args instead of Command
+        #[arg(long = "arguments-only")]
+        arguments_only: bool,
+
+        /// Environment variables to set in the container (KEY=VALUE)
+        #[arg(long = "env", action = clap::ArgAction::Append)]
+        env: Vec<String>,
+
+        /// The image pull policy for the container
+        #[arg(long = "image-pull-policy", default_value = "")]
+        image_pull_policy: String,
+
         /// Command to run in the debug container
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -1776,18 +1788,26 @@ async fn main() -> Result<()> {
             tty,
             target_container,
             namespace,
+            arguments_only,
+            env,
+            image_pull_policy,
             command,
         } => {
-            commands::debug::execute(
+            commands::debug::execute_with(
                 &client,
                 &target,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &image,
                 container.as_deref(),
-                stdin,
-                tty,
-                target_container.as_deref(),
                 &command,
+                &commands::debug::DebugContainerOptions {
+                    interactive: stdin,
+                    tty,
+                    target_container,
+                    args_only: arguments_only,
+                    env,
+                    pull_policy: image_pull_policy,
+                },
             )
             .await?;
         }

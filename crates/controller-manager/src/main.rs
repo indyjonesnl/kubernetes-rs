@@ -557,6 +557,18 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
+    /// Upstream `--enable-leader-migration`
+    /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
+    /// Accepted, ignored: leader migration only matters for the in-tree to
+    /// cloud-controller-manager split, and kubernetes-rs has no in-tree cloud
+    /// providers, so there is nothing to migrate between.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    enable_leader_migration: Option<bool>,
+
+    /// Upstream `--leader-migration-config` (`options.go:53`). Accepted, ignored.
+    #[arg(long)]
+    leader_migration_config: Option<String>,
+
     /// Upstream `--use-service-account-credentials`
     /// (`cloud-provider/options/kubecloudshared.go:57`). Accepted, ignored.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -649,6 +661,14 @@ impl Args {
                 "--contention-profiling",
             ),
             (!self.controllers.is_empty(), "--controllers"),
+            (
+                self.enable_leader_migration == Some(true),
+                "--enable-leader-migration",
+            ),
+            (
+                self.leader_migration_config.is_some(),
+                "--leader-migration-config",
+            ),
             (
                 self.use_service_account_credentials.is_some(),
                 "--use-service-account-credentials",
@@ -2188,6 +2208,31 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod leader_migration_flag_tests {
+    use super::*;
+
+    /// options_test.go (leadermigration): the flags parse; they are reported
+    /// as ignored rather than rejected or silently dropped.
+    #[test]
+    fn leader_migration_flags_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--enable-leader-migration",
+            "--leader-migration-config=/etc/leader-migration.yaml",
+        ])
+        .unwrap();
+        assert_eq!(args.enable_leader_migration, Some(true));
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--enable-leader-migration", "--leader-migration-config"]
+        );
+        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
+            .unwrap();
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
 }
 
 #[cfg(test)]

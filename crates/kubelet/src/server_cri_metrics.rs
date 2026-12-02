@@ -19,16 +19,16 @@
 //! - Upstream fetches descriptors once at registration and never retries on
 //!   error; here they are fetched on the first scrape that succeeds, so a
 //!   runtime that was not ready at startup does not empty the endpoint forever.
-//! - The machine metrics are computed once at router build time (like the
-//!   cached CRI descriptors) instead of being refreshed per scrape.
+//! - The machine metrics are served from the machine info read once at router
+//!   build time, as upstream serves `Kubelet.GetCachedMachineInfo`
+//!   (see `server_machine_metrics.rs`).
 //! - Gather ordering follows the Prometheus registry: families sorted by name,
 //!   series sorted by label values, machine and CRI families in the same
 //!   sorted stream.
 //!
 //! Machine-metric series are emitted regardless of CRI success, matching
 //! the upstream registry where the machine collector runs independently.
-//! The machine-metric surface is limited to what `machine_info.rs` reads;
-//! it is documented in `server_machine_metrics.rs`.
+//! The machine families are documented in `server_machine_metrics.rs`.
 
 use axum::{
     http::{header, StatusCode},

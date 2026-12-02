@@ -685,6 +685,7 @@ mod tests {
             "proc/meminfo",
             "MemTotal:        2097152 kB\nMemFree: 1 kB\nSwapTotal:       131072 kB\n",
         );
+        put("proc/cpuinfo", "");
         put("etc/machine-id", "wired-machine-id\n");
         put("proc/sys/kernel/random/boot_id", "wired-boot-id\n");
         put("sys/class/dmi/id/product_uuid", "wired-uuid\n");
@@ -765,6 +766,7 @@ mod tests {
             "proc/meminfo",
             &format!("MemTotal: {mem_kb} kB\nSwapTotal: 0 kB\n"),
         );
+        put("proc/cpuinfo", "");
         put("etc/machine-id", "mid\n");
         put("proc/sys/kernel/random/boot_id", &format!("{boot_id}\n"));
         put("sys/class/dmi/id/product_uuid", "uuid\n");

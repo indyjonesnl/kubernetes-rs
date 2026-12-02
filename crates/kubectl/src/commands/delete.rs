@@ -551,12 +551,9 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     let mut found = 0;
     let mut deleted: Vec<String> = Vec::new();
     for (m, ns, name) in &targets {
-        match delete_one(client, m, name, ns.as_deref(), &opts).await? {
-            Some(path) => {
-                found += 1;
-                deleted.push(path);
-            }
-            None => {}
+        if let Some(path) = delete_one(client, m, name, ns.as_deref(), &opts).await? {
+            found += 1;
+            deleted.push(path);
         }
     }
     if found == 0 {

@@ -134,10 +134,62 @@ fn retry_after_seconds(response: &reqwest::Response) -> i32 {
 
 /// What a failed response contributes besides its body: `Retry-After` and
 /// whether it is a text response (`isTextResponse`, rest/request.go:1364-1374).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ErrorMeta {
     retry_after: i32,
     text_response: bool,
+    /// `Request.resource` / `Request.resourceName` plus the content config's
+    /// group, parsed from the request path (see [`request_target`]).
+    target: RequestTarget,
+}
+
+/// The `qualifiedResource` and `name` that `newUnstructuredResponseError`
+/// (rest/request.go:1347-1356) hands to `NewGenericServerResponse`.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct RequestTarget {
+    group: String,
+    resource: String,
+    name: String,
+}
+
+impl RequestTarget {
+    /// `GroupResource.String()` (schema/group_resource.go): `resource` or
+    /// `resource.group`.
+    fn qualified_resource(&self) -> String {
+        if self.group.is_empty() {
+            self.resource.clone()
+        } else {
+            format!("{}.{}", self.resource, self.group)
+        }
+    }
+}
+
+/// Recover what `Request.Resource(..).Name(..)` carried from the URL path
+/// (`/api/v1/...` or `/apis/<group>/<version>/...`, an optional
+/// `namespaces/<ns>/` prefix, then `<resource>[/<name>[/<subresource>]]`).
+/// Paths that are not an API resource path yield an empty target, as a request
+/// with no `Resource()` does (`len(r.resource) == 0`).
+fn request_target(path: &str) -> RequestTarget {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let (group, rest) = match segs.as_slice() {
+        ["api", _version, rest @ ..] => (String::new(), rest),
+        ["apis", group, _version, rest @ ..] => ((*group).to_string(), rest),
+        _ => return RequestTarget::default(),
+    };
+    // `namespaces/<ns>/<resource>`; but `namespaces/<ns>[/status|finalize]`
+    // is the Namespace object itself.
+    let rest = match rest {
+        ["namespaces", _ns, sub, ..] if !matches!(*sub, "status" | "finalize") => &rest[2..],
+        _ => rest,
+    };
+    match rest {
+        [] | [""] => RequestTarget::default(),
+        [resource, tail @ ..] => RequestTarget {
+            group,
+            resource: (*resource).to_string(),
+            name: tail.first().map(|n| (*n).to_string()).unwrap_or_default(),
+        },
+    }
 }
 
 impl From<i32> for ErrorMeta {
@@ -146,6 +198,7 @@ impl From<i32> for ErrorMeta {
         Self {
             retry_after,
             text_response: true,
+            target: RequestTarget::default(),
         }
     }
 }
@@ -167,6 +220,7 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
     ErrorMeta {
         retry_after: retry_after_seconds(response),
         text_response,
+        target: request_target(response.url().path()),
     }
 }
 
@@ -286,6 +340,7 @@ fn format_status_error(
     let ErrorMeta {
         retry_after,
         text_response,
+        target,
     } = meta.into();
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
@@ -334,7 +389,17 @@ fn format_status_error(
         "unknown".to_string()
     };
     let reason = generic_reason_for_code(status.as_u16(), verb.as_str());
-    let message = generic_message_for_code(status.as_u16(), &server_message);
+    let mut message = generic_message_for_code(status.as_u16(), &server_message);
+    // errors.go:495-499: ` (<verb> <resource>[ <name>])` once a resource is known.
+    let verb_lower = verb.as_str().to_ascii_lowercase();
+    if !target.resource.is_empty() {
+        let qualified = target.qualified_resource();
+        message = if target.name.is_empty() {
+            format!("{message} ({verb_lower} {qualified})")
+        } else {
+            format!("{message} ({verb_lower} {qualified} {})", target.name)
+        };
+    }
     anyhow::Error::new(ApiStatusError {
         code: status.as_u16(),
         reason: reason.to_string(),
@@ -1237,6 +1302,60 @@ mod tests {
     /// `NewGenericServerResponse` (errors.go:437-493) + `StandardErrorMessage`
     /// (kubectl helpers.go:254-257): a 404 without a decodable `Status`
     /// renders like a decoded `NotFound` Status.
+    /// `NewGenericServerResponse` (errors.go:495-499): the unstructured error
+    /// carries ` (<verb> <resource>[ <name>])` from `Request.resource`/`Name`.
+    #[test]
+    fn generic_error_carries_request_resource_and_name() {
+        let t = request_target;
+        let tgt = |g: &str, r: &str, n: &str| RequestTarget {
+            group: g.into(),
+            resource: r.into(),
+            name: n.into(),
+        };
+        assert_eq!(
+            t("/api/v1/namespaces/default/pods/example"),
+            tgt("", "pods", "example")
+        );
+        assert_eq!(t("/api/v1/namespaces/default/pods"), tgt("", "pods", ""));
+        assert_eq!(t("/api/v1/namespaces/ns"), tgt("", "namespaces", "ns"));
+        assert_eq!(
+            t("/api/v1/namespaces/ns/finalize"),
+            tgt("", "namespaces", "ns")
+        );
+        assert_eq!(
+            t("/apis/apps/v1/namespaces/d/deployments/web/scale"),
+            tgt("apps", "deployments", "web")
+        );
+        assert_eq!(t("/healthz"), RequestTarget::default());
+        assert_eq!(t("/api/v1"), RequestTarget::default());
+
+        let meta = |path: &str| ErrorMeta {
+            retry_after: 0,
+            text_response: true,
+            target: request_target(path),
+        };
+        let err = format_status_error(
+            StatusCode::NOT_FOUND,
+            &reqwest::Method::GET,
+            "",
+            meta("/api/v1/namespaces/default/pods/example"),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): the server could not find the requested resource (get pods example)"
+        );
+        let err = format_status_error(
+            StatusCode::NOT_FOUND,
+            &reqwest::Method::GET,
+            "",
+            meta("/apis/apps/v1/namespaces/d/deployments"),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): the server could not find the requested resource (get deployments.apps)"
+        );
+    }
+
     #[test]
     fn generic_not_found_renders_like_standard_error_message() {
         use crate::api_status::is_not_found;
@@ -1265,6 +1384,7 @@ mod tests {
         let non_text = ErrorMeta {
             retry_after: 0,
             text_response: false,
+            target: RequestTarget::default(),
         };
         let err = format_status_error(
             StatusCode::FORBIDDEN,

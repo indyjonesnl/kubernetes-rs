@@ -200,3 +200,28 @@ async fn extender_cycle_uninterested_extender_is_skipped() {
     let mut diag = Diagnosis::default();
     assert!(pick(&s, &mut diag).await.is_some());
 }
+
+#[tokio::test]
+async fn extender_binding_first_interested_binder_binds() {
+    // schedule_one.go extendersBinding: no binder -> not bound; binder ->
+    // bound with its reply error.
+    let url = serve(vec![("bind", 200, r#"{"error":""}"#.into())]).await;
+    let s = scheduler(vec![cfg(&url)]);
+    assert!(s.extenders_binding(&pod(), "n1").await.is_none());
+
+    let mut c = cfg(&url);
+    c.bind_verb = "bind".into();
+    let s = scheduler(vec![c]);
+    assert!(s.extenders_binding(&pod(), "n1").await.unwrap().is_ok());
+
+    let url = serve(vec![("bind", 200, r#"{"error":"nope"}"#.into())]).await;
+    let mut c = cfg(&url);
+    c.bind_verb = "bind".into();
+    let s = scheduler(vec![c]);
+    let err = s
+        .extenders_binding(&pod(), "n1")
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(err.to_string().contains("nope"));
+}

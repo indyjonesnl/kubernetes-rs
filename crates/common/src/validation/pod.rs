@@ -2536,16 +2536,13 @@ fn validate_env_var_value_from(
                 "",
             ));
         }
-        // divisor, when set, must be a valid quantity.
-        if let Some(div) = rfr.divisor.as_deref().filter(|d| !d.is_empty()) {
-            if crate::quantity::Quantity::parse(div).is_err() {
-                errs.push(Error::invalid(
-                    &fld_path.child("resourceFieldRef").child("divisor"),
-                    div.to_string(),
-                    "must be a valid resource quantity",
-                ));
-            }
-        }
+        // divisor, when set, must be a valid quantity and one the resource
+        // supports (`validateContainerResourceDivisor`).
+        errs.extend(validate_container_resource_divisor(
+            &rfr.resource,
+            rfr.divisor.as_deref(),
+            &fld_path.child("resourceFieldRef"),
+        ));
     }
     if let Some(cm) = &vf.config_map_key_ref {
         num_sources += 1;
@@ -4148,16 +4145,37 @@ fn validate_container_resource_field_selector(
             CONTAINER_RESOURCE_FIELD_PATHS,
         ));
     }
-    if let Some(div) = fs.divisor.as_deref().filter(|d| !d.is_empty()) {
-        if crate::quantity::Quantity::parse(div).is_err() {
-            errs.push(Error::invalid(
-                &fld_path.child("divisor"),
-                div.to_string(),
-                "must be a valid resource quantity",
-            ));
-        }
-    }
+    errs.extend(validate_container_resource_divisor(
+        &fs.resource,
+        fs.divisor.as_deref(),
+        fld_path,
+    ));
     errs
+}
+
+/// The divisor check of `validateContainerResourceFieldSelector`
+/// (`validation.go:2915`): the divisor must parse as a quantity (upstream's
+/// decode rejects it earlier), then
+/// [`crate::validation::resource_divisor::validate_container_resource_divisor`]
+/// restricts it per resource.
+fn validate_container_resource_divisor(
+    r_name: &str,
+    divisor: Option<&str>,
+    fld_path: &Path,
+) -> ErrorList {
+    let Some(div) = divisor.filter(|d| !d.is_empty()) else {
+        return ErrorList::new();
+    };
+    match crate::quantity::Quantity::parse(div) {
+        Ok(q) => crate::validation::resource_divisor::validate_container_resource_divisor(
+            r_name, &q, fld_path,
+        ),
+        Err(_) => vec![Error::invalid(
+            &fld_path.child("divisor"),
+            div.to_string(),
+            "must be a valid resource quantity",
+        )],
+    }
 }
 
 /// Port of upstream `validateProjectedVolumeSource`

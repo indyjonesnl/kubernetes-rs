@@ -102,7 +102,7 @@ fn evaluate_rule_with_budget(
         }
         Err(e) => Ok(Err(format!(
             "{} evaluating rule: {}",
-            e,
+            cel_go_error_text(&e),
             rule_error_string(message, rule)
         ))),
         Ok(cel::Value::Bool(b)) => Ok(Ok(b)),
@@ -110,6 +110,28 @@ fn evaluate_rule_with_budget(
             "CEL expression did not return a boolean: {other:?} evaluating rule: {}",
             rule_error_string(message, rule)
         ))),
+    }
+}
+
+/// The text cel-go gives the runtime errors every CRD author sees in a
+/// failed rule (`common/types/err.go`, `int.go`, `uint.go`, `list.go`,
+/// `map.go`): `no such key: k`, `division by zero`, `modulus by zero`,
+/// `integer overflow`, `unsigned integer overflow`, `index out of bounds: n`.
+/// Anything without a cel-go equivalent keeps its own text.
+fn cel_go_error_text(e: &CostEvalError) -> String {
+    use cel::{ExecutionError as E, Value as V};
+    let CostEvalError::Exec(exec) = e else {
+        return e.to_string();
+    };
+    match exec {
+        E::NoSuchKey(k) => format!("no such key: {k}"),
+        E::DivisionByZero(_) => "division by zero".to_string(),
+        E::RemainderByZero(_) => "modulus by zero".to_string(),
+        E::Overflow(_, V::UInt(_), _) => "unsigned integer overflow".to_string(),
+        E::Overflow(..) => "integer overflow".to_string(),
+        E::IndexOutOfBounds(V::Int(n)) => format!("index out of bounds: {n}"),
+        E::IndexOutOfBounds(V::UInt(n)) => format!("index out of bounds: {n}"),
+        _ => e.to_string(),
     }
 }
 
@@ -1381,4 +1403,491 @@ fn correlate_old_item(
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Whole-tree validation as a field.ErrorList (schema/cel/validation.go)
+// ---------------------------------------------------------------------------
+
+/// What `Validator.Validate` returns, plus the warnings that ratcheted errors
+/// become (`warning.AddWarning`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct CelValidation {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub remaining_budget: i64,
+}
+
+use kubernetes_rs_common::validation::field::{BadValue, Path as FieldPath};
+
+/// `common.CorrelatedObject` (`apiserver/pkg/cel/common/equality.go`): a new
+/// value paired with the old value it corresponds to.
+#[derive(Clone, Copy)]
+struct Corr<'a> {
+    schema: &'a JSONSchemaProps,
+    new: &'a serde_json::Value,
+    old: &'a serde_json::Value,
+}
+
+/// `makeMapList(...).Get(item)`: the old element of a `list-type=map` list
+/// with the same keys as `new_item`; any other list type never correlates.
+fn find_old_item<'a>(
+    list_schema: &JSONSchemaProps,
+    old_list: Option<&'a serde_json::Value>,
+    new_item: &serde_json::Value,
+) -> Option<&'a serde_json::Value> {
+    if list_schema.x_kubernetes_list_type.as_deref() != Some("map") {
+        return None;
+    }
+    let keys = list_schema.x_kubernetes_list_map_keys.as_ref()?;
+    if keys.is_empty() {
+        return None;
+    }
+    let new_obj = new_item.as_object()?;
+    let ck = |o: &serde_json::Map<String, serde_json::Value>| -> Option<Vec<serde_json::Value>> {
+        keys.iter().map(|k| o.get(k).cloned()).collect()
+    };
+    let want = ck(new_obj)?;
+    old_list?
+        .as_array()?
+        .iter()
+        .find(|o| o.as_object().and_then(ck).as_ref() == Some(&want))
+}
+
+impl<'a> Corr<'a> {
+    /// `CorrelatedObject.Key`.
+    fn key(&self, field: &str) -> Option<Corr<'a>> {
+        let o = self.old.as_object()?.get(field)?;
+        let n = self.new.as_object()?.get(field)?;
+        let schema: &'a JSONSchemaProps =
+            match self.schema.properties.as_ref().and_then(|p| p.get(field)) {
+                Some(s) => s,
+                None => match self.schema.additional_properties.as_deref() {
+                    Some(JSONSchemaPropsOrBool::Schema(s)) => s,
+                    _ => return None,
+                },
+            };
+        Some(Corr {
+            schema,
+            new: n,
+            old: o,
+        })
+    }
+
+    /// `CorrelatedObject.Index`.
+    fn index(&self, i: usize) -> Option<Corr<'a>> {
+        let item = self.new.as_array()?.get(i)?;
+        let old = find_old_item(self.schema, Some(self.old), item)?;
+        if old.is_null() {
+            return None;
+        }
+        let schema: &'a JSONSchemaProps = match self.schema.items.as_deref()? {
+            JSONSchemaPropsOrArray::Schema(s) => s,
+            _ => return None,
+        };
+        Some(Corr {
+            schema,
+            new: item,
+            old,
+        })
+    }
+
+    /// `CorrelatedObject.CachedDeepEqual` (without the cache).
+    fn deep_equal(&self) -> bool {
+        use serde_json::Value;
+        match (self.new, self.old) {
+            (Value::Null, Value::Null) => true,
+            (Value::Null, _) | (_, Value::Null) => false,
+            (Value::Array(n), Value::Array(o)) => {
+                if n.len() != o.len() {
+                    return false;
+                }
+                let is_map_list = self.schema.x_kubernetes_list_type.as_deref() == Some("map");
+                for i in 0..n.len() {
+                    match self.index(i) {
+                        None if !is_map_list => return n == o,
+                        None => return false,
+                        Some(c) if !c.deep_equal() => return false,
+                        Some(_) => {}
+                    }
+                }
+                true
+            }
+            (Value::Object(n), Value::Object(o)) => {
+                if n.len() != o.len() {
+                    return false;
+                }
+                n.keys()
+                    .all(|k| self.key(k).is_some_and(|c| c.deep_equal()))
+            }
+            (Value::Array(_), _)
+            | (_, Value::Array(_))
+            | (Value::Object(_), _)
+            | (_, Value::Object(_)) => false,
+            (n, o) => n == o,
+        }
+    }
+}
+
+/// `ratchetingOptions`.
+#[derive(Clone, Copy, Default)]
+struct Ratchet<'a> {
+    cur: Option<Corr<'a>>,
+    nearest: Option<Corr<'a>>,
+}
+
+impl<'a> Ratchet<'a> {
+    fn should_ratchet(&self) -> bool {
+        match &self.cur {
+            Some(c) => c.deep_equal(),
+            None => self.nearest.as_ref().is_some_and(|c| c.deep_equal()),
+        }
+    }
+    fn key(&self, field: &str) -> Ratchet<'a> {
+        let Some(c) = self.cur else { return *self };
+        if self.nearest.is_none() && (field == "apiVersion" || field == "kind") {
+            return Ratchet::default();
+        }
+        Ratchet {
+            cur: c.key(field),
+            nearest: Some(c),
+        }
+    }
+    fn index(&self, i: usize) -> Ratchet<'a> {
+        let Some(c) = self.cur else { return *self };
+        Ratchet {
+            cur: c.index(i),
+            nearest: Some(c),
+        }
+    }
+}
+
+struct CelWalk {
+    evaluator: CELEvaluator,
+    errs: Vec<FieldError>,
+    warnings: Vec<String>,
+}
+
+fn non_null(v: Option<&serde_json::Value>) -> Option<&serde_json::Value> {
+    v.filter(|v| !v.is_null())
+}
+
+fn bad_value_of(v: &serde_json::Value) -> BadValue {
+    match v {
+        serde_json::Value::String(s) => BadValue::String(s.clone()),
+        serde_json::Value::Bool(b) => BadValue::Bool(*b),
+        serde_json::Value::Number(n) if n.is_i64() => BadValue::I64(n.as_i64().unwrap_or(0)),
+        other => BadValue::Json(other.clone()),
+    }
+}
+
+/// The relative `fieldPath` of a rule, normalised (`compilation.go:288-293`):
+/// `ValidFieldPath(...).String()` applied with `Path.Child`. An invalid
+/// `fieldPath` leaves the rule on the node's own path.
+fn rule_field_path(schema: &JSONSchemaProps, base: &FieldPath, field_path: &str) -> FieldPath {
+    use kubernetes_rs_common::validation::crd::valid_field_path;
+    use kubernetes_rs_common::validation::structural::new_structural;
+    if field_path.is_empty() {
+        return base.clone();
+    }
+    let Ok(structural) = new_structural(schema) else {
+        return base.clone();
+    };
+    let Ok((segments, _)) = valid_field_path(field_path, Some(&structural), true) else {
+        return base.clone();
+    };
+    let mut p = FieldPath::nil();
+    for (name, is_key) in segments {
+        p = if is_key { p.key(name) } else { p.child(name) };
+    }
+    base.child(p.to_string())
+}
+
+impl CelWalk {
+    /// `Validator.validate`.
+    fn validate<'a>(
+        &mut self,
+        schema: &'a JSONSchemaProps,
+        path: &FieldPath,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        ro: Ratchet<'a>,
+        budget: i64,
+    ) -> i64 {
+        if obj.is_null() {
+            return budget;
+        }
+        let mut budget = self.expressions(schema, path, obj, old, ro, budget);
+        if budget < 0 {
+            return budget;
+        }
+        // `AllOfValidators`: errors are not ratcheted (no current correlation).
+        for sub in schema.all_of.iter().flatten() {
+            let sub_ro = Ratchet {
+                cur: None,
+                nearest: ro.nearest,
+            };
+            budget = self.validate(sub, path, obj, old, sub_ro, budget);
+            if budget < 0 {
+                return budget;
+            }
+        }
+        match obj {
+            serde_json::Value::Array(_) => self.array(schema, path, obj, old, ro, budget),
+            serde_json::Value::Object(_) => self.map(schema, path, obj, old, ro, budget),
+            _ => budget,
+        }
+    }
+
+    /// `validateMap`.
+    fn map<'a>(
+        &mut self,
+        schema: &'a JSONSchemaProps,
+        path: &FieldPath,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        ro: Ratchet<'a>,
+        mut budget: i64,
+    ) -> i64 {
+        if budget < 0 {
+            return budget;
+        }
+        let Some(map) = obj.as_object() else {
+            return budget;
+        };
+        let correlatable = matches!(
+            schema.x_kubernetes_map_type.as_deref(),
+            None | Some("granular") | Some("atomic")
+        );
+        let old_map = if correlatable {
+            old.and_then(|o| o.as_object())
+        } else {
+            None
+        };
+        if let Some(JSONSchemaPropsOrBool::Schema(addl)) = schema.additional_properties.as_deref() {
+            for (k, v) in map {
+                let old_v = non_null(old_map.and_then(|m| m.get(k)));
+                budget = self.validate(addl, &path.key(k.clone()), v, old_v, ro.key(k), budget);
+                if budget < 0 {
+                    return budget;
+                }
+            }
+        }
+        if let Some(props) = &schema.properties {
+            for (k, v) in map {
+                if let Some(sub) = props.get(k) {
+                    let old_v = non_null(old_map.and_then(|m| m.get(k)));
+                    budget =
+                        self.validate(sub, &path.child(k.clone()), v, old_v, ro.key(k), budget);
+                    if budget < 0 {
+                        return budget;
+                    }
+                }
+            }
+        }
+        budget
+    }
+
+    /// `validateArray`.
+    fn array<'a>(
+        &mut self,
+        schema: &'a JSONSchemaProps,
+        path: &FieldPath,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        ro: Ratchet<'a>,
+        mut budget: i64,
+    ) -> i64 {
+        if budget < 0 {
+            return budget;
+        }
+        let Some(arr) = obj.as_array() else {
+            return budget;
+        };
+        if let Some(JSONSchemaPropsOrArray::Schema(item_schema)) = schema.items.as_deref() {
+            for (i, item) in arr.iter().enumerate() {
+                let old_item = non_null(find_old_item(schema, old, item));
+                budget = self.validate(
+                    item_schema,
+                    &path.index(i),
+                    item,
+                    old_item,
+                    ro.index(i),
+                    budget,
+                );
+                if budget < 0 {
+                    return budget;
+                }
+            }
+        }
+        budget
+    }
+
+    /// `validateExpressions`.
+    fn expressions(
+        &mut self,
+        schema: &JSONSchemaProps,
+        path: &FieldPath,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        ro: Ratchet<'_>,
+        mut budget: i64,
+    ) -> i64 {
+        let rules = schema.x_kubernetes_validations.as_deref().unwrap_or(&[]);
+        if rules.is_empty() {
+            return budget;
+        }
+        let sts_type = schema.type_.clone().unwrap_or_default();
+        if budget <= 0 {
+            self.errs.push(FieldError::invalid(
+                path,
+                sts_type.as_str(),
+                OUT_OF_COST_BUDGET,
+            ));
+            return -1;
+        }
+        for raw in rules {
+            let Some(rule_obj) = raw.as_object() else {
+                continue;
+            };
+            let str_of = |k: &str| rule_obj.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            let rule = str_of("rule");
+            if rule.is_empty() {
+                continue;
+            }
+            let message = str_of("message");
+            let optional_old_self = rule_obj
+                .get("optionalOldSelf")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let uses_old_self = rule_references_old_self(rule);
+            if uses_old_self && old.is_none() && !optional_old_self {
+                continue;
+            }
+
+            let mut ctx = CELContext::new();
+            let bound = ctx
+                .add_json_variable_with_schema("self", obj, schema)
+                .and_then(|_| {
+                    if optional_old_self {
+                        ctx.add_optional_json_variable_with_schema("oldSelf", old, schema)
+                    } else if let Some(o) = old {
+                        ctx.add_json_variable_with_schema("oldSelf", o, schema)
+                    } else {
+                        Ok(())
+                    }
+                });
+            if let Err(e) = bound {
+                self.errs.push(FieldError::invalid(
+                    path,
+                    sts_type.as_str(),
+                    format!("{e} evaluating rule: {}", rule_error_string(message, rule)),
+                ));
+                continue;
+            }
+
+            match evaluate_rule_with_budget(&mut self.evaluator, rule, message, &ctx, &mut budget) {
+                Err(stop) => {
+                    self.errs
+                        .push(FieldError::invalid(path, sts_type.as_str(), stop));
+                    return -1;
+                }
+                Ok(Err(e)) => {
+                    self.errs
+                        .push(FieldError::invalid(path, sts_type.as_str(), e));
+                    continue;
+                }
+                Ok(Ok(true)) => continue,
+                Ok(Ok(false)) => {}
+            }
+
+            let current = rule_field_path(schema, path, str_of("fieldPath"));
+            let detail = match failure_detail(
+                &mut self.evaluator,
+                str_of("messageExpression"),
+                &rule_message_or_default(message, rule),
+                &ctx,
+                &mut budget,
+            ) {
+                Ok(d) => d,
+                Err(stop) => {
+                    self.add_err(
+                        uses_old_self,
+                        ro,
+                        FieldError::invalid(&current, sts_type.as_str(), stop),
+                    );
+                    return -1;
+                }
+            };
+            let value = if matches!(sts_type.as_str(), "object" | "array") {
+                BadValue::Omit
+            } else {
+                bad_value_of(obj)
+            };
+            let e = match str_of("reason") {
+                "FieldValueForbidden" => FieldError::forbidden(&current, detail),
+                "FieldValueRequired" => FieldError::required(&current, detail),
+                "FieldValueDuplicate" => FieldError::duplicate(&current, value),
+                _ => FieldError::invalid(&current, value, detail),
+            };
+            self.add_err(uses_old_self, ro, e);
+        }
+        budget
+    }
+
+    /// `addErr`: a ratcheted non-transition error is only a warning.
+    fn add_err(&mut self, uses_old_self: bool, ro: Ratchet<'_>, e: FieldError) {
+        if !uses_old_self && ro.should_ratchet() {
+            self.warnings.push(e.to_string());
+        } else {
+            self.errs.push(e);
+        }
+    }
+}
+
+/// `ruleMessageOrDefault` (`validation.go:756-762`).
+fn rule_message_or_default(message: &str, rule: &str) -> String {
+    if message.is_empty() {
+        format!("failed rule: {}", rule_error_string(message, rule))
+    } else {
+        message.trim().to_string()
+    }
+}
+
+/// `cel.NewValidator(...).Validate(ctx, fldPath, s, obj, oldObj, budget,
+/// WithRatcheting(...))` rendered as `field.Error` strings. `old` being
+/// `Some` is `WithRatcheting(NewCorrelatedObject(obj, old, ...))`.
+pub fn validate_cel_expressions(
+    schema: &JSONSchemaProps,
+    fld_path: &str,
+    obj: &serde_json::Value,
+    old: Option<&serde_json::Value>,
+    budget: i64,
+) -> CelValidation {
+    let mut walk = CelWalk {
+        evaluator: CELEvaluator::new(),
+        errs: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let old = non_null(old);
+    let ro = match old {
+        Some(o) => Ratchet {
+            cur: Some(Corr {
+                schema,
+                new: obj,
+                old: o,
+            }),
+            nearest: None,
+        },
+        None => Ratchet::default(),
+    };
+    let remaining = walk.validate(schema, &FieldPath::new(fld_path), obj, old, ro, budget);
+    let mut out = CelValidation {
+        errors: walk.errs.iter().map(|e| e.to_string()).collect(),
+        warnings: walk.warnings,
+        remaining_budget: remaining,
+    };
+    out.errors.sort();
+    out.warnings.sort();
+    out
 }

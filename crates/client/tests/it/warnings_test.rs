@@ -215,3 +215,40 @@ fn warnings_default_handler_set_and_clear() {
     assert!(get_default_warning_handler().is_none());
     set_default_warning_handler(Some(Arc::new(WarningLogger)));
 }
+
+/// request.go:842 `handleWarnings(resp.Header, r.warningHandler)`: `Warning`
+/// response headers reach the client's handler, deduplicated by the writer.
+#[tokio::test]
+async fn response_warning_headers_reach_the_client_handler() {
+    use kubernetes_rs_client::http::ApiClient;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nwarning: 299 - \"v1 Foo is deprecated\"\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    struct Collect(Arc<Mutex<Vec<(i32, String)>>>);
+    impl WarningHandler for Collect {
+        fn handle_warning_header(&self, code: i32, _agent: &str, text: &str) {
+            self.0.lock().unwrap().push((code, text.to_string()));
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let c = ApiClient::new(&url, false, None)
+        .unwrap()
+        .with_warning_handler(Arc::new(Collect(seen.clone())));
+    let _: serde_json::Value = c.get("/x").await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![(299, "v1 Foo is deprecated".to_string())]
+    );
+}

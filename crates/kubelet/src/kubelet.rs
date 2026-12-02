@@ -4637,26 +4637,11 @@ impl Kubelet {
                             let init_container_statuses =
                                 self.get_init_container_statuses(&new_pod).await;
 
-                            // If any container has a readiness probe, start as not-ready
-                            // and let the probe check in the sync loop update Ready to True.
-                            let has_readiness_probe = new_pod
-                                .spec
-                                .as_ref()
-                                .map(spec_has_readiness_probe)
-                                .unwrap_or(false);
-                            let conditions = if has_readiness_probe {
-                                Self::not_ready_pod_conditions()
-                            } else if !readiness_gates_satisfied(&new_pod) {
-                                // Containers are ready, but an unsatisfied
-                                // readinessGate must hold Ready=False (upstream
-                                // GeneratePodReadyCondition). ContainersReady stays
-                                // True; the gate condition arrives later via the
-                                // status subresource and the reconcile loop flips
-                                // Ready to True.
-                                Self::pod_readiness_conditions(true, false)
-                            } else {
-                                Self::running_pod_conditions()
-                            };
+                            let conditions = Self::running_write_conditions(
+                                &new_pod,
+                                container_statuses.as_deref(),
+                                init_container_statuses.as_deref(),
+                            );
 
                             let ephemeral_container_statuses = self
                                 .runtime
@@ -5080,23 +5065,11 @@ impl Kubelet {
                     let qos = Self::compute_qos_class(&new_pod);
                     let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
 
-                    let has_readiness_probe = new_pod
-                        .spec
-                        .as_ref()
-                        .map(spec_has_readiness_probe)
-                        .unwrap_or(false);
-                    let conditions = if has_readiness_probe {
-                        Self::not_ready_pod_conditions()
-                    } else if !readiness_gates_satisfied(&new_pod) {
-                        // Containers are ready, but an unsatisfied readinessGate
-                        // must hold Ready=False (upstream GeneratePodReadyCondition).
-                        // ContainersReady stays True; the gate condition arrives
-                        // later via the status subresource and the reconcile loop
-                        // flips Ready to True.
-                        Self::pod_readiness_conditions(true, false)
-                    } else {
-                        Self::running_pod_conditions()
-                    };
+                    let conditions = Self::running_write_conditions(
+                        &new_pod,
+                        container_statuses.as_deref(),
+                        init_container_statuses.as_deref(),
+                    );
 
                     let ephemeral_container_statuses = self
                         .runtime
@@ -5807,6 +5780,21 @@ impl Kubelet {
                                 .get_ephemeral_container_statuses(&new_pod)
                                 .await;
 
+                            // generateAPIPodStatus conditions (kubelet_pods.go:1992-1994)
+                            // from the readiness-applied statuses.
+                            let generated_conditions =
+                                crate::pod_conditions::generate_pod_conditions(
+                                    &new_pod,
+                                    new_pod
+                                        .status
+                                        .as_ref()
+                                        .and_then(|s| s.conditions.as_deref())
+                                        .unwrap_or(&[]),
+                                    Some(&container_statuses),
+                                    init_container_statuses.as_deref(),
+                                    &Phase::Running,
+                                    chrono::Utc::now(),
+                                );
                             if let Some(ref mut status) = new_pod.status {
                                 status.container_statuses = Some(container_statuses);
                                 status.init_container_statuses = init_container_statuses;
@@ -5836,7 +5824,7 @@ impl Kubelet {
                                 // Ready additionally requires the readinessGates.
                                 status.conditions = Some(Self::merge_pod_conditions(
                                     status.conditions.as_deref().unwrap_or(&[]),
-                                    Self::pod_readiness_conditions(containers_ready, all_ready),
+                                    generated_conditions,
                                 ));
                             }
 
@@ -6711,109 +6699,62 @@ impl Kubelet {
         )
     }
 
-    /// Build the standard pod conditions with ContainersReady and Ready set
-    /// independently. ContainersReady reflects only container/sidecar readiness;
-    /// Ready additionally requires every spec.readinessGates condition to be True
-    /// (upstream GeneratePodReadyCondition). Initialized and PodScheduled are
-    /// always True here (the pod has been admitted and its containers created).
-    fn pod_readiness_conditions(containers_ready: bool, pod_ready: bool) -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        let bool_str = |b: bool| if b { "True" } else { "False" }.to_string();
-        let not_ready_reason = |b: bool| {
-            if b {
-                (None, None)
-            } else {
-                (
-                    Some("ContainersNotReady".to_string()),
-                    Some("containers or readiness gates not ready".to_string()),
-                )
-            }
+    /// Conditions for the first Running status write, generated the way
+    /// upstream's `generateAPIPodStatus` does (kubelet_pods.go:1992-1994) from
+    /// the observed container statuses and the pod's existing conditions (the
+    /// readiness-gate conditions live there). Containers with a readiness probe
+    /// have not been probed yet, so they count as not ready here, as the
+    /// prober manager reports them before the first result; the per-cycle sync
+    /// then flips them. Replaces the hand-written all-True/not-ready sets.
+    fn running_write_conditions(
+        pod: &Pod,
+        container_statuses: Option<&[ContainerStatus]>,
+        init_container_statuses: Option<&[ContainerStatus]>,
+    ) -> Vec<PodCondition> {
+        let spec = pod.spec.as_ref();
+        let unprobed = |statuses: Option<&[ContainerStatus]>, probed: &dyn Fn(&str) -> bool| {
+            statuses.map(|list| {
+                list.iter()
+                    .cloned()
+                    .map(|mut s| {
+                        if probed(&s.name) {
+                            s.ready = false;
+                        }
+                        s
+                    })
+                    .collect::<Vec<_>>()
+            })
         };
-        let (cr_reason, cr_msg) = not_ready_reason(containers_ready);
-        let (rd_reason, rd_msg) = not_ready_reason(pod_ready);
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: bool_str(containers_ready),
-                reason: cr_reason,
-                message: cr_msg,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: bool_str(pod_ready),
-                reason: rd_reason,
-                message: rd_msg,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
-    }
-
-    /// Build the standard pod conditions for a Running pod.
-    /// Real Kubernetes sets Initialized, PodScheduled, ContainersReady, and Ready=True
-    /// when all containers are running. The e2e conformance suite checks these conditions.
-    fn running_pod_conditions() -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
+        let regular = unprobed(container_statuses, &|n| {
+            spec.is_some_and(|sp| {
+                sp.containers
+                    .iter()
+                    .any(|c| c.name == n && c.readiness_probe.is_some())
+            })
+        });
+        let init = unprobed(init_container_statuses, &|n| {
+            spec.and_then(|sp| sp.init_containers.as_ref())
+                .is_some_and(|ics| {
+                    ics.iter().any(|c| {
+                        c.name == n
+                            && c.restart_policy.as_deref() == Some("Always")
+                            && c.readiness_probe.is_some()
+                    })
+                })
+        });
+        let existing = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_deref())
+            .unwrap_or(&[]);
+        crate::pod_conditions::generate_pod_conditions(
+            pod,
+            existing,
+            regular.as_deref(),
+            init.as_deref(),
+            &Phase::Running,
+            chrono::Utc::now(),
+        )
     }
 
     fn not_ready_pod_conditions() -> Vec<PodCondition> {

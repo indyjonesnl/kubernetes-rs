@@ -130,14 +130,17 @@ fn bind_with_permits(
     Ok(socket.into())
 }
 
+/// `syscall.SOMAXCONN` (0x80 on Linux and the BSDs): Go's fallback backlog.
+#[cfg(unix)]
+const SOMAXCONN: i32 = 0x80;
+
 /// `maxListenerBacklog` (net/sock_linux.go:34-60): the backlog Go's listeners
 /// use, read from `/proc/sys/net/core/somaxconn`, falling back to
 /// `syscall.SOMAXCONN` (128) when it cannot be read, is zero or is not a
-/// non-negative integer. (`maxAckBacklog` only truncates values above 65535
-/// on kernels older than 4.1.)
-#[cfg(unix)]
+/// non-negative integer. `maxAckBacklog` only truncates values above 65535 on
+/// kernels older than 4.1, which are not supported targets.
+#[cfg(target_os = "linux")]
 pub fn max_listener_backlog() -> i32 {
-    const SOMAXCONN: i32 = 0x80;
     let Ok(content) = std::fs::read_to_string("/proc/sys/net/core/somaxconn") else {
         return SOMAXCONN;
     };
@@ -149,6 +152,15 @@ pub fn max_listener_backlog() -> i32 {
         Some(n) if n > 0 => n.min(i32::MAX as u64) as i32,
         _ => SOMAXCONN,
     }
+}
+
+/// `maxListenerBacklog` on the other Unixes (net/sock_bsd.go) reads a BSD
+/// sysctl (`kern.ipc.somaxconn`, `kern.ipc.soacceptqueue`, `kern.somaxconn`).
+/// kubernetes-rs targets Linux only (iptables kube-proxy, CRI/CNI hosts), so
+/// this build uses Go's fallback value, `syscall.SOMAXCONN`.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn max_listener_backlog() -> i32 {
+    SOMAXCONN
 }
 
 /// Upstream reports both flags as unsupported on Windows (serving_windows.go:27-39).

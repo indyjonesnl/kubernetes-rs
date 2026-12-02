@@ -58,6 +58,7 @@ mod nodeshutdown_dbus;
 mod oom_watcher;
 mod oracle_allocation;
 mod oracle_nodealloc;
+mod oracle_podphase;
 mod pc_unit;
 mod pluginmanager_unit;
 mod pod_overhead_test;

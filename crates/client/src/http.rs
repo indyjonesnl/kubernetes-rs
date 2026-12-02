@@ -85,6 +85,9 @@ pub struct ApiClient {
     /// Exec credential plugin (`exec.roundTripper`, client-go
     /// plugin/pkg/client/auth/exec/exec.go:346).
     exec_auth: Option<Arc<crate::exec_auth::Authenticator>>,
+    /// `Config.Timeout` (`--request-timeout`): per-request total timeout on
+    /// non-streaming requests; `None` keeps the shared client's default.
+    request_timeout: Option<std::time::Duration>,
 }
 
 #[derive(Debug)]
@@ -622,6 +625,7 @@ impl ApiClient {
             basic_auth: None,
             extra_headers: Vec::new(),
             exec_auth: None,
+            request_timeout: None,
         })
     }
 
@@ -699,6 +703,7 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            request_timeout: self.request_timeout,
         }
     }
 
@@ -732,6 +737,16 @@ impl ApiClient {
     /// `Impersonate-Extra-*`). Repeated names are all sent.
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.extra_headers = headers;
+        self
+    }
+
+    /// `rest.Config.Timeout` (`--request-timeout`, rest/config.go
+    /// `Timeout`; applied as `http.Client.Timeout` in rest/transport.go
+    /// `HTTPClientFor`). Zero means no timeout (the flag's default), which
+    /// here keeps the shared client's built-in request timeout rather than
+    /// removing it.
+    pub fn with_request_timeout(mut self, t: std::time::Duration) -> Self {
+        self.request_timeout = (!t.is_zero()).then_some(t);
         self
     }
 
@@ -850,6 +865,10 @@ impl ApiClient {
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
         let (request, exec_creds) = self.with_exec_creds(request).await?;
+        let request = match self.request_timeout {
+            Some(t) => request.timeout(t),
+            None => request,
+        };
         let mut retry = WithRetry::new(MAX_RETRIES);
         let mut current = request;
         // `Before` for the first attempt (with_retry.go:206-212): a backoff

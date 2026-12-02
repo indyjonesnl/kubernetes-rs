@@ -374,6 +374,31 @@ contexts:
         assert!(head.contains("impersonate-group: g1"), "{head}");
     }
 
+    /// `--request-timeout` reaches the HTTP client (rest.Config.Timeout): a
+    /// server that never answers fails the request instead of hanging.
+    #[tokio::test]
+    async fn config_flags_request_timeout_applies_to_requests() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock); // accept, never respond
+            }
+        });
+        let server = format!("http://{addr}");
+        let r = resolve(
+            &Config::default(),
+            &flags(&["--server", &server, "--request-timeout", "300ms"]).to_overrides(),
+        )
+        .unwrap();
+        let c = build_api_client(&r).unwrap();
+        let started = std::time::Instant::now();
+        let res: Result<serde_json::Value, _> = c.get("/x").await;
+        assert!(res.is_err(), "request must time out");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
     #[test]
     fn config_flags_build_api_client_rejects_token_with_basic_auth() {
         let r = resolve(

@@ -331,7 +331,7 @@ pub struct ValidationOptions {
     pub allow_validation_properties_with_additional_properties: bool,
 }
 
-fn int_or_string_any_of() -> Vec<NestedValueValidation> {
+pub(crate) fn int_or_string_any_of() -> Vec<NestedValueValidation> {
     ["integer", "string"]
         .iter()
         .map(|t| NestedValueValidation {
@@ -570,14 +570,14 @@ pub fn validate_structural_metadata_invariants(
 }
 
 /// `isIntOrStringAnyOfPattern` (validation.go:233-238).
-fn is_int_or_string_any_of_pattern(s: &Structural) -> bool {
+pub(crate) fn is_int_or_string_any_of_pattern(s: &Structural) -> bool {
     s.value_validation
         .as_ref()
         .is_some_and(|vv| vv.any_of.len() == 2 && vv.any_of == int_or_string_any_of())
 }
 
 /// `isIntOrStringAllOfPattern` (validation.go:240-245).
-fn is_int_or_string_all_of_pattern(s: &Structural) -> bool {
+pub(crate) fn is_int_or_string_all_of_pattern(s: &Structural) -> bool {
     s.value_validation.as_ref().is_some_and(|vv| {
         vv.all_of.first().is_some_and(|f| {
             f.value_validation.any_of.len() == 2

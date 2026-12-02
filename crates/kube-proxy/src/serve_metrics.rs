@@ -536,8 +536,14 @@ mod tests {
         assert!(body.contains("cmdline"), "{body}");
         assert!(body.contains("symbol"), "{body}");
 
-        let (status, _, headers) = get_full(profiling_router(), "/debug/pprof").await;
+        let (status, body, headers) = get_full(profiling_router(), "/debug/pprof").await;
         assert_eq!(status, 302, "{status}");
+        // http.Redirect: GET carries the short HTML body (+ Fprintln newline).
+        assert_eq!(body, "<a href=\"/debug/pprof/\">Found</a>.\n\n");
+        assert_eq!(
+            headers.get(axum::http::header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
         assert_eq!(
             headers.get(axum::http::header::LOCATION).unwrap(),
             "/debug/pprof/",
@@ -561,11 +567,11 @@ mod tests {
 
         let (status, body, _) = get_full(profiling_router(), "/debug/pprof/symbol").await;
         assert_eq!(status, 200, "{body}");
-        assert_eq!(body, "num_symbols: 0\n");
+        assert_eq!(body, "num_symbols: 1\n");
     }
 
     // profiling.go:40-45: profile/trace are 501, unknown names are 404,
-    // non-GET is 405.
+    // and pprof handlers ignore the method.
     #[tokio::test]
     async fn profiling_unavailable_and_wrong_methods() {
         let (status, _) = get(profiling_router(), "/debug/pprof/profile", "text/plain").await;
@@ -587,7 +593,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status().as_u16(), 405);
+        assert_eq!(resp.status().as_u16(), 200);
     }
 
     // flags.go:60-98: the index lists the single registered flag "v".

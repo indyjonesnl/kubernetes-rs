@@ -10,9 +10,9 @@
 //! Deviations (no Go runtime), mirroring the kubelet port
 //! (`kubernetes-rs/src/kubelet/server_debug.rs`):
 //! * `pprof.Index` only lists the profiles this build serves (`cmdline`,
-//!   `symbol`); `profile`/`trace`/`heap`/... answer 501 or 404.
-//! * Non-GET requests to the pprof endpoints answer 405.
-//! * `/debug/pprof` redirects with a 302 and an empty body.
+//!   `symbol`).
+//! * `profile`/`trace`/`heap`/`goroutine`/... are Go-runtime profiles with no
+//!   Rust equivalent, so they stay 501/404.
 
 use axum::body::Bytes;
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
@@ -103,10 +103,7 @@ const PPROF_INDEX: &str = "<html>\n<head>\n<title>/debug/pprof/</title>\n</head>
 
 /// `pprof.Index` (and the `UnlistedHandlePrefix("/debug/pprof/", pprof.Index)`
 /// catch-all): dispatch on the path under `PPROF_BASE_PATH`.
-async fn handle_pprof_endpoint(method: Method, uri: Uri) -> Response {
-    if method != Method::GET {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
+async fn handle_pprof_endpoint(uri: Uri) -> Response {
     let name = uri.path().strip_prefix(PPROF_BASE_PATH).unwrap_or("");
     match name {
         // `pprof.Cmdline`: NUL-joined os.Args.
@@ -117,11 +114,14 @@ async fn handle_pprof_endpoint(method: Method, uri: Uri) -> Response {
             )
                 .into_response(),
         ),
-        // `pprof.Symbol`: no symbol table is exposed.
+        // `pprof.Symbol` (net/http/pprof/pprof.go:196-240): always answers
+        // `num_symbols: 1` for any method, then one `0x<pc> <name>` line per
+        // program counter `runtime.FuncForPC` resolves. A Rust binary has no
+        // Go func table, so no program counter resolves and none are listed.
         "symbol" => nosniff(
             (
                 [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                "num_symbols: 0\n",
+                "num_symbols: 1\n",
             )
                 .into_response(),
         ),
@@ -152,11 +152,28 @@ pub fn install_debug_handlers(router: Router, setter: StringFlagSetter) -> Route
         // profiling.go:30: 302 redirect "/debug/pprof" -> "/debug/pprof/".
         .route(
             "/debug/pprof",
-            any(|| async {
-                (
-                    StatusCode::FOUND,
-                    [(header::LOCATION, HeaderValue::from_static(PPROF_BASE_PATH))],
-                )
+            any(|method: Method| async move {
+                // `http.Redirect` (net/http/server.go:2408-2425): GET and HEAD
+                // carry `Content-Type: text/html; charset=utf-8`; only GET
+                // carries the body `<a href="...">Found</a>.\n` + Fprintln's `\n`.
+                let mut resp = if method == Method::GET {
+                    (
+                        StatusCode::FOUND,
+                        "<a href=\"/debug/pprof/\">Found</a>.\n\n",
+                    )
+                        .into_response()
+                } else {
+                    StatusCode::FOUND.into_response()
+                };
+                let h = resp.headers_mut();
+                h.insert(header::LOCATION, HeaderValue::from_static(PPROF_BASE_PATH));
+                if method == Method::GET || method == Method::HEAD {
+                    h.insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("text/html; charset=utf-8"),
+                    );
+                }
+                resp
             }),
         )
         .route(PPROF_BASE_PATH, any(handle_pprof_endpoint))

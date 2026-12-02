@@ -1207,6 +1207,13 @@ pub async fn auth_middleware(
         .unwrap_or("");
 
     let mut observations = AuthObservations::default();
+    // `--api-audiences` (authentication.go:616-620): the API server's own
+    // audiences, used both as the authenticator's `implicitAuds` and by the
+    // filter-level `audiencesAreAcceptable` check.
+    let api_audiences: Vec<String> = token_manager.api_audiences().to_vec();
+    // The audiences the service-account authenticator matched for this
+    // request (empty for every other path, which carries no audiences).
+    let mut matched_audiences: Vec<String> = Vec::new();
     // `TrackAuthenticationLatency` (filters/authentication.go:69): the time
     // spent in `AuthenticateRequest`, recorded on success and failure alike
     // (the guard also fires on the early 401 returns).
@@ -1219,7 +1226,7 @@ pub async fn auth_middleware(
             None,
             false,
             errored,
-            &[],
+            &api_audiences,
             authn_start.elapsed(),
         );
     };
@@ -1238,7 +1245,16 @@ pub async fn auth_middleware(
         // Skip "Bearer "
 
         // Try to validate as a service account token first
-        if let Ok(claims) = token_manager.validate_token(token) {
+        let sa_result = token_manager.authenticate_token_observed(token, None, &mut |c| {
+            observations.observe_legacy_token(&c.sub)
+        });
+        // A token that passes `hasCorrectIssuer` but is then rejected makes
+        // `AuthenticateToken` return an error (jwt.go:334-411), which
+        // `recordAuthenticationMetrics` labels `error`; a token that is not
+        // ours at all is `(nil, false, nil)`, labelled `failure`.
+        let sa_errored = sa_result.is_err() && token_manager.has_correct_issuer(token);
+        if let Ok((claims, matched)) = sa_result {
+            matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist
             // (`validator.Validate`, claims.go:144-263).
@@ -1275,7 +1291,7 @@ pub async fn auth_middleware(
         // Invalid token
         else {
             warn!("Invalid token");
-            record_failure(false);
+            record_failure(sa_errored);
             {
                 filter_latency::track_failed(&request);
                 return Err(unauthorized(&request));
@@ -1293,14 +1309,35 @@ pub async fn auth_middleware(
         debug!("Anonymous request");
         UserInfo::anonymous()
     };
+    // `WithAuthentication` rejects a request whose response audiences do not
+    // intersect the API audiences, even when the authenticator accepted it
+    // (staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication.go:79-86).
+    if !authentication_metrics::audiences_are_acceptable(&api_audiences, &matched_audiences) {
+        warn!(
+            "Audiences {:?} are not acceptable for the configured API audiences {:?}",
+            matched_audiences, api_audiences
+        );
+        authentication_metrics::record_authentication_metrics(
+            Some(authentication_metrics::AuthResponse {
+                username: &user.username,
+                audiences: &matched_audiences,
+            }),
+            true,
+            true,
+            &api_audiences,
+            authn_start.elapsed(),
+        );
+        filter_latency::track_failed(&request);
+        return Err(unauthorized(&request));
+    }
     authentication_metrics::record_authentication_metrics(
         Some(authentication_metrics::AuthResponse {
             username: &user.username,
-            audiences: &[],
+            audiences: &matched_audiences,
         }),
         true,
         false,
-        &[],
+        &api_audiences,
         authn_start.elapsed(),
     );
     drop(authentication_latency);

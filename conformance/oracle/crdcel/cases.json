@@ -2673,7 +2673,7 @@
     },
     "x-kubernetes-validations": [
      {
-      "rule": "self.m.all(k, k.startsWith('k'))",
+      "rule": "self.m.all(k, k.startsWith('k')) && self.m.size() > 5",
       "message": "prefixed"
      }
     ]
@@ -2681,7 +2681,7 @@
    "object": {
     "m": {
      "k1": "a",
-     "z": "b"
+     "k2": "b"
     }
    }
   },

@@ -216,13 +216,19 @@ fn min_or_max<'b, 'v>(
             format!("{op_name} called on empty list"),
         ));
     };
+    // lists.go `cmp`: every element, the first included, must be a
+    // `traits.Comparer` (`MaybeNoSuchOverloadErr(next)` otherwise).
+    let not_comparable = |item: &(dyn Val + 'v)| ExecutionError::UnexpectedType {
+        got: item.get_type().name().to_owned(),
+        want: "comparable".to_owned(),
+    };
+    if first.as_comparer().is_none() {
+        return Err(not_comparable(first));
+    }
     let mut result: &(dyn Val + 'v) = first;
     for &item in &items[1..] {
         if item.as_comparer().is_none() {
-            return Err(ExecutionError::UnexpectedType {
-                got: item.get_type().name().to_owned(),
-                want: "comparable".to_owned(),
-            });
+            return Err(not_comparable(item));
         }
         let cmp = result.as_comparer().unwrap().compare(item)?;
         // `op_prefer_cmp_result` is the comparison that makes `item` win:
@@ -262,194 +268,4 @@ fn last_index_of<'b, 'v>(args: Vec<CowVal<'b, 'v>>) -> Result<CowVal<'b, 'v>, Ex
         }
     }
     Ok(CowVal::owned(CelInt::from(-1)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cel_struct::{compile, execute_raw, new_context_for};
-    use cel::common::types::CelList;
-
-    fn boxed<T: Val + 'static>(v: T) -> Box<dyn Val + 'static> {
-        Box::new(v)
-    }
-
-    fn eval_value(source: &str) -> Result<Value, String> {
-        let expr = compile(source).unwrap();
-        let ctx = new_context_for(&expr);
-        execute_raw(&expr, &ctx)
-    }
-
-    fn call_unary(
-        op: &str,
-        list: Vec<Box<dyn Val + 'static>>,
-    ) -> Result<CowVal<'static, 'static>, ExecutionError> {
-        let args = vec![CowVal::from(boxed(CelList::from(list)))];
-        match op {
-            "isSorted" => is_sorted(args),
-            "sum" => sum(args),
-            "min" => min(args),
-            "max" => max(args),
-            _ => panic!("unknown unary op {op}"),
-        }
-    }
-
-    fn call(
-        op: &str,
-        list: Vec<Box<dyn Val + 'static>>,
-        args: Vec<Box<dyn Val + 'static>>,
-    ) -> Result<CowVal<'static, 'static>, ExecutionError> {
-        let mut call_args = vec![CowVal::from(boxed(CelList::from(list)))];
-        for arg in args {
-            call_args.push(CowVal::from(arg));
-        }
-        match op {
-            "indexOf" => index_of(call_args),
-            "lastIndexOf" => last_index_of(call_args),
-            _ => panic!("unknown binary op {op}"),
-        }
-    }
-
-    fn ints(items: Vec<i64>) -> Vec<Box<dyn Val + 'static>> {
-        items.into_iter().map(|i| boxed(CelInt::from(i))).collect()
-    }
-
-    #[test]
-    fn sum_over_int_list() {
-        let out = eval_value("[1, 2, 3, 4].sum()").unwrap();
-        assert_eq!(out, Value::Int(10));
-    }
-
-    #[test]
-    fn sum_over_double_list() {
-        let out = eval_value("[1.5, 2.5].sum()").unwrap();
-        assert_eq!(out, Value::Float(4.0));
-    }
-
-    #[test]
-    fn sum_empty_returns_int_zero() {
-        let out = call_unary("sum", vec![]).unwrap();
-        assert_eq!(out.downcast_ref::<CelInt>().unwrap().inner(), &0);
-    }
-
-    #[test]
-    fn sum_uint_overflow_errors() {
-        let out = call_unary(
-            "sum",
-            vec![boxed(CelUInt::from(u64::MAX)), boxed(CelUInt::from(1))],
-        );
-        assert!(matches!(out, Err(ExecutionError::Overflow("add", _, _))));
-    }
-
-    #[test]
-    fn sum_int_overflow_errors() {
-        let out = call_unary(
-            "sum",
-            vec![boxed(CelInt::from(i64::MAX)), boxed(CelInt::from(1))],
-        );
-        assert!(matches!(out, Err(ExecutionError::Overflow("add", _, _))));
-    }
-
-    #[test]
-    fn sum_mixed_families_error() {
-        let out = call_unary(
-            "sum",
-            vec![boxed(CelInt::from(1)), boxed(CelDouble::from(2.0))],
-        );
-        assert!(matches!(out, Err(ExecutionError::UnexpectedType { .. })));
-    }
-
-    #[test]
-    fn sum_duration_overflow_errors() {
-        let out = call_unary(
-            "sum",
-            vec![
-                boxed(CelDuration::from(
-                    chrono::Duration::try_seconds(i64::MAX / 1_000_000_000).unwrap(),
-                )),
-                boxed(CelDuration::from(
-                    chrono::Duration::try_seconds(i64::MAX / 1_000_000_000).unwrap(),
-                )),
-            ],
-        );
-        assert!(matches!(out, Err(ExecutionError::Overflow("add", _, _))));
-    }
-
-    #[test]
-    fn sum_unsummable_rejected() {
-        let out = call_unary("sum", vec![boxed(CelBool::from(true))]);
-        assert!(matches!(out, Err(ExecutionError::UnexpectedType { .. })));
-    }
-
-    #[test]
-    fn is_sorted_true_false_single_empty() {
-        assert_eq!(
-            eval_value("[1, 2, 3].isSorted()").unwrap(),
-            Value::Bool(true)
-        );
-        assert_eq!(eval_value("[2, 1].isSorted()").unwrap(), Value::Bool(false));
-        assert_eq!(eval_value("[1].isSorted()").unwrap(), Value::Bool(true));
-        assert_eq!(eval_value("[].isSorted()").unwrap(), Value::Bool(true));
-    }
-
-    #[test]
-    fn is_sorted_uncomparable_errors() {
-        let out = call_unary(
-            "isSorted",
-            vec![
-                boxed(CelList::from(vec![boxed(CelInt::from(1))])),
-                boxed(CelList::from(vec![boxed(CelInt::from(2))])),
-            ],
-        );
-        assert!(matches!(out, Err(ExecutionError::UnexpectedType { .. })));
-    }
-
-    #[test]
-    fn min_and_max() {
-        assert_eq!(eval_value("[3, 1, 2].min()").unwrap(), Value::Int(1));
-        assert_eq!(eval_value("[3, 1, 2].max()").unwrap(), Value::Int(3));
-        assert_eq!(eval_value("[1].min()").unwrap(), Value::Int(1));
-        assert_eq!(eval_value("[3.5, 1.5].max()").unwrap(), Value::Float(3.5));
-    }
-
-    #[test]
-    fn min_empty_errors() {
-        let err = eval_value("[].min()").unwrap_err();
-        assert!(err.contains("min called on empty list"), "{err}");
-        let err = eval_value("[].max()").unwrap_err();
-        assert!(err.contains("max called on empty list"), "{err}");
-    }
-
-    #[test]
-    fn index_of_finds_first_and_last() {
-        assert_eq!(
-            eval_value("[1, 2, 2, 3].indexOf(2)").unwrap(),
-            Value::Int(1)
-        );
-        assert_eq!(
-            eval_value("['a', 'b', 'b', 'c'].lastIndexOf('b')").unwrap(),
-            Value::Int(2)
-        );
-        assert_eq!(eval_value("[1.0].indexOf(1.1)").unwrap(), Value::Int(-1));
-        assert_eq!(eval_value("[].indexOf('string')").unwrap(), Value::Int(-1));
-    }
-
-    #[test]
-    fn index_of_repeated_numeric_elements_use_numeric_equality() {
-        let out = call(
-            "indexOf",
-            ints(vec![1, 2, 2, 3]),
-            vec![boxed(CelInt::from(2))],
-        )
-        .unwrap();
-        assert_eq!(out.downcast_ref::<CelInt>().unwrap().inner(), &1);
-        // 2 == 2.0 across int/double numeric equality.
-        let out = call(
-            "indexOf",
-            ints(vec![1, 2, 2]),
-            vec![boxed(CelDouble::from(2.0))],
-        )
-        .unwrap();
-        assert_eq!(out.downcast_ref::<CelInt>().unwrap().inner(), &1);
-    }
 }

@@ -486,3 +486,70 @@ mod tests {
         }
     }
 }
+
+/// Ports of the extra-flag handling in expose.go `parseLabels` (:581) and
+/// generate/versioned/service.go `generateService` (:200-247).
+mod expose_extras {
+    use kubernetes_rs_kubectl::commands::expose::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn base() -> serde_json::Value {
+        build_service("s", "ns", &BTreeMap::new(), 80, None, "TCP", None)
+    }
+
+    #[test]
+    fn parse_label_spec_matches_upstream_errors() {
+        let m = parse_label_spec("a=b,c=d").unwrap();
+        assert_eq!(m["a"], "b");
+        assert_eq!(m["c"], "d");
+        assert_eq!(parse_label_spec("").unwrap_err(), "no label spec passed");
+        assert_eq!(
+            parse_label_spec("a=b=c").unwrap_err(),
+            "unexpected label spec: a=b=c"
+        );
+        assert_eq!(
+            parse_label_spec("=x").unwrap_err(),
+            "unexpected empty label key"
+        );
+    }
+
+    #[test]
+    fn extras_set_ips_affinity_and_labels() {
+        let mut svc = base();
+        svc["spec"]["type"] = json!("LoadBalancer");
+        let labels = parse_label_spec("app=web").unwrap();
+        let extras = ExposeExtras {
+            external_ip: Some("1.2.3.4".into()),
+            load_balancer_ip: Some("5.6.7.8".into()),
+            session_affinity: Some("ClientIP".into()),
+            cluster_ip: Some("None".into()),
+            ..Default::default()
+        };
+        apply_extras(&mut svc, Some(&labels), &extras).unwrap();
+        assert_eq!(svc["metadata"]["labels"]["app"], "web");
+        assert_eq!(svc["spec"]["externalIPs"][0], "1.2.3.4");
+        assert_eq!(svc["spec"]["loadBalancerIP"], "5.6.7.8");
+        assert_eq!(svc["spec"]["sessionAffinity"], "ClientIP");
+        assert_eq!(svc["spec"]["clusterIP"], "None");
+    }
+
+    #[test]
+    fn load_balancer_ip_is_ignored_for_other_types_and_bad_affinity_errors() {
+        let mut svc = base();
+        let extras = ExposeExtras {
+            load_balancer_ip: Some("5.6.7.8".into()),
+            ..Default::default()
+        };
+        apply_extras(&mut svc, None, &extras).unwrap();
+        assert!(svc["spec"].get("loadBalancerIP").is_none());
+        let bad = ExposeExtras {
+            session_affinity: Some("Sticky".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_extras(&mut svc, None, &bad).unwrap_err(),
+            "unknown session affinity: Sticky"
+        );
+    }
+}

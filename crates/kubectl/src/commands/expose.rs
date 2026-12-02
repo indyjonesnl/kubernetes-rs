@@ -137,6 +137,69 @@ pub fn build_service(
     service
 }
 
+/// The `--selector`, `--labels`, `--external-ip`, `--load-balancer-ip`,
+/// `--session-affinity` and `--cluster-ip` flags (expose.go:209-225).
+#[derive(Debug, Clone, Default)]
+pub struct ExposeExtras {
+    pub selector: Option<String>,
+    pub labels: Option<String>,
+    pub external_ip: Option<String>,
+    pub load_balancer_ip: Option<String>,
+    pub session_affinity: Option<String>,
+    pub cluster_ip: Option<String>,
+}
+
+/// expose.go `parseLabels` (:581): `k=v,k2=v2`, exactly one `=` per spec and
+/// a non-empty key.
+pub fn parse_label_spec(spec: &str) -> Result<BTreeMap<String, String>, String> {
+    if spec.is_empty() {
+        return Err("no label spec passed".into());
+    }
+    let mut out = BTreeMap::new();
+    for part in spec.split(',') {
+        let kv: Vec<&str> = part.split('=').collect();
+        if kv.len() != 2 {
+            return Err(format!("unexpected label spec: {part}"));
+        }
+        if kv[0].is_empty() {
+            return Err("unexpected empty label key".into());
+        }
+        out.insert(kv[0].to_string(), kv[1].to_string());
+    }
+    Ok(out)
+}
+
+/// The tail of `generateService` (generate/versioned/service.go:200-247):
+/// labels, external IP, LoadBalancer IP (only for `type=LoadBalancer`),
+/// session affinity (`None`/`ClientIP`) and cluster IP.
+pub fn apply_extras(
+    service: &mut Value,
+    labels: Option<&BTreeMap<String, String>>,
+    extras: &ExposeExtras,
+) -> Result<(), String> {
+    if let Some(l) = labels.filter(|l| !l.is_empty()) {
+        service["metadata"]["labels"] = json!(l);
+    }
+    if let Some(ip) = extras.external_ip.as_deref().filter(|s| !s.is_empty()) {
+        service["spec"]["externalIPs"] = json!([ip]);
+    }
+    if service["spec"]["type"] == "LoadBalancer" {
+        if let Some(ip) = extras.load_balancer_ip.as_deref().filter(|s| !s.is_empty()) {
+            service["spec"]["loadBalancerIP"] = json!(ip);
+        }
+    }
+    if let Some(a) = extras.session_affinity.as_deref().filter(|s| !s.is_empty()) {
+        match a {
+            "None" | "ClientIP" => service["spec"]["sessionAffinity"] = json!(a),
+            other => return Err(format!("unknown session affinity: {other}")),
+        }
+    }
+    if let Some(ip) = extras.cluster_ip.as_deref().filter(|s| !s.is_empty()) {
+        service["spec"]["clusterIP"] = json!(ip);
+    }
+    Ok(())
+}
+
 /// Execute the `kubectl expose` command.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute(
@@ -150,6 +213,35 @@ pub async fn execute(
     name: Option<&str>,
     service_type: Option<&str>,
 ) -> Result<()> {
+    execute_with(
+        client,
+        resource_type,
+        resource_name,
+        namespace,
+        port,
+        target_port,
+        protocol,
+        name,
+        service_type,
+        &ExposeExtras::default(),
+    )
+    .await
+}
+
+/// `kubectl expose` with the extra service flags.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_with(
+    client: &ApiClient,
+    resource_type: &str,
+    resource_name: &str,
+    namespace: &str,
+    port: Option<i32>,
+    target_port: Option<i32>,
+    protocol: &str,
+    name: Option<&str>,
+    service_type: Option<&str>,
+    extras: &ExposeExtras,
+) -> Result<()> {
     // 1. GET the resource from the API server
     let path = resource_path(resource_type, namespace, resource_name)?;
     let resource: Value = client.get(&path).await.map_err(|e| {
@@ -161,8 +253,24 @@ pub async fn execute(
         )
     })?;
 
-    // 2. Extract selector labels
-    let selector = extract_selector(resource_type, &resource)?;
+    // 2. Extract selector labels (`--selector` wins, expose.go:328-335)
+    let selector = match extras.selector.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => parse_label_spec(s).map_err(anyhow::Error::msg)?,
+        None => extract_selector(resource_type, &resource)?,
+    };
+    // `--labels`, else the exposed object's labels (expose.go:366-373)
+    let labels = match extras.labels.as_deref().filter(|s| !s.is_empty()) {
+        Some(l) => parse_label_spec(l).map_err(anyhow::Error::msg)?,
+        None => resource
+            .pointer("/metadata/labels")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
 
     // 3. Determine the port
     let port = match port {
@@ -190,7 +298,7 @@ pub async fn execute(
     let service_name = name.unwrap_or(resource_name);
 
     // 5. Build the Service
-    let service = build_service(
+    let mut service = build_service(
         service_name,
         namespace,
         &selector,
@@ -199,6 +307,7 @@ pub async fn execute(
         protocol,
         service_type,
     );
+    apply_extras(&mut service, Some(&labels), extras).map_err(anyhow::Error::msg)?;
 
     // 6. POST the Service to the API server
     let svc_path = format!("/api/v1/namespaces/{}/services", namespace);

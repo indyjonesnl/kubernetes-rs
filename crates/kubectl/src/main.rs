@@ -562,6 +562,30 @@ enum Commands {
         #[arg(long, name = "type")]
         service_type: Option<String>,
 
+        /// A label selector to use for this service (equality-based). If empty, infer it from the resource being exposed
+        #[arg(long)]
+        selector: Option<String>,
+
+        /// Labels to apply to the service created by this call
+        #[arg(short = 'l', long)]
+        labels: Option<String>,
+
+        /// Additional external IP address (not managed by Kubernetes) to accept for the service
+        #[arg(long = "external-ip")]
+        external_ip: Option<String>,
+
+        /// IP to assign to the LoadBalancer (only with --type=LoadBalancer)
+        #[arg(long = "load-balancer-ip")]
+        load_balancer_ip: Option<String>,
+
+        /// Service session affinity: None or ClientIP
+        #[arg(long = "session-affinity")]
+        session_affinity: Option<String>,
+
+        /// ClusterIP to be assigned to the service. Leave empty to auto-allocate, or set to 'None' to create a headless service
+        #[arg(long = "cluster-ip")]
+        cluster_ip: Option<String>,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -1702,9 +1726,15 @@ async fn main() -> Result<()> {
             protocol,
             name,
             service_type,
+            selector,
+            labels,
+            external_ip,
+            load_balancer_ip,
+            session_affinity,
+            cluster_ip,
             namespace,
         } => {
-            commands::expose::execute(
+            commands::expose::execute_with(
                 &client,
                 &resource_type,
                 &resource_name,
@@ -1714,6 +1744,14 @@ async fn main() -> Result<()> {
                 &protocol,
                 name.as_deref(),
                 service_type.as_deref(),
+                &commands::expose::ExposeExtras {
+                    selector,
+                    labels,
+                    external_ip,
+                    load_balancer_ip,
+                    session_affinity,
+                    cluster_ip,
+                },
             )
             .await?;
         }

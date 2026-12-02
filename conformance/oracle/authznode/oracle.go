@@ -9,8 +9,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 
+	certsv1beta1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -18,6 +20,12 @@ import (
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	certsv1beta1informers "k8s.io/client-go/informers/certificates/v1beta1"
+	corev1informers "k8s.io/client-go/informers/core/v1"
+	resourceinformers "k8s.io/client-go/informers/resource/v1"
+	storageinformers "k8s.io/client-go/informers/storage/v1"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/kubernetes/pkg/auth/nodeidentifier"
 	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/node"
 	"k8s.io/kubernetes/plugin/pkg/auth/authorizer/rbac/bootstrappolicy"
@@ -43,7 +51,19 @@ type Attrs struct {
 	FieldSelectorErr string `json:"fieldSelectorErr"`
 }
 
+// Step is one informer event replayed through the REAL graph populator
+// (node.AddGraphEventHandlers): kind pod|pv|va|slice|pcr, op add|update|delete.
+type Step struct {
+	Kind string          `json:"kind"`
+	Op   string          `json:"op"`
+	Old  json.RawMessage `json:"old,omitempty"`
+	Obj  json.RawMessage `json:"obj"`
+}
+
 type Case struct {
+	Steps       []Step                       `json:"steps"`
+	PCRGate     bool                         `json:"pcrGate"`
+	Rules       bool                         `json:"rules"`
 	ID          string                       `json:"id"`
 	Pods        []corev1.Pod                 `json:"pods"`
 	PVs         []corev1.PersistentVolume    `json:"pvs"`
@@ -59,6 +79,105 @@ type Out struct {
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`
 	Error    string `json:"error,omitempty"`
+	// RulesFor (only when the case asks): node_authorizer.go:101.
+	RulesIncomplete bool   `json:"rulesIncomplete,omitempty"`
+	RulesError      string `json:"rulesError,omitempty"`
+}
+
+// captor is a SharedIndexInformer whose only job is to hand the populator's
+// event handler back to us, so steps drive the real handlers synchronously.
+type captor struct {
+	cache.SharedIndexInformer
+	h cache.ResourceEventHandler
+}
+
+type synced struct{}
+
+func (synced) HasSynced() bool { return true }
+
+func (c *captor) AddEventHandler(h cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error) {
+	c.h = h
+	return synced{}, nil
+}
+
+type podInf struct {
+	corev1informers.PodInformer
+	c *captor
+}
+
+func (p podInf) Informer() cache.SharedIndexInformer { return p.c }
+
+type pvInf struct {
+	corev1informers.PersistentVolumeInformer
+	c *captor
+}
+
+func (p pvInf) Informer() cache.SharedIndexInformer { return p.c }
+
+type vaInf struct {
+	storageinformers.VolumeAttachmentInformer
+	c *captor
+}
+
+func (p vaInf) Informer() cache.SharedIndexInformer { return p.c }
+
+type sliceInf struct {
+	resourceinformers.ResourceSliceInformer
+	c *captor
+}
+
+func (p sliceInf) Informer() cache.SharedIndexInformer { return p.c }
+
+type pcrInf struct {
+	certsv1beta1informers.PodCertificateRequestInformer
+	c *captor
+}
+
+func (p pcrInf) Informer() cache.SharedIndexInformer { return p.c }
+
+func decode(kind string, raw json.RawMessage) interface{} {
+	if len(raw) == 0 {
+		return nil
+	}
+	var o interface{}
+	switch kind {
+	case "pod":
+		o = &corev1.Pod{}
+	case "pv":
+		o = &corev1.PersistentVolume{}
+	case "va":
+		o = &storagev1.VolumeAttachment{}
+	case "slice":
+		o = &resourceapi.ResourceSlice{}
+	case "pcr":
+		o = &certsv1beta1.PodCertificateRequest{}
+	default:
+		panic("kind " + kind)
+	}
+	if err := json.Unmarshal(raw, o); err != nil {
+		panic(err)
+	}
+	return o
+}
+
+func replay(g *node.Graph, steps []Step) {
+	pods, pvs, vas, slices, pcrs := &captor{}, &captor{}, &captor{}, &captor{}, &captor{}
+	node.AddGraphEventHandlers(g, nil, podInf{c: pods}, pvInf{c: pvs}, vaInf{c: vas}, sliceInf{c: slices}, pcrInf{c: pcrs})
+	by := map[string]*captor{"pod": pods, "pv": pvs, "va": vas, "slice": slices, "pcr": pcrs}
+	for _, st := range steps {
+		h := by[st.Kind].h
+		obj := decode(st.Kind, st.Obj)
+		switch st.Op {
+		case "add":
+			h.OnAdd(obj, false)
+		case "update":
+			h.OnUpdate(decode(st.Kind, st.Old), obj)
+		case "delete":
+			h.OnDelete(obj)
+		default:
+			panic(fmt.Sprintf("op %s", st.Op))
+		}
+	}
 }
 
 func run(c Case) Out {
@@ -80,6 +199,14 @@ func run(c Case) Out {
 			nn = *c.Slices[i].Spec.NodeName
 		}
 		g.AddResourceSlice(c.Slices[i].Name, nn)
+	}
+	replay(g, c.Steps)
+	if c.PCRGate {
+		if err := utilfeature.DefaultMutableFeatureGate.Set("PodCertificateRequest=true"); err != nil {
+			panic(err)
+		}
+	} else if err := utilfeature.DefaultMutableFeatureGate.Set("PodCertificateRequest=false"); err != nil {
+		panic(err)
 	}
 	authz := node.NewAuthorizer(g, nodeidentifier.NewDefaultNodeIdentifier(), bootstrappolicy.NodeRules())
 
@@ -118,6 +245,13 @@ func run(c Case) Out {
 	}
 	if err != nil {
 		o.Error = err.Error()
+	}
+	if c.Rules {
+		_, _, inc, rerr := authz.RulesFor(context.Background(), &user.DefaultInfo{Name: c.User, Groups: c.Groups}, a.Namespace)
+		o.RulesIncomplete = inc
+		if rerr != nil {
+			o.RulesError = rerr.Error()
+		}
 	}
 	return o
 }

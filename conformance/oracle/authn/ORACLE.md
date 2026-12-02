@@ -18,7 +18,7 @@ authenticated, error text, user name/uid, groups (minus the union's
 (`hasCorrectIssuer` false) is `(nil, false, nil)` upstream; the test reads it
 the way the filter does (`has_correct_issuer`).
 
-Corpus (226 cases; the first 182 are RSA-only and unchanged): valid shapes, audiences (legacy no-aud, implicit vs
+Corpus (235 cases; the first 182 are RSA-only and unchanged): valid shapes, audiences (legacy no-aud, implicit vs
 requested, empty requested), exp/nbf/iat, wrong key/issuer, malformed and
 forged tokens (alg none/HS256, bad kid), every bound-object failure
 (ServiceAccount, Secret, Pod, Node: missing, UID mismatch, deleted,
@@ -60,5 +60,14 @@ Added with the ES256 / key rotation / TokenReview round (44 cases):
   `invalidToken`, `bearertoken.go:70-73`), not an empty error.
   Rust: `handlers::authentication::token_review_status`, used by the handler.
 
-Not covered (issue #4828): OIDC / webhook / JWT-config token authenticators,
+ES512 (#4833): a second P-521 key (`ec521b`) adds wrong-key cases, with and
+without `kid`, in both orders, so the signature check itself decides.
+`jsonwebtoken` has no ES512, so `sa_keys::VerificationKey::es512` carries a
+`p521` verifying key and `sa_keys::verify_es512` follows go-jose's
+`ecEncrypterVerifier.verifyPayload` (SHA-512, `r || s` of 66-byte halves); the
+token manager verifies ES512 itself. 0 divergences, 0 pinned. Mutation: an
+accept-all `verify_es512` fails 15 cases. Signing with a P-521 private key is
+still unsupported (`signing_key_from_pem` skips it).
+
+Not covered (issues #4834, #4835): OIDC / webhook / JWT-config token authenticators,
 audit annotations of the other authenticators, EdDSA, the external JWT signer.

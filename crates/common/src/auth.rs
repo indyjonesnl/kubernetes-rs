@@ -897,6 +897,37 @@ impl TokenManager {
         Ok(())
     }
 
+    /// Verify an ES512 token against a P-521 key and decode its claims the
+    /// way the `jsonwebtoken` path does (signature, then the issuer list);
+    /// an `Err` is the message go-jose / the decoder would give.
+    fn verify_es512_token(
+        &self,
+        token: &str,
+        vk: &p521::ecdsa::VerifyingKey,
+        header_alg: &str,
+    ) -> std::result::Result<ServiceAccountClaims, String> {
+        let b64 = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let parts: Vec<&str> = token.split('.').collect();
+        // The header must name ES512 for go-jose to try this key.
+        if header_alg != "ES512" || parts.len() != 3 {
+            return Err(JOSE_CRYPTO_ERROR.to_string());
+        }
+        let sig = b64
+            .decode(parts[2])
+            .map_err(|_| JOSE_CRYPTO_ERROR.to_string())?;
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        if !crate::sa_keys::verify_es512(vk, signing_input.as_bytes(), &sig) {
+            return Err(JOSE_CRYPTO_ERROR.to_string());
+        }
+        let payload = b64.decode(parts[1]).map_err(|e| e.to_string())?;
+        let claims: ServiceAccountClaims =
+            serde_json::from_slice(&payload).map_err(|e| e.to_string())?;
+        if !self.accepted_issuers().contains(&claims.iss.as_str()) {
+            return Err("InvalidIssuer".to_string());
+        }
+        Ok(claims)
+    }
+
     /// [`Self::authenticate_token`] that calls `on_legacy_token` with the
     /// verified claims of a token without an audience, at the point
     /// `jwt.go:383-387` observes it: after the signature and issuer checks and
@@ -913,7 +944,7 @@ impl TokenManager {
         self.check_issuer(token).map_err(invalid)?;
 
         // `jwt.ParseSigned` (jwt.go:337): a malformed token is "not ours".
-        let (header_alg, kid) = parse_signed_header(token)
+        let (header_alg, kid, header_alg_str) = parse_signed_header_alg(token)
             .ok_or_else(|| invalid("failed to parse the token".to_string()))?;
 
         // Candidate (key, algorithms) pairs: `GetPublicKeys(ctx, kid)`.
@@ -922,13 +953,18 @@ impl TokenManager {
         } else {
             Algorithm::HS256
         }];
-        let candidates: Vec<(&DecodingKey, &[Algorithm])> = match &self.verification_keys {
+        type Candidate<'a> = (
+            &'a DecodingKey,
+            &'a [Algorithm],
+            Option<&'a p521::ecdsa::VerifyingKey>,
+        );
+        let candidates: Vec<Candidate> = match &self.verification_keys {
             Some(keys) => keys
                 .iter()
                 .filter(|k| kid.is_empty() || k.key_id == kid)
-                .map(|k| (&k.decoding_key, k.algorithms.as_slice()))
+                .map(|k| (&k.decoding_key, k.algorithms.as_slice(), k.es512.as_ref()))
                 .collect(),
-            None => vec![(&self.decoding_key, legacy_algs.as_slice())],
+            None => vec![(&self.decoding_key, legacy_algs.as_slice(), None)],
         };
         if candidates.is_empty() {
             return Err(invalid("invalid signature, no keys found".to_string()));
@@ -937,7 +973,20 @@ impl TokenManager {
         let issuers = self.accepted_issuers();
         let mut errors: Vec<String> = Vec::new();
         let mut decoded: Option<ServiceAccountClaims> = None;
-        for (key, algs) in candidates {
+        for (key, algs, es512) in candidates {
+            if let Some(vk) = es512 {
+                // ES512 (P-521): verified here, `jsonwebtoken` cannot.
+                match self.verify_es512_token(token, vk, &header_alg_str) {
+                    Ok(c) => {
+                        decoded = Some(c);
+                        break;
+                    }
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                }
+            }
             let Some(alg) = header_alg.filter(|a| algs.contains(a)) else {
                 // go-jose cannot verify the signature with this key.
                 errors.push(JOSE_CRYPTO_ERROR.to_string());
@@ -1098,6 +1147,12 @@ fn go_quoted_slice(v: &[String]) -> String {
 /// parts are base64url. Returns the header's `alg` (None when absent or not
 /// one the decoder knows) and `kid` (empty when absent).
 fn parse_signed_header(token: &str) -> Option<(Option<Algorithm>, String)> {
+    parse_signed_header_alg(token).map(|(a, k, _)| (a, k))
+}
+
+/// [`parse_signed_header`] plus the raw `alg` string (jsonwebtoken's
+/// `Algorithm` has no ES512).
+fn parse_signed_header_alg(token: &str) -> Option<(Option<Algorithm>, String, String)> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return None;
@@ -1119,7 +1174,12 @@ fn parse_signed_header(token: &str) -> Option<(Option<Algorithm>, String)> {
         .and_then(|k| k.as_str())
         .unwrap_or_default()
         .to_string();
-    Some((alg, kid))
+    let alg_str = header
+        .get("alg")
+        .and_then(|a| a.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((alg, kid, alg_str))
 }
 
 /// The `nbf` claim of a token whose signature has already been verified

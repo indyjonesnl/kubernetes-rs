@@ -156,5 +156,135 @@ for wn, w in WORLDS.items():
                 continue
             cases.append({"id": f"{wn}/{un}/{rn}", **copy.deepcopy(w), "user": u, "groups": g, "attrs": a})
 
-json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
+
+# ---- Event-sequence scenarios: informer add/update/delete replayed through the
+# real graphPopulator handlers (graph_populator.go), then probed. ----
+def step(kind, op, obj, old=None):
+    d = {"kind": kind, "op": op, "obj": obj}
+    if old is not None:
+        d["old"] = old
+    return d
+
+def with_(o, **kw):
+    o = copy.deepcopy(o)
+    for k, v in kw.items():
+        if k in ("nodeName", "volumes", "containers", "ephemeralContainers", "serviceAccountName", "resourceClaims"):
+            o["spec"][k] = v
+        elif k == "uid":
+            o["metadata"]["uid"] = v
+        elif k == "status":
+            o["status"] = v
+        elif k == "claimRef":
+            o["spec"]["claimRef"] = v
+        elif k == "csi":
+            o["spec"]["csi"] = v
+        elif k == "attNode":
+            o["spec"]["nodeName"] = v
+        elif k == "sliceNode":
+            o["spec"]["nodeName"] = v
+    return o
+
+def vol(secret): return [{"name": "v", "secret": {"secretName": secret}}]
+P1 = pod("p1", "ns1", "node0", volumes=vol("s-a"))
+P1_NODE1 = with_(P1, nodeName="node1")
+P1_NEWSECRET = with_(P1, volumes=vol("s-b"))
+P1_NEWUID = with_(P1, uid="uid-new", volumes=vol("s-b"))
+P1_EPH = with_(P1, volumes=vol("s-b"), ephemeralContainers=[{"name": "e", "image": "i", "env": [{"name": "X", "valueFrom": {"secretKeyRef": {"name": "s-eph", "key": "k"}}}]}])
+P1_EPH_SAME = with_(P1, ephemeralContainers=[{"name": "e", "image": "i"}])
+P2 = pod("p2", "ns1", "node0", volumes=vol("s-a"))
+P_RC = pod("prc", "ns1", "node0", resourceClaims=[{"name": "rc", "resourceClaimTemplateName": "tmpl"}])
+P_RC_STATUS = with_(P_RC, status={"resourceClaimStatuses": [{"name": "rc", "resourceClaimName": "gen-claim"}]})
+P_NONODE = pod("pn", "ns1", "", volumes=vol("s-a"))
+P_NONODE_BOUND = with_(P_NONODE, nodeName="node0")
+PV1_MOVED = with_(PV1, claimRef={"namespace": "ns1", "name": "claim-moved"})
+PV1_NOREF = with_(PV1, claimRef=None)
+VA0_NODE1 = with_(VA0, attNode="node1")
+SL0_NODE1 = with_(SL0, sliceNode="node1")
+PCR0 = {"apiVersion": "certificates.k8s.io/v1beta1", "kind": "PodCertificateRequest",
+        "metadata": {"name": "pcr0", "namespace": "ns1"},
+        "spec": {"nodeName": "node0", "podName": "p1", "podUID": "u", "serviceAccountName": "sa1", "serviceAccountUID": "su",
+                 "signerName": "example.com/s", "pkixPublicKey": "AA==", "proofOfPossession": "AA=="}}
+
+SCEN = {
+    "pod-add-delete": [step("pod", "add", P1), step("pod", "delete", P1)],
+    "pod-add-only": [step("pod", "add", P1)],
+    "pod-add-update-node": [step("pod", "add", P1), step("pod", "update", P1_NODE1, P1)],
+    "pod-update-secret-skipped": [step("pod", "add", P1), step("pod", "update", P1_NEWSECRET, P1)],
+    "pod-update-uid": [step("pod", "add", P1), step("pod", "update", P1_NEWUID, P1)],
+    "pod-update-ephemeral": [step("pod", "add", P1), step("pod", "update", P1_EPH, P1)],
+    "pod-update-ephemeral-same-count": [step("pod", "add", P1_EPH_SAME), step("pod", "update", with_(P1_EPH_SAME, volumes=vol("s-b")), P1_EPH_SAME)],
+    "pod-update-claim-status": [step("pod", "add", P_RC), step("pod", "update", P_RC_STATUS, P_RC)],
+    "pod-update-claim-status-same": [step("pod", "add", P_RC_STATUS), step("pod", "update", with_(P_RC_STATUS, volumes=vol("s-b")), P_RC_STATUS)],
+    "pod-nonode-then-bound": [step("pod", "add", P_NONODE), step("pod", "update", P_NONODE_BOUND, P_NONODE)],
+    "pod-nonode-delete": [step("pod", "add", P_NONODE), step("pod", "delete", P_NONODE)],
+    "pod-delete-unknown": [step("pod", "delete", P1)],
+    "pod-shared-secret-delete-one": [step("pod", "add", P1), step("pod", "add", P2), step("pod", "delete", P1)],
+    "pod-shared-secret-delete-both": [step("pod", "add", P1), step("pod", "add", P2), step("pod", "delete", P1), step("pod", "delete", P2)],
+    "pod-readd-after-delete": [step("pod", "add", P1), step("pod", "delete", P1), step("pod", "add", P1_NEWSECRET)],
+    "pv-add": [step("pv", "add", PV1)],
+    "pv-update-claim": [step("pv", "add", PV1), step("pv", "update", PV1_MOVED, PV1)],
+    "pv-update-noref": [step("pv", "add", PV1), step("pv", "update", PV1_NOREF, PV1)],
+    "pv-add-delete": [step("pv", "add", PV1), step("pv", "delete", PV1)],
+    "pod-pv-delete-pv": [step("pod", "add", RICH), step("pv", "add", PV1), step("pv", "delete", PV1)],
+    "pod-pv-pv-after-pod": [step("pv", "add", PV1), step("pod", "add", RICH)],
+    "pod-pv-delete-pod": [step("pod", "add", RICH), step("pv", "add", PV1), step("pod", "delete", RICH)],
+    "va-add": [step("va", "add", VA0)],
+    "va-update-node": [step("va", "add", VA0), step("va", "update", VA0_NODE1, VA0)],
+    "va-update-same-node": [step("va", "add", VA0), step("va", "update", VA0, VA0)],
+    "va-add-delete": [step("va", "add", VA0), step("va", "delete", VA0)],
+    "va-with-pv-moved": [step("pv", "add", PV1), step("va", "add", VA0), step("va", "update", VA0_NODE1, VA0)],
+    "slice-add": [step("slice", "add", SL0)],
+    "slice-add-delete": [step("slice", "add", SL0), step("slice", "delete", SL0)],
+    "slice-update-ignored": [step("slice", "add", SL0), step("slice", "update", SL0_NODE1, SL0)],
+    "slice-delete-unknown": [step("slice", "delete", SL0)],
+    "pcr-add": [step("pcr", "add", PCR0)],
+    "pcr-add-delete": [step("pcr", "add", PCR0), step("pcr", "delete", PCR0)],
+    "pcr-update-ignored": [step("pcr", "add", PCR0), step("pcr", "update", with_(PCR0), PCR0)],
+    "all-delete": [step("pod", "add", RICH), step("pv", "add", PV1), step("va", "add", VA0), step("slice", "add", SL0),
+                   step("pod", "delete", RICH), step("pv", "delete", PV1), step("va", "delete", VA0), step("slice", "delete", SL0)],
+}
+PROBES = {
+    "secret-s-a": A("get", "", "secrets", "s-a", "ns1"),
+    "secret-s-b": A("get", "", "secrets", "s-b", "ns1"),
+    "secret-s-eph": A("get", "", "secrets", "s-eph", "ns1"),
+    "secret-vol": A("get", "", "secrets", "vol-secret", "ns1"),
+    "secret-pv": A("get", "", "secrets", "pv-secret", "ns-pv"),
+    "pvc-claim1": A("get", "", "persistentvolumeclaims", "claim1", "ns1"),
+    "pvc-moved": A("get", "", "persistentvolumeclaims", "claim-moved", "ns1"),
+    "pv1": A("get", "", "persistentvolumes", "pv1"),
+    "rc-gen": A("get", "resource.k8s.io", "resourceclaims", "gen-claim", "ns1"),
+    "rc-tmpl": A("get", "resource.k8s.io", "resourceclaims", "tmpl", "ns1"),
+    "va0": A("get", "storage.k8s.io", "volumeattachments", "va0"),
+    "slice0": A("get", "resource.k8s.io", "resourceslices", "slice0"),
+    "pod-p1": A("get", "", "pods", "p1", "ns1"),
+    "pod-pn": A("get", "", "pods", "pn", "ns1"),
+    "pcr0": A("get", "certificates.k8s.io", "podcertificaterequests", "pcr0", "ns1"),
+    "pcr-list-own": A("list", "certificates.k8s.io", "podcertificaterequests", "", "ns1", fieldSelector=[fs("spec.nodeName", "=", "node0")]),
+    "pcr-list-bare": A("list", "certificates.k8s.io", "podcertificaterequests", "", "ns1"),
+    "pcr-create": A("create", "certificates.k8s.io", "podcertificaterequests", "", "ns1"),
+    "pcr-status": A("get", "certificates.k8s.io", "podcertificaterequests", "pcr0", "ns1", sub="status"),
+    "sa-token": A("get", "", "serviceaccounts", "sa1", "ns1", sub="token"),
+    "sa-get": A("get", "", "serviceaccounts", "sa1", "ns1"),
+}
+for sn, steps in SCEN.items():
+    for gate in (False, True):
+        if gate is False and not sn.startswith("pcr") and sn not in ("pod-add-only",):
+            pass
+        if gate and not (sn.startswith("pcr") or sn in ("pod-add-only", "pod-add-update-node")):
+            continue
+        for un in ("node0", "node1"):
+            u, g = USERS[un]
+            for pn, a in PROBES.items():
+                cases.append({"id": f"steps/{sn}/{'gate' if gate else 'nogate'}/{un}/{pn}",
+                              "pods": [], "pvs": [], "attachments": [], "slices": [],
+                              "steps": copy.deepcopy(steps), "pcrGate": gate,
+                              "user": u, "groups": g, "attrs": a})
+
+# RulesFor: node identities report incomplete + an error; everyone else none.
+for un, (u, g) in USERS.items():
+    for ns in ("", "ns1"):
+        cases.append({"id": f"rules/{un}/{ns or 'none'}", "pods": [], "pvs": [], "attachments": [], "slices": [],
+                      "rules": True, "user": u, "groups": g, "attrs": A("get", "", "pods", "p", ns)})
+
+json.dump(cases, open(sys.argv[1], "w"), separators=(",", ":"), sort_keys=True)
 print(len(cases), "cases")

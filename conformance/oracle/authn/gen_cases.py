@@ -17,7 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import ec as _ec, rsa as _rsa
 for _n, _mk in (("main2", lambda: _rsa.generate_private_key(65537, 2048)),
                 ("ec256", lambda: _ec.generate_private_key(_ec.SECP256R1())),
                 ("ec384", lambda: _ec.generate_private_key(_ec.SECP384R1())),
-                ("ec521", lambda: _ec.generate_private_key(_ec.SECP521R1()))):
+                ("ec521", lambda: _ec.generate_private_key(_ec.SECP521R1())),
+                ("ec521b", lambda: _ec.generate_private_key(_ec.SECP521R1()))):
     if _n not in keys:
         _k = _mk()
         keys[_n] = _k.private_bytes(_ser.Encoding.PEM, _ser.PrivateFormat.PKCS8, _ser.NoEncryption()).decode()
@@ -180,6 +181,17 @@ for sk, vk, nm in (("main2", ("main", "main2"), "new-key-trusted"),
                    ("other", ("main", "main2"), "unknown-key")):
     add(f"rotate-{nm}", tok(signKey=sk), verify=vk)
     add(f"rotate-{nm}-nokid", tok(signKey=sk, noKid=True), verify=vk)
+# A P-521 key that did NOT sign the token: with no `kid` every trusted key is
+# tried, so the ES512 signature check itself decides (a wrong key must fail).
+add("ec521-nokid-vs-ec521b-only", tok(signKey="ec521", noKid=True), verify=("ec521b",))
+add("ec521b-nokid-vs-ec521-only", tok(signKey="ec521b", noKid=True), verify=("ec521",))
+add("ec521-nokid-wrong-then-right", tok(signKey="ec521", noKid=True), verify=("ec521b", "ec521"))
+add("ec521-nokid-right-then-wrong", tok(signKey="ec521", noKid=True), verify=("ec521", "ec521b"))
+add("ec521-kid-vs-ec521b-only", tok(signKey="ec521"), verify=("ec521b",))
+add("ec521-nokid-vs-ec384-ec521b", tok(signKey="ec521", noKid=True), verify=("ec384", "ec521b"))
+add("ec521-expired", tok(signKey="ec521", exp=PAST), verify=("ec521",))
+add("ec521-aud-mismatch", tok(signKey="ec521", aud=["https://other"]), verify=("ec521",))
+add("ec521-bound-pod", tok(signKey="ec521", k8s=k8s(pod=dict(name="app-pod", uid="pod-uid"))), verify=("ec521",))
 add("rotate-duplicate-key", tok(signKey="main"), verify=("main", "main"))
 add("rotate-nokid-three-wrong", tok(signKey="other", noKid=True), verify=("main", "main2", "ec256"))
 add("rotate-three-mixed-nokid", tok(signKey="ec384", noKid=True), verify=("main", "ec256", "ec384"))

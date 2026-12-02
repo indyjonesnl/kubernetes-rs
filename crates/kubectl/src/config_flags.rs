@@ -125,6 +125,8 @@ pub struct AuthInfo {
     pub impersonate_user_extra: BTreeMap<String, Vec<String>>,
     pub username: String,
     pub password: String,
+    /// `AuthInfo.Exec`: the client.authentication.k8s.io credential plugin.
+    pub exec: Option<kubernetes_rs_client::exec_auth::ExecConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -202,6 +204,13 @@ pub fn load_from_file(path: &Path) -> std::io::Result<Config> {
         resolve(&mut n.user.client_certificate);
         resolve(&mut n.user.client_key);
         resolve(&mut n.user.token_file);
+        // ResolveLocalPaths (loader.go:610): an exec command containing a path
+        // separator is relative to the kubeconfig's directory.
+        if let Some(e) = n.user.exec.as_mut() {
+            if e.command.contains('/') {
+                resolve(&mut e.command);
+            }
+        }
         c.auth_infos.insert(n.name, n.user);
     }
     for n in raw.contexts {
@@ -671,6 +680,7 @@ pub fn build_api_client(
         "client-certificate-data",
     )?;
     let key = data_or_file(&a.client_key_data, &a.client_key, "client-key-data")?;
+    validate_exec(a)?;
     let token = bearer_token(a)?;
     if token.is_some() && !a.username.is_empty() {
         return Err("username/password or bearer token may be set, but not both".to_string());
@@ -690,7 +700,76 @@ pub fn build_api_client(
             .with_basic_auth(&a.username, &a.password)
             .map_err(|e| e.to_string())?;
     }
+    if let Some(exec) = &a.exec {
+        // rest/transport.go:122-137: `ConfigToExecCluster` only when
+        // provideClusterInfo, then `exec.GetAuthenticator` +
+        // `UpdateTransportConfig`.
+        let cluster = exec
+            .provide_cluster_info
+            .then(|| exec_cluster(c, ca_for_exec(c)))
+            .transpose()?;
+        let auth = kubernetes_rs_client::exec_auth::Authenticator::new(exec, cluster)?;
+        client = client.with_exec_authenticator(std::sync::Arc::new(auth));
+    }
     Ok(client)
+}
+
+/// `ConfigToExecCluster` (rest/exec.go:36): the cluster the plugin is told
+/// about (`KUBERNETES_EXEC_INFO`). The CA is the resolved data (inline or file).
+fn exec_cluster(
+    c: &Cluster,
+    ca: Option<Vec<u8>>,
+) -> Result<kubernetes_rs_client::exec_auth::Cluster, String> {
+    Ok(kubernetes_rs_client::exec_auth::Cluster {
+        server: c.server.clone(),
+        tls_server_name: c.tls_server_name.clone(),
+        insecure_skip_tls_verify: c.insecure_skip_tls_verify,
+        certificate_authority_data: ca.unwrap_or_default(),
+        proxy_url: String::new(),
+        disable_compression: c.disable_compression,
+    })
+}
+
+fn ca_for_exec(c: &Cluster) -> Option<Vec<u8>> {
+    data_or_file(
+        &c.certificate_authority_data,
+        &c.certificate_authority,
+        "certificate-authority-data",
+    )
+    .ok()
+    .flatten()
+}
+
+/// The exec half of `validateAuthInfo` (clientcmd/validation.go:308-335).
+fn validate_exec(a: &AuthInfo) -> Result<(), String> {
+    let Some(e) = &a.exec else {
+        return Ok(());
+    };
+    let mut errs: Vec<String> = Vec::new();
+    if e.command.is_empty() {
+        errs.push("command must be specified to use exec authentication plugin".into());
+    }
+    if e.api_version.is_empty() {
+        errs.push("apiVersion must be specified to use exec authentication plugin".into());
+    }
+    if e.env.iter().any(|v| v.name.is_empty()) {
+        errs.push("env variable name must be specified to use exec authentication plugin".into());
+    }
+    match e.interactive_mode.as_str() {
+        "" => {
+            errs.push("interactiveMode must be specified to use exec authentication plugin".into())
+        }
+        "Never" | "IfAvailable" | "Always" => {}
+        other => errs.push(format!("invalid interactiveMode: {other:?}")),
+    }
+    if let Err(err) = kubernetes_rs_client::exec_auth::validate_plugin_policy(&e.plugin_policy) {
+        errs.push(format!("allowlist misconfiguration: {err}"));
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("[{}]", errs.join(", ")))
+    }
 }
 
 /// The loading rules for a `--kubeconfig` flag (`ExplicitPath`) or, without

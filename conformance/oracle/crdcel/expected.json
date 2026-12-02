@@ -1,0 +1,872 @@
+[
+ {
+  "errors": [],
+  "id": "plain-0",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.a < self.b"
+  ],
+  "id": "plain-1",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: b evaluating rule: self.a < self.b"
+  ],
+  "id": "plain-2",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: a evaluating rule: self.a < self.b"
+  ],
+  "id": "plain-3",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a < self.b"
+  ],
+  "id": "plain-4",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.a < self.b"
+  ],
+  "id": "message-0",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: a must be less than b"
+  ],
+  "id": "message-1",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: padded"
+  ],
+  "id": "message-2",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: multi\nline"
+  ],
+  "id": "message-3",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: a=5"
+  ],
+  "id": "msgexpr-0",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: xy"
+  ],
+  "id": "msgexpr-1",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-2",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-3",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-4",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-5",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-6",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: static"
+  ],
+  "id": "msgexpr-7",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: ge"
+  ],
+  "id": "msgexpr-8",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: got 5"
+  ],
+  "id": "msgexpr-no-message",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: neg"
+  ],
+  "id": "reason-FieldValueInvalid",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec: Invalid value: neg"
+  ],
+  "id": "reason-nested-FieldValueInvalid",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Forbidden: neg"
+  ],
+  "id": "reason-FieldValueForbidden",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec: Forbidden: neg"
+  ],
+  "id": "reason-nested-FieldValueForbidden",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Required value: neg"
+  ],
+  "id": "reason-FieldValueRequired",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec: Required value: neg"
+  ],
+  "id": "reason-nested-FieldValueRequired",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Duplicate value"
+  ],
+  "id": "reason-FieldValueDuplicate",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec: Duplicate value"
+  ],
+  "id": "reason-nested-FieldValueDuplicate",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.a: Invalid value: bad path"
+  ],
+  "id": "fieldpath-0",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.b: Invalid value: bad path"
+  ],
+  "id": "fieldpath-1",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.c.d: Invalid value: bad path"
+  ],
+  "id": "fieldpath-2",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: bad path"
+  ],
+  "id": "fieldpath-3",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.m[k]: Invalid value: bad path"
+  ],
+  "id": "fieldpath-4",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: bad path"
+  ],
+  "id": "fieldpath-5",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.s: Invalid value: bad path"
+  ],
+  "id": "fieldpath-6",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.a: Forbidden: no"
+  ],
+  "id": "fieldpath-reason",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: 3: failed rule: self > 5"
+  ],
+  "id": "scalar-int",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"bcd\": failed rule: self.startsWith('a')"
+  ],
+  "id": "scalar-str",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: false: failed rule: self"
+  ],
+  "id": "scalar-bool",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: 1.25: failed rule: self > 1.5"
+  ],
+  "id": "scalar-num",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: size(self) > 2"
+  ],
+  "id": "array-fail",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: size(self) > 2"
+  ],
+  "id": "map-fail",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "null-skipped",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: 0: failed rule: type(self) == int ? self > 1 : self != ''"
+  ],
+  "id": "int-or-string",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"\": failed rule: type(self) == int ? self > 1 : self != ''"
+  ],
+  "id": "int-or-string-str",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: m1",
+   "root: Invalid value: m2"
+  ],
+  "id": "multi-rule",
+  "ok": true,
+  "remainingBudget": 9999989,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:19: undefined field 'zzz'\n | self.a > 0 && self.zzz > 0\n | ..................^"
+  ],
+  "id": "rt-nosuchkey",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: b evaluating rule: self.b > 0"
+  ],
+  "id": "rt-nosuchkey-opt",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: 10 / self.a > 0"
+  ],
+  "id": "rt-divzero",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": index out of bounds: 5 evaluating rule: self.l[5] > 0"
+  ],
+  "id": "rt-index",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": integer overflow evaluating rule: self.a + 9223372036854775807 > 0"
+  ],
+  "id": "rt-overflow",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: has(self.a) && self.a > 0"
+  ],
+  "id": "rt-has-ok",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: custom"
+  ],
+  "id": "rt-msg-on-error",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "nest-ok",
+  "ok": true,
+  "remainingBudget": 9999982,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec.byName[a]: Invalid value: positive",
+   "root.spec.byName[c]: Invalid value: positive",
+   "root.spec.items[0]: Invalid value: item order",
+   "root.spec.items[2]: Invalid value: item order",
+   "root.spec.tags[0]: Invalid value: \"\": empty tag",
+   "root.spec.tags[2]: Invalid value: \"\": empty tag",
+   "root.spec: Invalid value: replicas>=min",
+   "root: Invalid value: root cap"
+  ],
+  "id": "nest-bad",
+  "ok": true,
+  "remainingBudget": 9999964,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "trans-create",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "trans-update-ok",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: a must not decrease"
+  ],
+  "id": "trans-update-bad",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: a evaluating rule: a must not decrease"
+  ],
+  "id": "trans-update-missing-old-field",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "trans-scalar-same",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.s: Invalid value: \"y\": immutable"
+  ],
+  "id": "trans-scalar-diff",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "trans-scalar-new-field",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "optold-create",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.a: Invalid value: 0: oos"
+  ],
+  "id": "optold-update-bad",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "optold-update-ok",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "optold-update-new",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.l[1]: Invalid value: v monotone"
+  ],
+  "id": "trans-listmap",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "trans-list-atomic",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "rat-unchanged",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": [
+   "root.a: Invalid value: 1: a>10"
+  ]
+ },
+ {
+  "errors": [
+   "root.a: Invalid value: 2: a>10"
+  ],
+  "id": "rat-changed",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.a: Invalid value: 2: a>10"
+  ],
+  "id": "rat-new-field",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "rat-parent-unchanged",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": [
+   "root.spec: Invalid value: a>b"
+  ]
+ },
+ {
+  "errors": [
+   "root.spec: Invalid value: a>b"
+  ],
+  "id": "rat-parent-changed",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.l[1]: Invalid value: v>0"
+  ],
+  "id": "rat-listmap",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": [
+   "root.l[0]: Invalid value: v>0"
+  ]
+ },
+ {
+  "errors": [],
+  "id": "rat-list-atomic",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": [
+   "root.l[0]: Invalid value: v>0"
+  ]
+ },
+ {
+  "errors": [
+   "root.m[b]: Invalid value: v>0"
+  ],
+  "id": "rat-map",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": [
+   "root.m[a]: Invalid value: v>0"
+  ]
+ },
+ {
+  "errors": [
+   "root.a: Invalid value: 1: t"
+  ],
+  "id": "rat-transition-not-ratcheted",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "cost-ok",
+  "ok": true,
+  "remainingBudget": 9974437,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": validation failed due to running out of cost budget, no further validation rules will be run"
+  ],
+  "id": "cost-small-budget",
+  "ok": true,
+  "remainingBudget": -1,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": validation failed due to running out of cost budget, no further validation rules will be run"
+  ],
+  "id": "cost-tiny-budget",
+  "ok": true,
+  "remainingBudget": -1,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": validation failed due to running out of cost budget, no further validation rules will be run"
+  ],
+  "id": "cost-rules-drain",
+  "ok": true,
+  "remainingBudget": -1,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.x: Invalid value: x",
+   "root.y: Invalid value: \"object\": validation failed due to running out of cost budget, no further validation rules will be run"
+  ],
+  "id": "cost-second-node",
+  "ok": true,
+  "remainingBudget": -1,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: lower",
+   "root: Invalid value: short"
+  ],
+  "id": "fn-str",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: future"
+  ],
+  "id": "fn-dt",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: short dur"
+  ],
+  "id": "fn-dur",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: small"
+  ],
+  "id": "fn-quantity",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: uniq"
+  ],
+  "id": "fn-set",
+  "ok": true,
+  "remainingBudget": 9999975,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: prefixed"
+  ],
+  "id": "fn-map",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: host"
+  ],
+  "id": "fn-url",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:31: undefined field '__self__'\n | self.__namespace__ > 0 && self.__self__ > 0 && self.__int__ > 0\n | ..............................^\nERROR: <input>:1:52: undefined field '__int__'\n | self.__namespace__ > 0 && self.__self__ > 0 && self.__int__ > 0\n | ...................................................^"
+  ],
+  "id": "fn-escape",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType817769735.()'\n | self.size() > 5\n | .........^"
+  ],
+  "id": "fn-preserve",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.e: Invalid value: name"
+  ],
+  "id": "fn-embedded",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: rootname"
+  ],
+  "id": "fn-root-meta",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: bytes"
+  ],
+  "id": "fn-bytes",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:9: Syntax error: extraneous input '>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n | self.a >> 2\n | ........^"
+  ],
+  "id": "compile-error",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:8: found no matching overload for '_==_' applied to '(int, string)'\n | self.a == 'x'\n | .......^"
+  ],
+  "id": "compile-type-error",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:1: undeclared reference to 'foo' (in container '')\n | foo > 1\n | ^"
+  ],
+  "id": "compile-undeclared",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: cel expression must evaluate to a bool"
+  ],
+  "id": "compile-nonbool",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "compile-empty-rule",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ }
+]

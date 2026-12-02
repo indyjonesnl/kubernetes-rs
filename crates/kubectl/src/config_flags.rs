@@ -690,6 +690,15 @@ pub fn build_api_client(
             .with_basic_auth(&a.username, &a.password)
             .map_err(|e| e.to_string())?;
     }
+    // `NewBearerAuthWithRefreshRoundTripper` (transport/round_trippers.go):
+    // a `tokenFile` is re-read periodically (cached file token source,
+    // transport/token_source.go), not frozen at startup. The initial read
+    // above keeps the file-missing error and the fixed fallback.
+    if a.token.is_empty() && !a.token_file.is_empty() {
+        client = client
+            .with_bearer_token_file(&a.token_file)
+            .map_err(|e| format!("{e:#}"))?;
+    }
     Ok(client)
 }
 

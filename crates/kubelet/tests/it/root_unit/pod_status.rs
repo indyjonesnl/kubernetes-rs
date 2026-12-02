@@ -101,7 +101,15 @@ mod tests {
         let s = generate_api_pod_status(&pod, input(Phase::Running));
         let c = s.conditions.unwrap();
         let types: Vec<&str> = c.iter().map(|c| c.condition_type.as_str()).collect();
-        assert_eq!(types, vec!["example.com/gate", "DisruptionTarget", "Ready"]);
+        assert_eq!(
+            types,
+            vec![
+                "example.com/gate",
+                "DisruptionTarget",
+                "Ready",
+                "PodScheduled"
+            ]
+        );
         // The stale kubelet-owned Ready=False is replaced by the fresh one.
         assert_eq!(c[2].status, "True");
     }
@@ -268,7 +276,9 @@ mod tests {
             .into_iter()
             .map(|c| c.condition_type)
             .collect();
-        assert_eq!(types, vec!["DisruptionTarget", "Ready"]);
+        // generateAPIPodStatus always appends PodScheduled last
+        // (kubelet_pods.go:2012-2016).
+        assert_eq!(types, vec!["DisruptionTarget", "Ready", "PodScheduled"]);
     }
 
     #[test]

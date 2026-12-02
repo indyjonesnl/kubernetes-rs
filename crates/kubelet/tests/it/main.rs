@@ -59,6 +59,7 @@ mod oom_watcher;
 mod oracle_allocation;
 mod oracle_nodealloc;
 mod oracle_podphase;
+mod oracle_podstatus;
 mod pc_unit;
 mod pluginmanager_unit;
 mod pod_overhead_test;

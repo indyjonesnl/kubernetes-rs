@@ -891,7 +891,7 @@ pub fn validate_custom_resource_phase(
         None => match phase {
             CrPhase::Schema => validate_custom_resource_schema(crd, version, cr),
             CrPhase::Cel => {
-                crate::handlers::cel_validation::validate_cr_against_crd(crd, version, cr, None)
+                crate::handlers::cel_validation::validate_cr_cel_upstream(crd, version, cr, None)
             }
         },
         Some(old) => validate_custom_resource_with_ratcheting(crd, version, cr, old, phase),
@@ -930,7 +930,6 @@ fn validate_custom_resource_with_ratcheting(
     old_cr: &CustomResource,
     phase: CrPhase,
 ) -> Result<()> {
-    use crate::handlers::cel_validation::evaluate_cr_rules_with_paths;
     use crate::handlers::ratcheting::is_ratcheted;
     use kubernetes_rs_common::schema_validation::ValidationIssue;
 
@@ -945,6 +944,16 @@ fn validate_custom_resource_with_ratcheting(
             "Version {} is not served",
             version
         )));
+    }
+    // CEL rules: one `celValidator.Validate` over the whole object
+    // (strategy.go:305-312), which does its own CorrelatedObject ratcheting.
+    if phase == CrPhase::Cel {
+        return crate::handlers::cel_validation::validate_cr_cel_upstream(
+            crd,
+            version,
+            cr,
+            Some(old_cr),
+        );
     }
     let Some(root_schema) = crd_version
         .schema
@@ -970,11 +979,6 @@ fn validate_custom_resource_with_ratcheting(
         cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let old_extra_specs: HashMap<&str, &serde_json::Value> =
         old_cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    // One `celconfig.RuntimeCELCostBudget` for the whole custom resource
-    // (strategy.go:309), spent across every top-level property below.
-    let mut remaining_budget = kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
-
-    let mut unratcheted_cel: Vec<String> = Vec::new();
     for (key, prop_schema) in properties {
         let (new_val, old_val) = match key.as_str() {
             "spec" => (cr.spec.as_ref(), old_cr.spec.as_ref()),
@@ -989,12 +993,8 @@ fn validate_custom_resource_with_ratcheting(
         let old_val = old_val.cloned();
         let old_val_ref = old_val.as_ref();
 
-        // 1) Schema issues.
-        let issues: Vec<ValidationIssue> = if phase == CrPhase::Schema {
-            SchemaValidator::collect_issues(prop_schema, new_val)
-        } else {
-            Vec::new()
-        };
+        // Schema issues.
+        let issues: Vec<ValidationIssue> = SchemaValidator::collect_issues(prop_schema, new_val);
         for issue in issues {
             let ratcheted = match old_val_ref {
                 Some(old) => is_ratcheted(prop_schema, old, new_val, &issue.path),
@@ -1006,47 +1006,9 @@ fn validate_custom_resource_with_ratcheting(
                 ));
             }
         }
-
-        // 2) CEL rule failures.
-        if phase != CrPhase::Cel {
-            continue;
-        }
-        let failures =
-            evaluate_cr_rules_with_paths(prop_schema, new_val, old_val_ref, &mut remaining_budget)?;
-        for f in failures {
-            let ratcheted = if f.is_transition {
-                false
-            } else if let Some(old) = old_val_ref {
-                is_ratcheted(prop_schema, old, new_val, &f.path)
-            } else {
-                false
-            };
-            if !ratcheted {
-                let path_str = render_path_with_map_keys(&f.path, &f.map_key_positions);
-                let msg = if path_str.is_empty() {
-                    f.message.clone()
-                } else {
-                    format!("{}: {}", path_str, f.message)
-                };
-                unratcheted_cel.push(msg);
-            }
-        }
     }
 
-    // Upstream's validator accumulates every rule error into one aggregate
-    // (field.ErrorList), so a request that fails several rules reports all of
-    // them, e.g. the six paths asserted by
-    // test/e2e/apimachinery/crd_validation_ratcheting.go:807-816.
-    match unratcheted_cel.len() {
-        0 => Ok(()),
-        1 => Err(kubernetes_rs_common::Error::InvalidResource(
-            unratcheted_cel.remove(0),
-        )),
-        _ => Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "[{}]",
-            unratcheted_cel.join(", ")
-        ))),
-    }
+    Ok(())
 }
 
 /// Render the K8s-style path for a sub-tree issue. Object segments under a
@@ -1067,32 +1029,6 @@ fn render_full_path(path: &[kubernetes_rs_common::schema_validation::PathSeg]) -
             kubernetes_rs_common::schema_validation::PathSeg::Index(i) => {
                 out.push_str(&format!("[{}]", i));
             }
-        }
-    }
-    out
-}
-
-/// Like [`render_full_path`] but renders `additionalProperties` keys as
-/// `map[key]` (k8s.io/apimachinery field.Path.Key), as the ratcheting e2e
-/// asserts `map[foo].field` (crd_validation_ratcheting.go:807-816).
-fn render_path_with_map_keys(
-    path: &[kubernetes_rs_common::schema_validation::PathSeg],
-    map_key_positions: &[usize],
-) -> String {
-    use kubernetes_rs_common::schema_validation::PathSeg;
-    let mut out = String::new();
-    for (i, seg) in path.iter().enumerate() {
-        match seg {
-            PathSeg::Key(k) if map_key_positions.contains(&i) => {
-                out.push_str(&format!("[{}]", k));
-            }
-            PathSeg::Key(k) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(k);
-            }
-            PathSeg::Index(n) => out.push_str(&format!("[{}]", n)),
         }
     }
     out

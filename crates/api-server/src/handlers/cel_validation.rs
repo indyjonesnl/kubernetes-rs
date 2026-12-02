@@ -1067,6 +1067,51 @@ pub fn validate_cr_rules(
     Ok(())
 }
 
+/// The CR strategy's `celValidator.Validate` call
+/// (`registry/customresource/strategy.go:217-224` create, `:305-312` update):
+/// the whole object against the root structural schema with one
+/// `RuntimeCELCostBudget`, errors rendered as `field.Error` strings and
+/// aggregated. Ratcheting warnings are dropped (the caller has no warning
+/// channel here). Oracle-checked via `conformance/oracle/crdcel`.
+pub fn validate_cr_cel_upstream(
+    crd: &CustomResourceDefinition,
+    version: &str,
+    cr: &CustomResource,
+    old_cr: Option<&CustomResource>,
+) -> Result<()> {
+    let Some(schema) = crd
+        .spec
+        .versions
+        .iter()
+        .find(|v| v.name == version)
+        .and_then(|v| v.schema.as_ref())
+        .and_then(|s| s.open_apiv3_schema.as_ref())
+    else {
+        return Ok(());
+    };
+    if !schema_has_rules(schema) {
+        return Ok(());
+    }
+    let to_value = |c: &CustomResource| serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
+    let obj = to_value(cr);
+    let old = old_cr.map(to_value);
+    let out = validate_cel_expressions(
+        schema,
+        "",
+        &obj,
+        old.as_ref(),
+        kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET,
+    );
+    match out.errors.len() {
+        0 => Ok(()),
+        1 => Err(Error::InvalidResource(out.errors[0].clone())),
+        _ => Err(Error::InvalidResource(format!(
+            "[{}]",
+            out.errors.join(", ")
+        ))),
+    }
+}
+
 /// Convenience: walk every served version's schema and validate CR rules
 /// against `cr`. Only the version the CR was POSTed against is consulted.
 pub fn validate_cr_against_crd(

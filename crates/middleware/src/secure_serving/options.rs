@@ -220,7 +220,10 @@ impl SecureServingOptions {
         let listener = match self.listener.as_ref() {
             None => {
                 let addr = std::net::SocketAddr::new(self.bind_address, self.bind_port as u16);
-                let l = if self.permit_port_sharing || self.permit_address_sharing {
+                // `net.ListenConfig.Listen` always goes through `listenStream`
+                // (SO_REUSEADDR default, somaxconn backlog), with or without
+                // the sharing hooks, so every fresh listener uses this path.
+                let l = if cfg!(unix) || self.permit_port_sharing || self.permit_address_sharing {
                     bind_with_permits(addr, self.permit_port_sharing, self.permit_address_sharing)?
                 } else {
                     std::net::TcpListener::bind(addr)

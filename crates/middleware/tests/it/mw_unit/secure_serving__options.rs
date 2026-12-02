@@ -231,6 +231,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn default_listener_has_so_reuseaddr_and_no_so_reuseport() {
+        let mut o = SecureServingOptions::new();
+        o.bind_address = "127.0.0.1".parse().unwrap();
+        o.bind_port = free_loopback_port() as i32;
+        let info = o.apply_to().unwrap().unwrap();
+        let sock = socket2::SockRef::from(&info.listener);
+        assert!(sock.reuse_address().unwrap(), "SO_REUSEADDR");
+        assert!(!sock.reuse_port().unwrap(), "SO_REUSEPORT");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn address_sharing_alone_does_not_set_so_reuseport() {
         let mut o = SecureServingOptions::new();
         o.bind_address = "127.0.0.1".parse().unwrap();

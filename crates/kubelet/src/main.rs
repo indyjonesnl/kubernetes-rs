@@ -457,6 +457,18 @@ async fn main() -> Result<()> {
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
 
+    // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
+    // Deviation: enforced only when the config file sets `failSwapOn: true`
+    // explicitly. Upstream defaults it to true, but the compose/CI stacks in
+    // this repo run the kubelet on hosts with swap and pass no such setting;
+    // flipping the default is tracked in the K3 consumers issue.
+    if config_file.as_ref().and_then(|c| c.fail_swap_on) == Some(true) {
+        let swap_on = kubernetes_rs_kubelet::swap_util::is_swap_on()
+            .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
+        kubernetes_rs_kubelet::swap_util::check_fail_swap_on(true, swap_on)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
+
     // --node-labels (options.go:110,300-301): parse + validate, then thread
     // into the kubelet for the initial node registration.
     let node_labels = config::parse_node_labels(&args.node_labels)?;

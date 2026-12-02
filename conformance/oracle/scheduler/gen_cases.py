@@ -532,5 +532,52 @@ for i in range(60):
     if rnd2.random() < .2: spec["tolerations"] = [{"key": "dedicated", "operator": "Exists"}]
     add2(P, f"rand-{i}", lpod("p", rnd2.choice([{"app": "web"}, {"app": "web", "ver": "1"}, {"app": "db"}]), topologySpreadConstraints=cs, **spec), nodes=PTS_NODES, pods=PTS_PODS)
 
+# ---- PodTopologySpread default selectors (helper.DefaultSelector): the pod's
+# Services and controller (RC / RS / StatefulSet) feed the default constraints.
+def add3(id, p, args, **objs):
+    c = {"id": f"PodTopologySpread/{id}", "plugin": "PodTopologySpread", "pod": p, "args": args or {},
+         "nodes": PTS_NODES, "pods": PTS_PODS, "namespaces": []}
+    c.update(objs)
+    cases.append(c)
+def svc(name, sel, ns="default"):
+    s = {"metadata": {"name": name, "namespace": ns}, "spec": {}}
+    if sel is not None: s["spec"]["selector"] = sel
+    return s
+def own(kind, name, api="apps/v1", controller=True):
+    return [{"apiVersion": api, "kind": kind, "name": name, "uid": "u-" + name, "controller": controller}]
+def dpod(labels, owners=None, ns="default"):
+    p = lpod("p", labels, ns=ns)
+    if owners: p["metadata"]["ownerReferences"] = owners
+    return p
+SYS = {"defaultingType": "System"}
+LST = {"defaultingType": "List", "defaultConstraints": [tsc(1, "zone", "ScheduleAnyway", sel=None), tsc(2, "kubernetes.io/hostname", "DoNotSchedule", sel=None)]}
+RS = lambda name, sel, ns="default": {"metadata": {"name": name, "namespace": ns}, "spec": {"selector": sel}}
+RC = lambda name, sel, ns="default": {"metadata": {"name": name, "namespace": ns}, "spec": {"selector": sel}}
+for dn, da in (("sys", SYS), ("list", LST)):
+    add3(dn + "-svc-match", dpod({"app": "web"}), da, services=[svc("s", {"app": "web"})])
+    add3(dn + "-svc-nomatch", dpod({"app": "web"}), da, services=[svc("s", {"app": "db"})])
+    add3(dn + "-svc-nil-selector", dpod({"app": "web"}), da, services=[svc("s", None)])
+    add3(dn + "-svc-other-ns", dpod({"app": "web"}), da, services=[svc("s", {"app": "web"}, ns="ns-a")])
+    add3(dn + "-svc-merge", dpod({"app": "web", "ver": "1"}), da, services=[svc("a", {"app": "web"}), svc("b", {"ver": "1"})])
+    add3(dn + "-svc-empty-selector", dpod({"app": "web"}), da, services=[svc("s", {})])
+    add3(dn + "-rc-owner", dpod({"app": "web"}, own("ReplicationController", "rc1", "v1")), da, replicationControllers=[RC("rc1", {"app": "web"})])
+    add3(dn + "-rc-missing", dpod({"app": "web"}, own("ReplicationController", "rc1", "v1")), da)
+    add3(dn + "-rc-nil-selector", dpod({"app": "web"}, own("ReplicationController", "rc1", "v1")), da, replicationControllers=[{"metadata": {"name": "rc1", "namespace": "default"}, "spec": {}}])
+    add3(dn + "-rs-labels", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchLabels": {"app": "web"}})])
+    add3(dn + "-rs-exprs", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchExpressions": [{"key": "app", "operator": "In", "values": ["web", "db"]}]})])
+    add3(dn + "-rs-notin", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["db"]}]})])
+    add3(dn + "-rs-empty-selector", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {})])
+    add3(dn + "-rs-bad-selector", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchExpressions": [{"key": "app", "operator": "Bogus"}]})])
+    add3(dn + "-rs-plus-svc", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchLabels": {"app": "web"}})], services=[svc("s", {"app": "web"})])
+    add3(dn + "-rs-wrong-version", dpod({"app": "web"}, own("ReplicaSet", "rs1", "extensions/v1beta1")), da, replicaSets=[RS("rs1", {"matchLabels": {"app": "web"}})])
+    add3(dn + "-rs-not-controller", dpod({"app": "web"}, own("ReplicaSet", "rs1", controller=False)), da, replicaSets=[RS("rs1", {"matchLabels": {"app": "web"}})])
+    add3(dn + "-rs-other-ns", dpod({"app": "web"}, own("ReplicaSet", "rs1")), da, replicaSets=[RS("rs1", {"matchLabels": {"app": "web"}}, ns="ns-a")])
+    add3(dn + "-ss-owner", dpod({"app": "web"}, own("StatefulSet", "ss1")), da, statefulSets=[RS("ss1", {"matchLabels": {"app": "web"}})])
+    add3(dn + "-deployment-owner", dpod({"app": "web"}, own("Deployment", "d1")), da, replicaSets=[RS("d1", {"matchLabels": {"app": "web"}})])
+    add3(dn + "-job-owner", dpod({"app": "web"}, own("Job", "j1", "batch/v1")), da, services=[svc("s", {"app": "web"})])
+    add3(dn + "-no-labels-no-owner", dpod({}), da)
+    add3(dn + "-svc-selects-nolabel-pod", dpod({}), da, services=[svc("s", {"app": "web"})])
+    add3(dn + "-rc-and-svc-merge", dpod({"app": "web", "ver": "1"}, own("ReplicationController", "rc1", "v1")), da, replicationControllers=[RC("rc1", {"ver": "1"})], services=[svc("s", {"app": "web"})])
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

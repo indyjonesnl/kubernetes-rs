@@ -10,7 +10,7 @@
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-691 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+739 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -58,8 +58,14 @@ preferred), invalid selectors; topology spread with hard and soft constraints,
 minDomains, node inclusion policies, label keys, default constraints (List and
 System); image locality with shared, tiny and huge images. 0 pinned divergences.
 
+Default selectors for PodTopologySpread scoring (`helper.DefaultSelector`,
+System and List defaulting; 48 cases, seed-free): Services (match, nil / empty
+selector, other namespace, merge) and the pod's controller (RC label map,
+ReplicaSet / StatefulSet selectors with expressions, empty and invalid
+selectors, missing owner, non-controller reference, unsupported kinds and
+versions) fed to the informer factory; no divergence found.
+
 ## Not covered (issues filed)
 VolumeBinding/Restrictions/Zone/NodeVolumeLimits, DynamicResources,
 preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
-hints), Services/controller-derived default selectors for PodTopologySpread
-scoring.
+hints).

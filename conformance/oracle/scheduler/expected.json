@@ -43890,5 +43890,2128 @@
   "preScore": {
    "code": "Success"
   }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-match",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-nomatch",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-nil-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-other-ns",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-merge",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n2",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n3",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n4",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n5",
+    "normalized": 50,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 100,
+    "score": 2
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-empty-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rc-owner",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rc-missing",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rc-nil-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-labels",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-exprs",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-notin",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-empty-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-bad-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-plus-svc",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-wrong-version",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-not-controller",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rs-other-ns",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-ss-owner",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-deployment-owner",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-job-owner",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "name": "n2",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n3",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n4",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n5",
+    "normalized": 66,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 66,
+    "score": 4
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-no-labels-no-owner",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-svc-selects-nolabel-pod",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/sys-rc-and-svc-merge",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n2",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n3",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n4",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n5",
+    "normalized": 50,
+    "score": 4
+   },
+   {
+    "name": "n6",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "name": "n7",
+    "normalized": 100,
+    "score": 2
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-match",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-nomatch",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-nil-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-other-ns",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-merge",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 0,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 100,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-empty-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rc-owner",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rc-missing",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rc-nil-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-labels",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-exprs",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n3",
+    "normalized": 50,
+    "score": 5
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 50,
+    "score": 5
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-notin",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-empty-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-bad-selector",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-plus-svc",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-wrong-version",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-not-controller",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rs-other-ns",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-ss-owner",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-deployment-owner",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-job-owner",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) didn't match pod topology spread constraints"
+     ]
+    },
+    "name": "n1",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 33,
+    "score": 6
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 83,
+    "score": 3
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 100,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 33,
+    "score": 6
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-no-labels-no-owner",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-svc-selects-nolabel-pod",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "PodTopologySpread/list-rc-and-svc-merge",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4",
+    "normalized": 100,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5",
+    "normalized": 0,
+    "score": 2
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7",
+    "normalized": 100,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
  }
 ]

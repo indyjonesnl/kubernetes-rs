@@ -18,30 +18,71 @@ use kubernetes_rs_scheduler::in_tree::{
     new_filter_plugin, new_pre_filter_plugin, new_pre_score_plugin, new_score_plugin,
     FilterPluginArgs,
 };
-use kubernetes_rs_scheduler::pod_topology_spread_score::DefaultSelectorInputs;
+use kubernetes_rs_scheduler::pod_topology_spread_score::{
+    default_selector_owner, DefaultSelectorInputs, OwnerKind, OwnerSelector,
+};
 use kubernetes_rs_scheduler::scheduler_config::ResourceSpec;
 use kubernetes_rs_scheduler::score::{ResourceAllocationScorer, Strategy};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
-/// The handle's listers: no services or controllers, and the case's
-/// namespaces (`SetupPluginWithInformers` feeds the namespace lister).
-struct EmptyListers {
+/// The handle's listers: the case's namespaces (`SetupPluginWithInformers`
+/// feeds the namespace lister) and the Services, ReplicationControllers,
+/// ReplicaSets and StatefulSets of its informer factory.
+struct CaseListers {
     namespaces: Vec<kubernetes_rs_common::resources::Namespace>,
+    services: Vec<kubernetes_rs_common::resources::Service>,
+    replication_controllers: Vec<kubernetes_rs_common::resources::ReplicationController>,
+    replica_sets: Vec<kubernetes_rs_common::resources::ReplicaSet>,
+    stateful_sets: Vec<kubernetes_rs_common::resources::StatefulSet>,
+}
+
+fn ns_of(pod: &Pod) -> &str {
+    pod.metadata.namespace.as_deref().unwrap_or("default")
 }
 
 #[async_trait]
-impl Handle for EmptyListers {
+impl Handle for CaseListers {
     async fn list_namespaces(
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::Namespace>, String> {
         Ok(self.namespaces.clone())
     }
 
-    async fn default_selector_inputs(&self, _pod: &Pod) -> Result<DefaultSelectorInputs, String> {
+    /// The listers' answers to `helper.DefaultSelector`, by namespace and name
+    /// (what `read_default_selector_inputs` reads from storage).
+    async fn default_selector_inputs(&self, pod: &Pod) -> Result<DefaultSelectorInputs, String> {
+        let ns = ns_of(pod);
+        let in_ns = |m: &kubernetes_rs_common::types::ObjectMeta| {
+            m.namespace.as_deref().unwrap_or("default") == ns
+        };
+        let service_selectors = self
+            .services
+            .iter()
+            .filter(|s| in_ns(&s.metadata))
+            .map(|s| s.spec.selector.clone())
+            .collect();
+        let owner = match default_selector_owner(pod) {
+            None => None,
+            Some((OwnerKind::ReplicationController, name)) => self
+                .replication_controllers
+                .iter()
+                .find(|o| in_ns(&o.metadata) && o.metadata.name == name)
+                .map(|rc| OwnerSelector::ReplicationController(rc.spec.selector.clone())),
+            Some((OwnerKind::ReplicaSet, name)) => self
+                .replica_sets
+                .iter()
+                .find(|o| in_ns(&o.metadata) && o.metadata.name == name)
+                .map(|rs| OwnerSelector::Selector(Some(rs.spec.selector.clone()))),
+            Some((OwnerKind::StatefulSet, name)) => self
+                .stateful_sets
+                .iter()
+                .find(|o| in_ns(&o.metadata) && o.metadata.name == name)
+                .map(|ss| OwnerSelector::Selector(Some(ss.spec.selector.clone()))),
+        };
         Ok(DefaultSelectorInputs {
-            service_selectors: Vec::new(),
-            owner: None,
+            service_selectors,
+            owner,
         })
     }
 }
@@ -147,7 +188,14 @@ async fn rust_async(c: &Value) -> Value {
         .get("namespaces")
         .map(|v| serde_json::from_value(v.clone()).unwrap())
         .unwrap_or_default();
-    let h = EmptyListers { namespaces };
+    let objs = |k: &str| c.get(k).cloned().unwrap_or(Value::Array(Vec::new()));
+    let h = CaseListers {
+        namespaces,
+        services: serde_json::from_value(objs("services")).unwrap(),
+        replication_controllers: serde_json::from_value(objs("replicationControllers")).unwrap(),
+        replica_sets: serde_json::from_value(objs("replicaSets")).unwrap(),
+        stateful_sets: serde_json::from_value(objs("statefulSets")).unwrap(),
+    };
     let mut state = CycleState::new();
     let mut out = Map::new();
     let mut skip_filter = false;

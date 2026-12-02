@@ -15,6 +15,7 @@ import (
 	"sort"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -47,6 +48,13 @@ type Case struct {
 	// Namespaces known to the informer factory (InterPodAffinity's
 	// namespaceSelector resolution).
 	Namespaces []v1.Namespace `json:"namespaces"`
+	// Objects the informer factory holds for PodTopologySpread's default
+	// selector (helper.DefaultSelector): Services, ReplicationControllers,
+	// ReplicaSets and StatefulSets.
+	Services               []v1.Service               `json:"services"`
+	ReplicationControllers []v1.ReplicationController `json:"replicationControllers"`
+	ReplicaSets            []appsv1.ReplicaSet        `json:"replicaSets"`
+	StatefulSets           []appsv1.StatefulSet       `json:"statefulSets"`
 }
 
 type St struct {
@@ -137,6 +145,18 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 	var objs []runtime.Object
 	for i := range c.Namespaces {
 		objs = append(objs, &c.Namespaces[i])
+	}
+	for i := range c.Services {
+		objs = append(objs, &c.Services[i])
+	}
+	for i := range c.ReplicationControllers {
+		objs = append(objs, &c.ReplicationControllers[i])
+	}
+	for i := range c.ReplicaSets {
+		objs = append(objs, &c.ReplicaSets[i])
+	}
+	for i := range c.StatefulSets {
+		objs = append(objs, &c.StatefulSets[i])
 	}
 	switch c.Plugin {
 	case "ImageLocality":

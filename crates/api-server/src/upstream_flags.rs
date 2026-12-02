@@ -109,6 +109,17 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub etcd_keyfile: Option<String>,
 
+    /// `--cors-allowed-origins` (server_run_options.go:178): comma separated
+    /// regular expressions; a request whose `Origin` matches one gets the
+    /// CORS headers (`WithCORS`). Empty: no CORS support.
+    #[arg(long, value_delimiter = ',')]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// `--strict-transport-security-directives` (serving.go:178): the
+    /// `Strict-Transport-Security` directives, joined with `; ` (`WithHSTS`).
+    #[arg(long, value_delimiter = ',')]
+    pub strict_transport_security_directives: Vec<String>,
+
     /// `--profiling` (feature.go:54). No pprof handlers are served.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
@@ -291,6 +302,25 @@ impl UpstreamCompatArgs {
         }
     }
 
+    /// `WithCORS`'s set-up (`None` when `--cors-allowed-origins` is empty).
+    /// An invalid pattern is upstream's fatal "Invalid CORS allowed origin".
+    pub fn cors(&self) -> Result<Option<kubernetes_rs_middleware::cors::Cors>, String> {
+        kubernetes_rs_middleware::cors::Cors::new(
+            &self.cors_allowed_origins,
+            None,
+            None,
+            None,
+            "true",
+        )
+    }
+
+    /// `WithHSTS`'s header value (`None` when no directive is configured).
+    pub fn hsts(&self) -> Option<axum::http::HeaderValue> {
+        kubernetes_rs_middleware::hsts::hsts_header_value(
+            &self.strict_transport_security_directives,
+        )
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is
@@ -454,6 +484,25 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn cors_and_hsts_flags_parse() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        let a = parse(&[
+            "--cors-allowed-origins=^https://a\\.io$,b\\.io",
+            "--strict-transport-security-directives=max-age=1,includeSubDomains",
+        ]);
+        assert_eq!(a.cors_allowed_origins.len(), 2);
+        assert!(a.cors().unwrap().is_some());
+        assert_eq!(a.hsts().unwrap(), "max-age=1; includeSubDomains");
+        assert!(parse(&[]).cors().unwrap().is_none());
+        assert!(parse(&[]).hsts().is_none());
+        assert!(parse(&["--cors-allowed-origins=(unclosed"]).cors().is_err());
     }
 
     #[test]

@@ -87,6 +87,7 @@ pub async fn create_token_review(
         }
         Err(e) => Err(e.to_string()),
     };
+    let authn_error = authn.as_ref().err().cloned().unwrap_or_default();
     let status = if let Ok((claims, matched_audiences)) = authn {
         // Valid service account token
         TokenReviewStatus {
@@ -157,9 +158,14 @@ pub async fn create_token_review(
             authenticated: Some(false),
             user: None,
             audiences: None,
+            // `Status.Error = err.Error()` (tokenreview/storage.go:88-93);
+            // nothing when no authenticator claimed the token.
             error: Some(
-                "Token authentication failed - not a valid service account token".to_string(),
-            ),
+                state
+                    .token_manager
+                    .authenticator_error_text(&token_review.spec.token, &authn_error),
+            )
+            .filter(|e| !e.is_empty()),
         }
     };
 

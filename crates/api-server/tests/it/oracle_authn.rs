@@ -142,13 +142,7 @@ async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Va
             // `AuthenticateToken` returns `(nil, false, nil)` for a token that
             // is not ours (`hasCorrectIssuer`); the filter reads that as "not
             // authenticated", not an error (middleware: `sa_errored`).
-            let e = if tm.has_correct_issuer(token) {
-                e.strip_prefix("Authentication error: Invalid token: ")
-                    .unwrap_or(&e)
-                    .to_string()
-            } else {
-                String::new()
-            };
+            let e = tm.authenticator_error_text(token, &e);
             json!({"authenticated": false, "error": e})
         }
     }

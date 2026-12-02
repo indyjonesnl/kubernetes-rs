@@ -854,6 +854,23 @@ impl TokenManager {
         self.check_issuer(token).is_ok() && parse_signed_header(token).is_some()
     }
 
+    /// The text `err.Error()` would carry for a rejected token, as callers that
+    /// surface it (TokenReview `status.error`,
+    /// `pkg/registry/authentication/tokenreview/storage.go:88-93`) print it.
+    /// `AuthenticateToken` returns `(nil, false, nil)` for a token that is not
+    /// ours (`hasCorrectIssuer`), so there is no error then: the empty string.
+    /// `failure` is the Rust error text of the rejection; the "Authentication
+    /// error: Invalid token: " wrapper is ours, not upstream's.
+    pub fn authenticator_error_text(&self, token: &str, failure: &str) -> String {
+        if !self.has_correct_issuer(token) {
+            return String::new();
+        }
+        failure
+            .strip_prefix("Authentication error: Invalid token: ")
+            .unwrap_or(failure)
+            .to_string()
+    }
+
     fn check_issuer(&self, token: &str) -> std::result::Result<(), String> {
         if token.trim_start().starts_with('{') {
             return Err("not a compact JWT".to_string());

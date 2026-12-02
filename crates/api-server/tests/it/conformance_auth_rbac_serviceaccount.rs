@@ -765,9 +765,12 @@ async fn token_review_rejects_invalid_token() {
         body["status"]["authenticated"], false,
         "invalid token must NOT authenticate: {body}"
     );
+    // `Status.Error = err.Error()` only when an authenticator errored
+    // (pkg/registry/authentication/tokenreview/storage.go:88-93); a token
+    // that no authenticator claims is `(nil, false, nil)`: no error text.
     assert!(
-        body["status"]["error"].as_str().is_some(),
-        "TokenReviewStatus.error must be set for failed auth: {body}"
+        body["status"].get("error").is_none(),
+        "an unclaimed token carries no TokenReviewStatus.error: {body}"
     );
 }
 

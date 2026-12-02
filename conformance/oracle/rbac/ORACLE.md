@@ -25,7 +25,7 @@ matched everything, `*` in `resourceNames` was a wildcard, and a named rule
 allowed requests that name nothing. A dangling roleRef reason now reads
 `role.rbac.authorization.k8s.io "x" not found`.
 
-Not covered: authentication (SA JWT, x509, request header), the other
+Not covered here: see rbacesc (escalation), authn*, and the open items on #4822.
 authorizers in the chain, SubjectAccessReview, escalation checks, audit
 annotations (follow-up issue).
 Related: [[oracle-patch]] [[oracle-validation]].

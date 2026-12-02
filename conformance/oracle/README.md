@@ -54,6 +54,7 @@ finds.
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
 | kubelet node allocatable (`MachineInfo` setter, reservation) | P1 | done (`nodealloc/`, 146 cases, 0 pinned) |
+| kubelet pod conditions (`status.Generate{ContainersReady,PodReady,PodInitialized}Condition`) | P1 | done (`podconditions/`, 4560 cases, 0 pinned); not yet called by the sync loop, which still hand-builds conditions |
 | kubelet pod phase (`getPhase`) | P1 | done (`podphase/`, 2064 cases, 0 pinned); not yet wired into the sync loop |
 | kubelet pod status merge (`generateAPIPodStatus`, runtime-free part) | P1 | done (`podstatus/`, 304 cases, 0 pinned) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |

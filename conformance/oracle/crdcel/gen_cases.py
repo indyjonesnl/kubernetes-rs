@@ -159,6 +159,110 @@ add("fn-embedded", obj({"e": {"type": "object", "x-kubernetes-embedded-resource"
 add("fn-root-meta", obj({"spec": INT}, [V("self.metadata.name == 'x'", message="rootname")]), {"spec": 1, "metadata": {"name": "y"}}, root=True)
 add("fn-bytes", obj({"b": {"type": "string", "format": "byte"}}, [V("size(self.b) > 5", message="bytes")]), {"b": "YWJj"})
 
+# kubernetes.quantity library (apiserver/pkg/cel/library/quantity.go)
+def qrule(rule, val="5", **kw):
+    return (obj({"q": STR, "r": STR}, [V(rule, **kw)]), {"q": val, "r": "2"})
+for i, (rule, q) in enumerate([
+    ("quantity(self.q).isLessThan(quantity('1'))", "5"),
+    ("quantity(self.q).isGreaterThan(quantity('10'))", "5"),
+    ("quantity(self.q).compareTo(quantity('5')) == 1", "5"),
+    ("quantity(self.q).compareTo(quantity('0.2G')) == 0", "200M"),
+    ("quantity(self.q).compareTo(quantity('50Mi')) == 1", "50M"),
+    ("quantity(self.q).compareTo(quantity('50M')) == 1", "50Mi"),
+    ("quantity(self.q).isInteger()", "50k"),
+    ("quantity(self.q).isInteger()", "9999999999999999999999999999999999999G"),
+    ("quantity(self.q).isInteger()", "1500m"),
+    ("quantity(self.q).asInteger() == 1", "50k"),
+    ("quantity(self.q).asInteger() == 1", "9999999999999999999999999999999999999G"),
+    ("quantity(self.q).asInteger() == 1", "1500m"),
+    ("quantity(self.q).asApproximateFloat() > 1.0", "1500m"),
+    ("quantity(self.q).asApproximateFloat() < 1.0", "50k"),
+    ("sign(quantity(self.q)) == 1", "-5"),
+    ("sign(quantity(self.q)) == 1", "0"),
+    ("sign(quantity(self.q)) == -1", "3"),
+    ("quantity(self.q).add(quantity('20k')) == quantity('70k')", "40k"),
+    ("quantity(self.q).add(quantity('20k')) == quantity('70k')", "50k"),
+    ("quantity(self.q).add(20) == quantity('50020')", "50k"),
+    ("quantity(self.q).add(20) == quantity('50021')", "50k"),
+    ("quantity(self.q).sub(quantity('20k')) == quantity('30k')", "40k"),
+    ("quantity(self.q).sub(20000) == quantity('30k')", "40k"),
+    ("quantity(self.q).add(20).sub(quantity('100k')).sub(-50000) == quantity('20')", "50k"),
+    ("isQuantity(self.q)", "1.3Gi"),
+    ("isQuantity(self.q)", "1,3G"),
+    ("isQuantity(self.q)", "10000k"),
+    ("isQuantity(self.q)", "200K"),
+    ("isQuantity(self.q)", "Three"),
+    ("isQuantity(self.q)", "Mi"),
+    ("isQuantity(self.q)", ""),
+    ("isQuantity(self.q)", "1e3"),
+    ("isQuantity(self.q)", "1E3"),
+    ("isQuantity(self.q)", ".5"),
+    ("isQuantity(self.q)", "+5"),
+    ("isQuantity(self.q)", "5 "),
+    ("quantity(self.q) == quantity('1000')", "1k"),
+    ("quantity(self.q) == quantity('1000')", "1Ki"),
+    ("quantity(self.q) == quantity('1')", "1000m"),
+    ("quantity(self.q) != quantity('1')", "1000m"),
+    ("quantity(self.q).isLessThan(quantity(self.r))", "1"),
+    ("quantity(self.q).isGreaterThan(quantity(self.r))", "1"),
+    ("quantity(self.q).add(quantity(self.r)).isGreaterThan(quantity('100'))", "1"),
+    ("quantity(self.q).isInteger()", ""),
+    ("sign(quantity(self.q)) > 0", "abc"),
+]):
+    sch, o = qrule(rule, q)
+    add(f"quantity-{i}", sch, o)
+# Quantity parsing edge cases: isQuantity verdict and the parsed value.
+for i, q in enumerate(["Mi", "M", "Ki", ".", "1.", "1.G", ".5", "-.5", "-", "+", "0.5Mi", "1e", "1e3", "1E-3", "1e+3", "1ee3", "1.5Ki", "0", "00", "007", "0.0", "1m", "1u", "1n", "1.0001n", "0.1234567891m", "1k1", "1 k", " 1", "1_0", "١", "1Gi", "1Pi", "8Ei", "9Ei", "-9223372036854775808", "9223372036854775807", "9223372036854775808", "1e18", "1e19", "123456789012345678901234567890", "1e-30", "5ki", "5Ei1", "1E", "1E+", "1e1000"]):
+    add(f"quantity-parse-{i}", obj({"q": STR}, [V("isQuantity(self.q)")]), {"q": q})
+    add(f"quantity-int-{i}", obj({"q": STR}, [V("quantity(self.q).asInteger() == 424242")]), {"q": q})
+    add(f"quantity-flt-{i}", obj({"q": STR}, [V("quantity(self.q).asApproximateFloat() == 424242.0")]), {"q": q})
+    add(f"quantity-isint-{i}", obj({"q": STR}, [V("quantity(self.q).isInteger() && false")]), {"q": q})
+
+add("quantity-msgexpr", obj({"q": STR}, [V("sign(quantity(self.q)) < 0", message="m", messageExpression="'q=' + string(quantity(self.q).asInteger())")]), {"q": "7"})
+add("quantity-type-int", obj({"q": STR}, [V("type(quantity(self.q)) == int")]), {"q": "7"})
+
+# kubernetes.urls library (apiserver/pkg/cel/library/urls.go)
+for i, (rule, u) in enumerate([
+    ("url(self.u).getScheme() == 'x'", "https://user:pw@example.com:8080/a/b%20c?q=1&q=2&z=#frag"),
+    ("url(self.u).getHost() == 'x'", "https://user:pw@example.com:8080/a/b?q=1"),
+    ("url(self.u).getHostname() == 'x'", "https://example.com:8080/a"),
+    ("url(self.u).getHostname() == 'x'", "http://[::1]:80/a"),
+    ("url(self.u).getHost() == 'x'", "http://[::1]:80/a"),
+    ("url(self.u).getPort() == 'x'", "https://example.com:8080/a"),
+    ("url(self.u).getPort() == 'x'", "https://example.com/a"),
+    ("url(self.u).getEscapedPath() == 'x'", "https://example.com/a/b%20c/d%2Fe"),
+    ("url(self.u).getEscapedPath() == 'x'", "https://example.com"),
+    ("url(self.u).getEscapedPath() == 'x'", "https://example.com/a b"),
+    ("url(self.u).getQuery()['q'] == ['x']", "https://example.com/a?q=1&q=2"),
+    ("url(self.u).getQuery()['zz'] == ['x']", "https://example.com/a?q=1"),
+    ("size(url(self.u).getQuery()) == 99", "https://example.com/a?q=1&r=2&s"),
+    ("url(self.u).getQuery()['q'] == ['x']", "https://example.com/a?q=%41%20b"),
+    ("url(self.u).getScheme() == 'x'", "/just/a/path"),
+    ("url(self.u).getScheme() == 'x'", "not a url"),
+    ("url(self.u).getScheme() == 'x'", ""),
+    ("url(self.u).getScheme() == 'x'", "mailto:a@b.c"),
+    ("url(self.u).getScheme() == 'x'", "http://example.com/a#frag"),
+    ("url(self.u).getEscapedPath() == 'x'", "http://example.com/a#frag"),
+    ("url(self.u).getQuery()['q'] == ['x']", "http://example.com/a?q=1#frag"),
+    ("url(self.u).getHost() == 'x'", "http://exa mple.com/"),
+    ("url(self.u).getHost() == 'x'", "http://example.com:abc/"),
+    ("url(self.u).getHost() == 'x'", "//example.com/a"),
+    ("url(self.u).getScheme() == 'x'", "HTTP://EXAMPLE.com/A"),
+    ("url(self.u).getHostname() == 'x'", "HTTP://EXAMPLE.com/A"),
+    ("isURL(self.u)", "https://example.com/a"),
+    ("isURL(self.u)", "/a/b"),
+    ("isURL(self.u)", "a/b"),
+    ("isURL(self.u)", ""),
+    ("isURL(self.u)", "http://[::1"),
+    ("isURL(self.u)", "http://a b/"),
+    ("isURL(self.u)", "http://example.com/%zz"),
+    ("isURL(self.u)", "mailto:x@y.z"),
+    ("isURL(self.u)", "https://example.com/a#frag"),
+    ("url(self.u) == url('https://example.com/')", "https://example.com/"),
+    ("type(url(self.u)) == string", "https://example.com/a"),
+]):
+    add(f"url-{i}", obj({"u": STR}, [V(rule)]), {"u": u})
+
 # compile errors surfaced at validate time
 add("compile-error", obj({"a": INT}, [V("self.a >> 2")]), {"a": 1})
 add("compile-type-error", obj({"a": INT}, [V("self.a == 'x'")]), {"a": 1})

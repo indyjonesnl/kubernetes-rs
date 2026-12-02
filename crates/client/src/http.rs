@@ -132,13 +132,64 @@ fn retry_after_seconds(response: &reqwest::Response) -> i32 {
         .unwrap_or(0)
 }
 
+/// What a failed response contributes besides its body: `Retry-After` and
+/// whether it is a text response (`isTextResponse`, rest/request.go:1364-1374).
+#[derive(Clone, Copy)]
+struct ErrorMeta {
+    retry_after: i32,
+    text_response: bool,
+}
+
+impl From<i32> for ErrorMeta {
+    /// A response without a `Content-Type` is a text response.
+    fn from(retry_after: i32) -> Self {
+        Self {
+            retry_after,
+            text_response: true,
+        }
+    }
+}
+
+/// `isTextResponse`: no `Content-Type`, or a `text/*` media type.
+fn error_meta(response: &reqwest::Response) -> ErrorMeta {
+    let text_response = match response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+    {
+        None => response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none(),
+        Some("") => true,
+        Some(ct) => ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("text/"),
+    };
+    ErrorMeta {
+        retry_after: retry_after_seconds(response),
+        text_response,
+    }
+}
+
+/// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
+const MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES: usize = 2048;
+
 fn format_status_error(
     status: reqwest::StatusCode,
     verb: &reqwest::Method,
     body: &str,
-    retry_after: i32,
+    meta: impl Into<ErrorMeta>,
 ) -> anyhow::Error {
-    use crate::api_status::{generic_reason_for_code, ApiStatusError};
+    use crate::api_status::{generic_message_for_code, generic_reason_for_code, ApiStatusError};
+    let ErrorMeta {
+        retry_after,
+        text_response,
+    } = meta.into();
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
             && v.get("status").and_then(|s| s.as_str()) == Some("Failure")
@@ -174,15 +225,34 @@ fn format_status_error(
             });
         }
     }
+    // `newUnstructuredResponseError` (rest/request.go:1337-1362): the body is
+    // capped, and is the server message only for a text response.
+    let server_message = if text_response {
+        let mut end = body.len().min(MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES);
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body[..end].trim().to_string()
+    } else {
+        "unknown".to_string()
+    };
+    let reason = generic_reason_for_code(status.as_u16(), verb.as_str());
+    let message = generic_message_for_code(status.as_u16(), &server_message);
     anyhow::Error::new(ApiStatusError {
         code: status.as_u16(),
-        reason: generic_reason_for_code(status.as_u16(), verb.as_str()).to_string(),
-        message: format!("request failed with status {status}: {body}"),
+        reason: reason.to_string(),
+        // `StandardErrorMessage` (kubectl cmd/util/helpers.go:254-257).
+        message: if reason.is_empty() {
+            format!("Error from server: {message}")
+        } else {
+            format!("Error from server ({reason}): {message}")
+        },
         // `NewGenericServerResponse` always sets Details, carrying the
         // `Retry-After` header (errors.go:511-523, request.go:1245-1246).
         retry_after_seconds: Some(retry_after),
-        causes: Vec::new(),
-        cause_messages: Vec::new(),
+        // `isUnexpectedResponse`: the `UnexpectedServerResponse` cause.
+        causes: vec!["UnexpectedServerResponse".to_string()],
+        cause_messages: vec![server_message],
     })
 }
 
@@ -647,7 +717,7 @@ impl ApiClient {
         let status = response.status();
 
         if status == StatusCode::NOT_FOUND {
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             let err = format_status_error(status, &reqwest::Method::GET, &body, retry_after);
             return Err(match err.downcast::<crate::api_status::ApiStatusError>() {
@@ -657,7 +727,7 @@ impl ApiClient {
         }
 
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return Err(GetError::Other(format_status_error(
                 status,
@@ -700,7 +770,7 @@ impl ApiClient {
         // (rest/request.go:Watch, :1489-1511): a typed Status error, so
         // callers can match is_gone / is_forbidden / is_expired etc.
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return Err(GetError::Other(format_status_error(
                 status,
@@ -745,7 +815,7 @@ impl ApiClient {
 
         let status = response.status();
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return (
                 status.as_u16(),
@@ -779,7 +849,7 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return Err(format_status_error(
                 status,
@@ -829,7 +899,7 @@ impl ApiClient {
         let status = response.status();
 
         if !status.is_success() && status != StatusCode::NOT_FOUND {
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return Err(format_status_error(
                 status,
@@ -883,7 +953,7 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = retry_after_seconds(&response);
+            let retry_after = error_meta(&response);
             let body = response.text().await.unwrap_or_default();
             return Err(format_status_error(
                 status,
@@ -1028,7 +1098,7 @@ mod tests {
         let err = format_status_error(StatusCode::BAD_GATEWAY, &reqwest::Method::POST, body, 0);
         assert_eq!(
             err.to_string(),
-            "request failed with status 502 Bad Gateway: plain text gateway error"
+            "Error from server (InternalError): an error on the server (\"plain text gateway error\") has prevented the request from succeeding"
         );
     }
 
@@ -1043,7 +1113,71 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "request failed with status 503 Service Unavailable: <html>503</html>"
+            "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
+        );
+    }
+
+    /// `NewGenericServerResponse` (errors.go:437-493) + `StandardErrorMessage`
+    /// (kubectl helpers.go:254-257): a 404 without a decodable `Status`
+    /// renders like a decoded `NotFound` Status.
+    #[test]
+    fn generic_not_found_renders_like_standard_error_message() {
+        use crate::api_status::is_not_found;
+        for body in ["", "<html>not here</html>", "{\"kind\":\"Other\"}"] {
+            let err = format_status_error(StatusCode::NOT_FOUND, &reqwest::Method::GET, body, 0);
+            assert_eq!(
+                err.to_string(),
+                "Error from server (NotFound): the server could not find the requested resource",
+                "body {body:?}"
+            );
+            assert!(is_not_found(&err));
+        }
+        // A decoded Status keeps its own message.
+        let body = r#"{"kind":"Status","status":"Failure","reason":"NotFound","message":"pods \"x\" not found","code":404}"#;
+        let err = format_status_error(StatusCode::NOT_FOUND, &reqwest::Method::GET, body, 0);
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): pods \"x\" not found"
+        );
+    }
+
+    /// `newUnstructuredResponseError`: a non-text response carries "unknown"
+    /// as the server message, a text one its trimmed, capped body.
+    #[test]
+    fn generic_error_server_message_follows_response_type() {
+        let non_text = ErrorMeta {
+            retry_after: 0,
+            text_response: false,
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "binary junk",
+            non_text,
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): unknown");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "  forbidden by proxy \n",
+            0,
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (Forbidden): forbidden by proxy"
+        );
+        // An unknown code below 500 has no reason.
+        let err = format_status_error(StatusCode::IM_A_TEAPOT, &reqwest::Method::GET, "", 0);
+        assert_eq!(
+            err.to_string(),
+            "Error from server: the server responded with the status code 418 but did not return more information"
+        );
+        // The body is capped at 2048 bytes.
+        let long = "x".repeat(5000);
+        let err = format_status_error(StatusCode::FORBIDDEN, &reqwest::Method::GET, &long, 0);
+        assert_eq!(
+            err.to_string().len(),
+            "Error from server (Forbidden): ".len() + 2048
         );
     }
 

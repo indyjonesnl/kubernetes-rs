@@ -46,6 +46,10 @@ pub struct KubeProxyConfig {
     /// server listens; empty disables it. Defaults per
     /// [`serve_metrics::default_metrics_bind_address`].
     pub metrics_bind_address: String,
+    /// `EnableProfiling` (KubeProxyConfiguration.EnableProfiling, options.go
+    /// `--profiling`): install `/debug/pprof/` and `/debug/flags/v` on the
+    /// metrics server. Defaults to false.
+    pub enable_profiling: bool,
     /// `--nodeport-addresses` (KubeProxyConfiguration.NodePortAddresses): CIDRs
     /// of both families; empty means all local addresses.
     pub nodeport_addresses: Vec<String>,
@@ -71,6 +75,7 @@ impl Default for KubeProxyConfig {
             nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
             metrics_bind_address: serve_metrics::default_metrics_bind_address(""),
+            enable_profiling: false,
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
             detect_local_mode: String::new(),
@@ -261,6 +266,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         config.metrics_bind_address.clone(),
         "iptables",
         errors,
+        config.enable_profiling,
     );
 
     // ProxyServer.Run (server.go:626-631) waits for listener errors

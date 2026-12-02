@@ -702,17 +702,15 @@ async fn main() -> Result<()> {
     // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
     // the kubelet client identity the proxy transport presents to the kubelet.
     // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
-    // and fails on an unreadable credential (`transport.New` error), so apply
-    // the paths and load the identity once here.
-    if args
-        .upstream
+    // whether or not the flags are set, and fails on an unreadable or invalid
+    // credential (`transport.New` error). So apply the flags, then build the
+    // effective kubelet TLS config (flags, env, default files; absent default
+    // files stay optional) once here.
+    args.upstream
         .apply_kubelet_client_paths()
-        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?
-    {
-        kubernetes_rs_streamproxy::kubelet_tls_config(false).map_err(|e| {
-            anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}")
-        })?;
-    }
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
+    kubernetes_rs_streamproxy::kubelet_tls_config(false)
+        .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
 
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),

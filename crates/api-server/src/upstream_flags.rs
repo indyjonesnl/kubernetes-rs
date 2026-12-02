@@ -212,16 +212,17 @@ impl UpstreamCompatArgs {
 
     /// `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
     /// the kubelet client credential the proxy transport presents to the
-    /// kubelet. Both set → the paths are applied as an explicit in-process
-    /// identity (unreadable files then fail the server, like upstream's
-    /// `NewNodeConnectionInfoGetter`). Neither set → upstream's empty default
-    /// (kubeadm default files, read if present). An empty string is treated
-    /// as unset (upstream's default is the empty string). Exactly one set →
-    /// a startup error: upstream silently degrades to anonymous, but a
-    /// half-configured credential must not silently mean "no client auth".
+    /// kubelet (`KubeletClientConfig.TLSClientConfig.CertFile/KeyFile`,
+    /// kubelet_client.go:118-119). Both set → the paths are applied as an
+    /// explicit in-process identity (unreadable files then fail the server,
+    /// like upstream's `NewNodeConnectionInfoGetter` -> `transport.New`).
+    /// Anything less than a pair is no certificate authentication, exactly as
+    /// client-go's `transport.Config.HasCertAuth()` (config.go) requires both
+    /// the certificate and the key: the flags are then left at their (empty)
+    /// default. An empty string is unset (upstream's default).
     ///
-    /// Returns `Ok(true)` when the identity was configured (the caller can
-    /// then verify it at startup), `Ok(false)` when left at the default.
+    /// Returns `Ok(true)` when an explicit identity was configured,
+    /// `Ok(false)` when left at the default.
     pub fn apply_kubelet_client_paths(&self) -> Result<bool, String> {
         let cert = self
             .kubelet_client_certificate
@@ -233,10 +234,7 @@ impl UpstreamCompatArgs {
                 kubernetes_rs_streamproxy::set_kubelet_client_paths(c.into(), k.into())?;
                 Ok(true)
             }
-            (None, None) => Ok(false),
-            _ => Err(
-                "--kubelet-client-certificate and --kubelet-client-key must be set together".into(),
-            ),
+            _ => Ok(false),
         }
     }
 
@@ -481,16 +479,14 @@ mod tests {
                 .apply_kubelet_client_paths()
                 .unwrap()
         );
-        // Half-set is refused loudly, never silently anonymous. This must not
-        // configure the in-process identity either.
-        let e = parse(&["--kubelet-client-certificate=/x.crt"])
+        // Less than a pair is no cert auth (`HasCertAuth()` needs both): left
+        // at the default, nothing configured in-process.
+        assert!(!parse(&["--kubelet-client-certificate=/x.crt"])
             .apply_kubelet_client_paths()
-            .unwrap_err();
-        assert!(e.contains("must be set together"), "{e}");
-        let e = parse(&["--kubelet-client-key=/x.key"])
+            .unwrap());
+        assert!(!parse(&["--kubelet-client-key=/x.key"])
             .apply_kubelet_client_paths()
-            .unwrap_err();
-        assert!(e.contains("must be set together"), "{e}");
+            .unwrap());
         // Neither flag is reported as ignored.
         let a = parse(&["--kubelet-client-key=/x.key"]);
         assert!(!a

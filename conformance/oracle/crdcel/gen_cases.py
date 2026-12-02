@@ -151,7 +151,7 @@ add("fn-dt", obj({"t": {"type": "string", "format": "date-time"}}, [V("timestamp
 add("fn-dur", obj({"d": {"type": "string", "format": "duration"}}, [V("self.d < duration('1h')", message="short dur")]), {"d": "2h"})
 add("fn-quantity", obj({"q": STR}, [V("quantity(self.q).isLessThan(quantity('1'))", message="small")]), {"q": "5"})
 add("fn-set", obj({"l": {"type": "array", "items": STR}}, [V("self.l.all(x, self.l.exists_one(y, y == x))", message="uniq")]), {"l": ["a", "a", "b"]})
-add("fn-map", obj({"m": {"type": "object", "additionalProperties": STR}}, [V("self.m.all(k, k.startsWith('k'))", message="prefixed")]), {"m": {"k1": "a", "z": "b"}})
+add("fn-map", obj({"m": {"type": "object", "additionalProperties": STR}}, [V("self.m.all(k, k.startsWith('k')) && self.m.size() > 5", message="prefixed")]), {"m": {"k1": "a", "k2": "b"}})  # no short-circuit: Go iterates maps in random order, so a failing all() has a nondeterministic cost
 add("fn-url", obj({"u": STR}, [V("url(self.u).getHostname() == 'ok'", message="host")]), {"u": "http://bad.example/x"})
 add("fn-escape", obj({"namespace": INT, "self": INT, "int": INT}, [V("self.__namespace__ > 0 && self.__self__ > 0 && self.__int__ > 0", message="esc")]), {"namespace": 0, "self": 1, "int": 1})
 add("fn-preserve", {"type": "object", "x-kubernetes-preserve-unknown-fields": True, "x-kubernetes-validations": [V("self.size() > 5", message="unk")]}, {"a": 1})

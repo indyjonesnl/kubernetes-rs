@@ -769,7 +769,7 @@
   ],
   "id": "fn-map",
   "ok": true,
-  "remainingBudget": 9999987,
+  "remainingBudget": 9999983,
   "warnings": []
  },
  {
@@ -792,7 +792,7 @@
  },
  {
   "errors": [
-   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType817769735.()'\n | self.size() > 5\n | .........^"
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType284052300.()'\n | self.size() > 5\n | .........^"
   ],
   "id": "fn-preserve",
   "ok": true,

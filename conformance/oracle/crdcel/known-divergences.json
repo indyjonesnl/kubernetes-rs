@@ -1,155 +1,146 @@
 {
- "compile-error": {
-  "errors": [
-   "root: Invalid value: \"object\": Error executing function 'compile': Failed to compile CEL expression 'self.a >> 2': ERROR: <input>:1:9: Syntax error: extraneous input '>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n| self.a >> 2\n| ........^ evaluating rule: self.a >> 2"
-  ],
-  "id": "compile-error",
-  "ok": true,
-  "remainingBudget": 10000000,
-  "warnings": []
- },
- "compile-nonbool": {
-  "errors": [
-   "root: Invalid value: \"object\": CEL expression did not return a boolean: Int(2) evaluating rule: self.a + 1"
-  ],
-  "id": "compile-nonbool",
-  "ok": true,
-  "remainingBudget": 9999997,
-  "warnings": []
- },
- "compile-type-error": {
-  "errors": [
-   "root: Invalid value: failed rule: self.a == 'x'"
-  ],
-  "id": "compile-type-error",
-  "ok": true,
-  "remainingBudget": 9999997,
-  "warnings": []
- },
- "compile-undeclared": {
-  "errors": [
-   "root: Invalid value: \"object\": Undeclared reference to 'foo' evaluating rule: foo > 1"
-  ],
-  "id": "compile-undeclared",
-  "ok": true,
-  "remainingBudget": 9999998,
-  "warnings": []
- },
- "fn-escape": {
-  "errors": [
-   "root: Invalid value: \"object\": no such key: __int__ evaluating rule: esc"
-  ],
-  "id": "fn-escape",
-  "ok": true,
-  "remainingBudget": 9999991,
-  "warnings": []
- },
- "fn-map": {
-  "errors": [
-   "root: Invalid value: prefixed"
-  ],
-  "id": "fn-map",
-  "ok": true,
-  "remainingBudget": 9999990,
-  "warnings": []
- },
- "fn-preserve": {
-  "errors": [
-   "root: Invalid value: unk"
-  ],
-  "id": "fn-preserve",
-  "ok": true,
-  "remainingBudget": 9999997,
-  "warnings": []
- },
- "fn-quantity": {
-  "errors": [
-   "root: Invalid value: \"object\": Undeclared reference to 'quantity' evaluating rule: small"
-  ],
-  "id": "fn-quantity",
-  "ok": true,
-  "remainingBudget": 9999995,
-  "warnings": []
- },
- "fn-set": {
-  "errors": [
-   "root: Invalid value: uniq"
-  ],
-  "id": "fn-set",
-  "ok": true,
-  "remainingBudget": 9999974,
-  "warnings": []
- },
- "fn-url": {
-  "errors": [
-   "root: Invalid value: \"object\": Undeclared reference to 'url' evaluating rule: host"
-  ],
-  "id": "fn-url",
-  "ok": true,
-  "remainingBudget": 9999994,
-  "warnings": []
- },
- "int-or-string": {
-  "errors": [
-   "root: Invalid value: 0: failed rule: type(self) == int ? self > 1 : self != ''"
-  ],
-  "id": "int-or-string",
-  "ok": true,
-  "remainingBudget": 9999994,
-  "warnings": []
- },
- "int-or-string-str": {
-  "errors": [
-   "root: Invalid value: \"\": failed rule: type(self) == int ? self > 1 : self != ''"
-  ],
-  "id": "int-or-string-str",
-  "ok": true,
-  "remainingBudget": 9999995,
-  "warnings": []
- },
- "msgexpr-2": {
-  "errors": [
-   "root: Invalid value: static"
-  ],
-  "id": "msgexpr-2",
-  "ok": true,
-  "remainingBudget": 9999993,
-  "warnings": []
- },
- "msgexpr-3": {
-  "errors": [
-   "root: Invalid value: static"
-  ],
-  "id": "msgexpr-3",
-  "ok": true,
-  "remainingBudget": 9999994,
-  "warnings": []
- },
- "msgexpr-6": {
-  "errors": [
-   "root: Invalid value: static"
-  ],
-  "id": "msgexpr-6",
-  "ok": true,
-  "remainingBudget": 9999994,
-  "warnings": []
- },
- "plain-4": {
-  "errors": [
-   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a < self.b"
-  ],
-  "id": "plain-4",
-  "ok": true,
-  "remainingBudget": 10000000,
-  "warnings": []
- },
- "rt-nosuchkey": {
-  "errors": [
-   "root: Invalid value: \"object\": no such key: zzz evaluating rule: self.a > 0 && self.zzz > 0"
-  ],
-  "id": "rt-nosuchkey",
-  "ok": true,
-  "remainingBudget": 9999994,
-  "warnings": []
- }
+  "compile-error": {
+    "errors": [
+      "root: Invalid value: \"object\": Error executing function 'compile': Failed to compile CEL expression 'self.a >> 2': ERROR: <input>:1:9: Syntax error: extraneous input '>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n| self.a >> 2\n| ........^ evaluating rule: self.a >> 2"
+    ],
+    "id": "compile-error",
+    "ok": true,
+    "remainingBudget": 10000000,
+    "warnings": []
+  },
+  "compile-nonbool": {
+    "errors": [
+      "root: Invalid value: \"object\": CEL expression did not return a boolean: Int(2) evaluating rule: self.a + 1"
+    ],
+    "id": "compile-nonbool",
+    "ok": true,
+    "remainingBudget": 9999997,
+    "warnings": []
+  },
+  "compile-type-error": {
+    "errors": [
+      "root: Invalid value: failed rule: self.a == 'x'"
+    ],
+    "id": "compile-type-error",
+    "ok": true,
+    "remainingBudget": 9999997,
+    "warnings": []
+  },
+  "compile-undeclared": {
+    "errors": [
+      "root: Invalid value: \"object\": Undeclared reference to 'foo' evaluating rule: foo > 1"
+    ],
+    "id": "compile-undeclared",
+    "ok": true,
+    "remainingBudget": 9999998,
+    "warnings": []
+  },
+  "fn-escape": {
+    "errors": [
+      "root: Invalid value: \"object\": no such key: __int__ evaluating rule: esc"
+    ],
+    "id": "fn-escape",
+    "ok": true,
+    "remainingBudget": 9999991,
+    "warnings": []
+  },
+  "fn-preserve": {
+    "errors": [
+      "root: Invalid value: unk"
+    ],
+    "id": "fn-preserve",
+    "ok": true,
+    "remainingBudget": 9999997,
+    "warnings": []
+  },
+  "fn-quantity": {
+    "errors": [
+      "root: Invalid value: \"object\": Undeclared reference to 'quantity' evaluating rule: small"
+    ],
+    "id": "fn-quantity",
+    "ok": true,
+    "remainingBudget": 9999995,
+    "warnings": []
+  },
+  "fn-set": {
+    "errors": [
+      "root: Invalid value: uniq"
+    ],
+    "id": "fn-set",
+    "ok": true,
+    "remainingBudget": 9999974,
+    "warnings": []
+  },
+  "fn-url": {
+    "errors": [
+      "root: Invalid value: \"object\": Undeclared reference to 'url' evaluating rule: host"
+    ],
+    "id": "fn-url",
+    "ok": true,
+    "remainingBudget": 9999994,
+    "warnings": []
+  },
+  "int-or-string": {
+    "errors": [
+      "root: Invalid value: 0: failed rule: type(self) == int ? self > 1 : self != ''"
+    ],
+    "id": "int-or-string",
+    "ok": true,
+    "remainingBudget": 9999994,
+    "warnings": []
+  },
+  "int-or-string-str": {
+    "errors": [
+      "root: Invalid value: \"\": failed rule: type(self) == int ? self > 1 : self != ''"
+    ],
+    "id": "int-or-string-str",
+    "ok": true,
+    "remainingBudget": 9999995,
+    "warnings": []
+  },
+  "msgexpr-2": {
+    "errors": [
+      "root: Invalid value: static"
+    ],
+    "id": "msgexpr-2",
+    "ok": true,
+    "remainingBudget": 9999993,
+    "warnings": []
+  },
+  "msgexpr-3": {
+    "errors": [
+      "root: Invalid value: static"
+    ],
+    "id": "msgexpr-3",
+    "ok": true,
+    "remainingBudget": 9999994,
+    "warnings": []
+  },
+  "msgexpr-6": {
+    "errors": [
+      "root: Invalid value: static"
+    ],
+    "id": "msgexpr-6",
+    "ok": true,
+    "remainingBudget": 9999994,
+    "warnings": []
+  },
+  "plain-4": {
+    "errors": [
+      "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a < self.b"
+    ],
+    "id": "plain-4",
+    "ok": true,
+    "remainingBudget": 10000000,
+    "warnings": []
+  },
+  "rt-nosuchkey": {
+    "errors": [
+      "root: Invalid value: \"object\": no such key: zzz evaluating rule: self.a > 0 && self.zzz > 0"
+    ],
+    "id": "rt-nosuchkey",
+    "ok": true,
+    "remainingBudget": 9999994,
+    "warnings": []
+  }
 }

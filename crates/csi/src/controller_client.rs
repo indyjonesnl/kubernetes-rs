@@ -33,7 +33,7 @@ use proto::{
     ControllerGetCapabilitiesRequest, ControllerPublishVolumeRequest,
     ControllerUnpublishVolumeRequest, CreateSnapshotRequest, CreateVolumeRequest,
     DeleteSnapshotRequest, DeleteVolumeRequest, GetCapacityRequest, GetPluginCapabilitiesRequest,
-    ListVolumesRequest, Snapshot, Volume,
+    ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest, Snapshot, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -494,6 +494,25 @@ impl CsiControllerClient {
             .map(|_| ())
     }
 
+    /// `ListSnapshots`, gated on `LIST_SNAPSHOTS`. external-snapshotter's
+    /// `GetSnapshotStatus` polls it with `snapshot_id` set when `CreateSnapshot`
+    /// returned `ready_to_use=false`.
+    pub async fn list_snapshots(
+        &self,
+        req: ListSnapshotsRequest,
+    ) -> Result<ListSnapshotsResponse, ControllerError> {
+        let caps = self.get_driver_capabilities().await?;
+        if !caps.plugin.contains(&PluginService::ControllerService)
+            || !caps.controller.contains(&ControllerRpc::ListSnapshots)
+        {
+            return Err(ControllerError::UnsupportedCapability(
+                "CSI driver does not support listing snapshots: controller LIST_SNAPSHOTS capability is not reported".into(),
+            ));
+        }
+        self.call(ControllerClient::new(self.channel()?).list_snapshots(req))
+            .await
+    }
+
     /// `ControllerExpandVolume`, gated on the controller service and
     /// `EXPAND_VOLUME` (external-resizer `csi_resizer.go` `Resize` checks
     /// `supportsControllerResize` before calling `client.Expand`). Returns the
@@ -683,6 +702,7 @@ mod tests {
         create_snapshot: Vec<CreateSnapshotRequest>,
         delete_snapshot: Vec<DeleteSnapshotRequest>,
         list_volumes: Vec<ListVolumesRequest>,
+        list_snapshots: Vec<ListSnapshotsRequest>,
         expand: Vec<ControllerExpandVolumeRequest>,
         modify: Vec<ControllerModifyVolumeRequest>,
         create_group: Vec<CreateVolumeGroupSnapshotRequest>,
@@ -848,6 +868,23 @@ mod tests {
                 }),
             }))
         }
+        async fn list_snapshots(
+            &self,
+            r: Request<ListSnapshotsRequest>,
+        ) -> Result<Response<ListSnapshotsResponse>, Status> {
+            let req = r.into_inner();
+            self.rec.lock().unwrap().list_snapshots.push(req.clone());
+            Ok(Response::new(ListSnapshotsResponse {
+                entries: vec![list_snapshots_response::Entry {
+                    snapshot: Some(Snapshot {
+                        snapshot_id: req.snapshot_id,
+                        ready_to_use: false,
+                        ..Default::default()
+                    }),
+                }],
+                next_token: String::new(),
+            }))
+        }
         async fn controller_expand_volume(
             &self,
             r: Request<ControllerExpandVolumeRequest>,
@@ -996,6 +1033,35 @@ mod tests {
                 snapshot_id: "snap-9".into(),
             })),
         }
+    }
+
+    /// `ListSnapshots` is gated on `LIST_SNAPSHOTS` and sends the request as is.
+    #[tokio::test]
+    async fn list_snapshots_is_capability_gated() {
+        let (_d, client, rec) = start(Fake::full());
+        let err = client
+            .list_snapshots(ListSnapshotsRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::UnsupportedCapability(_)));
+        assert!(rec.lock().unwrap().list_snapshots.is_empty());
+
+        let mut f = Fake::full();
+        f.ctrl_caps.push(ControllerRpc::ListSnapshots);
+        let (_d, client, rec) = start(f);
+        let resp = client
+            .list_snapshots(ListSnapshotsRequest {
+                snapshot_id: "snap-1".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.entries.len(), 1);
+        assert_eq!(
+            resp.entries[0].snapshot.as_ref().unwrap().snapshot_id,
+            "snap-1"
+        );
+        assert_eq!(rec.lock().unwrap().list_snapshots[0].snapshot_id, "snap-1");
     }
 
     #[tokio::test]

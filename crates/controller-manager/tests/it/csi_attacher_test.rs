@@ -77,6 +77,12 @@ impl Identity for Fake {
 
 #[tonic::async_trait]
 impl Controller for Fake {
+    async fn list_snapshots(
+        &self,
+        _r: tonic::Request<ListSnapshotsRequest>,
+    ) -> Result<tonic::Response<ListSnapshotsResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ListSnapshots"))
+    }
     async fn controller_get_capabilities(
         &self,
         _r: Request<ControllerGetCapabilitiesRequest>,

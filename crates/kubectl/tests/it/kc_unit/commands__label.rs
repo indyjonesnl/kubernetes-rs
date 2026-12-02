@@ -137,3 +137,30 @@ mod tests {
         );
     }
 }
+
+/// `cmdutil.GetDryRunStrategy` values and the `--list` / `--resource-version`
+/// plumbing of `RunLabel` (label.go:262-380).
+mod label_flags {
+    use kubernetes_rs_kubectl::commands::label::{label_func, parse_labels, validate_dry_run};
+    use serde_json::json;
+
+    #[test]
+    fn dry_run_values_are_validated() {
+        for ok in ["", "none", "client", "server"] {
+            assert!(validate_dry_run(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(
+            validate_dry_run("bogus").unwrap_err(),
+            "Invalid dry-run value (bogus). Must be \"none\", \"server\", or \"client\"."
+        );
+    }
+
+    #[test]
+    fn resource_version_is_sent_in_the_edited_object() {
+        let mut obj = json!({"metadata": {"name": "p", "resourceVersion": ""}});
+        let (set, remove) = parse_labels(&["a=b".to_string()]).unwrap();
+        label_func(&mut obj, false, "42", &set, &remove).unwrap();
+        assert_eq!(obj["metadata"]["resourceVersion"], "42");
+        assert_eq!(obj["metadata"]["labels"]["a"], "b");
+    }
+}

@@ -759,6 +759,18 @@ enum Commands {
         /// Overwrite existing labels
         #[arg(long)]
         overwrite: bool,
+
+        /// If non-empty, the labels update will only succeed if this is the current resource-version for the object
+        #[arg(long = "resource-version", default_value = "")]
+        resource_version: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none")]
+        dry_run: String,
+
+        /// When specified, list the labels of the object instead of updating
+        #[arg(long)]
+        list: bool,
     },
 
     /// Update annotations on a resource
@@ -1815,14 +1827,22 @@ async fn main() -> Result<()> {
             labels,
             namespace,
             overwrite,
+            resource_version,
+            dry_run,
+            list,
         } => {
-            commands::label::execute(
+            commands::label::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &labels,
-                overwrite,
+                &commands::label::LabelOptions {
+                    overwrite,
+                    resource_version,
+                    dry_run,
+                    list,
+                },
             )
             .await?;
         }

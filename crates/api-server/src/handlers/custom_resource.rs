@@ -578,13 +578,27 @@ pub async fn watch_custom_resources(
 /// `metadata.name` / `metadata.namespace` nor declared in the CRD version's
 /// `x-kubernetes-selectable-fields`. Mirrors the upstream apiextensions
 /// validator that gates which CR paths the apiserver indexes.
+///
+/// Ports `crConverter.ConvertFieldLabel`
+/// (`apiextensions-apiserver/pkg/apiserver/conversion/converter.go:126`):
+/// `metadata.namespace` is only accepted when the CRD is namespaced. A
+/// failure is a 400 BadRequest (`apiserver/pkg/endpoints/handlers/get.go:218-221`,
+/// `NewBadRequest(err.Error())`), not a 422.
 pub fn validate_field_selector_paths(
     crd: &CustomResourceDefinition,
     version: &str,
     field_selector: &str,
 ) -> Result<()> {
     // Built-in fields always selectable on any resource.
-    const BUILTIN: &[&str] = &["metadata.name", "metadata.namespace"];
+    let cluster_scoped = matches!(
+        crd.spec.scope,
+        kubernetes_rs_common::resources::ResourceScope::Cluster
+    );
+    let builtin: &[&str] = if cluster_scoped {
+        &["metadata.name"]
+    } else {
+        &["metadata.name", "metadata.namespace"]
+    };
 
     // Selectable JSONPaths declared by this CRD version. Strip the leading
     // `.` so `.spec.color` lines up with the dot-notation the FieldSelector
@@ -603,16 +617,14 @@ pub fn validate_field_selector_paths(
         .unwrap_or_default();
 
     let parsed = kubernetes_rs_common::field_selector::FieldSelector::parse(field_selector)
-        .map_err(|e| {
-            kubernetes_rs_common::Error::InvalidResource(format!("Invalid field selector: {e}"))
-        })?;
+        .map_err(|e| kubernetes_rs_common::Error::BadRequest(format!("{e}")))?;
 
     for requirement in parsed.requirements() {
         let path = requirement.field();
-        if BUILTIN.contains(&path) || selectable.contains(&path) {
+        if builtin.contains(&path) || selectable.contains(&path) {
             continue;
         }
-        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+        return Err(kubernetes_rs_common::Error::BadRequest(format!(
             "field label not supported: {path}"
         )));
     }

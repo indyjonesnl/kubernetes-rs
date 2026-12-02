@@ -795,6 +795,18 @@ enum Commands {
         /// Overwrite existing annotations
         #[arg(long)]
         overwrite: bool,
+
+        /// If non-empty, the annotation update will only succeed if this is the current resource-version for the object
+        #[arg(long = "resource-version", default_value = "")]
+        resource_version: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none")]
+        dry_run: String,
+
+        /// If true, display the annotations for a given resource
+        #[arg(long)]
+        list: bool,
     },
 
     /// Explain resource documentation
@@ -1858,14 +1870,22 @@ async fn main() -> Result<()> {
             annotations,
             namespace,
             overwrite,
+            resource_version,
+            dry_run,
+            list,
         } => {
-            commands::annotate::execute(
+            commands::annotate::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &annotations,
-                overwrite,
+                &commands::annotate::AnnotateOptions {
+                    overwrite,
+                    resource_version,
+                    dry_run,
+                    list,
+                },
             )
             .await?;
         }

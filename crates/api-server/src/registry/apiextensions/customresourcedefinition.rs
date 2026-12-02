@@ -126,9 +126,13 @@ fn drop_disabled_fields(
     new_crd: &mut CustomResourceDefinition,
     old_crd: Option<&CustomResourceDefinition>,
 ) {
+    // `Enabled` (feature_gate.go) has no error path: a registered gate always
+    // resolves, and an unregistered one panics. `None` here can only mean the
+    // gate config failed to resolve, which must never read as "disabled" (that
+    // would strip persisted `optionalOldSelf`); fall back to the GA default.
     let ratcheting_enabled =
         kubernetes_rs_common::feature_gates::gate_enabled("CRDValidationRatcheting")
-            .unwrap_or(false);
+            .unwrap_or(true);
     if ratcheting_enabled {
         return;
     }

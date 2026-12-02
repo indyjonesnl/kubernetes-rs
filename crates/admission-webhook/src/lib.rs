@@ -8,6 +8,7 @@ pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod rules_matcher;
 pub mod service_resolver;
+pub mod side_effects;
 pub mod transport;
 pub mod webhook_match;
 
@@ -1331,6 +1332,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     );
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // validating/dispatcher.go:233-236
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // validating/dispatcher.go:238-244
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
                         let reason = response
@@ -1894,6 +1903,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // Collect warnings
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // mutating/dispatcher.go:333-336
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // mutating/dispatcher.go:338-345
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook.name, a);
                     }
 
                     // Check if request was denied
@@ -5821,10 +5838,21 @@ mod dispatcher_metrics_tests {
     /// A webhook server answering every POST with `status` and the canned
     /// review (`allowed`, optional denial `code`).
     async fn serve(status: u16, allowed: bool, code: Option<i32>) -> String {
+        serve_with(status, allowed, code, None, None).await
+    }
+
+    async fn serve_with(
+        status: u16,
+        allowed: bool,
+        code: Option<i32>,
+        warnings: Option<Vec<String>>,
+        audit_annotations: Option<std::collections::HashMap<String, String>>,
+    ) -> String {
         use axum::{http::StatusCode, routing::post, Json, Router};
         let app = Router::new().route(
             "/admit",
             post(move |Json(review): Json<AdmissionReview>| async move {
+                let (warnings, audit_annotations) = (warnings.clone(), audit_annotations.clone());
                 let uid = review.request.map(|r| r.uid).unwrap_or_default();
                 let resp = AdmissionReviewResponse {
                     uid,
@@ -5838,8 +5866,8 @@ mod dispatcher_metrics_tests {
                     }),
                     patch: None,
                     patch_type: None,
-                    audit_annotations: None,
-                    warnings: None,
+                    audit_annotations,
+                    warnings,
                 };
                 (
                     StatusCode::from_u16(status).unwrap(),
@@ -5938,6 +5966,23 @@ mod dispatcher_metrics_tests {
                 &user(),
             )
             .await
+    }
+
+    /// validating/dispatcher.go:233-244: warnings and `<webhook>/<key>` audit
+    /// annotations of the response reach the request, allowed or denied.
+    #[tokio::test]
+    async fn validating_webhook_warnings_and_audit_annotations_are_reported() {
+        let ann = std::collections::HashMap::from([("k".to_string(), "v".to_string())]);
+        let url = serve_with(200, true, None, Some(vec!["watch out".into()]), Some(ann)).await;
+        let (res, fx) =
+            side_effects::collect(run_validating("fx.example.com", &url, FailurePolicy::Fail))
+                .await;
+        assert!(matches!(res.unwrap(), AdmissionResponse::Allow));
+        assert_eq!(fx.warnings, ["watch out"]);
+        assert_eq!(
+            fx.audit_annotations,
+            [("fx.example.com/k".to_string(), "v".to_string())]
+        );
     }
 
     async fn run_mutating(

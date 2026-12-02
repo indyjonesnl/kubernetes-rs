@@ -56,6 +56,8 @@ finds.
 | kubelet node allocatable (`MachineInfo` setter, reservation) | P1 | done (`nodealloc/`, 146 cases, 0 pinned) |
 | kubelet pod conditions (`status.Generate{ContainersReady,PodReady,PodInitialized}Condition`) | P1 | done (`podconditions/`, 4560 cases, 0 pinned); not yet called by the sync loop, which still hand-builds conditions |
 | kubelet in-place resize (`computePodResizeAction`) | P1 | done (`podresize/`, 1284 cases, 0 pinned); pure function, not yet called by the runtime manager (no actuated-state record exists in the kubelet yet) |
+| kubelet container statuses (`convertToAPIContainerStatuses`) | P1 | done (`containerstatus/`, 3000 cases, 0 pinned); pure port in `container_statuses.rs`, not yet called by `cri_runtime` (statuses come from the CRI directly) |
+| kubelet pod IPs (`sortPodIPs`, host-IP block of `generateAPIPodStatus`) | P1 | done (`podips/`, 3606 cases, 0 pinned); found and fixed IPv4-mapped IPv6 handling |
 | kubelet pod phase (`getPhase`) | P1 | done (`podphase/`, 2064 cases, 0 pinned); not yet wired into the sync loop |
 | kubelet pod status merge (`generateAPIPodStatus`, runtime-free part) | P1 | done (`podstatus/`, 304 cases, 0 pinned) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |

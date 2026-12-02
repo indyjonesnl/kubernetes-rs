@@ -188,6 +188,7 @@ pub fn new_context_for(expr: &CompiledExpression) -> Context<'static, 'static> {
 
 fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     let mut env = Env::stdlib();
+    crate::cel_lists::register(&mut env);
     for name in struct_types {
         // A name the registry rejects stays unregistered and the evaluation
         // reports it as an unknown struct.

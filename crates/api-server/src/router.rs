@@ -1210,7 +1210,6 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 },
             )),
         )
-        .route("/swagger.json", get(handlers::openapi::get_swagger_spec))
         .layer(axum_middleware::map_response(
             |mut response: Response| async move {
                 // `WithCacheControl` (filters/cachecontrol.go:25-35): only a

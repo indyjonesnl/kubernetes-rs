@@ -60,7 +60,9 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, ErrorType, Path};
 use kubernetes_rs_common::validation::metav1::is_qualified_name;
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_common::validation::objectmeta::{
+    name_is_dns_subdomain, validate_object_meta_generic,
+};
 use kubernetes_rs_common::validation::structural::listtype::validate_list_sets_and_maps;
 use kubernetes_rs_common::validation::structural::objectmeta::{
     coerce_with_options, CoerceOptions,
@@ -693,7 +695,7 @@ impl RestCreateStrategy<CustomResource> for Strategy {
         if !errs.is_empty() {
             return errs;
         }
-        errs.extend(validate_object_meta(
+        errs.extend(validate_object_meta_generic(
             &obj.metadata,
             self.namespace_scoped(),
             name_is_dns_subdomain,

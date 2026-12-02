@@ -232,52 +232,6 @@
    "status": "Failure"
   }
  },
- "ConfigMap/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ConfigMap",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ConfigMap \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "CronJob/create/combo-1:schedule-empty+schedule-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1193,43 +1147,6 @@
    }
   }
  },
- "CronJob/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "CronJob",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "CronJob.batch \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "CronJob/update/generation-set#object": {
   "rust": {
    "apiVersion": "batch/v1",
@@ -2025,43 +1942,6 @@
    },
    "kind": "Status",
    "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Bogus\",\"values\":[\"b\"]}]}: field is immutable, spec.selector.matchExpressions[0].operator: Invalid value: \"Bogus\": not a valid selector operator, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3191,43 +3071,6 @@
    "status": "Failure"
   }
  },
- "Deployment/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/update/template-restart#outcome": {
   "rust": "ok"
  },
@@ -3779,48 +3622,6 @@
    "status": "Failure"
   }
  },
- "EndpointSlice/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Endpoints/create/combo-6:ip-bad+name-upper#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4061,52 +3862,6 @@
    "status": "Failure"
   }
  },
- "Endpoints/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Endpoints",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "HorizontalPodAutoscaler/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4151,43 +3906,6 @@
    "status": "Failure"
   }
  },
- "HorizontalPodAutoscaler/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "autoscaling",
-    "kind": "HorizontalPodAutoscaler",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "HorizontalPodAutoscaler.autoscaling \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Ingress/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4228,53 +3946,6 @@
    },
    "kind": "Status",
    "message": "Ingress.networking.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Ingress/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "networking.k8s.io",
-    "kind": "Ingress",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Ingress.networking.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6581,16 +6252,6 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
       "field": "metadata.finalizers",
       "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
       "reason": "FieldValueInvalid"
@@ -7607,47 +7268,6 @@
    "status": "Failure"
   }
  },
- "LimitRange/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "LimitRange",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "LimitRange \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Namespace/create/combo-10:namespace-set+name-longer-63+finalizer-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8039,52 +7659,6 @@
    "status": "Failure"
   }
  },
- "Namespace/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Namespace",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Namespace \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "NetworkPolicy/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8125,53 +7699,6 @@
    },
    "kind": "Status",
    "message": "NetworkPolicy.networking.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "NetworkPolicy/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "networking.k8s.io",
-    "kind": "NetworkPolicy",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "NetworkPolicy.networking.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8585,52 +8112,6 @@
    },
    "kind": "Status",
    "message": "Node \"Node_A\" is invalid: [metadata.name: Invalid value: \"Node_A\": field is immutable, metadata.name: Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9188,16 +8669,6 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
       "field": "metadata.finalizers",
       "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
       "reason": "FieldValueInvalid"
@@ -9632,52 +9103,6 @@
    },
    "kind": "Status",
    "message": "PersistentVolumeClaim \"x\" is invalid: [spec.accessModes: Required value: at least 1 access mode is required, spec.resources.requests.storage: Invalid value: \"0\": must be greater than 0, spec: Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -1,12 +1,10 @@\n {\n- \"AccessModes\": [\n-  \"ReadWriteOnce\"\n- ],\n+ \"AccessModes\": [],\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n   \"Requests\": {\n-   \"storage\": \"1Gi\"\n+   \"storage\": \"0\"\n   }\n  },\n  \"VolumeName\": \"\",\n, spec.resources.requests.storage: Forbidden: field can not be less than status.capacity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -10550,82 +9975,6 @@
    "status": "Failure"
   }
  },
- "Pod/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PodDisruptionBudget/create/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "policy",
-    "kind": "PodDisruptionBudget",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PodDisruptionBudget.policy \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PodDisruptionBudget/create/finalizer-unqualified#outcome": {
-  "rust": "invalid"
- },
  "PodDisruptionBudget/create/ownerref-two-controllers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -10648,100 +9997,7 @@
    "status": "Failure"
   }
  },
- "PodDisruptionBudget/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "policy",
-    "kind": "PodDisruptionBudget",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PodDisruptionBudget.policy \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/create/combo-0:global-default+name-upper+description-long#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/combo-11:preemption-bad+name-upper+value-high#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "value",
-      "message": "Forbidden: maximum allowed value of a user defined priority is 1000000000",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "preemptionPolicy",
-      "message": "Unsupported value: \"Bogus\": supported values: \"PreemptLowerPriority\", \"Never\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: [value: Forbidden: maximum allowed value of a user defined priority is 1000000000, preemptionPolicy: Unsupported value: \"Bogus\": supported values: \"PreemptLowerPriority\", \"Never\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/create/combo-1:name-upper+value-low#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/combo-4:name-upper+description-long#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/combo-7:name-upper+value-system-range#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "value",
-      "message": "Forbidden: maximum allowed value of a user defined priority is 1000000000",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: value: Forbidden: maximum allowed value of a user defined priority is 1000000000",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/create/generatename-bad#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/name-dotdot#status": {
+ "PriorityClass/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
    "code": 422,
@@ -10749,50 +10005,19 @@
     "causes": [
      {
       "field": "metadata.name",
-      "message": "Invalid value: \"..\": may not be '..'",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": must be no more than 253 bytes",
       "reason": "FieldValueInvalid"
      }
     ],
     "group": "scheduling.k8s.io",
     "kind": "PriorityClass",
-    "name": ".."
+    "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
    },
    "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"..\" is invalid: metadata.name: Invalid value: \"..\": may not be '..'",
+   "message": "PriorityClass.scheduling.k8s.io \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is invalid: metadata.name: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": must be no more than 253 bytes",
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "PriorityClass/create/name-dots#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/name-long#outcome": {
-  "rust": "ok"
- },
- "PriorityClass/create/name-slash#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"a/b\": may not contain '/'",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "a/b"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"a/b\" is invalid: metadata.name: Invalid value: \"a/b\": may not contain '/'",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/create/name-upper#outcome": {
-  "rust": "ok"
  },
  "PriorityClass/create/ownerref-two-controllers#status": {
   "rust": {
@@ -10812,313 +10037,6 @@
    },
    "kind": "Status",
    "message": "PriorityClass.scheduling.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-0:name-system-prefix+description-long#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"system-foo\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "system-foo"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"system-foo\" is invalid: metadata.name: Invalid value: \"system-foo\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-1:global-default+name-system-prefix#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"system-foo\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "system-foo"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"system-foo\" is invalid: metadata.name: Invalid value: \"system-foo\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-2:value-low+name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "value",
-      "message": "Forbidden: may not be changed in an update.",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, value: Forbidden: may not be changed in an update.]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-4:name-upper+name-system-prefix#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"system-foo\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "system-foo"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"system-foo\" is invalid: metadata.name: Invalid value: \"system-foo\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-5:value-system-range+name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "value",
-      "message": "Forbidden: may not be changed in an update.",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, value: Forbidden: may not be changed in an update.]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-6:preemption-bad+name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "preemptionPolicy",
-      "message": "Invalid value: \"Bogus\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, preemptionPolicy: Invalid value: \"Bogus\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/combo-7:name-system-prefix+global-default#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"system-foo\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "system-foo"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"system-foo\" is invalid: metadata.name: Invalid value: \"system-foo\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/label-key-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"x\" is invalid: metadata.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"Bad_Name\" is invalid: metadata.name: Invalid value: \"Bad_Name\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/update/ownerref-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"x\" is invalid: [metadata.ownerReferences.apiVersion: Invalid value: \"\": version must not be empty, metadata.ownerReferences.kind: Invalid value: \"\": must not be empty, metadata.ownerReferences.name: Invalid value: \"\": must not be empty, metadata.ownerReferences.uid: Invalid value: \"\": must not be empty]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -11702,43 +10620,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicationController/create/combo-0:restart-bad+no-template+replicas-neg#status": {
   "rust": {
    "apiVersion": "v1",
@@ -12251,42 +11132,6 @@
    },
    "kind": "Status",
    "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -12843,42 +11688,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/update/scopes-change#status": {
   "rust": {
    "apiVersion": "v1",
@@ -13160,53 +11969,6 @@
    "status": "Failure"
   }
  },
- "Role/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "RoleBinding/create/ownerref-two-controllers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -13326,53 +12088,6 @@
    },
    "kind": "Status",
    "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: [roleRef.apiGroup: Unsupported value: \"bad\": supported values: \"rbac.authorization.k8s.io\", roleRef.name: Required value, roleRef: Invalid value: \"\": cannot change roleRef]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "RoleBinding/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -13709,52 +12424,6 @@
  "Secret/update/data-change#outcome": {
   "rust": "ok"
  },
- "Secret/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Secret",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Secret \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ServiceAccount/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
@@ -13793,52 +12462,6 @@
    },
    "kind": "Status",
    "message": "ServiceAccount \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ServiceAccount/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ServiceAccount",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ServiceAccount \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -14515,43 +13138,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StorageClass/create/allowed-topologies-empty#outcome": {
   "rust": "ok"
  },
@@ -14684,10 +13270,7 @@
    "status": "Failure"
   }
  },
- "StorageClass/create/generatename-bad#outcome": {
-  "rust": "ok"
- },
- "StorageClass/create/name-dotdot#status": {
+ "StorageClass/create/name-long#status": {
   "rust": {
    "apiVersion": "v1",
    "code": 422,
@@ -14695,50 +13278,19 @@
     "causes": [
      {
       "field": "metadata.name",
-      "message": "Invalid value: \"..\": may not be '..'",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": must be no more than 253 bytes",
       "reason": "FieldValueInvalid"
      }
     ],
     "group": "storage.k8s.io",
     "kind": "StorageClass",
-    "name": ".."
+    "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
    },
    "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"..\" is invalid: metadata.name: Invalid value: \"..\": may not be '..'",
+   "message": "StorageClass.storage.k8s.io \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is invalid: metadata.name: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": must be no more than 253 bytes",
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "StorageClass/create/name-dots#outcome": {
-  "rust": "ok"
- },
- "StorageClass/create/name-long#outcome": {
-  "rust": "ok"
- },
- "StorageClass/create/name-slash#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"a/b\": may not contain '/'",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "a/b"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"a/b\" is invalid: metadata.name: Invalid value: \"a/b\": may not contain '/'",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/create/name-upper#outcome": {
-  "rust": "ok"
  },
  "StorageClass/create/ownerref-two-controllers#status": {
   "rust": {
@@ -14957,144 +13509,6 @@
    },
    "kind": "Status",
    "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Required value, provisioner: Forbidden: updates to provisioner are forbidden.]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/label-key-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: metadata.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"Bad_Name\" is invalid: metadata.name: Invalid value: \"Bad_Name\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/ownerref-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [metadata.ownerReferences.apiVersion: Invalid value: \"\": version must not be empty, metadata.ownerReferences.kind: Invalid value: \"\": must not be empty, metadata.ownerReferences.name: Invalid value: \"\": must not be empty, metadata.ownerReferences.uid: Invalid value: \"\": must not be empty]",
    "reason": "Invalid",
    "status": "Failure"
   }

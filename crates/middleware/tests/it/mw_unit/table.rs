@@ -30,6 +30,21 @@ mod tests {
         assert!(!wants_table(None));
     }
 
+    /// `AllowsMediaTypeTransform` (rest.go:140-146): Table only for json/yaml;
+    /// a protobuf clause is skipped and the next clause decides.
+    #[test]
+    fn test_wants_table_skips_protobuf_clause() {
+        assert!(!wants_table(Some(
+            "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/yaml;as=Table;v=v1;g=meta.k8s.io"
+        )));
+    }
+
     #[test]
     fn test_normalize_kind_strips_list() {
         assert_eq!(normalize_kind("PodList"), "Pod");

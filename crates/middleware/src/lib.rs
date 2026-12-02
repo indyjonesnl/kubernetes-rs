@@ -1648,6 +1648,19 @@ pub async fn normalize_content_type_middleware(
 
     let mut response = next.run(request).await;
 
+    // `NegotiateOutputMediaType` -> `NewNotAcceptableError`
+    // (negotiation/negotiate.go:51-56, errors.go:37-39): every Accept clause
+    // asks for `as=Table` over protobuf, which `AllowsMediaTypeTransform`
+    // refuses, so no clause is satisfiable.
+    if response.status().is_success() && accept_only_table_over_protobuf(&accept_header) {
+        return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
+            "only the following media types are accepted: application/json, application/yaml, \
+             application/vnd.kubernetes.protobuf"
+                .to_string(),
+        )
+        .into_response());
+    }
+
     // Wrap response in CBOR if the client negotiated it. We only wrap
     // successful 2xx responses with `application/json` bodies — error
     // Status objects stay JSON so clients always see a consistent failure
@@ -2049,6 +2062,24 @@ pub async fn normalize_content_type_middleware(
     Ok(response)
 }
 
+/// True when `accept` has clauses and every one is `application/vnd.kubernetes.
+/// protobuf;as=Table`, the only clause shape `AllowsMediaTypeTransform`
+/// (rest.go:140-146) refuses outright.
+fn accept_only_table_over_protobuf(accept: &str) -> bool {
+    let mut any = false;
+    for clause in accept.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        let mut parts = clause.split(';');
+        let base = parts.next().unwrap_or("").trim();
+        let table = parts
+            .any(|p| p.trim().strip_prefix("as=").map(|v| v.trim_matches('"')) == Some("Table"));
+        if !(base.starts_with("application/vnd.kubernetes.protobuf") && table) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Subset of `meta.k8s.io/v1` response shapes that can be requested via
 /// `Accept: application/json;as=<Target>;v=v1;g=meta.k8s.io` or the
 /// equivalent `application/vnd.kubernetes.protobuf` Accept variant.
@@ -2110,6 +2141,10 @@ fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
             if let Some(value) = trimmed.strip_prefix("as=") {
                 let value = value.trim_matches('"');
                 let target = match value {
+                    // `AllowsMediaTypeTransform` (rest.go:140-146): Table has no
+                    // protobuf form, so this clause is skipped and the next
+                    // one is tried.
+                    "Table" if matches!(wire, AsWire::Protobuf) => break,
                     "Table" => AsTarget::Table,
                     "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
                     "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,

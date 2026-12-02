@@ -393,6 +393,50 @@ async fn accept_as_table_returns_table() {
     );
 }
 
+/// `Accept: application/vnd.kubernetes.protobuf;as=Table;...` alone: Table has
+/// no protobuf form, so `AllowsMediaTypeTransform` (rest.go:140-146) refuses
+/// the only clause and negotiation fails with 406
+/// (`NegotiateOutputMediaType`, negotiate.go:51-56).
+#[tokio::test]
+async fn accept_table_over_protobuf_only_is_406() {
+    let (mem, router) = spawn_router();
+    seed_pod(&mem, "p-pb-table").await;
+
+    let (status, _ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/pods/p-pb-table",
+        "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("only the following media types are accepted"),
+        "{text}"
+    );
+}
+
+/// The protobuf Table clause is skipped, not fatal, when a later clause is
+/// satisfiable (`NegotiateMediaTypeOptions` tries the next clause).
+#[tokio::test]
+async fn accept_table_over_protobuf_falls_through_to_json_table() {
+    let (mem, router) = spawn_router();
+    seed_pod(&mem, "p-pb-fallthrough").await;
+
+    let (status, ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/pods/p-pb-fallthrough",
+        "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(ct.starts_with("application/json"), "{ct}");
+    let v: Value = serde_json::from_slice(&body).expect("Table body is JSON");
+    assert_eq!(v["kind"], "Table", "{v}");
+}
+
 /// A pod LIST whose handler already produced a `kind: "Table"` body (its list
 /// path branches on `wants_table`) must be passed through verbatim — one row
 /// per pod. Regression guard against the response middleware re-wrapping the

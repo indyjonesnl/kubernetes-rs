@@ -852,13 +852,28 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     Some(cells)
 }
 
-/// Check if the request wants table format
+/// Whether the request negotiates a `Table`.
+///
+/// Port of `AllowsMediaTypeTransform` (`staging/src/k8s.io/apiserver/pkg/
+/// endpoints/handlers/rest.go:140-146`): `as=Table` is honoured only for
+/// `application/json` and `application/yaml` clauses ("Table does not generate
+/// to protobuf", `apimachinery/pkg/apis/meta/v1/types.go`); a protobuf clause is
+/// skipped, as `NegotiateMediaTypeOptions` skips a clause the endpoint does not
+/// allow. `*/*` is treated as JSON, as `parse_accept_as_target` does.
 pub fn wants_table(accept_header: Option<&str>) -> bool {
-    if let Some(accept) = accept_header {
-        accept.contains("as=Table") || accept.contains("application/json;as=Table")
-    } else {
-        false
-    }
+    let Some(accept) = accept_header else {
+        return false;
+    };
+    accept.split(',').any(|clause| {
+        let mut parts = clause.split(';');
+        let base = parts.next().unwrap_or("").trim();
+        let allowed = base.starts_with("application/json")
+            || base.starts_with("application/yaml")
+            || base == "*/*";
+        allowed
+            && parts
+                .any(|p| p.trim().strip_prefix("as=").map(|v| v.trim_matches('"')) == Some("Table"))
+    })
 }
 
 // Trait implementations for common resource types

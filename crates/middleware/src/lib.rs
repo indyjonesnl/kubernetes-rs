@@ -12,6 +12,7 @@ pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod tokenfile;
 pub mod warning;
 
 use axum::{
@@ -342,6 +343,15 @@ static BOOTSTRAP_TOKEN_AUTHENTICATOR: std::sync::OnceLock<Arc<dyn BootstrapToken
 /// Add the bootstrap-token authenticator to the chain (set once at startup).
 pub fn set_bootstrap_token_authenticator(a: Arc<dyn BootstrapTokenAuthenticate>) {
     let _ = BOOTSTRAP_TOKEN_AUTHENTICATOR.set(a);
+}
+
+static TOKEN_FILE_AUTHENTICATOR: std::sync::OnceLock<Arc<tokenfile::TokenFileAuthenticator>> =
+    std::sync::OnceLock::new();
+
+/// Install the `--token-auth-file` authenticator (first token authenticator
+/// in the chain, `pkg/kubeapiserver/authenticator/config.go:134`).
+pub fn set_token_file_authenticator(a: Arc<tokenfile::TokenFileAuthenticator>) {
+    let _ = TOKEN_FILE_AUTHENTICATOR.set(a);
 }
 
 async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
@@ -1249,16 +1259,31 @@ pub async fn auth_middleware(
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
         // Skip "Bearer "
 
+        // Static token file (`--token-auth-file`): the first token
+        // authenticator (config.go:134), audience-agnostic, wrapped by the
+        // authenticated-group adder like the rest of the chain.
+        let file_user = TOKEN_FILE_AUTHENTICATOR
+            .get()
+            .and_then(|a| a.authenticate_token(token));
+
         // Try to validate as a service account token first
-        let sa_result = token_manager.authenticate_token_observed(token, None, &mut |c| {
-            observations.observe_legacy_token(&c.sub)
-        });
+        let sa_result = if file_user.is_some() {
+            Err(kubernetes_rs_common::Error::Authentication(String::new()))
+        } else {
+            token_manager.authenticate_token_observed(token, None, &mut |c| {
+                observations.observe_legacy_token(&c.sub)
+            })
+        };
         // A token that passes `hasCorrectIssuer` but is then rejected makes
         // `AuthenticateToken` return an error (jwt.go:334-411), which
         // `recordAuthenticationMetrics` labels `error`; a token that is not
         // ours at all is `(nil, false, nil)`, labelled `failure`.
-        let sa_errored = sa_result.is_err() && token_manager.has_correct_issuer(token);
-        if let Ok((claims, matched)) = sa_result {
+        let sa_errored =
+            file_user.is_none() && sa_result.is_err() && token_manager.has_correct_issuer(token);
+        if let Some(user) = file_user {
+            debug!("Authenticated user (token file): {}", user.username);
+            add_authenticated_group(user)
+        } else if let Ok((claims, matched)) = sa_result {
             matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist

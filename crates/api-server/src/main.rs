@@ -682,6 +682,15 @@ async fn main() -> Result<()> {
         ));
     }
 
+    // `--token-auth-file` (authenticator/config.go:134
+    // `newAuthenticatorFromTokenFile`): a bad file stops startup.
+    if let Some(path) = &args.upstream.token_auth_file {
+        let a = kubernetes_rs_middleware::tokenfile::TokenFileAuthenticator::from_csv_path(path)
+            .map_err(|e| anyhow::anyhow!("--token-auth-file: {e}"))?;
+        info!("Loaded {} static tokens from {path}", a.len());
+        kubernetes_rs_middleware::set_token_file_authenticator(std::sync::Arc::new(a));
+    }
+
     for msg in args.upstream.ignored_flags() {
         warn!("{msg}");
     }

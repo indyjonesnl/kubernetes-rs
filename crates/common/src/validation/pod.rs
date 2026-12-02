@@ -1960,17 +1960,24 @@ fn validate_proc_mount_type(fld_path: &Path, proc_mount: &str) -> Option<Error> 
 
 /// `ValidateSecurityContext` (`pkg/apis/core/validation/validation.go:8358-8405`).
 ///
-/// `capabilities.Get().AllowPrivileged` is always true here (the
-/// `--allow-privileged` flag is gone upstream, `pkg/capabilities`), so the
-/// `:8366-8370` "disallowed by cluster policy" arm is unreachable. Not yet
-/// ported: `validateWindowsSecurityContextOptions` (`:8404`), tracked in
-/// its own issue.
+/// The privileged check mirrors `:8366-8371` and reads
+/// `capabilities.Get().AllowPrivileged` (the `--allow-privileged` flag), so
+/// a `privileged: true` container is rejected unless the cluster policy
+/// allows it. Windows security-context options are validated via
+/// `validate_windows_security_context_options` (`:8404`).
 pub fn validate_security_context(
     sc: &SecurityContext,
     fld_path: &Path,
     host_users: bool,
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
+
+    if sc.privileged == Some(true) && !crate::capabilities::get().allow_privileged {
+        errs.push(Error::forbidden(
+            &fld_path.child("privileged"),
+            "disallowed by cluster policy",
+        ));
+    }
 
     if let Some(uid) = sc.run_as_user {
         for msg in is_valid_id(uid) {

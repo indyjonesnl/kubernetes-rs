@@ -60,6 +60,7 @@ mod oracle_allocation;
 mod oracle_nodealloc;
 mod oracle_podconditions;
 mod oracle_podphase;
+mod oracle_podresize;
 mod oracle_podstatus;
 mod pc_unit;
 mod pluginmanager_unit;

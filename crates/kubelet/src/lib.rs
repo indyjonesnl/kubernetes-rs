@@ -42,6 +42,7 @@ pub mod poll;
 pub mod qos_policy;
 pub mod removeall;
 pub mod reservation;
+pub mod resize_action;
 pub mod runtime;
 pub mod runtime_state;
 pub mod server;

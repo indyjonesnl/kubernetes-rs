@@ -13,6 +13,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
+    use kubernetes_rs_middleware::secure_serving::options::SecureServingOptions;
     use kubernetes_rs_middleware::secure_serving::sni::*;
 
     // ---- parse_named_cert_key (namedcertkey_flag.go Set)
@@ -302,6 +303,30 @@ mod tests {
         };
         let err = nck.load().unwrap_err();
         assert_eq!(err, "missing filename for serving cert");
+    }
+
+    /// `loadCertKeyPair` -> `tls.X509KeyPair`: a key that does not belong to
+    /// the certificate fails `ApplyTo`, not later at serve time.
+    #[test]
+    fn apply_to_rejects_mismatched_sni_cert_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_pem_pair(&dir, "a.com", vec![]);
+        let b = write_pem_pair(&dir, "b.com", vec![]);
+        let mismatched = NamedCertKey {
+            names: vec![],
+            cert_file: a.cert_file.clone(),
+            key_file: b.key_file.clone(),
+        };
+        let mut o = SecureServingOptions::new();
+        o.bind_address = "127.0.0.1".parse().unwrap();
+        o.bind_port = 0;
+        o.listener = Some(std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        o.sni_cert_keys = vec![mismatched];
+        let err = o.apply_to().err().unwrap();
+        assert!(
+            err.starts_with("failed to load SNI cert and key: tls:"),
+            "{err}"
+        );
     }
 
     // ---- NamedCertResolver::build (BuildNamedCertificates)

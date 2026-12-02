@@ -185,9 +185,18 @@ impl SecureServingOptions {
 
         // Keep the SNI pairs loadable up front: `NewDynamicSNIContentFromFiles`
         // in `ApplyTo` reads every pair eagerly.
+        // `loadCertKeyPair` (dynamic_serving_content.go) runs `tls.X509KeyPair`,
+        // which also checks that the key belongs to the certificate.
         for nck in &self.sni_cert_keys {
-            nck.load()
+            let (certs, key) = nck
+                .load()
                 .map_err(|e| format!("failed to load SNI cert and key: {e}"))?;
+            rustls::sign::CertifiedKey::from_der(
+                certs,
+                key,
+                &rustls::crypto::aws_lc_rs::default_provider(),
+            )
+            .map_err(|e| format!("failed to load SNI cert and key: tls: {e}"))?;
         }
         let cipher_suites = if self.cipher_suites.is_empty() {
             vec![]

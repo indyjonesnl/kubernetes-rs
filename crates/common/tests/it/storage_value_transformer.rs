@@ -567,7 +567,10 @@ fn test_extended_nonce_gcm_round_trip() {
     let seed = [0x42u8; 32];
     let t = new_hkdf_extended_nonce_gcm_transformer(&seed).unwrap();
     let ctx = dctx("authenticated-data");
-    for len in [0usize, 1, 2, 8, 13, 16, 17, 128] {
+    // upstream TestRoundTrip lengths
+    for len in [
+        0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 128, 1024,
+    ] {
         let mut data = vec![0u8; len];
         for (i, b) in data.iter_mut().enumerate() {
             *b = (i % 7) as u8;
@@ -582,6 +585,33 @@ fn test_extended_nonce_gcm_round_trip() {
         let (plain, stale) = t.transform_from_storage(&sealed, &ctx).unwrap();
         assert_eq!(plain, data);
         assert!(!stale);
+    }
+}
+
+/// `TestGCMNonce` ("gcm extended nonce"): over 1000 writes the info prefix,
+/// the random first four nonce bytes and the nonce remainder are never all
+/// zeros.
+#[test]
+fn test_extended_nonce_gcm_nonce() {
+    let key = b"abcdefghijklmnopabcdefghijklmnop";
+    let t = new_hkdf_extended_nonce_gcm_transformer(key).unwrap();
+    let ctx = dctx("authenticated_data");
+    const COUNT: usize = 1_000;
+    const INFO_LEN: usize = 32;
+    for i in 0..COUNT {
+        let data = vec![(i % 8) as u8; COUNT];
+        let out = t.transform_to_storage(&data, &ctx).unwrap();
+        let info = &out[..INFO_LEN];
+        let nonce = &out[INFO_LEN..12 + INFO_LEN];
+        assert!(info.iter().any(|b| *b != 0), "got all zeros for info");
+        assert!(
+            nonce[..4].iter().any(|b| *b != 0),
+            "got all zeros for first four bytes"
+        );
+        assert!(
+            nonce[4..].iter().any(|b| *b != 0),
+            "got all zeros for nonce"
+        );
     }
 }
 

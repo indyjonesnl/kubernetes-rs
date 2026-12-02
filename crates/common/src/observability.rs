@@ -276,6 +276,28 @@ impl StorageMetrics {
     }
 }
 
+type ResetHook = Box<dyn Fn() + Send + Sync>;
+
+static RESETTABLES: std::sync::Mutex<Vec<ResetHook>> = std::sync::Mutex::new(Vec::new());
+
+/// Register a process-global metric (one registered in
+/// `prometheus::default_registry()`, this port's `legacyregistry`) so that
+/// `DELETE /metrics` resets it. Upstream's registry tracks every `Resettable`
+/// metric registered through it (`kubeRegistry.resettables`); the prometheus
+/// crate cannot enumerate a registry's collectors, so owners opt in.
+pub fn register_resettable(hook: impl Fn() + Send + Sync + 'static) {
+    RESETTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Box::new(hook));
+}
+
+fn reset_registered() {
+    for hook in RESETTABLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        hook();
+    }
+}
+
 /// Global metrics registry
 pub struct MetricsRegistry {
     pub registry: Registry,
@@ -312,6 +334,36 @@ impl MetricsRegistry {
         let metrics = Arc::new(KubeletMetrics::new(&self.registry)?);
         self.kubelet = Some(metrics);
         Ok(self)
+    }
+
+    /// Invoke Reset on every resettable (labelled `*Vec`) metric, as
+    /// `kubeRegistry.Reset` does for `kr.resettables`
+    /// (k8s.io/component-base/metrics/registry.go:395-402); unlabelled
+    /// counters/gauges are not `Resettable` upstream either. Also runs the
+    /// process-global hooks added with [`register_resettable`].
+    pub fn reset(&self) {
+        if let Some(m) = &self.api_server {
+            m.requests_total.reset();
+            m.request_duration_seconds.reset();
+            m.errors_total.reset();
+        }
+        if let Some(m) = &self.scheduler {
+            m.scheduling_attempts_total.reset();
+            m.scheduling_failures_total.reset();
+        }
+        if let Some(m) = &self.kubelet {
+            m.containers_started_total.reset();
+            m.container_failures_total.reset();
+            m.node_capacity.reset();
+            m.node_allocatable.reset();
+        }
+        if let Some(m) = &self.storage {
+            m.operations_total.reset();
+            m.operation_duration_seconds.reset();
+            m.errors_total.reset();
+            m.objects_count.reset();
+        }
+        reset_registered();
     }
 
     /// Get metrics in Prometheus text format

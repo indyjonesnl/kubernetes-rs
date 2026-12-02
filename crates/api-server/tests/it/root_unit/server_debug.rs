@@ -94,8 +94,12 @@ mod tests {
         );
         let (s, _, _) = call(&app, "GET", "/debug/pprof/profile", "").await;
         assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+        // Any method reaches the handler (UnlistedHandleFunc dispatches on path
+        // only); pprof.Symbol takes its addresses from a POST body.
+        let (s, _, b) = call(&app, "POST", "/debug/pprof/symbol", "0x1+0x2").await;
+        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 0\n"));
         let (s, _, _) = call(&app, "POST", "/debug/pprof/cmdline", "").await;
-        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]

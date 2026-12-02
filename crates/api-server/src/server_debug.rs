@@ -124,11 +124,11 @@ const PPROF_INDEX: &str = "<html>\n<head>\n<title>/debug/pprof/</title>\n</head>
 /// `handlePprofEndpoint` (server.go:712-726; routes/profiling.go:26-38):
 /// dispatch on the path under `pprofBasePath`; anything else falls through
 /// to the index.
-async fn handle_pprof_endpoint(method: Method, uri: Uri) -> Response {
-    // restful registers `GET /{subpath:*}` only.
-    if method != Method::GET {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
+async fn handle_pprof_endpoint(uri: Uri) -> Response {
+    // Upstream registers these with `UnlistedHandleFunc` / `UnlistedHandlePrefix`
+    // on the path-recorder mux (routes/profiling.go:28-33), which dispatches on
+    // path alone: every HTTP method reaches the pprof handler (pprof.Symbol
+    // reads its addresses from the POST body or the query).
     let name = uri.path().strip_prefix(PPROF_BASE_PATH).unwrap_or("");
     match name {
         // pprof.Cmdline: NUL-joined os.Args.
@@ -139,7 +139,10 @@ async fn handle_pprof_endpoint(method: Method, uri: Uri) -> Response {
             )
                 .into_response(),
         ),
-        // pprof.Symbol: `num_symbols: 0` -- no symbol table is exposed.
+        // pprof.Symbol (net/http/pprof): `num_symbols: N` then one
+        // `<pc> <name>` line per resolvable address from the query (GET) or
+        // body (POST). No Go function table exists here, so N is 0 and no
+        // address resolves; GET and POST both answer.
         "symbol" => nosniff(
             (
                 [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],

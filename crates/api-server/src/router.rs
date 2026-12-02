@@ -3006,6 +3006,17 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         std::sync::Arc::new(crate::server_debug::glog_setter),
     );
 
+    // `installAPI` (config.go:1114-1123): with --profiling the metrics handler is
+    // `MetricsWithReset` (adds DELETE, which resets the metrics); otherwise
+    // `DefaultMetrics` (GET only). DELETE sits in protected_routes so it is
+    // authenticated and authorized; GET /metrics stays on its existing route.
+    if state.profiling_enabled {
+        protected_routes = protected_routes.route(
+            "/metrics",
+            axum::routing::delete(handlers::health::metrics_reset),
+        );
+    }
+
     // Conditionally apply authentication middleware
     if skip_auth {
         // In skip-auth mode, inject a default admin user context

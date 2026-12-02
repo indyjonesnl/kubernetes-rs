@@ -1236,7 +1236,44 @@ pub async fn portforward(
         namespace, name, target_url
     );
 
+    // `NewTranslatingHandler(handler, NewTunnelingHandler(handler),
+    // wsstream.IsWebSocketRequestWithTunnelingProtocol)` under the
+    // `PortForwardWebsockets` gate (pkg/registry/core/pod/rest/subresources.go:
+    // 273-277): a websocket offering `SPDY/3.1+portforward.k8s.io` is tunnelled
+    // to the kubelet's plain SPDY port-forward endpoint.
+    if should_tunnel_portforward(req.headers()) {
+        return Ok(proxy_kubelet_tunnel(target_url, req, kubelet_dialer()).await);
+    }
     Ok(proxy_kubelet_upgrade(target_url, req, kubelet_dialer()).await)
+}
+
+/// `utilfeature.DefaultFeatureGate.Enabled(features.PortForwardWebsockets)`
+/// (Beta, default on) and `IsWebSocketRequestWithTunnelingProtocol`.
+fn should_tunnel_portforward(headers: &axum::http::HeaderMap) -> bool {
+    kubernetes_rs_common::feature_gates::gate_enabled("PortForwardWebsockets").unwrap_or(false)
+        && kubernetes_rs_streamproxy::tunnel::is_websocket_request_with_tunneling_protocol(headers)
+}
+
+/// [`proxy_kubelet_upgrade`] for the websocket-tunnelled port-forward
+/// (`TunnelingHandler.ServeHTTP`, streamtunnel.go:62), dialing through
+/// `dialer` when set.
+pub async fn proxy_kubelet_tunnel(
+    target: Uri,
+    req: Request,
+    dialer: Option<crate::egress_selector::Dialer>,
+) -> Response {
+    match dialer {
+        None => kubernetes_rs_streamproxy::tunnel::tunneling_handler(target, req).await,
+        Some(d) => match kubelet_egress_connector(d, false) {
+            Ok(c) => {
+                kubernetes_rs_streamproxy::tunnel::tunneling_handler_with(target, req, c).await
+            }
+            Err(e) => {
+                tracing::warn!("kubelet tunneling proxy: {e}");
+                bad_gateway()
+            }
+        },
+    }
 }
 
 /// Feature name kubelets advertise in `node.status.declaredFeatures` once they
@@ -1383,5 +1420,31 @@ pub(crate) async fn check_node_declared_features_for_resize<S: Storage>(
             "spec.containers[*].resources: Forbidden: node \"{}\" has not declared feature \"{}\"",
             node_name, GUARANTEED_QOS_POD_CPU_RESIZE
         )))
+    }
+}
+
+#[cfg(test)]
+mod portforward_tunnel_dispatch_tests {
+    use super::*;
+
+    fn ws_headers(protocols: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("connection", "Upgrade".parse().unwrap());
+        h.insert("upgrade", "websocket".parse().unwrap());
+        h.insert("sec-websocket-protocol", protocols.parse().unwrap());
+        h
+    }
+
+    // wsstream.IsWebSocketRequestWithTunnelingProtocol routing.
+    #[test]
+    fn tunnels_only_websocket_with_spdy_tunneling_protocol() {
+        assert!(should_tunnel_portforward(&ws_headers(
+            "SPDY/3.1+portforward.k8s.io"
+        )));
+        assert!(!should_tunnel_portforward(&ws_headers("v4.channel.k8s.io")));
+        let mut spdy = axum::http::HeaderMap::new();
+        spdy.insert("connection", "Upgrade".parse().unwrap());
+        spdy.insert("upgrade", "SPDY/3.1".parse().unwrap());
+        assert!(!should_tunnel_portforward(&spdy));
     }
 }

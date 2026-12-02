@@ -156,10 +156,8 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
             name: Some(name.to_string()),
             ..Default::default()
         };
-        let source = kubernetes_rs_common::resources::EventSource {
-            component: self.component.clone(),
-            host: None,
-        };
+        // makeEvent (event_recorder.go) sets no legacy `deprecatedSource`.
+        let source = kubernetes_rs_common::resources::EventSource::default();
         let details = kubernetes_rs_storage::EventDetails {
             action: Some(action.to_string()),
             reporting_component: Some(self.component.clone()),
@@ -1005,7 +1003,14 @@ mod tests {
         assert_eq!(v1["reportingController"], "kube-proxy");
         assert_eq!(v1["reportingInstance"], "kube-proxy-host-1");
         assert_eq!(v1["action"], "Listen");
-        assert_eq!(ev.source.component, "kube-proxy");
+        assert_eq!(
+            ev.source.component, "",
+            "makeEvent sets no source.component"
+        );
+        assert_eq!(
+            v1["deprecatedSource"]["component"].as_str().unwrap_or(""),
+            ""
+        );
         assert_eq!(ev.source.host, None, "makeEvent sets no source.host");
         assert_eq!(ev.involved_object.kind.as_deref(), Some("Service"));
         assert_eq!(ev.involved_object.namespace.as_deref(), Some("a"));

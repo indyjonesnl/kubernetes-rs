@@ -469,6 +469,7 @@ mod list_resource_version_match_exact_test;
 mod metrics_label_selector_test;
 mod networking_store_test;
 mod oracle_authn;
+mod oracle_authnboot;
 mod oracle_authnreq;
 mod oracle_rbac;
 mod patch_and_watch_error_mapping_test;

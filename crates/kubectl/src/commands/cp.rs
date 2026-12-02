@@ -11,6 +11,18 @@ pub async fn execute(
     namespace: &str,
     container: Option<&str>,
 ) -> Result<()> {
+    execute_with(client, source, destination, namespace, container, false).await
+}
+
+/// `kubectl cp` with `--no-preserve` (cp.go:161).
+pub async fn execute_with(
+    client: &ApiClient,
+    source: &str,
+    destination: &str,
+    namespace: &str,
+    container: Option<&str>,
+    no_preserve: bool,
+) -> Result<()> {
     // Parse source and destination to determine direction
     let (is_upload, pod_name, pod_path, local_path) = parse_copy_spec(source, destination)?;
 
@@ -22,6 +34,7 @@ pub async fn execute(
             &pod_path,
             &local_path,
             container,
+            no_preserve,
         )
         .await
     } else {
@@ -75,6 +88,7 @@ pub async fn copy_to_pod(
     pod_path: &str,
     local_path: &str,
     container: Option<&str>,
+    no_preserve: bool,
 ) -> Result<()> {
     // Check if local path exists
     let local_metadata =
@@ -88,13 +102,7 @@ pub async fn copy_to_pod(
     };
 
     // Build exec command to extract tar in pod
-    let extract_cmd = vec![
-        "tar".to_string(),
-        "-xf".to_string(),
-        "-".to_string(),
-        "-C".to_string(),
-        pod_path.to_string(),
-    ];
+    let extract_cmd = extract_command(no_preserve, pod_path);
 
     // Execute tar extraction via exec API
     exec_with_stdin(
@@ -109,6 +117,23 @@ pub async fn copy_to_pod(
 
     println!("Copied {} to {}:{}", local_path, pod_name, pod_path);
     Ok(())
+}
+
+/// The in-container extraction command of `copyToPod` (cp.go:325-335):
+/// `tar [--no-same-permissions --no-same-owner] -xmf - [-C <dir>]`.
+pub fn extract_command(no_preserve: bool, dest_dir: &str) -> Vec<String> {
+    let mut cmd = vec!["tar".to_string()];
+    if no_preserve {
+        cmd.push("--no-same-permissions".to_string());
+        cmd.push("--no-same-owner".to_string());
+    }
+    cmd.push("-xmf".to_string());
+    cmd.push("-".to_string());
+    if !dest_dir.is_empty() {
+        cmd.push("-C".to_string());
+        cmd.push(dest_dir.to_string());
+    }
+    cmd
 }
 
 pub async fn copy_from_pod(

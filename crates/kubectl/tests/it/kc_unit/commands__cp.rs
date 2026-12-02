@@ -478,3 +478,37 @@ mod tests {
         assert!(!other.exists());
     }
 }
+
+/// `copyToPod`'s extraction command (cp.go:325-335).
+mod extract_command_tests {
+    use kubernetes_rs_kubectl::commands::cp::extract_command;
+
+    #[test]
+    fn default_preserves() {
+        assert_eq!(
+            extract_command(false, "/tmp"),
+            ["tar", "-xmf", "-", "-C", "/tmp"]
+        );
+    }
+
+    #[test]
+    fn no_preserve_drops_owner_and_permissions() {
+        assert_eq!(
+            extract_command(true, "/tmp"),
+            [
+                "tar",
+                "--no-same-permissions",
+                "--no-same-owner",
+                "-xmf",
+                "-",
+                "-C",
+                "/tmp"
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_dest_dir_omits_dash_c() {
+        assert_eq!(extract_command(false, ""), ["tar", "-xmf", "-"]);
+    }
+}

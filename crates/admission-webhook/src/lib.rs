@@ -120,6 +120,74 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// transport, timeout, decode or verification failure is not a `StatusError`
 /// to client-go, so the dispatcher builds `NewServiceUnavailable` (503)
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
+/// Port of `VerifyAdmissionResponse` for a v1 review
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/request/admissionreview.go:56-100)
+/// plus the `PatchType` switch of `callAttrMutatingHook`
+/// (mutating/dispatcher.go:352-365). A failed check is an `ErrCallingWebhook`
+/// (`failed calling webhook "<name>": ...`), so the failure policy applies.
+fn verify_admission_response(
+    webhook_name: &str,
+    request_uid: &str,
+    mutating: bool,
+    resp: &AdmissionReviewResponse,
+) -> std::result::Result<(), String> {
+    let calling = |reason: String| format!("failed calling webhook \"{webhook_name}\": {reason}");
+    if resp.uid != request_uid {
+        return Err(calling(format!(
+            "expected response.uid={request_uid:?}, got {:?}",
+            resp.uid
+        )));
+    }
+    let has_patch = resp.patch.as_deref().is_some_and(|p| !p.is_empty());
+    if mutating {
+        if has_patch && resp.patch_type.is_none() {
+            return Err(calling(
+                "webhook returned response.patch but not response.patchType".into(),
+            ));
+        }
+        if !has_patch && resp.patch_type.is_some() {
+            return Err(calling(
+                "webhook returned response.patchType but not response.patch".into(),
+            ));
+        }
+        if let Some(pt) = resp.patch_type.as_deref() {
+            if pt.is_empty() {
+                return Err(calling(format!(
+                    "webhook returned invalid response.patchType of {pt:?}"
+                )));
+            }
+            if pt != "JSONPatch" {
+                return Err(calling(format!("unsupported patch type {pt:?}")));
+            }
+        }
+    } else {
+        if has_patch {
+            return Err(calling(
+                "validating webhook may not return response.patch".into(),
+            ));
+        }
+        if resp.patch_type.is_some() {
+            return Err(calling(
+                "validating webhook may not return response.patchType".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The `CallFailure` of a response that fails [`verify_admission_response`].
+fn verify_call_result(
+    webhook_name: &str,
+    request_uid: &str,
+    mutating: bool,
+    result: std::result::Result<AdmissionReviewResponse, CallFailure>,
+) -> std::result::Result<AdmissionReviewResponse, CallFailure> {
+    let resp = result?;
+    verify_admission_response(webhook_name, request_uid, mutating, &resp)
+        .map_err(|e| CallFailure::from(kubernetes_rs_common::Error::Internal(e)))?;
+    Ok(resp)
+}
+
 #[derive(Debug)]
 struct CallFailure {
     error: kubernetes_rs_common::Error,
@@ -1172,8 +1240,16 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let client = AdmissionWebhookClient::new();
                 let ca_ref = ca_data.as_deref();
                 let t = std::time::Instant::now();
-                let call =
-                    client.call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation);
+                let call = async {
+                    verify_call_result(
+                        &webhook_name,
+                        &uid,
+                        false,
+                        client
+                            .call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation)
+                            .await,
+                    )
+                };
                 // `wd.ValidatingWebhookTracker.Track(do)`
                 // (validating/dispatcher.go:298-301).
                 let result = match &trackers {
@@ -1707,13 +1783,27 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `wd.MutatingWebhookTracker.Track(do)`
                     // (mutating/dispatcher.go:298-301).
                     let started = std::time::Instant::now();
-                    let call = self.client.call_webhook_cancellable(
-                        &resolved_url,
-                        &review,
-                        timeout,
-                        ca_bundle,
-                        current_request_cancellation(),
-                    );
+                    let request_uid = review
+                        .request
+                        .as_ref()
+                        .map(|r| r.uid.clone())
+                        .unwrap_or_default();
+                    let call = async {
+                        verify_call_result(
+                            &webhook.name,
+                            &request_uid,
+                            true,
+                            self.client
+                                .call_webhook_cancellable(
+                                    &resolved_url,
+                                    &review,
+                                    timeout,
+                                    ca_bundle,
+                                    current_request_cancellation(),
+                                )
+                                .await,
+                        )
+                    };
                     let call_result = match latency_trackers_from_context() {
                         Some(wd) => wd.mutating_webhook.track(call).await,
                         None => call.await,
@@ -6853,5 +6943,54 @@ fn namespace_selector_target<'a>(
         Some(n) => Some(n),
         None if gvr.resource == "namespaces" => Some(name),
         None => None,
+    }
+}
+
+#[cfg(test)]
+mod verify_response_tests {
+    use super::*;
+
+    fn resp(uid: &str, patch: Option<&str>, pt: Option<&str>) -> AdmissionReviewResponse {
+        AdmissionReviewResponse {
+            uid: uid.into(),
+            allowed: true,
+            status: None,
+            patch: patch.map(Into::into),
+            patch_type: pt.map(Into::into),
+            audit_annotations: None,
+            warnings: None,
+        }
+    }
+
+    // request/admissionreview_test.go TestVerifyAdmissionResponse (v1 cases).
+    #[test]
+    fn verifies_uid_and_patch_fields() {
+        let v = |m, r: AdmissionReviewResponse| verify_admission_response("w", "u1", m, &r);
+        assert!(v(true, resp("u1", None, None)).is_ok());
+        assert!(v(true, resp("u1", Some("e30="), Some("JSONPatch"))).is_ok());
+        assert!(v(false, resp("u1", None, None)).is_ok());
+        let e = v(true, resp("u2", None, None)).unwrap_err();
+        assert!(
+            e.contains("expected response.uid=\"u1\", got \"u2\""),
+            "{e}"
+        );
+        assert!(v(true, resp("u1", Some("e30="), None))
+            .unwrap_err()
+            .contains("response.patch but not response.patchType"));
+        assert!(v(true, resp("u1", None, Some("JSONPatch")))
+            .unwrap_err()
+            .contains("response.patchType but not response.patch"));
+        assert!(v(true, resp("u1", Some("e30="), Some("")))
+            .unwrap_err()
+            .contains("invalid response.patchType"));
+        assert!(v(true, resp("u1", Some("e30="), Some("MergePatch")))
+            .unwrap_err()
+            .contains("unsupported patch type \"MergePatch\""));
+        assert!(v(false, resp("u1", Some("e30="), None))
+            .unwrap_err()
+            .contains("validating webhook may not return response.patch"));
+        assert!(v(false, resp("u1", None, Some("JSONPatch")))
+            .unwrap_err()
+            .contains("validating webhook may not return response.patchType"));
     }
 }

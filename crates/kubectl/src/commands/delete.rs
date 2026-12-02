@@ -51,6 +51,10 @@ pub struct DeleteOptions {
     pub wait: bool,
     /// Output format. When "name", prints `resource/name` only.
     pub output: Option<String>,
+    /// `--ignore-not-found`: treat NotFound as a successful deletion.
+    pub ignore_not_found: bool,
+    /// `--timeout`: how long `--wait` may take; `None` = a week (delete.go).
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Default for DeleteOptions {
@@ -62,11 +66,41 @@ impl Default for DeleteOptions {
             dry_run: false,
             wait: false,
             output: None,
+            ignore_not_found: false,
+            timeout: None,
         }
     }
 }
 
 impl DeleteOptions {
+    /// The grace-period rules of `DeleteOptions.Complete` (delete.go:188-205)
+    /// and `Validate` (delete.go:300-305), applied to the raw flag values.
+    /// `grace_period`: the `--grace-period` value (`None` = -1, unset).
+    pub fn complete_grace(
+        now: bool,
+        force: bool,
+        grace_period: Option<i64>,
+    ) -> Result<Option<i64>> {
+        let mut gp = grace_period.filter(|g| *g >= 0);
+        if now {
+            if gp.is_some() {
+                anyhow::bail!("--now and --grace-period cannot be specified together");
+            }
+            gp = Some(1);
+        }
+        // `--grace-period=0` becomes 1 unless --force bypasses it.
+        if gp == Some(0) && !force {
+            gp = Some(1);
+        }
+        if force && gp.is_none() {
+            gp = Some(0);
+        }
+        if force && gp.is_some_and(|g| g > 0) {
+            anyhow::bail!("--force and --grace-period greater than 0 cannot be specified together");
+        }
+        Ok(gp)
+    }
+
     /// Resolve force flag: when --force, grace_period becomes 0 and cascade becomes Background.
     pub fn resolve(&mut self) {
         if self.force {
@@ -393,4 +427,211 @@ pub async fn execute_enhanced(
     opts: &DeleteOptions,
 ) -> Result<()> {
     delete_single_resource(client, resource_type, name, Some(namespace), opts).await
+}
+
+/// Flags for [`run`] (`DeleteFlags`, delete_flags.go).
+pub struct DeleteArgs {
+    /// `TYPE`, `TYPE/NAME` or `TYPE1,TYPE2`.
+    pub resource_type: Option<String>,
+    /// Names after `TYPE`, or further `TYPE/NAME` args.
+    pub names: Vec<String>,
+    pub file: Option<String>,
+    pub namespace: String,
+    pub all_namespaces: bool,
+    pub selector: Option<String>,
+    pub field_selector: Option<String>,
+    pub all: bool,
+    /// `--ignore-not-found` as given (`None` = flag not set).
+    pub ignore_not_found: Option<bool>,
+}
+
+/// `Complete`: `--ignore-not-found` defaults to true with `--all`, `-l` or
+/// `--field-selector` when the user did not set it (delete.go:171-176).
+pub fn effective_ignore_not_found(a: &DeleteArgs) -> bool {
+    match a.ignore_not_found {
+        Some(v) => v,
+        None => {
+            a.all
+                || a.selector.as_deref().is_some_and(|s| !s.is_empty())
+                || a.field_selector.as_deref().is_some_and(|s| !s.is_empty())
+        }
+    }
+}
+
+/// `Validate` selector rules (delete.go:285-290).
+pub fn validate_selectors(a: &DeleteArgs) -> Result<()> {
+    if a.all && a.selector.as_deref().is_some_and(|s| !s.is_empty()) {
+        anyhow::bail!("cannot set --all and --selector at the same time");
+    }
+    if a.all && a.field_selector.as_deref().is_some_and(|s| !s.is_empty()) {
+        anyhow::bail!("cannot set --all and --field-selector at the same time");
+    }
+    Ok(())
+}
+
+/// `ResourceTypeOrNameArgs` for delete: the `(type, Option<name>)` pairs.
+pub fn split_type_args(a: &DeleteArgs) -> Result<Vec<(String, Option<String>)>> {
+    let Some(first) = a.resource_type.as_deref() else {
+        anyhow::bail!("You must provide one or more resources by argument or filename (.json|.yaml|.yml|.stdin)");
+    };
+    let mut out = Vec::new();
+    if first.contains('/') {
+        for arg in std::iter::once(first).chain(a.names.iter().map(String::as_str)) {
+            let (t, n) = crate::commands::get::parse_resource_slash(arg);
+            out.push((t.to_string(), n.map(String::from)));
+        }
+        return Ok(out);
+    }
+    if a.names.is_empty() {
+        for t in first.split(',') {
+            out.push((t.to_string(), None));
+        }
+    } else {
+        if first.contains(',') {
+            anyhow::bail!("when passing multiple resource types, you can't specify resource names");
+        }
+        for n in &a.names {
+            out.push((first.to_string(), Some(n.clone())));
+        }
+    }
+    Ok(out)
+}
+
+/// `RunDelete` / `DeleteResult` for files, names, `--all`, `-l` and
+/// `--field-selector`.
+pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Result<()> {
+    validate_selectors(a)?;
+    let mut opts = opts.clone();
+    opts.ignore_not_found = effective_ignore_not_found(a);
+
+    if let Some(f) = &a.file {
+        return execute_from_file(client, f, &opts).await;
+    }
+    let mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
+        || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
+    let mut targets: Vec<(crate::discovery::ResourceMapping, Option<String>, String)> = Vec::new();
+    for (t, name) in split_type_args(a)? {
+        let m = mapper
+            .resolve(&t)
+            .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{t}\""))?;
+        match name {
+            Some(n) => targets.push((m.clone(), Some(a.namespace.clone()), n)),
+            None => {
+                if !a.all && !selector_given {
+                    anyhow::bail!("resource(s) were provided, but no name was specified");
+                }
+                let mut q: Vec<String> = Vec::new();
+                if let Some(s) = a.selector.as_deref().filter(|s| !s.is_empty()) {
+                    q.push(format!("labelSelector={}", urlencoding::encode(s)));
+                }
+                if let Some(s) = a.field_selector.as_deref().filter(|s| !s.is_empty()) {
+                    q.push(format!("fieldSelector={}", urlencoding::encode(s)));
+                }
+                let query = if q.is_empty() {
+                    String::new()
+                } else {
+                    format!("?{}", q.join("&"))
+                };
+                let items =
+                    crate::ops::list_value(client, m, Some(&a.namespace), a.all_namespaces, &query)
+                        .await?;
+                for it in &items {
+                    let n = crate::ops::value_name(it).context("Missing resource name")?;
+                    let ns = crate::ops::value_namespace(it).or(Some(a.namespace.clone()));
+                    targets.push((m.clone(), ns, n));
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        println!("No resources found");
+        return Ok(());
+    }
+    let mut found = 0;
+    let mut deleted: Vec<String> = Vec::new();
+    for (m, ns, name) in &targets {
+        match delete_one(client, m, name, ns.as_deref(), &opts).await? {
+            Some(path) => {
+                found += 1;
+                deleted.push(path);
+            }
+            None => {}
+        }
+    }
+    if found == 0 {
+        println!("No resources found");
+        return Ok(());
+    }
+    if opts.wait && !opts.dry_run {
+        let timeout = opts
+            .timeout
+            .filter(|d| !d.is_zero())
+            .unwrap_or(std::time::Duration::from_secs(168 * 3600));
+        for path in &deleted {
+            wait_for_deletion_within(client, path, timeout).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete one object; `Ok(None)` when it was NotFound and ignored. Returns the
+/// object's API path (for `--wait`) otherwise.
+async fn delete_one(
+    client: &ApiClient,
+    mapping: &crate::discovery::ResourceMapping,
+    name: &str,
+    namespace: Option<&str>,
+    opts: &DeleteOptions,
+) -> Result<Option<String>> {
+    let query = build_query_string(opts);
+    let body = opts.delete_body();
+    let status = crate::ops::delete_value(client, mapping, namespace, name, &query, body.as_ref())
+        .await
+        .with_context(|| format!("Failed to delete {} {}", mapping.singular, name))?;
+    if status == reqwest::StatusCode::NOT_FOUND {
+        if opts.ignore_not_found {
+            return Ok(None);
+        }
+        anyhow::bail!("{} \"{}\" not found", mapping.singular, name);
+    }
+    println!("{}", opts.format_output(&mapping.singular, name));
+    let ns = if mapping.namespaced {
+        Some(namespace.unwrap_or("default").to_string())
+    } else {
+        None
+    };
+    Ok(Some(crate::ops::build_path(
+        mapping,
+        ns.as_deref(),
+        Some(name),
+    )))
+}
+
+/// `--wait` poll with the `--timeout` budget; the error text is
+/// `wait.ErrorInterrupted` extended with the resource (delete.go IsDeleted).
+async fn wait_for_deletion_within(
+    client: &ApiClient,
+    api_path: &str,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        if !client
+            .resource_exists(api_path)
+            .await
+            .context("Failed polling resource for deletion")?
+        {
+            return Ok(());
+        }
+        if start.elapsed() >= timeout {
+            let tail = api_path.rsplit('/').take(2).collect::<Vec<_>>();
+            anyhow::bail!(
+                "timed out waiting for the condition on {}/{}",
+                tail.get(1).copied().unwrap_or(""),
+                tail.first().copied().unwrap_or("")
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }

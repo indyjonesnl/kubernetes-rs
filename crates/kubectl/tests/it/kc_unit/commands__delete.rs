@@ -642,4 +642,114 @@ mod tests {
         let result = execute_enhanced(&client, "service", "my-svc", "default", &opts).await;
         assert!(result.is_err());
     }
+
+    fn dargs(rt: Option<&str>, names: &[&str]) -> DeleteArgs {
+        DeleteArgs {
+            resource_type: rt.map(String::from),
+            names: names.iter().map(|s| s.to_string()).collect(),
+            file: None,
+            namespace: "default".into(),
+            all_namespaces: false,
+            selector: None,
+            field_selector: None,
+            all: false,
+            ignore_not_found: None,
+        }
+    }
+
+    // delete_test.go / delete.go Complete: grace-period rules.
+    #[test]
+    fn complete_grace_rules() {
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(true, false, None).unwrap(),
+            Some(1)
+        );
+        assert!(DeleteOptions::complete_grace(true, false, Some(5))
+            .unwrap_err()
+            .to_string()
+            .contains("--now and --grace-period cannot be specified together"));
+        // --grace-period=0 without --force becomes 1
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, Some(0)).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(false, true, Some(0)).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(false, true, None).unwrap(),
+            Some(0)
+        );
+        assert!(DeleteOptions::complete_grace(false, true, Some(5)).is_err());
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, Some(-1)).unwrap(),
+            None
+        );
+    }
+
+    // delete.go Complete: ignore-not-found defaults on for --all / -l / --field-selector.
+    #[test]
+    fn ignore_not_found_defaults() {
+        let mut a = dargs(Some("pods"), &[]);
+        assert!(!effective_ignore_not_found(&a));
+        a.all = true;
+        assert!(effective_ignore_not_found(&a));
+        a.ignore_not_found = Some(false);
+        assert!(!effective_ignore_not_found(&a));
+        let mut b = dargs(Some("pods"), &[]);
+        b.selector = Some("a=b".into());
+        assert!(effective_ignore_not_found(&b));
+        let mut c = dargs(Some("pods"), &[]);
+        c.field_selector = Some("status.phase=Failed".into());
+        assert!(effective_ignore_not_found(&c));
+    }
+
+    #[test]
+    fn validate_all_with_selectors() {
+        let mut a = dargs(Some("pods"), &[]);
+        a.all = true;
+        a.selector = Some("a=b".into());
+        assert_eq!(
+            validate_selectors(&a).unwrap_err().to_string(),
+            "cannot set --all and --selector at the same time"
+        );
+        a.selector = None;
+        a.field_selector = Some("x=y".into());
+        assert_eq!(
+            validate_selectors(&a).unwrap_err().to_string(),
+            "cannot set --all and --field-selector at the same time"
+        );
+    }
+
+    #[test]
+    fn split_type_args_forms() {
+        let r = split_type_args(&dargs(Some("pods"), &["a", "b"])).unwrap();
+        assert_eq!(
+            r,
+            vec![
+                ("pods".to_string(), Some("a".to_string())),
+                ("pods".to_string(), Some("b".to_string()))
+            ]
+        );
+        let r = split_type_args(&dargs(Some("pod/a"), &["svc/b"])).unwrap();
+        assert_eq!(
+            r,
+            vec![
+                ("pod".to_string(), Some("a".to_string())),
+                ("svc".to_string(), Some("b".to_string()))
+            ]
+        );
+        let r = split_type_args(&dargs(Some("pods,svc"), &[])).unwrap();
+        assert_eq!(
+            r,
+            vec![("pods".to_string(), None), ("svc".to_string(), None)]
+        );
+        assert!(split_type_args(&dargs(Some("pods,svc"), &["x"])).is_err());
+        assert!(split_type_args(&dargs(None, &[])).is_err());
+    }
 }

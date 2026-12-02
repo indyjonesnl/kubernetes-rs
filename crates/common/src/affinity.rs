@@ -181,6 +181,111 @@ pub fn matches_node_selector_term(node: &Node, term: &NodeSelectorTerm) -> bool 
     true
 }
 
+/// `nodeaffinity.NewPreferredSchedulingTerms(terms)`
+/// (`component-helpers/scheduling/corev1/nodeaffinity/nodeaffinity.go:149-173`)
+/// with no path options, as the scheduler's `getPodPreferredNodeAffinity`
+/// calls it (`plugins/nodeaffinity/node_affinity.go`): the parse error of the
+/// terms, `None` when every term parses. A term with weight 0 or an empty
+/// term is skipped before parsing; the others are parsed by
+/// `newNodeSelectorTerm` (:176-198), `matchExpressions` first and then
+/// `matchFields`. The message is `errors.Flatten(NewAggregate(errs)).Error()`:
+/// one error as itself, several deduplicated as `[a, b]`.
+pub fn preferred_scheduling_terms_error(
+    terms: &[crate::resources::pod::PreferredSchedulingTerm],
+) -> Option<String> {
+    use crate::validation::field::{BadValue, Error as FieldError, Path};
+    let root = Path::default();
+    let mut errs: Vec<FieldError> = Vec::new();
+    for (i, term) in terms.iter().enumerate() {
+        let path = root.index(i);
+        if term.weight == 0 || is_empty_node_selector_term(&term.preference) {
+            continue;
+        }
+        if let Some(exprs) = term
+            .preference
+            .match_expressions
+            .as_ref()
+            .filter(|v| !v.is_empty())
+        {
+            // `nodeSelectorRequirementsAsSelector` (:214-257).
+            let p = path.child("matchExpressions");
+            for (j, expr) in exprs.iter().enumerate() {
+                let p = p.index(j);
+                let op = match expr.operator.as_str() {
+                    "In" => LabelOperator::In,
+                    "NotIn" => LabelOperator::NotIn,
+                    "Exists" => LabelOperator::Exists,
+                    "DoesNotExist" => LabelOperator::DoesNotExist,
+                    "Gt" => LabelOperator::GreaterThan,
+                    "Lt" => LabelOperator::LessThan,
+                    other => {
+                        errs.push(FieldError::not_supported(
+                            &p.child("operator"),
+                            other,
+                            &["In", "NotIn", "Exists", "DoesNotExist", "Gt", "Lt"],
+                        ));
+                        continue;
+                    }
+                };
+                let nil = expr.values.is_none();
+                let mut es = LabelRequirement::validate_at(
+                    &p,
+                    &expr.key,
+                    op,
+                    expr.values.as_deref().unwrap_or_default(),
+                );
+                if nil {
+                    // A Go nil slice marshals to `null`, an empty one to `[]`.
+                    let values_path = p.child("values").to_string();
+                    for e in &mut es {
+                        if e.field == values_path && e.bad_value == BadValue::from(Vec::new()) {
+                            e.bad_value = BadValue::Json(serde_json::Value::Null);
+                        }
+                    }
+                }
+                errs.extend(es);
+            }
+        }
+        if let Some(fields) = term
+            .preference
+            .match_fields
+            .as_ref()
+            .filter(|v| !v.is_empty())
+        {
+            // `nodeSelectorRequirementsAsFieldSelector` (:260-297).
+            let p = path.child("matchFields");
+            for (j, expr) in fields.iter().enumerate() {
+                let p = p.index(j);
+                match expr.operator.as_str() {
+                    "In" | "NotIn" => {
+                        if expr.values.as_ref().map_or(0, Vec::len) != 1 {
+                            let bad = match &expr.values {
+                                Some(v) => BadValue::from(v.clone()),
+                                None => BadValue::Json(serde_json::Value::Null),
+                            };
+                            errs.push(FieldError::invalid(
+                                &p.child("values"),
+                                bad,
+                                "must have one element",
+                            ));
+                        }
+                    }
+                    other => errs.push(FieldError::not_supported(
+                        &p.child("operator"),
+                        other,
+                        &["In", "NotIn"],
+                    )),
+                }
+            }
+        }
+    }
+    if errs.is_empty() {
+        None
+    } else {
+        Some(crate::error::Error::aggregate_message(&errs))
+    }
+}
+
 /// Get a field value from a node (`extractNodeFields`: only `metadata.name`).
 fn get_node_field<'a>(node: &'a Node, field: &str) -> Option<&'a str> {
     match field {

@@ -10,7 +10,7 @@
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-672 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+691 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -38,6 +38,15 @@ reasons), PreScore status, raw score and normalized score.
   prints `null`, an explicit `values: []` prints `[]` (InterPodAffinity
   PreFilter/PreScore parse errors; fixed in `common::types`).
 
+- NodeAffinity PreScore (#4814): a preferred term that does not parse
+  (`NewPreferredSchedulingTerms`: unsupported operator, `Exists` with values,
+  `Gt` with two or non-numeric values, `In` without values, invalid key or
+  value, `matchFields` without exactly one value or with another operator) is
+  an Error status from PreScore with upstream's aggregated field-error text
+  (`[0].matchExpressions[0].operator: Unsupported value: ...`), not a silent
+  non-match. Weight-0 and empty terms are skipped before parsing. Fixed in
+  `common::affinity::preferred_scheduling_terms_error`; 19 cases.
+
 ## Handle-based plugins
 ImageLocality, InterPodAffinity and PodTopologySpread need a framework handle.
 The oracle builds one like `plugintesting.SetupPluginWithInformers` (a
@@ -53,4 +62,4 @@ System); image locality with shared, tiny and huge images. 0 pinned divergences.
 VolumeBinding/Restrictions/Zone/NodeVolumeLimits, DynamicResources,
 preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
 hints), Services/controller-derived default selectors for PodTopologySpread
-scoring, NodeAffinity PreScore parse errors (an Error status upstream).
+scoring.

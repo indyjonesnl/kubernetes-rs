@@ -6598,6 +6598,841 @@
   }
  },
  {
+  "id": "NodeAffinity/prescore-bad-operator",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].operator: Unsupported value: \"Foo\": supported values: \"In\", \"NotIn\", \"Exists\", \"DoesNotExist\", \"Gt\", \"Lt\""
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-exists-with-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values: Invalid value: [\"a\"]: values set must be empty for exists and does not exist"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-gt-two-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values: Invalid value: [\"1\",\"2\"]: for 'Gt', 'Lt' operators, exactly one value is required"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-gt-nonnumeric",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values[0]: Invalid value: \"x\": for 'Gt', 'Lt' operators, the value must be an integer"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-in-no-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values: Invalid value: []: for 'in', 'notin' operators, values set can't be empty"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-in-absent-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-bad-key",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-bad-value",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchExpressions[0].values[0][zone]: Invalid value: \"a b\": a valid label must be an empty string or consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyValue',  or 'my_value',  or '12345', regex used for validation is '(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?')"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-fields-two-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchFields[0].values: Invalid value: [\"n1\",\"n2\"]: must have one element"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-fields-no-values",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchFields[0].values: Invalid value: null: must have one element"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-fields-bad-operator",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[0].matchFields[0].operator: Unsupported value: \"Exists\": supported values: \"In\", \"NotIn\""
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-second-term-bad",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[1].matchExpressions[0].operator: Unsupported value: \"Foo\": supported values: \"In\", \"NotIn\", \"Exists\", \"DoesNotExist\", \"Gt\", \"Lt\""
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-two-bad-terms",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[[0].matchExpressions[0].operator: Unsupported value: \"Foo\": supported values: \"In\", \"NotIn\", \"Exists\", \"DoesNotExist\", \"Gt\", \"Lt\", [1].matchExpressions[0].values[0]: Invalid value: \"x\": for 'Gt', 'Lt' operators, the value must be an integer]"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-two-bad-in-one-term",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[[0].matchExpressions[0].operator: Unsupported value: \"Foo\": supported values: \"In\", \"NotIn\", \"Exists\", \"DoesNotExist\", \"Gt\", \"Lt\", [0].matchExpressions[1].values: Invalid value: [\"1\"]: values set must be empty for exists and does not exist]"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-expr-and-field-bad",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   },
+   {
+    "name": "n8"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Error",
+   "reasons": [
+    "[[0].matchExpressions[0].operator: Unsupported value: \"Foo\": supported values: \"In\", \"NotIn\", \"Exists\", \"DoesNotExist\", \"Gt\", \"Lt\", [0].matchFields[0].operator: Unsupported value: \"Exists\": supported values: \"In\", \"NotIn\"]"
+   ]
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-zero-weight-bad-skipped",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n2",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n3",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n4",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n5",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n7",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n8",
+    "normalized": 0,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-empty-term-skipped",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n2",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n3",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n4",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n5",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n7",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "name": "n8",
+    "normalized": 0,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-empty-prefs-list",
+  "nodes": [
+   {
+    "name": "n1",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n2",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n3",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n4",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n5",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n7",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "name": "n8",
+    "normalized": 0,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Skip"
+  },
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
+  "id": "NodeAffinity/prescore-bad-required-good-pref",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n1",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n2",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n3",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n4",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n5",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n6",
+    "normalized": 0,
+    "score": 0
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n7",
+    "normalized": 100,
+    "score": 10
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) didn't match Pod's node affinity/selector"
+     ]
+    },
+    "name": "n8",
+    "normalized": 0,
+    "score": 0
+   }
+  ],
+  "normalizeStatus": {
+   "code": "Success"
+  },
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true,
+  "preScore": {
+   "code": "Success"
+  }
+ },
+ {
   "id": "NodePorts/none",
   "nodes": [
    {

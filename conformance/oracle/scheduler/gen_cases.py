@@ -174,6 +174,31 @@ add(P, "added-only", pod(), args=ADDED)
 add(P, "added-plus-pod", pod(nodeSelector={"zone": "b"}), args=ADDED)
 add(P, "added-plus-pod-affinity", pod(affinity=prefs(pref(5, me("gen", "Gt", ["6"])))), args=ADDED)
 add(P, "added-fields", pod(), args={"addedAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [term(fields=[me("metadata.name", "In", ["n1"])])]}}})
+# PreScore parse errors (#4814): getPodPreferredNodeAffinity -> NewPreferredSchedulingTerms
+# fails, which is an Error status from PreScore (not a silent non-match).
+bad = {
+ "bad-operator": pod(affinity=prefs(pref(10, me("zone", "Foo", ["a"])))),
+ "exists-with-values": pod(affinity=prefs(pref(10, me("zone", "Exists", ["a"])))),
+ "gt-two-values": pod(affinity=prefs(pref(10, me("gen", "Gt", ["1", "2"])))),
+ "gt-nonnumeric": pod(affinity=prefs(pref(10, me("gen", "Gt", ["x"])))),
+ "in-no-values": pod(affinity=prefs(pref(10, me("zone", "In", [])))),
+ "in-absent-values": pod(affinity=prefs(pref(10, me("zone", "In")))),
+ "bad-key": pod(affinity=prefs(pref(10, me("bad key!", "In", ["a"])))),
+ "bad-value": pod(affinity=prefs(pref(10, me("zone", "In", ["a b"])))),
+ "fields-two-values": pod(affinity=prefs(pref(10, fields=[me("metadata.name", "In", ["n1", "n2"])]))),
+ "fields-no-values": pod(affinity=prefs(pref(10, fields=[me("metadata.name", "In")]))),
+ "fields-bad-operator": pod(affinity=prefs(pref(10, fields=[me("metadata.name", "Exists")]))),
+ "second-term-bad": pod(affinity=prefs(pref(10, me("zone", "In", ["a"])), pref(5, me("zone", "Foo", ["a"])))),
+ "two-bad-terms": pod(affinity=prefs(pref(10, me("zone", "Foo", ["a"])), pref(5, me("gen", "Gt", ["x"])))),
+ "two-bad-in-one-term": pod(affinity=prefs(pref(10, me("zone", "Foo", ["a"]), me("gen", "Exists", ["1"])))),
+ "expr-and-field-bad": pod(affinity=prefs(pref(10, me("zone", "Foo"), fields=[me("metadata.name", "Exists")]))),
+ "zero-weight-bad-skipped": pod(affinity=prefs(pref(0, me("zone", "Foo", ["a"])), pref(10, me("zone", "In", ["a"])))),
+ "empty-term-skipped": pod(affinity=prefs(pref(10), pref(10, me("zone", "In", ["a"])))),
+ "empty-prefs-list": pod(affinity=prefs()),
+ "bad-required-good-pref": pod(affinity={"nodeAffinity": {**req(term(me("zone", "Foo", ["a"])))["nodeAffinity"], **prefs(pref(10, me("zone", "In", ["a"])))["nodeAffinity"]}}),
+}
+for k, p in bad.items():
+    add(P, "prescore-" + k, p)
 
 # ---- NodePorts
 P = "NodePorts"

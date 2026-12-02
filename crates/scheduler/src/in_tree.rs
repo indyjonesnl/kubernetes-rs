@@ -1983,6 +1983,14 @@ impl PreScorePlugin for NodeAffinityPlugin {
                 n.preferred_during_scheduling_ignored_during_execution
                     .clone()
             });
+        // `getPodPreferredNodeAffinity` (:240-247): a term that does not parse
+        // is an Error status (`framework.AsStatus(err)`), not a non-match.
+        if let Some(err) = preferred
+            .as_deref()
+            .and_then(kubernetes_rs_common::affinity::preferred_scheduling_terms_error)
+        {
+            return Status::new(Code::Error, vec![err]);
+        }
         if preferred.is_none() && self.added_pref_sched_terms.is_none() {
             return Status::new(Code::Skip, Vec::new());
         }

@@ -4,7 +4,9 @@
 //! (`pkg/apis/discovery/validation/validation.go`, release-1.35).
 
 use kubernetes_rs_common::resources::endpointslice::EndpointSlice;
-use kubernetes_rs_common::validation::endpointslice::validate_endpoint_slice;
+use kubernetes_rs_common::validation::endpointslice::{
+    validate_endpoint_slice, MAX_ENDPOINTS, MAX_PORTS,
+};
 use kubernetes_rs_common::validation::field::{Error, ErrorType};
 use serde_json::json;
 
@@ -109,17 +111,74 @@ fn bad_port_protocol_rejected() {
     );
 }
 
+// `validatePorts` (validation.go:126-177) does not range-check `port`.
 #[test]
-fn out_of_range_port_rejected() {
+fn port_number_is_not_range_checked() {
     let errs = validate_endpoint_slice(&es(json!({
         "addressType": "IPv4",
         "endpoints": [{"addresses": ["10.0.0.1"]}],
-        "ports": [{"port": 99999}]
+        "ports": [{"port": 99999, "protocol": "TCP"}]
     })));
+    assert!(errs.is_empty(), "got: {errs:?}");
+}
+
+// TestValidateEndpointSlice "app-protocols" / "bad-app-protocol" (validation_test.go:111, :506).
+#[test]
+fn app_protocols() {
+    let errs = validate_endpoint_slice(&es(json!({
+        "addressType": "IPv4",
+        "endpoints": [{"addresses": ["10.0.0.1"]}],
+        "ports": [
+            {"name": "one", "protocol": "TCP", "appProtocol": "HTTP"},
+            {"name": "two", "protocol": "TCP", "appProtocol": "https"},
+            {"name": "three", "protocol": "TCP", "appProtocol": "my-protocol"},
+            {"name": "four", "protocol": "TCP", "appProtocol": "example.com/custom-protocol"}
+        ]
+    })));
+    assert!(errs.is_empty(), "got: {errs:?}");
+
+    let errs = validate_endpoint_slice(&es(json!({
+        "addressType": "IPv4",
+        "endpoints": [{"addresses": ["10.0.0.1"]}],
+        "ports": [{"name": "http", "protocol": "TCP", "appProtocol": "--"}]
+    })));
+    assert_eq!(errs.len(), 1, "got: {errs:?}");
     assert!(
-        has(&errs, "ports[0].port", ErrorType::Invalid),
+        has(&errs, "ports[0].appProtocol", ErrorType::Invalid),
         "got: {errs:?}"
     );
+}
+
+// "too-many-ports" / "too-many-endpoints": TooMany is the only error, the
+// per-item checks are skipped (validation_test.go:323, :331; validation.go:97, :127).
+#[test]
+fn too_many_ports_and_endpoints_return_early() {
+    let ports: Vec<_> = (0..=MAX_PORTS)
+        .map(|_| json!({"port": 80, "protocol": "TCP"}))
+        .collect();
+    let errs = validate_endpoint_slice(&es(json!({"addressType": "IPv4", "ports": ports})));
+    assert_eq!(errs.len(), 1, "got: {:?}", &errs[..errs.len().min(3)]);
+    assert!(has(&errs, "ports", ErrorType::TooMany));
+
+    let endpoints: Vec<_> = (0..=MAX_ENDPOINTS).map(|_| json!({})).collect();
+    let errs = validate_endpoint_slice(&es(json!({
+        "addressType": "IPv4",
+        "ports": [{"port": 80, "protocol": "TCP"}],
+        "endpoints": endpoints
+    })));
+    assert_eq!(errs.len(), 1, "got: {:?}", &errs[..errs.len().min(3)]);
+    assert!(has(&errs, "endpoints", ErrorType::TooMany));
+}
+
+// `validateAddressType` (validation.go:203): empty is Required, not NotSupported.
+#[test]
+fn empty_address_type_is_required() {
+    let errs = validate_endpoint_slice(&es(json!({"addressType": ""})));
+    assert!(
+        has(&errs, "addressType", ErrorType::Required),
+        "got: {errs:?}"
+    );
+    assert_eq!(errs.len(), 1, "got: {errs:?}");
 }
 
 // TestValidateEndpointSlice (discovery/validation/validation_test.go:34-): nodeName,

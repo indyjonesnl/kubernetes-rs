@@ -435,12 +435,12 @@ impl<T: DeserializeOwned + Send + Sync + 'static> ListWatch<T> for ApiListWatch 
         // lazily and yielded one at a time — the reflector applies each to its
         // store as it arrives, so a never-ending watch never blocks.
         //
-        // Bookmark frames are dropped (their payload is not a full object, only
-        // an rv marker). The reflector still advances its rv on every real
-        // Added/Modified/Deleted event, so dropping bookmarks only forgoes rv
-        // progress during fully-idle windows — acceptable here.
-        let raw =
-            watch_stream::<serde_json::Value>(&self.client, &self.path, rv.as_deref()).await?;
+        // reflector.go ListAndWatchWithContext:525-534: every watch asks for
+        // bookmarks (`AllowWatchBookmarks: true`) and carries a random server
+        // side `TimeoutSeconds` in [minWatchTimeout, 2*minWatchTimeout) so
+        // watches rotate instead of living until the connection dies.
+        let path = watch_options_path(&self.path, watch_timeout_seconds());
+        let raw = watch_stream::<serde_json::Value>(&self.client, &path, rv.as_deref()).await?;
         let mapped = raw.filter_map(|item| async move {
             let event = match item {
                 Ok(e) => e,
@@ -453,7 +453,19 @@ impl<T: DeserializeOwned + Send + Sync + 'static> ListWatch<T> for ApiListWatch 
                 | WatchEvent::Bookmark(v) => v.clone(),
             };
             if matches!(event, WatchEvent::Bookmark(_)) {
-                return None; // rv-only marker, nothing to apply
+                // handleAnyWatch: a Bookmark only advances the resourceVersion
+                // (`setLastSyncResourceVersion`); the reflector applies no store
+                // change. The payload is a bare object carrying just the rv, so
+                // decode best-effort and yield it so the rv is not lost.
+                let rv = value
+                    .get("metadata")
+                    .and_then(|m| m.get("resourceVersion"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)?;
+                return match serde_json::from_value::<T>(value) {
+                    Ok(t) => Some(Ok((WatchEvent::Bookmark(t), Some(rv)))),
+                    Err(_) => None,
+                };
             }
             let obj_rv = value
                 .get("metadata")
@@ -473,6 +485,56 @@ impl<T: DeserializeOwned + Send + Sync + 'static> ListWatch<T> for ApiListWatch 
             Some(Ok((out, obj_rv)))
         });
         Ok(Box::pin(mapped))
+    }
+}
+
+/// `defaultMinWatchTimeout` (tools/cache/reflector.go:55): watch requests
+/// time out server-side after a random duration in `[min, 2*min)`.
+const MIN_WATCH_TIMEOUT_SECS: f64 = 300.0;
+
+/// `int64(r.minWatchTimeout.Seconds() * (rand.Float64() + 1.0))`
+/// (reflector.go:525). No `rand` dependency: the sub-second clock is a fine
+/// jitter source here.
+fn watch_timeout_seconds() -> i64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    watch_timeout_for(f64::from(nanos) / 1_000_000_000.0)
+}
+
+fn watch_timeout_for(rand01: f64) -> i64 {
+    (MIN_WATCH_TIMEOUT_SECS * (rand01 + 1.0)) as i64
+}
+
+/// Append `allowWatchBookmarks=true&timeoutSeconds=N` (reflector.go:530-534).
+fn watch_options_path(path: &str, timeout_seconds: i64) -> String {
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}allowWatchBookmarks=true&timeoutSeconds={timeout_seconds}")
+}
+
+#[cfg(test)]
+mod watch_options_tests {
+    use super::*;
+
+    #[test]
+    fn watch_options_path_adds_bookmarks_and_timeout() {
+        assert_eq!(
+            watch_options_path("/api/v1/pods", 400),
+            "/api/v1/pods?allowWatchBookmarks=true&timeoutSeconds=400"
+        );
+        assert_eq!(
+            watch_options_path("/api/v1/pods?labelSelector=a%3Db", 301),
+            "/api/v1/pods?labelSelector=a%3Db&allowWatchBookmarks=true&timeoutSeconds=301"
+        );
+    }
+
+    #[test]
+    fn watch_timeout_is_in_min_to_twice_min() {
+        assert_eq!(watch_timeout_for(0.0), 300);
+        assert_eq!(watch_timeout_for(0.999), 599);
+        let t = watch_timeout_seconds();
+        assert!((300..600).contains(&t));
     }
 }
 

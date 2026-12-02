@@ -412,6 +412,13 @@ struct Args {
     #[arg(long, default_value = "/etc/kubernetes/pki")]
     pki_dir: String,
 
+    /// Upstream `--horizontal-pod-autoscaler-tolerance`
+    /// (`cmd/kube-controller-manager/app/options/hpacontroller.go:41`, default
+    /// 0.1): the minimum change (from 1.0) in the desired-to-actual metrics
+    /// ratio for the HPA to consider scaling.
+    #[arg(long, default_value_t = 0.1)]
+    horizontal_pod_autoscaler_tolerance: f64,
+
     /// Skip api-server cert verification for the HPA metrics client. Defaults to
     /// true because the cluster ships a self-signed api-server cert.
     #[arg(long, default_value_t = true)]
@@ -1692,10 +1699,10 @@ async fn main() -> Result<()> {
         token: None,
         insecure_skip_tls_verify: args.metrics_insecure_skip_tls_verify,
     };
-    let hpa_controller = Arc::new(HorizontalPodAutoscalerController::with_config(
-        storage.clone(),
-        hpa_metrics_cfg,
-    ));
+    let hpa_controller = Arc::new(
+        HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)
+            .with_tolerance(args.horizontal_pod_autoscaler_tolerance),
+    );
     spawn_controller!("HPA controller", leader_elector, {
         let controller = hpa_controller.clone();
         async move {
@@ -2188,6 +2195,23 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod hpa_tolerance_flag_tests {
+    use super::*;
+
+    #[test]
+    fn hpa_tolerance_flag_defaults_to_upstream_and_parses() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.1);
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-tolerance=0.25",
+        ])
+        .unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.25);
+    }
 }
 
 #[cfg(test)]

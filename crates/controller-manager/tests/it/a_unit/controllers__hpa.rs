@@ -208,6 +208,48 @@ mod tests {
         HorizontalPodAutoscaler::new("test-hpa", "default", spec)
     }
 
+    /// `--horizontal-pod-autoscaler-tolerance`: a 40% over-target ratio scales
+    /// at the default 0.1 tolerance but is held at 0.5 (replica_calculator.go).
+    #[tokio::test]
+    async fn controller_wide_tolerance_flag_suppresses_small_scale_ups() {
+        use kubernetes_rs_common::resources::ContainerResourceMetricSource;
+        let metric = MetricSpec {
+            metric_type: "ContainerResource".to_string(),
+            resource: None,
+            pods: None,
+            object: None,
+            external: None,
+            container_resource: Some(ContainerResourceMetricSource {
+                name: "cpu".to_string(),
+                container: "app".to_string(),
+                target: MetricTarget {
+                    target_type: "Utilization".to_string(),
+                    value: None,
+                    average_value: None,
+                    average_utilization: Some(50),
+                },
+            }),
+        };
+        let hpa = hpa_with_metric(metric.clone());
+        for (tolerance, want) in [(0.1, 3), (0.5, 2)] {
+            let mut fake = FakeMetricsClient::new();
+            fake.resource.insert(
+                "cpu/app".to_string(),
+                FakeMetricsClient::pods_info(&[("pod-a", 0, Some(70))]),
+            );
+            let controller = HorizontalPodAutoscalerController::with_metrics_client(
+                Arc::new(MemoryStorage::new()),
+                Arc::new(fake),
+            )
+            .with_tolerance(tolerance);
+            let (replicas, _) = controller
+                .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+                .await
+                .unwrap();
+            assert_eq!(replicas, want, "tolerance {tolerance}");
+        }
+    }
+
     #[tokio::test]
     async fn container_resource_metric_scales_on_container_utilization() {
         use kubernetes_rs_common::resources::ContainerResourceMetricSource;

@@ -329,6 +329,18 @@ enum Commands {
         #[arg(long, default_value = "merge")]
         override_type: String,
 
+        /// The resource requirement requests for this container (e.g. 'cpu=100m,memory=256Mi')
+        #[arg(long, default_value = "")]
+        requests: String,
+
+        /// The resource requirement limits for this container (e.g. 'cpu=200m,memory=512Mi')
+        #[arg(long, default_value = "")]
+        limits: String,
+
+        /// Service account to set in the pod spec
+        #[arg(long, default_value = "")]
+        serviceaccount: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -1728,6 +1740,10 @@ async fn main() -> Result<()> {
             privileged,
             overrides,
             override_type,
+
+            requests,
+            limits,
+            serviceaccount,
             extra_args,
         } => {
             // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
@@ -1754,6 +1770,10 @@ async fn main() -> Result<()> {
                     privileged,
                     overrides,
                     override_type,
+
+                    requests,
+                    limits,
+                    serviceaccount,
                     command,
                     args: extra_args,
                     ..Default::default()

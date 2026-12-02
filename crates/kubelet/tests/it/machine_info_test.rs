@@ -545,5 +545,8 @@ fn memory_by_type_from_edac() {
             dimm_count: 1
         }
     );
-    assert!(m.timestamp_ms > 0, "MachineInfo.Timestamp is set");
+    assert_eq!(
+        m.timestamp_ms, 0,
+        "kubelet.go:679 clears MachineInfo.Timestamp"
+    );
 }

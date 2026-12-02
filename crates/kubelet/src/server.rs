@@ -783,11 +783,14 @@ pub fn build_server_router(
 ) -> Router {
     let cri = state.kubelet.as_ref().map(|k| k.runtime.cri_client());
     // The `machine_*` metrics rendered on `/metrics/cadvisor` read the same
-    // machine info node status uses (`machine_info.read_machine_info`).
+    // cached machine info node status uses (`GetCachedMachineInfo`).
     // Computed once at startup, like the CRI descriptors are cached: a
     // machine that is unreadable (broken `/proc` or `/sys`) falls back to
     // `machine_scrape_error 1` with no metric families.
-    let machine_info = crate::machine_info::read_machine_info(std::path::Path::new("/")).ok();
+    let machine_info = state
+        .kubelet
+        .as_ref()
+        .and_then(|k| k.node_capacity_info.machine_info.clone());
     let app = Router::new()
         .route("/metrics", get(|| async move { metrics.gather() }))
         .merge(crate::server_metrics_endpoints::router())

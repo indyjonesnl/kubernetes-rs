@@ -367,17 +367,42 @@ fn unique_cpuinfo_matches(cpuinfo: &str, key: &str) -> usize {
 /// missing topology file counts as 0.
 fn unique_cpu_property_count(root: &Path, property: &str) -> usize {
     let cpu_dir = at(root, "/sys/devices/system/cpu");
-    let online = std::fs::read_to_string(cpu_dir.join("online")).ok();
+    // `isCPUOnline` (sysfs.go:503-548): a missing file means every CPU is
+    // online (`os.IsNotExist`); an unreadable, empty or malformed list makes
+    // the CPU's state unknown and the CPU is skipped.
+    let online = std::fs::read_to_string(cpu_dir.join("online"));
     let is_online = |id: u64| -> bool {
-        let Some(list) = online.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-            return true;
+        let list = match &online {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+            Ok(s) => s.trim(),
         };
-        list.split(',').any(|part| match part.split_once('-') {
-            Some((a, b)) => {
-                matches!((a.parse::<u64>(), b.parse::<u64>()), (Ok(a), Ok(b)) if a <= id && id <= b)
+        if list.is_empty() {
+            return false;
+        }
+        for part in list.split(',') {
+            let bounds: Vec<&str> = part.splitn(3, '-').collect();
+            match bounds.as_slice() {
+                [a, b] => match (a.parse::<u16>(), b.parse::<u16>()) {
+                    (Ok(a), Ok(b)) if a <= b => {
+                        if (a as u64) <= id && id <= b as u64 {
+                            return true;
+                        }
+                    }
+                    _ => return false,
+                },
+                [a] => match a.parse::<u16>() {
+                    Ok(v) => {
+                        if v as u64 == id {
+                            return true;
+                        }
+                    }
+                    Err(_) => return false,
+                },
+                _ => return false,
             }
-            None => part.parse::<u64>().is_ok_and(|v| v == id),
-        })
+        }
+        false
     };
     let read = |p: PathBuf| {
         std::fs::read_to_string(p)
@@ -484,10 +509,10 @@ pub fn read_machine_info(root: &Path) -> Result<MachineInfo, String> {
     let cpuinfo = std::fs::read_to_string(at(root, "/proc/cpuinfo")).map_err(|e| e.to_string())?;
     let meminfo = std::fs::read_to_string(at(root, "/proc/meminfo")).map_err(|e| e.to_string())?;
     Ok(MachineInfo {
-        timestamp_ms: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0),
+        // `machineInfo.Timestamp = time.Time{}` (kubelet.go:679, "avoid
+        // collector collects it as a timestamped metric", PR #95210/#97006):
+        // the kubelet caches the info with the timestamp cleared.
+        timestamp_ms: 0,
         num_physical_cores: physical_cores(root, &cpuinfo),
         num_sockets: sockets(root, &cpuinfo),
         memory_by_type: memory_by_type(root)?,

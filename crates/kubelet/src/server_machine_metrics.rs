@@ -21,8 +21,9 @@
 //!   output when machine info cannot be obtained.
 //!
 //! Every other series carries the base labels `machine_id`, `system_uuid`,
-//! `boot_id` (`baseLabelsNames`) and is stamped with `MachineInfo.Timestamp`
-//! (`prometheus.NewMetricWithTimestamp`).
+//! `boot_id` (`baseLabelsNames`). The sample timestamp is
+//! `MachineInfo.Timestamp` (`prometheus.NewMetricWithTimestamp`), which the
+//! kubelet clears before caching (`kubelet.go:679`), so none is emitted.
 //!
 //! The machine info is read once and served from that cache on every scrape:
 //! the kubelet's `prometheusHostAdapter.GetMachineInfo` returns

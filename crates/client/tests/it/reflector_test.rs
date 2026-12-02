@@ -421,3 +421,39 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
         &[("", "other")]
     )));
 }
+
+/// A subscriber that joins after the initial sync gets the existing objects
+/// from the snapshot and later mutations from the receiver (cf.
+/// shared_informer_test.go TestAddingHandlerAfterInitialSync).
+#[tokio::test]
+async fn subscribe_with_replay_returns_store_snapshot_then_live_events() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Added(Obj {
+                name: "w".into(),
+                v: 2,
+            }),
+            Some("11".into()),
+        )]]),
+        list_result: (
+            vec![Obj {
+                name: "l".into(),
+                v: 1,
+            }],
+            "10".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    // Nothing stored yet.
+    assert!(r.subscribe_with_replay().0.is_empty());
+    r.sync_once().await.unwrap();
+    let (mut snapshot, mut rx) = r.subscribe_with_replay();
+    snapshot.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        snapshot.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(),
+        ["l", "w"]
+    );
+    // The already-applied watch event is not replayed on the receiver.
+    assert!(rx.try_recv().is_err());
+}

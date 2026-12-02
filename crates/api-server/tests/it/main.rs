@@ -468,6 +468,7 @@ mod list_options_all_routes_test;
 mod list_resource_version_match_exact_test;
 mod metrics_label_selector_test;
 mod networking_store_test;
+mod oracle_authn;
 mod oracle_rbac;
 mod patch_and_watch_error_mapping_test;
 mod pod_binding_admission_test;

@@ -851,7 +851,7 @@ impl TokenManager {
     /// "not authenticated", NOT an error -- and the filter records `failure`,
     /// not `error` (`recordAuthenticationMetrics`, filters/metrics.go:127).
     pub fn has_correct_issuer(&self, token: &str) -> bool {
-        self.check_issuer(token).is_ok() && jsonwebtoken::decode_header(token).is_ok()
+        self.check_issuer(token).is_ok() && parse_signed_header(token).is_some()
     }
 
     fn check_issuer(&self, token: &str) -> std::result::Result<(), String> {
@@ -893,8 +893,9 @@ impl TokenManager {
 
         self.check_issuer(token).map_err(invalid)?;
 
-        let header = jsonwebtoken::decode_header(token).map_err(|e| invalid(e.to_string()))?;
-        let kid = header.kid.clone().unwrap_or_default();
+        // `jwt.ParseSigned` (jwt.go:337): a malformed token is "not ours".
+        let (header_alg, kid) = parse_signed_header(token)
+            .ok_or_else(|| invalid("failed to parse the token".to_string()))?;
 
         // Candidate (key, algorithms) pairs: `GetPublicKeys(ctx, kid)`.
         let legacy_algs: Vec<Algorithm> = vec![if self.use_rsa {
@@ -918,16 +919,20 @@ impl TokenManager {
         let mut errors: Vec<String> = Vec::new();
         let mut decoded: Option<ServiceAccountClaims> = None;
         for (key, algs) in candidates {
-            if !algs.contains(&header.alg) {
-                errors.push(format!("unexpected signature algorithm {:?}", header.alg));
+            let Some(alg) = header_alg.filter(|a| algs.contains(a)) else {
+                // go-jose cannot verify the signature with this key.
+                errors.push(JOSE_CRYPTO_ERROR.to_string());
                 continue;
-            }
-            let mut validation = Validation::new(header.alg);
+            };
+            let mut validation = Validation::new(alg);
             validation.algorithms = algs.to_vec();
             // Audiences are matched below (jwt.go:382-402); `validator.Validate`
             // enforces expiry / not-before with `jwt.DefaultLeeway` (1 minute).
             validation.validate_aud = false;
-            validation.validate_nbf = true;
+            // Time claims are checked below, in `validator.Validate`'s order
+            // (after the audience intersection), not by the decoder.
+            validation.validate_nbf = false;
+            validation.validate_exp = false;
             // `exp` is optional: go-jose `Claims.Validate` only checks it when
             // present, and legacy tokens never carry one.
             validation.required_spec_claims.clear();
@@ -937,6 +942,9 @@ impl TokenManager {
                 Ok(data) => {
                     decoded = Some(data.claims);
                     break;
+                }
+                Err(e) if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::InvalidSignature) => {
+                    errors.push(JOSE_CRYPTO_ERROR.to_string())
                 }
                 Err(e) => errors.push(e.to_string()),
             }
@@ -970,7 +978,10 @@ impl TokenManager {
             if claims.uid.is_empty() {
                 claims.uid = k.svcacct.uid.clone();
             }
-            if claims.sub.is_empty() && !k.namespace.is_empty() && !k.svcacct.name.is_empty() {
+            // `ServiceAccountInfo.UserInfo` (apiserver serviceaccount/util.go):
+            // the name is `MakeUsername(namespace, name)` from the private
+            // claims; the token's own `sub` is never consulted (claims.go:144-263).
+            if claims.iss != LEGACY_ISSUER {
                 claims.sub = format!("system:serviceaccount:{}:{}", k.namespace, k.svcacct.name);
             }
             // Surface the bound pod / node in the flat fields `UserInfo` reads.
@@ -999,9 +1010,11 @@ impl TokenManager {
             // legacy token without an audience: only API server audiences
             token_auds = implicit.clone();
         }
+        // `authenticator.AudiencesFrom(ctx)`: present (even empty) means the
+        // caller's list; absent means the API audiences (jwt.go:393-397).
         let requested: Vec<String> = match requested_audiences {
-            Some(r) if !r.is_empty() => r.to_vec(),
-            _ => implicit.clone(),
+            Some(r) => r.to_vec(),
+            None => implicit.clone(),
         };
         let matched: Vec<String> = token_auds
             .iter()
@@ -1010,19 +1023,85 @@ impl TokenManager {
             .collect();
         if matched.is_empty() && !implicit.is_empty() {
             return Err(Error::Authentication(format!(
-                "Invalid token: token audiences {token_auds:?} is invalid for the target audiences {requested:?}"
+                "Invalid token: token audiences {} is invalid for the target audiences {}",
+                go_quoted_slice(&token_auds),
+                go_quoted_slice(&requested)
             )));
         }
         // `validator.Validate` runs after the audience intersection
-        // (jwt.go:404): iat in the future (`jwt.ErrIssuedInTheFuture`,
-        // claims.go:159).
-        if claims.iat > Utc::now().timestamp() + 60 {
+        // (jwt.go:404): `public.Validate(jwt.Expected{Time: now})` with the
+        // default 1 minute leeway, checked in go-jose's order (validation.go:97-111):
+        // not-before, expiry, issued-at (claims.go:152-171).
+        let now = Utc::now().timestamp();
+        let nbf = unverified_nbf(token);
+        if nbf != 0 && now + 60 < nbf {
+            return Err(invalid(
+                "service account token is not valid yet".to_string(),
+            ));
+        }
+        if claims.exp != 0 && now - 60 > claims.exp {
+            return Err(invalid("service account token has expired".to_string()));
+        }
+        if claims.iat != 0 && now + 60 < claims.iat {
             return Err(invalid(
                 "service account token is issued in the future".to_string(),
             ));
         }
         Ok((claims, matched))
     }
+}
+
+/// go-jose's error for a signature that does not verify (also what
+/// `tok.Claims` returns for an algorithm the key cannot use).
+const JOSE_CRYPTO_ERROR: &str = "go-jose/go-jose: error in cryptographic primitive";
+
+/// Go's `%q` of a `[]string`: `["a" "b"]`.
+fn go_quoted_slice(v: &[String]) -> String {
+    let items: Vec<String> = v.iter().map(|s| format!("{s:?}")).collect();
+    format!("[{}]", items.join(" "))
+}
+
+/// `jwt.ParseSigned`: a compact JWS whose header is a JSON object and whose
+/// parts are base64url. Returns the header's `alg` (None when absent or not
+/// one the decoder knows) and `kid` (empty when absent).
+fn parse_signed_header(token: &str) -> Option<(Option<Algorithm>, String)> {
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let dec = |p: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(p)
+            .ok()
+    };
+    let header: serde_json::Value = serde_json::from_slice(&dec(parts[0])?).ok()?;
+    dec(parts[1])?;
+    dec(parts[2])?;
+    let header = header.as_object()?;
+    let alg = header
+        .get("alg")
+        .and_then(|a| serde_json::from_value::<Algorithm>(a.clone()).ok());
+    let kid = header
+        .get("kid")
+        .and_then(|k| k.as_str())
+        .unwrap_or_default()
+        .to_string();
+    Some((alg, kid))
+}
+
+/// The `nbf` claim of a token whose signature has already been verified
+/// (0 when absent): `ServiceAccountClaims` does not carry it.
+fn unverified_nbf(token: &str) -> i64 {
+    let Some(payload) = token.split('.').nth(1) else {
+        return 0;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) else {
+        return 0;
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v["nbf"].as_i64())
+        .unwrap_or(0)
 }
 
 /// Bootstrap Token for node join and authentication

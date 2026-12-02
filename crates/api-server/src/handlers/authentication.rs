@@ -65,7 +65,9 @@ pub async fn create_token_review(
     // one rejected for its audience is still annotated and counted.
     let authenticated = state.token_manager.authenticate_token_observed(
         &token_review.spec.token,
-        Some(&requested_audiences),
+        // tokenreview/storage.go:83-85: only a non-empty `spec.audiences` is
+        // put in the request context.
+        Some(requested_audiences.as_slice()).filter(|r| !r.is_empty()),
         &mut |claims| observations.observe_legacy_token(&claims.sub),
     );
     let authn = match authenticated {

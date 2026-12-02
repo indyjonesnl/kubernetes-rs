@@ -141,10 +141,21 @@ struct ErrorMeta {
     /// Whether `Negotiator.Decoder` yields a decoder for the response's media
     /// type (`transformResponse`, rest/request.go): only then does
     /// `Result.Error` try to decode a `Status` from the body.
-    status_decodable: bool,
+    status_decoder: Option<StatusDecoder>,
+    /// `mime.ParseMediaType` failure on a non-empty `Content-Type`:
+    /// `transformResponse` returns `NewInternalError(err)`.
+    content_type_error: Option<&'static str>,
     /// `Request.resource` / `Request.resourceName` plus the content config's
     /// group, parsed from the request path (see [`request_target`]).
     target: RequestTarget,
+}
+
+/// The negotiated decoders this client can run on a `Status` body
+/// (`Negotiator.Decoder`: JSON and YAML serializers).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StatusDecoder {
+    Json,
+    Yaml,
 }
 
 /// The `qualifiedResource` and `name` that `newUnstructuredResponseError`
@@ -202,7 +213,8 @@ impl From<i32> for ErrorMeta {
         Self {
             retry_after,
             text_response: true,
-            status_decodable: true,
+            status_decoder: Some(StatusDecoder::Json),
+            content_type_error: None,
             target: RequestTarget::default(),
         }
     }
@@ -220,30 +232,32 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
             .get(reqwest::header::CONTENT_TYPE)
             .is_none(),
         Some("") => true,
-        Some(ct) => parse_media_type(ct).is_some_and(|m| m.starts_with("text/")),
+        Some(ct) => parse_media_type(ct)
+            .ok()
+            .is_some_and(|m| m.starts_with("text/")),
     };
-    // An empty `Content-Type` falls back to the client's configured
-    // `application/json`; otherwise the negotiator knows JSON and YAML (the
-    // only ones this client can decode). A body this server sends as
-    // protobuf/CBOR takes the generic path.
-    let status_decodable = match response
+    // `transformResponse`: an empty `Content-Type` falls back to the client's
+    // `application/json`; otherwise `ParseMediaType` failing is an internal
+    // error and the negotiator knows JSON and YAML (the decoders this client
+    // can run). Protobuf/CBOR bodies take the generic path.
+    let ct = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-    {
-        None => response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .is_none(),
-        Some("") => true,
-        Some(ct) => {
-            parse_media_type(ct).is_some_and(|m| m == "application/json" || m == "application/yaml")
-        }
+        .map(|h| h.to_str().unwrap_or("\u{0}"));
+    let (status_decoder, content_type_error) = match ct {
+        None | Some("") => (Some(StatusDecoder::Json), None),
+        Some(ct) => match parse_media_type(ct) {
+            Err(e) => (None, Some(e)),
+            Ok(m) if m == "application/json" => (Some(StatusDecoder::Json), None),
+            Ok(m) if m == "application/yaml" => (Some(StatusDecoder::Yaml), None),
+            Ok(_) => (None, None),
+        },
     };
     ErrorMeta {
         retry_after: retry_after_seconds(response),
         text_response,
-        status_decodable,
+        status_decoder,
+        content_type_error,
         target: request_target(response.url().path()),
     }
 }
@@ -253,7 +267,7 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
 /// where Go returns an error (malformed type or parameter, duplicate
 /// parameter). RFC 2231 continuation/charset decoding is not performed; it
 /// cannot change whether the media type parses, bar a duplicate name.
-fn parse_media_type(v: &str) -> Option<String> {
+fn parse_media_type(v: &str) -> Result<String, &'static str> {
     fn is_space(c: char) -> bool {
         c.is_whitespace()
     }
@@ -316,13 +330,18 @@ fn parse_media_type(v: &str) -> Option<String> {
     let base = base.trim_matches(is_space);
     let (typ, after) = consume_token(base);
     if typ.is_empty() {
-        return None;
+        return Err("mime: no media type");
     }
     if !after.is_empty() {
-        let sub = after.strip_prefix('/')?;
+        let sub = after
+            .strip_prefix('/')
+            .ok_or("mime: expected slash after first token")?;
         let (subtype, trailing) = consume_token(sub);
-        if subtype.is_empty() || !trailing.is_empty() {
-            return None;
+        if subtype.is_empty() {
+            return Err("mime: expected token after slash");
+        }
+        if !trailing.is_empty() {
+            return Err("mime: unexpected content after media subtype");
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -338,17 +357,17 @@ fn parse_media_type(v: &str) -> Option<String> {
                 if after.trim_matches(is_space) == ";" {
                     break;
                 }
-                return None;
+                return Err("mime: invalid media parameter");
             }
             Some(k) => {
                 if !seen.insert(k) {
-                    return None;
+                    return Err("mime: duplicate parameter name");
                 }
             }
         }
         rest = after;
     }
-    Some(base.to_ascii_lowercase())
+    Ok(base.to_ascii_lowercase())
 }
 
 /// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
@@ -375,13 +394,28 @@ fn format_status_error(
     let ErrorMeta {
         retry_after,
         text_response,
-        status_decodable,
+        status_decoder,
+        content_type_error,
         target,
     } = meta.into();
-    if let Some(v) = status_decodable
-        .then(|| serde_json::from_slice::<serde_json::Value>(body).ok())
-        .flatten()
-    {
+    // `NewInternalError(err)` (errors.go:387-397) for an unparseable
+    // `Content-Type` (rest/request.go `transformResponse`).
+    if let Some(e) = content_type_error {
+        return anyhow::Error::new(ApiStatusError {
+            code: 500,
+            reason: "InternalError".to_string(),
+            message: format!("Error from server (InternalError): Internal error occurred: {e}"),
+            retry_after_seconds: Some(0),
+            causes: vec![String::new()],
+            cause_messages: vec![e.to_string()],
+        });
+    }
+    let decoded = match status_decoder {
+        Some(StatusDecoder::Json) => serde_json::from_slice::<serde_json::Value>(body).ok(),
+        Some(StatusDecoder::Yaml) => serde_yaml::from_slice::<serde_json::Value>(body).ok(),
+        None => None,
+    };
+    if let Some(v) = decoded {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
             && v.get("status").and_then(|s| s.as_str()) == Some("Failure")
         {
@@ -1266,7 +1300,7 @@ mod tests {
     /// `mime.ParseMediaType` cases behind `isTextResponse` (rest/request.go:1363).
     #[test]
     fn parse_media_type_matches_go() {
-        let ok = |v: &str| parse_media_type(v);
+        let ok = |v: &str| parse_media_type(v).ok();
         assert_eq!(ok("text/plain"), Some("text/plain".into()));
         assert_eq!(ok("Text/Plain; charset=utf-8"), Some("text/plain".into()));
         assert_eq!(ok("text/plain; charset=\"a b\""), Some("text/plain".into()));
@@ -1374,7 +1408,8 @@ mod tests {
         let meta = |path: &str| ErrorMeta {
             retry_after: 0,
             text_response: true,
-            status_decodable: true,
+            status_decoder: Some(StatusDecoder::Json),
+            content_type_error: None,
             target: request_target(path),
         };
         let err = format_status_error(
@@ -1419,7 +1454,8 @@ mod tests {
         let meta = |decodable: bool| ErrorMeta {
             retry_after: 0,
             text_response: !decodable,
-            status_decodable: decodable,
+            status_decoder: decodable.then_some(StatusDecoder::Json),
+            content_type_error: None,
             target: RequestTarget::default(),
         };
         let err = format_status_error(
@@ -1437,6 +1473,37 @@ mod tests {
         );
         // Generic 403 message is the (text) server message: the raw body.
         assert!(err.to_string().ends_with(&format!("): {body}")), "{err}");
+    }
+
+    /// YAML `Status` bodies decode through the negotiated YAML serializer; an
+    /// unparseable `Content-Type` is `NewInternalError(mimeErr)`.
+    #[test]
+    fn status_yaml_and_bad_content_type() {
+        let yaml = "kind: Status\nstatus: Failure\nreason: Forbidden\nmessage: nope\ncode: 403\n";
+        let meta = |d, e| ErrorMeta {
+            retry_after: 0,
+            text_response: false,
+            status_decoder: d,
+            content_type_error: e,
+            target: RequestTarget::default(),
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            yaml,
+            meta(Some(StatusDecoder::Yaml), None),
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): nope");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "x",
+            meta(None, parse_media_type("text/plain; a=\"b").err()),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (InternalError): Internal error occurred: mime: invalid media parameter"
+        );
     }
 
     #[test]
@@ -1467,7 +1534,8 @@ mod tests {
         let non_text = ErrorMeta {
             retry_after: 0,
             text_response: false,
-            status_decodable: false,
+            status_decoder: None,
+            content_type_error: None,
             target: RequestTarget::default(),
         };
         let err = format_status_error(

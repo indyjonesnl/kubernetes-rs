@@ -523,6 +523,70 @@ fn certificate_identifier(der: &[u8]) -> String {
     )
 }
 
+/// crypto/x509 `parseName` / `parseASN1String` (parser.go): a certificate whose
+/// subject or issuer carries an attribute that is not one of T61, Printable,
+/// UTF8, BMP, IA5 or Numeric strings (or whose content is invalid for its type)
+/// is rejected at parse time, so it can never reach the conversion upstream.
+fn reject_unsupported_name_strings(
+    cert: &x509_parser::certificate::X509Certificate,
+) -> Result<(), String> {
+    for name in [cert.subject(), cert.issuer()] {
+        for rdn in name.iter() {
+            for atv in rdn.iter() {
+                let v = atv.attr_value();
+                let d = v.data;
+                let tag = v.tag().0;
+                let ok = match tag {
+                    // T61String: any bytes.
+                    20 => true,
+                    // PrintableString (isPrintable, no '*' / '&').
+                    19 => d
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric() || b" '()+,-./:=?".contains(b)),
+                    // UTF8String: valid UTF-8, no NUL.
+                    12 => std::str::from_utf8(d).is_ok_and(|s| !s.contains('\0')),
+                    // IA5String: 7-bit.
+                    22 => d.is_ascii(),
+                    // NumericString.
+                    18 => d.iter().all(|b| b.is_ascii_digit() || *b == b' '),
+                    // BMPString: even length, valid UTF-16, no NUL.
+                    30 => {
+                        d.len() % 2 == 0 && {
+                            let u: Vec<u16> = d
+                                .chunks(2)
+                                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                                .collect();
+                            String::from_utf16(&u).is_ok_and(|s| !s.contains('\0'))
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "x509: invalid RDNSequence: invalid attribute value: unsupported string type: {tag}"
+                        ))
+                    }
+                };
+                if !ok {
+                    return Err(
+                        "x509: invalid RDNSequence: invalid attribute value: invalid string".into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `pkix.Name.CommonName` as filled by `FillFromRDNSequence`: every CN attribute
+/// overwrites the previous one, so the last one wins.
+fn subject_common_name(subject: &x509_parser::x509::X509Name) -> String {
+    subject
+        .iter_common_name()
+        .filter_map(|a| a.as_str().ok())
+        .last()
+        .unwrap_or("")
+        .to_string()
+}
+
 /// `x509.UserConversion` = `CommonNameUserConversion` (x509.go:279-302),
 /// with `parseUIDFromCert` (gate `AllowParsingUserUIDFromCertAuth`, beta and on
 /// by default since 1.33).
@@ -532,13 +596,9 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
         return Ok(None);
     };
     let (_, cert) = parse_x509_certificate(leaf).map_err(|e| format!("x509: {e}"))?;
+    reject_unsupported_name_strings(&cert)?;
     let subject = cert.subject();
-    let cn = subject
-        .iter_common_name()
-        .next()
-        .and_then(|a| a.as_str().ok())
-        .unwrap_or("")
-        .to_string();
+    let cn = subject_common_name(subject);
     if cn.is_empty() {
         return Ok(None);
     }
@@ -564,7 +624,13 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
         0 => String::new(),
         1 if uids[0].is_empty() => return Err("UID cannot be an empty string".into()),
         1 => uids.remove(0),
-        _ => return Err(format!("expected 1 UID, but found multiple: {uids:?}")),
+        // Go prints the slice with %v: `[a b]`.
+        _ => {
+            return Err(format!(
+                "expected 1 UID, but found multiple: [{}]",
+                uids.join(" ")
+            ))
+        }
     };
     let groups = subject
         .iter_organization()
@@ -614,27 +680,26 @@ impl X509Authenticator {
 
     /// `Verifier.verifySubject` (x509.go:257-269).
     fn verify_subject(&self, leaf: &[u8]) -> Result<(), String> {
-        use x509_parser::prelude::*;
-        let allowed = (self.allowed_common_names)();
-        if allowed.is_empty() {
-            return Ok(());
-        }
-        let cn = parse_x509_certificate(leaf)
-            .ok()
-            .and_then(|(_, c)| {
-                c.subject()
-                    .iter_common_name()
-                    .next()
-                    .and_then(|a| a.as_str().ok().map(String::from))
-            })
-            .unwrap_or_default();
-        if allowed.contains(&cn) {
-            return Ok(());
-        }
-        Err(format!(
-            "x509: subject with cn={cn} is not in the allowed list"
-        ))
+        verify_subject(leaf, &(self.allowed_common_names)())
     }
+}
+
+/// `Verifier.verifySubject` over an explicit allowed-names list.
+pub fn verify_subject(leaf: &[u8], allowed: &[String]) -> Result<(), String> {
+    use x509_parser::prelude::*;
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    let cn = parse_x509_certificate(leaf)
+        .ok()
+        .map(|(_, c)| subject_common_name(c.subject()))
+        .unwrap_or_default();
+    if allowed.contains(&cn) {
+        return Ok(());
+    }
+    Err(format!(
+        "x509: subject with cn={cn} is not in the allowed list"
+    ))
 }
 
 #[async_trait]

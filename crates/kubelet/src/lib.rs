@@ -37,6 +37,7 @@ pub mod pod_dirs;
 pub mod pod_status;
 pub mod podcertificate;
 pub mod poll;
+pub mod preemption;
 pub mod qos_policy;
 pub mod removeall;
 pub mod reservation;

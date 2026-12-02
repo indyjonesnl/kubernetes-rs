@@ -1306,6 +1306,9 @@ mod tests {
         assert_eq!(ok("text/plain; charset=\"a b\""), Some("text/plain".into()));
         assert_eq!(ok("text/plain;"), Some("text/plain".into()));
         assert_eq!(ok("application/json"), Some("application/json".into()));
+        // `checkMediaTypeDisposition` (mime/mediatype.go:98-104) accepts a bare
+        // token (a Content-Disposition value) with no subtype.
+        assert_eq!(ok("application"), Some("application".into()));
         // Malformed: unterminated quote, missing value, missing '=', bad
         // subtype, duplicate parameter, empty.
         assert_eq!(ok("text/plain; charset=\"unterminated"), None);

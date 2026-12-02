@@ -162,18 +162,115 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
             .get(reqwest::header::CONTENT_TYPE)
             .is_none(),
         Some("") => true,
-        Some(ct) => ct
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase()
-            .starts_with("text/"),
+        Some(ct) => parse_media_type(ct).is_some_and(|m| m.starts_with("text/")),
     };
     ErrorMeta {
         retry_after: retry_after_seconds(response),
         text_response,
     }
+}
+
+/// `mime.ParseMediaType` (Go `mime/mediatype.go`), as `isTextResponse`
+/// (rest/request.go:1363-1374) uses it: the lower-cased media type, or `None`
+/// where Go returns an error (malformed type or parameter, duplicate
+/// parameter). RFC 2231 continuation/charset decoding is not performed; it
+/// cannot change whether the media type parses, bar a duplicate name.
+fn parse_media_type(v: &str) -> Option<String> {
+    fn is_space(c: char) -> bool {
+        c.is_whitespace()
+    }
+    fn is_token_char(c: char) -> bool {
+        c > ' ' && c < '\u{7f}' && !"()<>@,;:\\\"/[]?=".contains(c)
+    }
+    fn consume_token(v: &str) -> (&str, &str) {
+        let end = v.find(|c: char| !is_token_char(c)).unwrap_or(v.len());
+        v.split_at(end)
+    }
+    fn consume_value(v: &str) -> (Option<String>, &str) {
+        if v.is_empty() {
+            return (None, v);
+        }
+        if !v.starts_with('"') {
+            let (t, rest) = consume_token(v);
+            return (Some(t.to_string()), rest);
+        }
+        let mut buf = String::new();
+        let mut next_is_literal = false;
+        for (i, c) in v.char_indices().skip(1) {
+            if next_is_literal {
+                buf.push(c);
+                next_is_literal = false;
+            } else if c == '"' {
+                return (Some(buf), &v[i + 1..]);
+            } else if c == '\\' {
+                next_is_literal = true;
+            } else if c != '\r' && c != '\n' {
+                buf.push(c);
+            }
+        }
+        (None, v)
+    }
+    // `consumeMediaParam`: `(key, rest)`; `None` key on a malformed parameter.
+    fn consume_param(orig: &str) -> (Option<String>, &str) {
+        let v = orig.trim_start_matches(is_space);
+        let Some(v) = v.strip_prefix(';') else {
+            return (None, orig);
+        };
+        let v = v.trim_start_matches(is_space);
+        let (param, v) = consume_token(v);
+        if param.is_empty() {
+            return (None, orig);
+        }
+        let v = v.trim_start_matches(is_space);
+        let Some(v) = v.strip_prefix('=') else {
+            return (None, orig);
+        };
+        let v = v.trim_start_matches(is_space);
+        let (value, rest) = consume_value(v);
+        match value {
+            Some(val) if !(val.is_empty() && rest == v) => (Some(param.to_ascii_lowercase()), rest),
+            _ => (None, orig),
+        }
+    }
+    let end = v.find(';').unwrap_or(v.len());
+    let (base, mut rest) = v.split_at(end);
+    // `checkMediaTypeDisposition`.
+    let base = base.trim_matches(is_space);
+    let (typ, after) = consume_token(base);
+    if typ.is_empty() {
+        return None;
+    }
+    if !after.is_empty() {
+        let sub = after.strip_prefix('/')?;
+        let (subtype, trailing) = consume_token(sub);
+        if subtype.is_empty() || !trailing.is_empty() {
+            return None;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(is_space);
+        if rest.is_empty() {
+            break;
+        }
+        let (key, after) = consume_param(rest);
+        match key {
+            None => {
+                // "Ignore trailing semicolons."
+                if after.trim_matches(is_space) == ";" {
+                    break;
+                }
+                return None;
+            }
+            Some(k) => {
+                if !seen.insert(k) {
+                    return None;
+                }
+            }
+        }
+        rest = after;
+    }
+    Some(base.to_ascii_lowercase())
 }
 
 /// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
@@ -1058,6 +1155,26 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `mime.ParseMediaType` cases behind `isTextResponse` (rest/request.go:1363).
+    #[test]
+    fn parse_media_type_matches_go() {
+        let ok = |v: &str| parse_media_type(v);
+        assert_eq!(ok("text/plain"), Some("text/plain".into()));
+        assert_eq!(ok("Text/Plain; charset=utf-8"), Some("text/plain".into()));
+        assert_eq!(ok("text/plain; charset=\"a b\""), Some("text/plain".into()));
+        assert_eq!(ok("text/plain;"), Some("text/plain".into()));
+        assert_eq!(ok("application/json"), Some("application/json".into()));
+        // Malformed: unterminated quote, missing value, missing '=', bad
+        // subtype, duplicate parameter, empty.
+        assert_eq!(ok("text/plain; charset=\"unterminated"), None);
+        assert_eq!(ok("text/plain; charset"), None);
+        assert_eq!(ok("text/plain; charset="), None);
+        assert_eq!(ok("text/"), None);
+        assert_eq!(ok("text/plain/x"), None);
+        assert_eq!(ok("text/plain; a=1; a=2"), None);
+        assert_eq!(ok(""), None);
+    }
 
     #[test]
     fn test_format_status_error_already_exists() {

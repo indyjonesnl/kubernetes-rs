@@ -282,3 +282,23 @@ async fn component_timeout_is_mounted_in_the_handler_chain() {
     let resp = app.oneshot(get_req("/slow?timeout=50ms")).await.unwrap();
     assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
 }
+
+/// `NewConfig` defaults for a component: 60s timeout, only `watch` and
+/// `/debug/pprof/` are long-running (config.go:445, :470; longrunning.go:30-41).
+#[test]
+fn component_default_config_matches_new_config() {
+    let c = RequestTimeoutConfig::for_component();
+    assert_eq!(c.request_timeout, Duration::from_secs(60));
+    let info = |path: &str| {
+        let req = axum::http::Request::builder()
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        (c.request_info)(&req).unwrap()
+    };
+    let req = axum::http::Request::builder().body(Body::empty()).unwrap();
+    let m = info("/metrics");
+    assert_eq!((m.verb.as_str(), m.is_resource_request), ("get", false));
+    assert!(!(c.long_running)(&req, &m));
+    assert!((c.long_running)(&req, &info("/debug/pprof/heap")));
+}

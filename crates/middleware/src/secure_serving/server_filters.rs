@@ -7,7 +7,8 @@
 //! `watch_termination.go` (`WithWatchTerminationDuringShutdown`), plus
 //! `apimachinery/pkg/util/waitgroup/waitgroup.go` (`SafeWaitGroup`).
 //!
-//! Library only: the three filters are not mounted in a handler chain yet.
+//! Library only: the three filters are not mounted in a handler chain yet
+//! (the component chain mounts request deadline/timeout, not these).
 //! Upstream reads `RequestInfo` from the request context; here the caller
 //! supplies it through a [`RequestInfoFn`] (the middleware crate has no
 //! `RequestInfo` type of its own). `WithWaitGroup` and `WithRetryAfter` MUST be

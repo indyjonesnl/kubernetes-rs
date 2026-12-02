@@ -69,6 +69,38 @@ pub struct RequestTimeoutConfig {
     pub request_timeout: Duration,
 }
 
+impl RequestTimeoutConfig {
+    /// What a component server (kube-controller-manager, kube-scheduler) builds
+    /// its filters from: `genericapiserver.NewConfig` defaults
+    /// (`RequestTimeout` 60s, config.go:445; `LongRunningFunc` =
+    /// `BasicLongRunningRequestCheck(sets.NewString("watch"), sets.NewString())`,
+    /// config.go:470).
+    ///
+    /// DEVIATION: a component serves only non-resource paths (`/metrics`,
+    /// `/healthz`, ...), so `RequestInfo` is the one an empty
+    /// `RequestInfoFactory` yields (verb = lower-cased method, not a resource
+    /// request), as `authorizer_attributes` already assumes; the middleware
+    /// crate has no `RequestInfoFactory`.
+    pub fn for_component() -> Self {
+        Self {
+            request_info: Arc::new(|req: &Request| {
+                Some(crate::secure_serving::server_filters::RequestInfoView {
+                    verb: req.method().as_str().to_lowercase(),
+                    is_resource_request: false,
+                    subresource: String::new(),
+                    path: req.uri().path().to_string(),
+                })
+            }),
+            long_running: Arc::new(|_, info| {
+                // BasicLongRunningRequestCheck (server/filters/longrunning.go:30-41)
+                info.verb == "watch"
+                    || (!info.is_resource_request && info.path.starts_with("/debug/pprof/"))
+            }),
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        }
+    }
+}
+
 /// `parseTimeout` (request_deadline.go:155-167): the user's `?timeout=`;
 /// `Ok(None)` when absent.
 pub fn parse_timeout(query: Option<&str>) -> Result<Option<Duration>, String> {

@@ -106,10 +106,13 @@ impl ComponentSecureServing {
         };
         let authentication = self.authentication.apply_to(Some(&mut info)).await?;
         let authorization = self.authorization.apply_to().await?;
-        let handler = filters::build_handler_chain(
+        let handler = filters::build_handler_chain_with_timeout(
             handler,
             Some(authorization.authorizer),
             authentication.authenticator,
+            Some(std::sync::Arc::new(
+                crate::request_timeout::RequestTimeoutConfig::for_component(),
+            )),
         );
         if let Ok(addr) = info.local_addr() {
             tracing::info!("Serving securely on {addr}");

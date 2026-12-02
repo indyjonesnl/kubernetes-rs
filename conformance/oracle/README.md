@@ -57,6 +57,7 @@ finds.
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |
+| PATCH (JSON patch, merge patch, strategic merge) | P0 | done (`patch/`, 265 cases, 3 pinned message diffs; server-side apply not yet, #4791) |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |
 

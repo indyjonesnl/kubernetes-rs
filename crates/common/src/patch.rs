@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod jsonpatch;
 pub mod mergepatch;
 pub mod meta;
 
@@ -202,259 +203,93 @@ pub fn apply_patch_with_schema(
     }
 }
 
-/// Apply JSON Merge Patch (RFC 7386)
+/// Apply a JSON merge patch as `jsonpatch.MergePatch`
+/// (`gopkg.in/evanphx/json-patch.v4` merge.go `doMergePatch` / `mergeDocs`)
+/// does, which is RFC 7386 plus its `pruneNulls`:
 ///
-/// Rules:
-/// - If patch is not an object, replace original with patch
-/// - If patch is an object:
-///   - For each key in patch:
-///     - If value is null, delete key from original
-///     - If value is an object and original[key] is an object, recursively merge
-///     - Otherwise, replace original[key] with patch[key]
+/// * a `null` patch value deletes the key;
+/// * where the document has no value (or a `null`) to merge into, the patch
+///   value is added after `pruneNulls` (every null-valued key of nested
+///   objects is dropped; array elements are kept, nested objects pruned);
+/// * a patch that is not an object replaces the document: an array is
+///   pruned the same way. (A scalar patch is `ErrBadJSONPatch`; the caller
+///   answers it before getting here.)
 pub fn apply_merge_patch(original: &Value, patch: &Value) -> Result<Value, PatchError> {
-    if !patch.is_object() {
-        // Non-object patch replaces the entire value
-        return Ok(patch.clone());
-    }
-
-    let mut result = if original.is_object() {
-        original.clone()
-    } else {
-        json!({})
-    };
-
-    let result_obj = result
-        .as_object_mut()
-        .ok_or_else(|| PatchError::InvalidPatch("merge patch base is not an object".to_string()))?;
-    let patch_obj = patch
-        .as_object()
-        .ok_or_else(|| PatchError::InvalidPatch("merge patch is not an object".to_string()))?;
-
-    for (key, value) in patch_obj {
-        if value.is_null() {
-            // Null value deletes the key
-            result_obj.remove(key);
-        } else if value.is_object() && result_obj.get(key).is_some_and(|v| v.is_object()) {
-            // Both are objects - recursively merge
-            let merged = apply_merge_patch(&result_obj[key], value)?;
-            result_obj.insert(key.clone(), merged);
-        } else {
-            // Replace or add the value
-            result_obj.insert(key.clone(), value.clone());
+    match patch {
+        Value::Object(p) => {
+            if let Value::Object(doc) = original {
+                let mut doc = doc.clone();
+                merge_docs(&mut doc, p);
+                Ok(Value::Object(doc))
+            } else {
+                // `docErr != nil`: "not a doc, so we turn straight into the patch".
+                let mut out = patch.clone();
+                prune_nulls(&mut out);
+                Ok(out)
+            }
+        }
+        _ => {
+            let mut out = patch.clone();
+            prune_nulls(&mut out);
+            Ok(out)
         }
     }
+}
 
-    Ok(result)
+/// `mergeDocs` with `mergeMerge == false`.
+fn merge_docs(doc: &mut serde_json::Map<String, Value>, patch: &serde_json::Map<String, Value>) {
+    for (k, v) in patch {
+        if v.is_null() {
+            doc.remove(k);
+            continue;
+        }
+        match doc.get_mut(k) {
+            Some(cur) if !cur.is_null() => {
+                // `merge(cur, v)`: a non-document `cur` is replaced by the
+                // pruned patch; a non-document patch replaces `cur` as is.
+                match (cur.is_object(), v.is_object()) {
+                    (true, true) => {
+                        let (Some(c), Some(p)) = (cur.as_object_mut(), v.as_object()) else {
+                            continue;
+                        };
+                        merge_docs(c, p);
+                    }
+                    (false, _) => {
+                        let mut pv = v.clone();
+                        prune_nulls(&mut pv);
+                        *cur = pv;
+                    }
+                    (true, false) => *cur = v.clone(),
+                }
+            }
+            _ => {
+                let mut pv = v.clone();
+                prune_nulls(&mut pv);
+                doc.insert(k.clone(), pv);
+            }
+        }
+    }
+}
+
+/// `pruneNulls` / `pruneDocNulls` / `pruneAryNulls` (merge.go:76-110).
+fn prune_nulls(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(prune_nulls);
+        }
+        Value::Array(a) => a.iter_mut().for_each(prune_nulls),
+        _ => {}
+    }
 }
 
 /// `maxJSONPatchOperations` (apiserver/pkg/endpoints/handlers/patch.go:64).
 pub const MAX_JSON_PATCH_OPERATIONS: usize = 10000;
 
-/// Apply JSON Patch (RFC 6902)
+/// Apply JSON Patch (RFC 6902) as the apiserver does:
+/// `gopkg.in/evanphx/json-patch.v4` `DecodePatch` + `Apply`, see [`jsonpatch`].
 pub fn apply_json_patch(original: &Value, patch: &Value) -> Result<Value, PatchError> {
-    let operations: Vec<JsonPatchOperation> = serde_json::from_value(patch.clone())
-        .map_err(|e| PatchError::DecodeFailed(e.to_string()))?;
-    // patch.go:407-411, after `jsonpatch.DecodePatch` and before `Apply`.
-    if operations.len() > MAX_JSON_PATCH_OPERATIONS {
-        return Err(PatchError::RequestEntityTooLarge(format!(
-            "The allowed maximum operations in a JSON patch is {}, got {}",
-            MAX_JSON_PATCH_OPERATIONS,
-            operations.len()
-        )));
-    }
-
-    let mut current = original.clone();
-
-    for op in operations {
-        current = apply_json_patch_operation(&current, &op)?;
-    }
-
-    Ok(current)
-}
-
-/// Apply a single JSON Patch operation
-fn apply_json_patch_operation(value: &Value, op: &JsonPatchOperation) -> Result<Value, PatchError> {
-    let require_value = |what: &str| -> Result<&Value, PatchError> {
-        op.value
-            .as_ref()
-            .ok_or_else(|| PatchError::InvalidPatch(format!("'value' required for {}", what)))
-    };
-    match op.op {
-        JsonPatchOp::Add => add_operation(value, &op.path, require_value("add")?),
-        JsonPatchOp::Remove => remove_operation(value, &op.path),
-        JsonPatchOp::Replace => replace_operation(value, &op.path, require_value("replace")?),
-        JsonPatchOp::Move => {
-            let from = op
-                .from
-                .as_ref()
-                .ok_or_else(|| PatchError::InvalidPatch("'from' required for move".to_string()))?;
-            move_operation(value, from, &op.path)
-        }
-        JsonPatchOp::Copy => {
-            let from = op
-                .from
-                .as_ref()
-                .ok_or_else(|| PatchError::InvalidPatch("'from' required for copy".to_string()))?;
-            copy_operation(value, from, &op.path)
-        }
-        JsonPatchOp::Test => {
-            test_operation(value, &op.path, require_value("test")?)?;
-            Ok(value.clone())
-        }
-    }
-}
-
-/// Add operation - adds a value at the specified path
-fn add_operation(value: &Value, path: &str, new_value: &Value) -> Result<Value, PatchError> {
-    let mut result = value.clone();
-    let (parent_path, key) = split_path(path)?;
-
-    if parent_path.is_empty() {
-        // Adding to root
-        return Ok(new_value.clone());
-    }
-
-    let parent = get_mut_value(&mut result, parent_path)?;
-
-    if let Some(obj) = parent.as_object_mut() {
-        obj.insert(key, new_value.clone());
-    } else if let Some(arr) = parent.as_array_mut() {
-        let index = if key == "-" {
-            arr.len()
-        } else {
-            key.parse::<usize>()
-                .map_err(|_| PatchError::InvalidPatch(format!("Invalid array index: {}", key)))?
-        };
-        arr.insert(index, new_value.clone());
-    } else {
-        return Err(PatchError::OperationFailed(format!(
-            "Cannot add to non-object/array at path: {}",
-            parent_path
-        )));
-    }
-
-    Ok(result)
-}
-
-/// Remove operation - removes a value at the specified path.
-///
-/// Per RFC 6902 §4.2 the target location MUST exist; we emit
-/// [`PatchError::PathNotFound`] (carrying the upstream-style dotted field
-/// path) when the key/index is missing so the api-server can map it to a
-/// `FieldValueNotFound` cause.
-fn remove_operation(value: &Value, path: &str) -> Result<Value, PatchError> {
-    let mut result = value.clone();
-    let (parent_path, key) = split_path(path)?;
-
-    let parent = get_mut_value(&mut result, parent_path)?;
-
-    if let Some(obj) = parent.as_object_mut() {
-        if obj.remove(&key).is_none() {
-            return Err(PatchError::PathNotFound(json_pointer_to_field_path(path)));
-        }
-    } else if let Some(arr) = parent.as_array_mut() {
-        let index: usize = key
-            .parse()
-            .map_err(|_| PatchError::InvalidPatch(format!("Invalid array index: {}", key)))?;
-        if index >= arr.len() {
-            return Err(PatchError::PathNotFound(json_pointer_to_field_path(path)));
-        }
-        arr.remove(index);
-    } else {
-        return Err(PatchError::OperationFailed(format!(
-            "Cannot remove from non-object/array at path: {}",
-            parent_path
-        )));
-    }
-
-    Ok(result)
-}
-
-/// Replace operation - replaces a value at the specified path.
-///
-/// Per RFC 6902 §4.3 the target location MUST exist; we emit
-/// [`PatchError::PathNotFound`] (carrying the upstream-style dotted field
-/// path) when the key/index is missing — equivalent to remove + add where
-/// the remove must succeed.
-fn replace_operation(value: &Value, path: &str, new_value: &Value) -> Result<Value, PatchError> {
-    let mut result = value.clone();
-
-    if path.is_empty() || path == "/" {
-        return Ok(new_value.clone());
-    }
-
-    let (parent_path, key) = split_path(path)?;
-    let parent = get_mut_value(&mut result, parent_path)?;
-
-    if let Some(obj) = parent.as_object_mut() {
-        if !obj.contains_key(&key) {
-            return Err(PatchError::PathNotFound(json_pointer_to_field_path(path)));
-        }
-        obj.insert(key, new_value.clone());
-    } else if let Some(arr) = parent.as_array_mut() {
-        let index: usize = key
-            .parse()
-            .map_err(|_| PatchError::InvalidPatch(format!("Invalid array index: {}", key)))?;
-        if index >= arr.len() {
-            return Err(PatchError::PathNotFound(json_pointer_to_field_path(path)));
-        }
-        arr[index] = new_value.clone();
-    } else {
-        return Err(PatchError::OperationFailed(format!(
-            "Cannot replace in non-object/array at path: {}",
-            parent_path
-        )));
-    }
-
-    Ok(result)
-}
-
-/// Move operation - moves a value from one path to another. RFC 6902 §4.4
-/// forbids `from` being a proper prefix of `path` (a location cannot be
-/// moved into one of its own children).
-fn move_operation(value: &Value, from: &str, to: &str) -> Result<Value, PatchError> {
-    if is_proper_prefix(from, to) {
-        return Err(PatchError::InvalidPatch(format!(
-            "move: 'from' location ({}) must not be a proper prefix of 'path' ({}) per RFC 6902 §4.4",
-            from, to
-        )));
-    }
-    // Get the value at 'from'
-    let moved_value = get_value(value, from)?;
-    // Remove from 'from' location
-    let mut result = remove_operation(value, from)?;
-    // Add to 'to' location
-    result = add_operation(&result, to, &moved_value)?;
-    Ok(result)
-}
-
-/// `from` is a proper prefix of `to` when `to == from` or `to` begins with
-/// `from` followed by a `/` (so `/a/b` is a prefix of `/a/b/c` but not of
-/// `/a/bb`). Comparison is on the raw escaped pointer per RFC 6901.
-fn is_proper_prefix(from: &str, to: &str) -> bool {
-    if from == to {
-        return true;
-    }
-    to.strip_prefix(from)
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// Copy operation - copies a value from one path to another
-fn copy_operation(value: &Value, from: &str, to: &str) -> Result<Value, PatchError> {
-    let copied_value = get_value(value, from)?;
-    add_operation(value, to, &copied_value)
-}
-
-/// Test operation - tests that a value at the specified path equals the given value
-fn test_operation(value: &Value, path: &str, test_value: &Value) -> Result<(), PatchError> {
-    let current_value = get_value(value, path)?;
-    if current_value != *test_value {
-        return Err(PatchError::OperationFailed(format!(
-            "Test failed at path: {}",
-            path
-        )));
-    }
-    Ok(())
+    jsonpatch::apply(original, patch, MAX_JSON_PATCH_OPERATIONS)
 }
 
 /// `mergeMap` (strategicpatch/patch.go:1316) with `MergeParallelList` and
@@ -1146,128 +981,6 @@ fn is_delete_directive(item: &Value) -> bool {
         .and_then(|o| o.get("$patch"))
         .and_then(|v| v.as_str())
         == Some("delete")
-}
-
-/// Get a value at the specified JSON pointer path
-fn get_value(value: &Value, path: &str) -> Result<Value, PatchError> {
-    if path.is_empty() || path == "/" {
-        return Ok(value.clone());
-    }
-
-    let parts = parse_path(path)?;
-    let mut current = value;
-
-    for part in parts {
-        if let Some(obj) = current.as_object() {
-            current = obj
-                .get(&part)
-                .ok_or_else(|| PatchError::OperationFailed(format!("Path not found: {}", path)))?;
-        } else if let Some(arr) = current.as_array() {
-            let index: usize = part
-                .parse()
-                .map_err(|_| PatchError::InvalidPatch(format!("Invalid array index: {}", part)))?;
-            current = arr.get(index).ok_or_else(|| {
-                PatchError::OperationFailed(format!("Array index out of bounds: {}", index))
-            })?;
-        } else {
-            return Err(PatchError::OperationFailed(format!(
-                "Cannot traverse non-object/array at path: {}",
-                path
-            )));
-        }
-    }
-
-    Ok(current.clone())
-}
-
-/// Get a mutable reference to a value at the specified path
-fn get_mut_value<'a>(value: &'a mut Value, path: &str) -> Result<&'a mut Value, PatchError> {
-    if path.is_empty() || path == "/" {
-        return Ok(value);
-    }
-
-    let parts = parse_path(path)?;
-    let mut current = value;
-
-    for part in parts {
-        if current.is_object() {
-            current = current
-                .as_object_mut()
-                .unwrap()
-                .entry(part.clone())
-                .or_insert(json!({}));
-        } else if current.is_array() {
-            let index: usize = part
-                .parse()
-                .map_err(|_| PatchError::InvalidPatch(format!("Invalid array index: {}", part)))?;
-            current = current
-                .as_array_mut()
-                .unwrap()
-                .get_mut(index)
-                .ok_or_else(|| {
-                    PatchError::OperationFailed(format!("Array index out of bounds: {}", index))
-                })?;
-        } else {
-            return Err(PatchError::OperationFailed(format!(
-                "Cannot traverse non-object/array in path: {}",
-                path
-            )));
-        }
-    }
-
-    Ok(current)
-}
-
-/// Parse a JSON pointer path into parts
-fn parse_path(path: &str) -> Result<Vec<String>, PatchError> {
-    if !path.starts_with('/') {
-        return Err(PatchError::InvalidPatch(format!(
-            "Path must start with '/': {}",
-            path
-        )));
-    }
-
-    Ok(path[1..]
-        .split('/')
-        .map(|part| {
-            // Unescape ~1 -> / and ~0 -> ~
-            part.replace("~1", "/").replace("~0", "~")
-        })
-        .collect())
-}
-
-/// Split a path into parent path and final key. The returned key is
-/// unescaped per RFC 6901 §3 (`~1` → `/`, `~0` → `~`); the parent path
-/// is returned raw because `get_mut_value` re-splits and unescapes it.
-fn split_path(path: &str) -> Result<(&str, String), PatchError> {
-    if !path.starts_with('/') {
-        return Err(PatchError::InvalidPatch(format!(
-            "Path must start with '/': {}",
-            path
-        )));
-    }
-    if path == "/" {
-        return Err(PatchError::InvalidPatch(
-            "Cannot split root path".to_string(),
-        ));
-    }
-
-    let last_slash = path.rfind('/').expect("path starts with '/'");
-    let parent = if last_slash == 0 {
-        "/"
-    } else {
-        &path[..last_slash]
-    };
-    let key = unescape_token(&path[last_slash + 1..]);
-
-    Ok((parent, key))
-}
-
-/// Unescape a single JSON Pointer reference token (RFC 6901 §3): `~1`
-/// decodes to `/`, `~0` decodes to `~`. Order matters — `~1` must be
-/// decoded first so that `~01` round-trips to `~1` rather than `/`.
-fn unescape_token(token: &str) -> String {
-    token.replace("~1", "/").replace("~0", "~")
 }
 
 /// Recursively merge two JSON objects. For nested objects, entries from

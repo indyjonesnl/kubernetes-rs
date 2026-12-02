@@ -19,6 +19,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/apis/config"
@@ -61,8 +62,17 @@ type Case struct {
 	// PersistentVolumeClaims in the PVC lister (VolumeRestrictions).
 	PVCs []v1.PersistentVolumeClaim `json:"pvcs"`
 	// PersistentVolumes and StorageClasses (VolumeZone).
+	// Mutate is applied between PreFilter and Filter through the plugin's
+	// PreFilterExtensions (preemption's what-if passes): add or remove Pod on
+	// the node it is bound to, updating the NodeInfo as well.
+	Mutate []Mutation `json:"mutate"`
 	PVs            []v1.PersistentVolume   `json:"pvs"`
 	StorageClasses []storagev1.StorageClass `json:"storageClasses"`
+}
+
+type Mutation struct {
+	Op  string `json:"op"`
+	Pod v1.Pod `json:"pod"`
 }
 
 type St struct {
@@ -82,6 +92,7 @@ type Out struct {
 	PreFilter     *St       `json:"preFilter,omitempty"`
 	PreFilterNode []string  `json:"preFilterNodes,omitempty"`
 	PreFilterAll  bool      `json:"preFilterAllNodes,omitempty"`
+	Mutations     []*St     `json:"mutations,omitempty"`
 	PreScore      *St       `json:"preScore,omitempty"`
 	NormalizeSt   *St       `json:"normalizeStatus,omitempty"`
 	Nodes         []NodeOut `json:"nodes"`
@@ -300,6 +311,39 @@ func run(c Case, fts plfeature.Features) Out {
 		}
 		if !s.IsSuccess() && !s.IsSkip() {
 			skipFilter = true
+		}
+	}
+	if len(c.Mutate) > 0 && !skipFilter {
+		p, _ := pl.(fwk.PreFilterPlugin)
+		var ext fwk.PreFilterExtensions
+		if p != nil {
+			ext = p.PreFilterExtensions()
+		}
+		for i := range c.Mutate {
+			m := &c.Mutate[i]
+			var target fwk.NodeInfo
+			for _, ni := range infos {
+				if ni.Node().Name == m.Pod.Spec.NodeName {
+					target = ni
+				}
+			}
+			if target == nil || ext == nil {
+				o.Mutations = append(o.Mutations, nil)
+				continue
+			}
+			pi, _ := framework.NewPodInfo(&m.Pod)
+			var s *fwk.Status
+			if m.Op == "remove" {
+				if err := target.RemovePod(klog.Background(), &m.Pod); err != nil {
+					o.Error = "remove: " + err.Error()
+					return o
+				}
+				s = ext.RemovePod(ctx, state, &pod, pi, target)
+			} else {
+				target.AddPodInfo(pi)
+				s = ext.AddPod(ctx, state, &pod, pi, target)
+			}
+			o.Mutations = append(o.Mutations, st(s))
 		}
 	}
 	nodeOut := make([]NodeOut, len(infos))

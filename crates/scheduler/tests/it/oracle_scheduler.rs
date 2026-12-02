@@ -225,7 +225,9 @@ async fn rust_async(c: &Value) -> Value {
     let mut state = CycleState::new();
     let mut out = Map::new();
     let mut skip_filter = false;
-    if let Some(p) = new_pre_filter_plugin(name, &args) {
+    let mut pods = pods;
+    let pre_filter = new_pre_filter_plugin(name, &args);
+    if let Some(p) = &pre_filter {
         let (r, s) = p.pre_filter(&mut state, &pod, &nodes, &pods, &h).await;
         out.insert("preFilter".into(), st(&s));
         if s.is_skip() {
@@ -243,6 +245,41 @@ async fn rust_async(c: &Value) -> Value {
         }
         if !s.is_success() && !s.is_skip() {
             skip_filter = true;
+        }
+    }
+    // `PreFilterExtensions` what-if passes (preemption's AddPod / RemovePod).
+    if let Some(muts) = c.get("mutate").and_then(Value::as_array) {
+        let ext = pre_filter.as_ref().and_then(|p| p.pre_filter_extensions());
+        let mut statuses = Vec::new();
+        for m in muts.iter().filter(|_| !skip_filter) {
+            let mp: Pod = serde_json::from_value(m["pod"].clone()).unwrap();
+            let node_name = mp.spec.as_ref().and_then(|s| s.node_name.clone());
+            let node = nodes
+                .iter()
+                .find(|n| Some(&n.metadata.name) == node_name.as_ref());
+            let (Some(node), Some(ext)) = (node, ext) else {
+                statuses.push(Value::Null);
+                continue;
+            };
+            let remove = m["op"] == "remove";
+            if remove {
+                pods.retain(|x| {
+                    !(x.metadata.name == mp.metadata.name
+                        && x.metadata.namespace == mp.metadata.namespace)
+                });
+            } else {
+                pods.push(mp.clone());
+            }
+            let ni = NodeInfo::new(node, &pods).with_all_nodes(&nodes);
+            let s = if remove {
+                ext.remove_pod(&mut state, &pod, &mp, &ni)
+            } else {
+                ext.add_pod(&mut state, &pod, &mp, &ni)
+            };
+            statuses.push(st(&s));
+        }
+        if !statuses.is_empty() {
+            out.insert("mutations".into(), Value::Array(statuses));
         }
     }
     let mut node_out: Vec<Map<String, Value>> = nodes
@@ -341,6 +378,7 @@ fn parts(v: &Value) -> Vec<(String, Value)> {
         "preFilterAllNodes",
         "preScore",
         "normalizeStatus",
+        "mutations",
     ] {
         // `false` is Go's zero `omitempty`: same as absent.
         let val = if v[k] == Value::Bool(false) {

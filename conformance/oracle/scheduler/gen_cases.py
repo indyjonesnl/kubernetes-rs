@@ -711,5 +711,40 @@ vz("node-beta-region-pv-ga-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("p
 vz("node-ga-pv-beta-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BR: "r1"})], None, [node("n", {GR: "r1"}), node("m", {GR: "r2"})])
 vz("pvc-and-gce", vpod([pvcv("c"), gce("d1")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})])
 
+# ---- AddPod / RemovePod (PreFilterExtensions): replay each hand-written
+# case of the plugins that keep PreFilter state with a pod removed from its
+# node, removed and added back, and a clone added to another node.
+import copy
+# NodeInfo.RemovePod keys pods by UID.
+for c in cases:
+    for p in c["pods"] + [c["pod"]]:
+        m = p["metadata"]
+        m.setdefault("uid", f'{m.get("namespace", "default")}/{m["name"]}')
+EXT_PLUGINS = {"InterPodAffinity", "PodTopologySpread", "VolumeRestrictions", "NodePorts", "NodeResourcesFit"}
+base = [c for c in cases if c["plugin"] in EXT_PLUGINS and "/rand" not in c["id"]]
+for c in base:
+    bound = [p for p in c["pods"] if p["spec"].get("nodeName")]
+    if not bound:
+        continue
+    first = bound[0]
+    last = bound[-1]
+    other = [n["metadata"]["name"] for n in c["nodes"] if n["metadata"]["name"] != first["spec"]["nodeName"]]
+    def variant(suffix, mutate, pods=None):
+        v = copy.deepcopy(c)
+        v["id"] = c["id"] + "@" + suffix
+        v["mutate"] = mutate
+        cases.append(v)
+    variant("rm-first", [{"op": "remove", "pod": copy.deepcopy(first)}])
+    variant("rm-readd", [{"op": "remove", "pod": copy.deepcopy(first)}, {"op": "add", "pod": copy.deepcopy(first)}])
+    if last is not first:
+        variant("rm-last", [{"op": "remove", "pod": copy.deepcopy(last)}])
+    if other:
+        moved = copy.deepcopy(first)
+        moved["metadata"]["name"] = moved["metadata"]["name"] + "-clone"
+        moved["metadata"]["uid"] = moved["metadata"].get("uid", "") + "-clone"
+        moved["spec"]["nodeName"] = other[0]
+        variant("add-clone", [{"op": "add", "pod": moved}])
+        variant("rm-first-add-clone", [{"op": "remove", "pod": copy.deepcopy(first)}, {"op": "add", "pod": moved}])
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

@@ -54,6 +54,8 @@ finds.
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
 | scheduler framework plugins (node-local) | P1 | done (`scheduler/`, 321 cases, 5 bugs fixed; see its ORACLE.md for deferred plugins) |
+| scheduler preemption (victims, PDB, node pick, eligibility) | P1 | done (`preempt/`, 54 cases, no divergence) |
+| scheduler queue ordering (PrioritySort, activeQ) | P1 | done (`schedqueue/`, 28 cases, no divergence) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |

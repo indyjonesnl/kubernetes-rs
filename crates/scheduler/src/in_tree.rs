@@ -1777,6 +1777,7 @@ const VOLUME_RESTRICTIONS_STATE_KEY: &str = "PreFilterVolumeRestrictions";
 
 /// `volumerestrictions.preFilterState`: the pod's ReadWriteOncePod PVCs and
 /// how many of them scheduled pods already reference.
+#[derive(Clone)]
 struct VolumeRestrictionsState {
     read_write_once_pod_pvcs: HashSet<String>,
     conflicting_pvc_ref_count: i64,
@@ -1907,7 +1908,9 @@ impl PreFilterPlugin for VolumeRestrictions {
         if !needs_check && conflicting == 0 {
             return (None, Status::new(Code::Skip, Vec::new()));
         }
-        state.write(
+        // `write_cloneable`: AddPod / RemovePod patch it through `read_mut`
+        // (volume_restrictions.go:204-221), on the clone each node gets.
+        state.write_cloneable(
             VOLUME_RESTRICTIONS_STATE_KEY,
             VolumeRestrictionsState {
                 read_write_once_pod_pvcs: pvcs,

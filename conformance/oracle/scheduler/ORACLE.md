@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality,volumerestrictions}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
+| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality,volumerestrictions,volumezone}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
 | Upstream tests | each plugin's `*_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh scheduler` |
@@ -10,7 +10,7 @@
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-781 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+2226 cases (822 + 1404 AddPod/RemovePod replays). 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -78,3 +78,18 @@ not exclusive; 301 mismatches before, 0 after
 VolumeBinding/Zone/NodeVolumeLimits, DynamicResources,
 preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
 hints).
+
+- VolumeZone had no PreFilter or Filter (it was a signer only): a pod could
+  land in a zone its bound PV is not in. Ported `volume_zone.go` (PV zone/region
+  labels, `__` multi-zone values, beta-to-GA node label fallback,
+  WaitForFirstConsumer skip, status texts); 41 cases in `gen_cases.py`
+  (PV/PVC/StorageClass in the case's `pvs`/`storageClasses`).
+- AddPod / RemovePod (`PreFilterExtensions`, preemption's what-if passes):
+  every hand-written InterPodAffinity, PodTopologySpread, VolumeRestrictions,
+  NodePorts and NodeResourcesFit case is replayed with a pod removed, removed
+  and re-added, and a clone added to another node (`mutate` in `cases.json`),
+  then Filtered. Found: VolumeRestrictions wrote its PreFilter state with
+  `write` but AddPod/RemovePod patch it with `read_mut` (cloneable-only), so
+  every what-if pass returned `reading "PreFilterVolumeRestrictions" from
+  cycleState: not found` and preemption failed for any pod with a disk volume
+  (180 mismatches red, 0 green).

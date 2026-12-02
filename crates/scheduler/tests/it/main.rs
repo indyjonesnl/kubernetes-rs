@@ -17,6 +17,8 @@ mod coverage_topology_preempt_score;
 mod extender;
 mod extender_bind_preempt;
 mod extender_cycle;
+mod oracle_preempt;
+mod oracle_schedqueue;
 mod oracle_scheduler;
 mod predicates_test;
 mod preempt_support;

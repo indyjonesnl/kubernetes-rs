@@ -430,6 +430,10 @@ fn gcm_plain(key: &[u8]) -> Box<dyn Transformer> {
     new_gcm_transformer(&new_cipher(key).unwrap()).unwrap()
 }
 
+fn gcm_extended(key: &[u8]) -> Box<dyn Transformer> {
+    new_hkdf_extended_nonce_gcm_transformer(key).unwrap()
+}
+
 fn gcm_unsafe(key: &[u8]) -> Box<dyn Transformer> {
     let nonce_gen = NonceGenerator {
         nonce: AtomicU64::new(0),
@@ -474,6 +478,7 @@ fn test_gcm_key_rotation() {
     for (name, f) in [
         ("gcm", gcm_plain as TransformerFunc),
         ("gcm unsafe", gcm_unsafe as TransformerFunc),
+        ("gcm extended", gcm_extended as TransformerFunc),
     ] {
         let key1 = b"abcdefghijklmnopabcdefghijklmnop";
         let key2 = b"0123456789abcdef0123456789abcdef";

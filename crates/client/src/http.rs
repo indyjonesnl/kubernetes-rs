@@ -375,6 +375,17 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
     Ok(base.to_ascii_lowercase())
 }
 
+/// `StandardErrorMessage` for an `APIStatus` (kubectl cmd/util/helpers.go:
+/// 251-258): `Unauthorized` gets its own text, then `Error from server
+/// (<reason>): <msg>`, then `Error from server: <msg>` with no reason.
+fn standard_error_message(reason: &str, message: &str) -> String {
+    match reason {
+        "Unauthorized" => format!("error: You must be logged in to the server ({message})"),
+        "" => format!("Error from server: {message}"),
+        reason => format!("Error from server ({reason}): {message}"),
+    }
+}
+
 /// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
 const MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES: usize = 2048;
 
@@ -435,11 +446,7 @@ fn format_status_error(
                 .and_then(|c| c.as_u64())
                 .and_then(|c| u16::try_from(c).ok())
                 .unwrap_or(0);
-            let text = if reason.is_empty() {
-                format!("Error from server: {message}")
-            } else {
-                format!("Error from server ({reason}): {message}")
-            };
+            let text = standard_error_message(reason, &message);
             let (causes, cause_messages) = crate::api_status::parse_causes(&v);
             return anyhow::Error::new(ApiStatusError {
                 code,
@@ -485,11 +492,7 @@ fn format_status_error(
         code: status.as_u16(),
         reason: reason.to_string(),
         // `StandardErrorMessage` (kubectl cmd/util/helpers.go:254-257).
-        message: if reason.is_empty() {
-            format!("Error from server: {message}")
-        } else {
-            format!("Error from server ({reason}): {message}")
-        },
+        message: standard_error_message(reason, &message),
         // `NewGenericServerResponse` always sets Details, carrying the
         // `Retry-After` header (errors.go:511-523, request.go:1245-1246).
         retry_after_seconds: Some(retry_after),
@@ -1514,6 +1517,29 @@ mod tests {
             err.to_string(),
             "Error from server (InternalError): Internal error occurred: mime: invalid media parameter"
         );
+    }
+
+    /// `StandardErrorMessage`'s Unauthorized special case (helpers.go:252-253),
+    /// for both a decoded Status and a generic 401; the error stays typed.
+    #[test]
+    fn unauthorized_renders_you_must_be_logged_in() {
+        let typed = |e: &anyhow::Error| {
+            e.downcast_ref::<crate::api_status::ApiStatusError>()
+                .is_some_and(|s| s.code == 401 && s.reason == "Unauthorized")
+        };
+        let body = r#"{"kind":"Status","status":"Failure","reason":"Unauthorized","message":"Unauthorized","code":401}"#;
+        let err = format_status_error(StatusCode::UNAUTHORIZED, &reqwest::Method::GET, body, 0);
+        assert_eq!(
+            err.to_string(),
+            "error: You must be logged in to the server (Unauthorized)"
+        );
+        assert!(typed(&err));
+        let err = format_status_error(StatusCode::UNAUTHORIZED, &reqwest::Method::GET, "", 0);
+        assert_eq!(
+            err.to_string(),
+            "error: You must be logged in to the server (the server has asked for the client to provide credentials)"
+        );
+        assert!(typed(&err));
     }
 
     #[test]

@@ -167,3 +167,103 @@ async fn v3_subdoc_json_accept_unchanged() {
     serde_json::from_slice::<serde_json::Value>(&body)
         .expect("JSON Accept body must parse as JSON");
 }
+
+/// handler3.HandleGroupVersion: an Accept header naming neither JSON nor
+/// protobuf is a 406; both protobuf spellings answer with the
+/// non-deprecated content type; the response carries `Vary: Accept` and an
+/// ETag that a matching `If-None-Match` turns into a 304.
+#[tokio::test]
+async fn v3_subdoc_accept_negotiation_etag_and_406() {
+    let router = spawn_router();
+    let (status, _, _) = get_v3_subdoc(router.clone(), Some("text/plain")).await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+
+    let (status, ct, _) = get_v3_subdoc(router.clone(), Some(V3_PROTO_ACCEPT)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ct,
+        "application/com.github.proto-openapi.spec.v3.v1.0+protobuf"
+    );
+    let (status, ct, _) = get_v3_subdoc(
+        router.clone(),
+        Some("application/com.github.proto-openapi.spec.v3.v1.0+protobuf"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ct,
+        "application/com.github.proto-openapi.spec.v3.v1.0+protobuf"
+    );
+
+    let (status, headers, _b, _) = router
+        .send_full("GET", "/openapi/v3/apis/apps/v1", None, Some("*/*"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::VARY).unwrap(), "Accept");
+    let etag = headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (status, _h, _b, _) = router
+        .send_with_headers(
+            "GET",
+            "/openapi/v3/apis/apps/v1",
+            &[("if-none-match", etag.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+}
+
+/// kube-openapi handler.go:141-190 for `/openapi/v2`: 406 for an unserved
+/// Accept, ETag/`Vary`/304, protobuf under both v2 spellings answering with
+/// `...v2.v1.0+protobuf`.
+#[tokio::test]
+async fn v2_spec_accept_negotiation_etag_and_406() {
+    let router = spawn_router();
+    let get = |accept: &'static str| {
+        let router = router.clone();
+        async move {
+            router
+                .send_full("GET", "/openapi/v2", None, Some(accept), None)
+                .await
+        }
+    };
+    let (status, ..) = get("text/plain").await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    for accept in [
+        "application/com.github.proto-openapi.spec.v2@v1.0+protobuf",
+        "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
+    ] {
+        let (status, headers, ..) = get(accept).await;
+        assert_eq!(status, StatusCode::OK, "{accept}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/com.github.proto-openapi.spec.v2.v1.0+protobuf"
+        );
+    }
+    let (status, headers, ..) = get("*/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+    assert_eq!(headers.get(header::VARY).unwrap(), "Accept");
+    let etag = headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (status, ..) = router
+        .send_with_headers(
+            "GET",
+            "/openapi/v2",
+            &[("if-none-match", etag.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+}

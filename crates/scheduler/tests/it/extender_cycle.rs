@@ -261,3 +261,73 @@ async fn extender_binding_skips_ignorable_binder_errors() {
         .to_string()
         .contains("nope"));
 }
+
+// preemption.go callExtenders: the extender narrows candidates; an extender
+// without preemptVerb is skipped; a node without victims is an error unless
+// the extender is ignorable.
+#[tokio::test]
+async fn extender_preemption_narrows_candidates() {
+    use kubernetes_rs_scheduler::advanced::PreemptionCandidate;
+    let victim = |name: &str, uid: &str, node: &str| -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "namespace": "default", "uid": uid},
+            "spec": {"nodeName": node, "containers": [{"name": "c", "image": "i"}]}
+        }))
+        .unwrap()
+    };
+    let nodes = vec![node("n1"), node("n2")];
+    let all = vec![victim("v1", "v1", "n1"), victim("v2", "v2", "n2")];
+    let cands = || {
+        vec![
+            PreemptionCandidate {
+                node_name: "n1".into(),
+                victims: vec![all[0].clone()],
+                num_pdb_violations: 0,
+            },
+            PreemptionCandidate {
+                node_name: "n2".into(),
+                victims: vec![all[1].clone()],
+                num_pdb_violations: 0,
+            },
+        ]
+    };
+    // No preemptVerb: candidates unchanged.
+    let url = serve(vec![]).await;
+    let s = scheduler(vec![cfg(&url)]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 2);
+
+    // Extender keeps only n2.
+    let body = r#"{"NodeNameToMetaVictims":{"n2":{"Pods":[{"UID":"v2"}],"NumPDBViolations":1}}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].node_name, "n2");
+    assert_eq!(got[0].num_pdb_violations, 1);
+
+    // Error from a non-ignorable extender fails; ignorable keeps candidates.
+    let url = serve(vec![("preempt", 500, String::new())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    assert!(s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .is_err());
+    c.ignorable = true;
+    let s = scheduler(vec![c]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 2);
+}

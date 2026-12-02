@@ -531,8 +531,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 component: component.to_string(),
                 host: None,
             };
+            // `recorderImpl.makeEvent` (client-go/tools/events/event_recorder.go:91-108):
+            // action, reportingController and reportingInstance.
+            let details = kubernetes_rs_storage::EventDetails {
+                action: event_action(reason).map(str::to_string),
+                reporting_component: Some(component.to_string()),
+                reporting_instance: Some(reporting_instance(component)),
+            };
             if let Err(e) = recorder
-                .event(&involved, &source, event_type, reason, message)
+                .event_with_details(&involved, &source, event_type, reason, message, &details)
                 .await
             {
                 warn!(
@@ -549,6 +556,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     message,
                     event_type,
                     ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
+                    event_action(reason),
+                    &reporting_instance(component),
                 )
                 .await;
         }
@@ -3882,4 +3891,40 @@ pub enum PostFilterOutcome {
     /// `clearNominatedNode` (`ModeOverride`, ""): preemption cannot help, so
     /// the pod's `nominatedNodeName` is dropped.
     ClearNomination,
+}
+
+/// The `action` argument of the scheduler's `Eventf` calls: `Scheduled` ->
+/// "Binding" (schedule_one.go:1019), `FailedScheduling` -> "Scheduling"
+/// (:402, :1113), `Preempted` -> "Preempting" (preemption.go:216).
+fn event_action(reason: &str) -> Option<&'static str> {
+    match reason {
+        "Scheduled" => Some("Binding"),
+        "FailedScheduling" => Some("Scheduling"),
+        "Preempted" => Some("Preempting"),
+        _ => None,
+    }
+}
+
+/// `reportingInstance := reportingController + "-" + hostname`
+/// (client-go/tools/events/event_broadcaster.go:166); `os.Hostname()` errors
+/// give an empty hostname.
+fn reporting_instance(component: &str) -> String {
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_string())
+        .unwrap_or_default();
+    format!("{component}-{hostname}")
+}
+
+#[cfg(test)]
+mod event_action_tests {
+    use super::*;
+
+    #[test]
+    fn actions_match_upstream_eventf_calls() {
+        assert_eq!(event_action("Scheduled"), Some("Binding"));
+        assert_eq!(event_action("FailedScheduling"), Some("Scheduling"));
+        assert_eq!(event_action("Preempted"), Some("Preempting"));
+        assert_eq!(event_action("Other"), None);
+        assert!(reporting_instance("default-scheduler").starts_with("default-scheduler-"));
+    }
 }

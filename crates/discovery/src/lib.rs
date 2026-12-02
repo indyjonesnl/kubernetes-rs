@@ -62,54 +62,32 @@ pub struct GroupVersionForDiscovery {
     pub version: String,
 }
 
-/// Check if the Accept header SPECIFICALLY requests aggregated discovery format.
-/// Only return aggregated format if the client explicitly prefers it
-/// (i.e., the aggregated type appears BEFORE plain application/json).
-/// Some clients (like sonobuoy) send both types in Accept but expect the standard format.
-/// Returns the aggregated discovery version to use based on Accept header,
-/// or None if the client doesn't want aggregated discovery.
+/// The aggregated discovery version the Accept header selects, or `None` when
+/// the plain `/api` / `/apis` documents are served.
+///
+/// `WrappedHandler.ServeHTTP` (aggregated/wrapper.go:41-61): the Accept header
+/// is negotiated with `DiscoveryEndpointRestrictions`
+/// (aggregated/negotiation.go) and the aggregated handler answers only when
+/// the negotiated conversion target is `apidiscovery.k8s.io/v2
+/// APIGroupDiscoveryList` (`v2beta1` was removed in 1.35,
+/// AggregatedDiscoveryRemoveBetaType). Replaces the substring and `;q=`
+/// splitting that broke on parameter order and whitespace.
 fn aggregated_discovery_version(headers: &HeaderMap) -> Option<&'static str> {
-    let accept = headers.get("accept").and_then(|v| v.to_str().ok())?;
-    if !accept.contains("apidiscovery.k8s.io") {
+    let accept = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let restrictions = negotiation::DiscoveryEndpointRestrictions::default();
+    let options = negotiation::negotiate_media_type_options(
+        accept,
+        &negotiation::SUPPORTED_MEDIA_TYPES,
+        &restrictions,
+    )?;
+    let convert = options.convert.as_ref()?;
+    if !negotiation::is_aggregated_discovery_gvk(Some(convert), restrictions.remove_beta_type) {
         return None;
     }
-
-    // Determine which version the client prefers
-    let wants_v2 = accept.contains("v=v2;as=APIGroupDiscoveryList")
-        || accept.contains("v=v2;as=APIGroupDiscoveryList;profile=nopeer");
-    let wants_v2beta1 = accept.contains("v=v2beta1;as=APIGroupDiscoveryList");
-
-    // Check q-values
-    let mut agg_q: f32 = 1.0;
-    let mut plain_q: f32 = -1.0;
-
-    for part in accept.split(',') {
-        let part = part.trim();
-        let q = part
-            .split(";q=")
-            .nth(1)
-            .and_then(|q| q.trim().parse::<f32>().ok())
-            .unwrap_or(1.0);
-
-        if part.contains("apidiscovery.k8s.io") {
-            agg_q = q;
-        } else if part.starts_with("application/json") && !part.contains("apidiscovery") {
-            plain_q = q;
-        }
-    }
-
-    if plain_q >= 0.0 && agg_q < plain_q {
-        return None; // Plain JSON explicitly preferred
-    }
-
-    // Return the version the client asked for
-    if wants_v2 {
-        Some("v2")
-    } else if wants_v2beta1 {
-        Some("v2beta1")
-    } else {
-        Some("v2") // Default to v2
-    }
+    Some("v2")
 }
 
 #[cfg(test)]
@@ -5983,7 +5961,7 @@ mod tests {
     }
 
     #[test]
-    fn test_wants_aggregated_discovery_plain_json_preferred() {
+    fn test_wants_aggregated_discovery_plain_json_clause_is_refused_by_discovery_restrictions() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "accept",
@@ -5991,7 +5969,36 @@ mod tests {
                 "application/json, application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList;q=0.5",
             ),
         );
-        assert!(!wants_aggregated_discovery(&headers));
+        // `WrappedHandler.ServeHTTP` negotiates with
+        // `DiscoveryEndpointRestrictions`, which refuses a plain
+        // `application/json` clause (`AllowsMediaTypeTransform` is
+        // `IsAggregatedDiscoveryGVK(target)`), so the aggregated clause wins
+        // even at a lower q (aggregated/wrapper.go:41-61, negotiation.go:29-36).
+        assert!(wants_aggregated_discovery(&headers));
+    }
+
+    // aggregated/negotiation_test.go-style: parameter order and whitespace do
+    // not matter; `profile=nopeer` is accepted; v2beta1 alone is not served.
+    #[test]
+    fn aggregated_discovery_accept_is_parsed_not_substring_matched() {
+        let v = |accept: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("accept", HeaderValue::from_static(accept));
+            aggregated_discovery_version(&headers)
+        };
+        assert_eq!(
+            v("application/json;as=APIGroupDiscoveryList;v=v2;g=apidiscovery.k8s.io"),
+            Some("v2")
+        );
+        assert_eq!(
+            v("application/json; g=apidiscovery.k8s.io; v=v2; as=APIGroupDiscoveryList; profile=nopeer, application/json"),
+            Some("v2")
+        );
+        assert_eq!(
+            v("application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList"),
+            None
+        );
+        assert_eq!(v("*/*"), None);
     }
 
     #[test]

@@ -147,4 +147,130 @@ mod tests {
         assert!(url.contains("sinceTime="));
         assert!(url.contains("previous=true"));
     }
+
+    fn args(res: &[&str]) -> LogsArgs {
+        LogsArgs {
+            resources: res.iter().map(|s| s.to_string()).collect(),
+            namespace: "default".into(),
+            selector: None,
+            container: None,
+            all_containers: false,
+            all_pods: false,
+            prefix: false,
+            follow: false,
+            previous: false,
+            timestamps: false,
+            limit_bytes: 0,
+            tail: None,
+            since_time: None,
+            since: None,
+            ignore_errors: false,
+            max_log_requests: 5,
+            pod_running_timeout: std::time::Duration::from_secs(20),
+            insecure_skip_tls_verify_backend: false,
+        }
+    }
+
+    // logs_test.go TestValidateLogFlags / Complete arg handling.
+    #[test]
+    fn validate_follows_upstream_rules() {
+        assert!(validate(&mut args(&[])).is_err());
+        let mut a = args(&["pod"]);
+        a.selector = Some("a=b".into());
+        assert_eq!(
+            validate(&mut a).unwrap_err().to_string(),
+            "only a selector (-l) or a POD name is allowed"
+        );
+        let mut a = args(&["pod", "c1"]);
+        validate(&mut a).unwrap();
+        assert_eq!(a.container.as_deref(), Some("c1"));
+        let mut a = args(&["pod", "c1"]);
+        a.container = Some("c2".into());
+        assert!(validate(&mut a).is_err());
+        let mut a = args(&["pod"]);
+        a.all_containers = true;
+        a.container = Some("c".into());
+        assert!(validate(&mut a)
+            .unwrap_err()
+            .to_string()
+            .contains("--all-containers=true should not be specified"));
+        let mut a = args(&["pod"]);
+        a.limit_bytes = -1;
+        assert!(validate(&mut a).is_err());
+        let mut a = args(&["pod"]);
+        a.all_pods = true;
+        validate(&mut a).unwrap();
+        assert!(a.prefix);
+        let mut a = args(&["pod"]);
+        a.since = Some("1m".into());
+        a.since_time = Some("2020-01-01T00:00:00Z".into());
+        assert!(validate(&mut a).is_err());
+    }
+
+    fn pod(name: &str, containers: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "metadata": {"name": name, "namespace": "ns"},
+            "spec": {
+                "containers": containers.iter().map(|c| serde_json::json!({"name": c})).collect::<Vec<_>>(),
+                "initContainers": [{"name": "init"}]
+            }
+        })
+    }
+
+    // logsforobject_test.go: default container, all containers, invalid container.
+    #[test]
+    fn requests_for_pod_defaults_and_all_containers() {
+        let p = pod("p", &["a", "b"]);
+        let mut warn = Vec::new();
+        let r = requests_for_pod(&p, &args(&["p"]), false, &mut warn).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].container, "a");
+        assert!(String::from_utf8(warn)
+            .unwrap()
+            .contains("Defaulted container \"a\" out of: a, b, init (init)"));
+
+        let mut a = args(&["p"]);
+        a.all_containers = true;
+        let r = requests_for_pod(&p, &a, false, &mut Vec::new()).unwrap();
+        let names: Vec<_> = r.iter().map(|r| r.container.as_str()).collect();
+        assert_eq!(names, vec!["init", "a", "b"]);
+
+        let mut a = args(&["p"]);
+        a.container = Some("zzz".into());
+        assert_eq!(
+            requests_for_pod(&p, &a, false, &mut Vec::new())
+                .unwrap_err()
+                .to_string(),
+            "container zzz is not valid for pod p"
+        );
+    }
+
+    // ByLogging: running before pending, assigned before unassigned.
+    #[test]
+    fn by_logging_orders_best_pod_first() {
+        let running = serde_json::json!({"spec":{"nodeName":"n"},"status":{"phase":"Running"}});
+        let pending = serde_json::json!({"spec":{"nodeName":"n"},"status":{"phase":"Pending"}});
+        let unassigned = serde_json::json!({"spec":{},"status":{"phase":"Running"}});
+        assert!(by_logging_less(&running, &pending));
+        assert!(!by_logging_less(&pending, &running));
+        assert!(by_logging_less(&running, &unassigned));
+    }
+
+    #[test]
+    fn log_query_matches_pod_log_options() {
+        let mut a = args(&["p"]);
+        a.follow = true;
+        a.timestamps = true;
+        a.limit_bytes = 100;
+        a.tail = Some(5);
+        a.since = Some("1m30s".into());
+        assert_eq!(
+            log_query(&a, "c").unwrap(),
+            "container=c&follow=true&timestamps=true&limitBytes=100&sinceSeconds=90&tailLines=5"
+        );
+        // selector without --tail defaults to 10 lines
+        let mut a = args(&[]);
+        a.selector = Some("a=b".into());
+        assert_eq!(log_query(&a, "c").unwrap(), "container=c&tailLines=10");
+    }
 }

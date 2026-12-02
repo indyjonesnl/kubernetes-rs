@@ -274,40 +274,76 @@ enum Commands {
 
     /// Get logs from a pod
     Logs {
-        /// Pod name
-        pod_name: String,
+        /// [POD | TYPE/NAME] [CONTAINER]
+        resources: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Container name (optional, for multi-container pods)
+        /// Print the logs of this container
         #[arg(short = 'c', long)]
         container: Option<String>,
 
-        /// Follow the logs
+        /// Specify if the logs should be streamed
         #[arg(short = 'f', long)]
         follow: bool,
 
-        /// Number of lines to show from the end of the logs
-        #[arg(long)]
+        /// Lines of recent log file to display. Defaults to -1 with no selector, showing all log lines otherwise 10, if a selector is provided
+        #[arg(long, allow_hyphen_values = true)]
         tail: Option<i64>,
 
-        /// Show timestamps
+        /// Include timestamps on each line in the log output
         #[arg(long)]
         timestamps: bool,
 
-        /// Show logs since a specific time (RFC3339)
+        /// Only return logs after a specific date (RFC3339)
         #[arg(long)]
         since_time: Option<String>,
 
-        /// Show logs since a duration ago (e.g., 5s, 2m, 1h)
+        /// Only return logs newer than a relative duration like 5s, 2m, or 3h
         #[arg(long)]
         since: Option<String>,
 
-        /// Show logs for previous container instance
+        /// Print the logs for the previous instance of the container in a pod if it exists
         #[arg(short = 'p', long)]
         previous: bool,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Get all containers' logs in the pod(s)
+        #[arg(long)]
+        all_containers: bool,
+
+        /// Get logs from all pod(s). Sets prefix to true
+        #[arg(long)]
+        all_pods: bool,
+
+        /// Prefix each log line with the log source (pod name and container name)
+        #[arg(long)]
+        prefix: bool,
+
+        /// Maximum bytes of logs to return. Defaults to no limit
+        #[arg(long, default_value_t = 0)]
+        limit_bytes: i64,
+
+        /// If watching / following pod logs, allow for any errors that occur to be non-fatal
+        #[arg(long)]
+        ignore_errors: bool,
+
+        /// Specify maximum number of concurrent logs to follow when using by a selector
+        #[arg(long, default_value_t = 5)]
+        max_log_requests: usize,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait until at least one pod is running
+        #[arg(long = "pod-running-timeout", default_value = "20s")]
+        pod_running_timeout: String,
+
+        /// Skip verifying the identity of the kubelet that logs are requested from
+        #[arg(long)]
+        insecure_skip_tls_verify_backend: bool,
     },
 
     /// Execute a command in a container
@@ -1372,7 +1408,7 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Logs {
-            pod_name,
+            resources,
             namespace,
             container,
             follow,
@@ -1381,20 +1417,37 @@ async fn main() -> Result<()> {
             since_time,
             since,
             previous,
+            selector,
+            all_containers,
+            all_pods,
+            prefix,
+            limit_bytes,
+            ignore_errors,
+            max_log_requests,
+            pod_running_timeout,
+            insecure_skip_tls_verify_backend,
         } => {
-            commands::logs::execute_enhanced(
-                &client,
-                &pod_name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                container.as_deref(),
+            let mut args = commands::logs::LogsArgs {
+                resources,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                selector,
+                container,
+                all_containers,
+                all_pods,
+                prefix,
                 follow,
-                tail,
-                timestamps,
-                since_time.as_deref(),
-                since.as_deref(),
                 previous,
-            )
-            .await?;
+                timestamps,
+                limit_bytes,
+                tail,
+                since_time,
+                since,
+                ignore_errors,
+                max_log_requests,
+                pod_running_timeout: commands::exec::pod_running_timeout(&pod_running_timeout)?,
+                insecure_skip_tls_verify_backend,
+            };
+            commands::logs::execute(&client, &mut args).await?;
         }
         Commands::Exec {
             pod_name,

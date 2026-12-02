@@ -1,0 +1,161 @@
+//! Encryption at rest through the SQLite backend: the value-transformer layer
+//! (`TransformingBackend`) must hand the backend `k8s:enc:...` bytes for
+//! configured resources and plaintext for the rest, and give callers the
+//! plaintext back on get/list/watch.
+//!
+//! Upstream: `etcd3/store.go` (`TransformToStorage` on write,
+//! `TransformFromStorage` on read, key as authenticated data) and
+//! `encryptionconfig/config_test.go` (`TestEncryptionProviderConfigCorrect`
+//! checks the stored prefix).
+#![cfg(feature = "sqlite")]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use kubernetes_rs_common::storage_value::{
+    aes, new_prefix_transformers, Error as TransformError, PrefixTransformer, Transformer,
+};
+use kubernetes_rs_storage::rhino::RhinoStorage;
+use kubernetes_rs_storage::transform::{StaticTransformers, TransformerHandle};
+use kubernetes_rs_storage::{Storage, WatchEvent};
+use serde_json::{json, Value};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Row};
+
+fn secrets_encrypted(key_byte: u8) -> TransformerHandle {
+    let block = aes::new_cipher(&[key_byte; 32]).unwrap();
+    let gcm = aes::new_gcm_transformer(&block).unwrap();
+    let keyed = new_prefix_transformers(
+        Some(TransformError::new("no matching key")),
+        vec![PrefixTransformer {
+            prefix: b"key1:".to_vec(),
+            transformer: gcm,
+        }],
+    );
+    let chain: Arc<dyn Transformer> = Arc::from(new_prefix_transformers(
+        Some(TransformError::new("no matching prefix found")),
+        vec![PrefixTransformer {
+            prefix: b"k8s:enc:aesgcm:v1:".to_vec(),
+            transformer: keyed,
+        }],
+    ));
+    let mut overrides = HashMap::new();
+    overrides.insert((String::new(), "secrets".to_string()), chain);
+    TransformerHandle::new(Arc::new(StaticTransformers::new(overrides)))
+}
+
+async fn raw_value(db: &str, key: &str) -> Vec<u8> {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("SELECT value FROM kine WHERE name = ? AND deleted = 0 ORDER BY id DESC LIMIT 1")
+        .bind(key)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap()
+        .get::<Vec<u8>, _>(0)
+}
+
+fn secret() -> Value {
+    json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"s1","namespace":"default"},
+           "data":{"password":"cGFzc3dvcmQ="}})
+}
+
+#[tokio::test]
+async fn secrets_are_encrypted_in_the_backend_and_plaintext_to_callers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let st = RhinoStorage::with_transformers(&db, secrets_encrypted(7))
+        .await
+        .unwrap();
+
+    let skey = "/registry/secrets/default/s1";
+    let ckey = "/registry/configmaps/default/c1";
+    let created: Value = st.create(skey, &secret()).await.unwrap();
+    assert_eq!(created["data"]["password"], "cGFzc3dvcmQ=");
+    st.create::<Value>(
+        ckey,
+        &json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c1","namespace":"default"}}),
+    )
+    .await
+    .unwrap();
+
+    let raw = raw_value(&db, skey).await;
+    assert!(
+        raw.starts_with(b"k8s:enc:aesgcm:v1:key1:"),
+        "stored bytes: {:?}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert!(!String::from_utf8_lossy(&raw).contains("cGFzc3dvcmQ"));
+    assert!(raw_value(&db, ckey).await.starts_with(b"{"));
+
+    let got: Value = st.get(skey).await.unwrap();
+    assert_eq!(got["data"]["password"], "cGFzc3dvcmQ=");
+    let listed: Vec<Value> = st.list("/registry/secrets/").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["data"]["password"], "cGFzc3dvcmQ=");
+
+    // update re-encrypts
+    let mut next = got.clone();
+    next["data"]["password"] = json!("bmV3");
+    st.update::<Value>(skey, &next).await.unwrap();
+    assert!(raw_value(&db, skey)
+        .await
+        .starts_with(b"k8s:enc:aesgcm:v1:key1:"));
+    let got: Value = st.get(skey).await.unwrap();
+    assert_eq!(got["data"]["password"], "bmV3");
+}
+
+#[tokio::test]
+async fn watch_events_are_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let st = RhinoStorage::with_transformers(&db, secrets_encrypted(7))
+        .await
+        .unwrap();
+    let mut w = st.watch("/registry/secrets/").await.unwrap();
+    st.create::<Value>("/registry/secrets/default/s1", &secret())
+        .await
+        .unwrap();
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(10), w.next())
+        .await
+        .expect("watch event")
+        .expect("stream open")
+        .expect("ok event");
+    match ev {
+        WatchEvent::Added(_, json) => assert!(json.contains("cGFzc3dvcmQ="), "{json}"),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn wrong_key_and_missing_config_cannot_read_ciphertext() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let key = "/registry/secrets/default/s1";
+    {
+        let st = RhinoStorage::with_transformers(&db, secrets_encrypted(7))
+            .await
+            .unwrap();
+        st.create::<Value>(key, &secret()).await.unwrap();
+    }
+    // A different AES key: authentication fails, never garbage plaintext.
+    let st = RhinoStorage::with_transformers(&db, secrets_encrypted(9))
+        .await
+        .unwrap();
+    assert!(st.get::<Value>(key).await.is_err());
+    drop(st);
+    // No config at all: the identity "encrypt check" transformer must not hand
+    // ciphertext to the decoder as if it were an object.
+    let st = RhinoStorage::with_transformers(
+        &db,
+        TransformerHandle::new(Arc::new(StaticTransformers::new(HashMap::new()))),
+    )
+    .await
+    .unwrap();
+    let err = st.get::<Value>(key).await.unwrap_err().to_string();
+    assert!(err.contains("enc"), "{err}");
+}

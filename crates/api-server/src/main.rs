@@ -789,10 +789,24 @@ async fn main() -> Result<()> {
             }
         }
     };
+    // `--encryption-provider-config` (LoadEncryptionConfig,
+    // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    let transformers = match &args.upstream.encryption_provider_config {
+        Some(path) => {
+            let set = kubernetes_rs_api_server::encryption_config::load_encryption_config(path)
+                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+            info!("Encryption at rest configured from {path}");
+            Some(kubernetes_rs_storage::transform::TransformerHandle::new(
+                Arc::new(set),
+            ))
+        }
+        None => None,
+    };
     let storage = Arc::new(
-        StorageBackend::new_with_etcd_compaction_interval(
+        StorageBackend::new_with_options(
             storage_config,
             args.etcd_compaction_interval,
+            transformers,
         )
         .await?,
     );

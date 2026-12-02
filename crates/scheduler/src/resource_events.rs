@@ -102,12 +102,20 @@ impl<T: Watched> ResourceEventHandler<T> {
     fn dispatch(&self, at: ActionType, old: Option<T>, new: Option<T>) {
         let evt = ClusterEvent::new(self.resource, at);
         debug!(event = %evt.label(), "resource event");
+        // buildEvtResHandler (eventhandlers.go:520-580): `start := time.Now()`
+        // ... `metrics.EventHandlingLatency.WithLabelValues(evt.Label())
+        // .Observe(metrics.SinceInSeconds(start))`.
+        let start = std::time::Instant::now();
         self.queue.move_all_to_active_or_backoff_queue(
             &evt,
             old.map(|o| Arc::new(o) as Arc<EventObject>),
             new.map(|n| Arc::new(n) as Arc<EventObject>),
             None,
         );
+        crate::metrics::metrics()
+            .event_handling_latency
+            .with_label_values(&[evt.label().as_str()])
+            .observe(start.elapsed().as_secs_f64());
     }
 
     /// `AddFunc` / `UpdateFunc`: the first sighting of a key is an add, later

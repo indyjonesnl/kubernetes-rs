@@ -845,6 +845,39 @@ impl TokenManager {
         self.authenticate_token_observed(token, requested_audiences, &mut |_| {})
     }
 
+    /// `hasCorrectIssuer` (jwt.go:420-440) plus the `jwt.ParseSigned` that
+    /// follows it: a token that fails here is not a service-account token for
+    /// this API server, so `AuthenticateToken` returns `(nil, false, nil)` --
+    /// "not authenticated", NOT an error -- and the filter records `failure`,
+    /// not `error` (`recordAuthenticationMetrics`, filters/metrics.go:127).
+    pub fn has_correct_issuer(&self, token: &str) -> bool {
+        self.check_issuer(token).is_ok() && jsonwebtoken::decode_header(token).is_ok()
+    }
+
+    fn check_issuer(&self, token: &str) -> std::result::Result<(), String> {
+        if token.trim_start().starts_with('{') {
+            return Err("not a compact JWT".to_string());
+        }
+        let parts: Vec<&str> = token.split('.').collect();
+        if parts.len() != 3 {
+            return Err("not a compact JWT".to_string());
+        }
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(parts[1])
+            .map_err(|_| "malformed payload".to_string())?;
+        #[derive(Deserialize)]
+        struct IssOnly {
+            #[serde(default)]
+            iss: String,
+        }
+        let unverified: IssOnly =
+            serde_json::from_slice(&payload).map_err(|_| "malformed payload".to_string())?;
+        if !self.accepts_issuer(&unverified.iss) {
+            return Err(format!("token issuer {:?} is invalid", unverified.iss));
+        }
+        Ok(())
+    }
+
     /// [`Self::authenticate_token`] that calls `on_legacy_token` with the
     /// verified claims of a token without an audience, at the point
     /// `jwt.go:383-387` observes it: after the signature and issuer checks and
@@ -858,30 +891,7 @@ impl TokenManager {
     ) -> Result<(ServiceAccountClaims, Vec<String>)> {
         let invalid = |m: String| Error::Authentication(format!("Invalid token: {m}"));
 
-        // hasCorrectIssuer (jwt.go:420-440)
-        if token.trim_start().starts_with('{') {
-            return Err(invalid("not a compact JWT".to_string()));
-        }
-        let parts: Vec<&str> = token.split('.').collect();
-        if parts.len() != 3 {
-            return Err(invalid("not a compact JWT".to_string()));
-        }
-        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(parts[1])
-            .map_err(|_| invalid("malformed payload".to_string()))?;
-        #[derive(Deserialize)]
-        struct IssOnly {
-            #[serde(default)]
-            iss: String,
-        }
-        let unverified: IssOnly = serde_json::from_slice(&payload)
-            .map_err(|_| invalid("malformed payload".to_string()))?;
-        if !self.accepts_issuer(&unverified.iss) {
-            return Err(invalid(format!(
-                "token issuer {:?} is invalid",
-                unverified.iss
-            )));
-        }
+        self.check_issuer(token).map_err(invalid)?;
 
         let header = jsonwebtoken::decode_header(token).map_err(|e| invalid(e.to_string()))?;
         let kid = header.kid.clone().unwrap_or_default();
@@ -982,13 +992,6 @@ impl TokenManager {
             }
         }
 
-        // iat in the future (`jwt.ErrIssuedInTheFuture`, claims.go:159).
-        if claims.iat > Utc::now().timestamp() + 60 {
-            return Err(invalid(
-                "service account token is issued in the future".to_string(),
-            ));
-        }
-
         // Audience rules (jwt.go:382-402).
         let implicit = &self.api_audiences;
         let mut token_auds: Vec<String> = claims.aud.clone();
@@ -1009,6 +1012,14 @@ impl TokenManager {
             return Err(Error::Authentication(format!(
                 "Invalid token: token audiences {token_auds:?} is invalid for the target audiences {requested:?}"
             )));
+        }
+        // `validator.Validate` runs after the audience intersection
+        // (jwt.go:404): iat in the future (`jwt.ErrIssuedInTheFuture`,
+        // claims.go:159).
+        if claims.iat > Utc::now().timestamp() + 60 {
+            return Err(invalid(
+                "service account token is issued in the future".to_string(),
+            ));
         }
         Ok((claims, matched))
     }

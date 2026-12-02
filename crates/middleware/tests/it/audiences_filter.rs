@@ -169,3 +169,47 @@ async fn legacy_token_observed_even_when_rejected_later() {
         "legacy observation must record before the rejecting checks"
     );
 }
+
+/// `authentication_attempts{result=<r>}`.
+fn attempts(result: &str) -> f64 {
+    prometheus::gather()
+        .iter()
+        .filter(|f| f.name() == "authentication_attempts")
+        .flat_map(|f| f.get_metric().iter())
+        .filter(|m| {
+            m.get_label()
+                .iter()
+                .any(|l| l.name() == "result" && l.value() == result)
+        })
+        .map(|m| m.get_counter().value())
+        .sum()
+}
+
+/// `recordAuthenticationMetrics` (filters/metrics.go:127): a correctly signed
+/// service-account token rejected for its audience makes `AuthenticateToken`
+/// return an error, so the attempt is labelled `error`, not `failure`.
+/// (`>=` deltas: the counter family is process-global and other tests in this
+/// binary record into it concurrently.)
+#[tokio::test]
+async fn audience_mismatch_is_recorded_as_error() {
+    let storage = storage_with_sa().await;
+    let tm = manager_with_audiences(vec![API_AUD.to_string()]);
+    let token = bound_token(&tm, vec!["other-aud".to_string()]);
+    let e0 = attempts("error");
+
+    let status = send(app(tm, storage), get_req(Some(&token))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(attempts("error") >= e0 + 1.0);
+}
+
+/// `hasCorrectIssuer` false -> `(nil, false, nil)` -> `failure`, not `error`.
+#[tokio::test]
+async fn foreign_issuer_token_is_recorded_as_failure() {
+    let storage = storage_with_sa().await;
+    let tm = manager_with_audiences(vec![API_AUD.to_string()]);
+    let f0 = attempts("failure");
+
+    let status = send(app(tm, storage), get_req(Some("not-a-jwt"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(attempts("failure") >= f0 + 1.0);
+}

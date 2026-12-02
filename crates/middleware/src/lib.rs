@@ -1245,11 +1245,15 @@ pub async fn auth_middleware(
         // Skip "Bearer "
 
         // Try to validate as a service account token first
-        if let Ok((claims, matched)) =
-            token_manager.authenticate_token_observed(token, None, &mut |c| {
-                observations.observe_legacy_token(&c.sub)
-            })
-        {
+        let sa_result = token_manager.authenticate_token_observed(token, None, &mut |c| {
+            observations.observe_legacy_token(&c.sub)
+        });
+        // A token that passes `hasCorrectIssuer` but is then rejected makes
+        // `AuthenticateToken` return an error (jwt.go:334-411), which
+        // `recordAuthenticationMetrics` labels `error`; a token that is not
+        // ours at all is `(nil, false, nil)`, labelled `failure`.
+        let sa_errored = sa_result.is_err() && token_manager.has_correct_issuer(token);
+        if let Ok((claims, matched)) = sa_result {
             matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist
@@ -1287,7 +1291,7 @@ pub async fn auth_middleware(
         // Invalid token
         else {
             warn!("Invalid token");
-            record_failure(false);
+            record_failure(sa_errored);
             {
                 filter_latency::track_failed(&request);
                 return Err(unauthorized(&request));

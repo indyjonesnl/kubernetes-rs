@@ -14,6 +14,7 @@ mod exec_credential_cache;
 mod exec_credential_roundtrip;
 mod get_not_found_test;
 mod http_retry;
+mod index_test;
 mod kubeconfig_loading;
 mod list_envelope_test;
 mod pager_test;

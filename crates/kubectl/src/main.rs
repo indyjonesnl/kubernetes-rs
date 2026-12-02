@@ -1125,9 +1125,63 @@ enum ConfigCommands {
 }
 */
 
+/// `NewDefaultKubectlCommandWithArgs` (cmd.go:107-163): before executing a
+/// built-in command, look for a `kubectl-<name>` plugin on PATH. An unknown
+/// subcommand is cobra's `Find` error (plugin lookup, else the parse error);
+/// `kubectl create <unknown>` is the one allowed subcommand-plugin case
+/// (`IsSubcommandPluginAllowed`).
+fn parse_cli_or_plugin() -> Cli {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use kubernetes_rs_kubectl::plugin_handler::{
+        dispatch_plugin, DefaultPluginHandler, FoundCommand,
+    };
+    let arguments: Vec<String> = std::env::args().collect();
+    let handler = DefaultPluginHandler::default();
+    let run = |found: Option<&FoundCommand>| {
+        // execute() replaces the process on success; only errors return.
+        if let Err(e) = dispatch_plugin(&handler, &arguments, found) {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+    match Cli::try_parse() {
+        Ok(cli) => {
+            if let Commands::Create {
+                file: None,
+                subcommand: None,
+                args,
+                ..
+            } = &cli.command
+            {
+                let subcommands = Cli::command()
+                    .find_subcommand("create")
+                    .map(|c| {
+                        c.get_subcommands()
+                            .map(|s| s.get_name().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                run(Some(&FoundCommand {
+                    name: "create".into(),
+                    args: args.clone(),
+                    subcommands,
+                }));
+            }
+            cli
+        }
+        Err(e) => {
+            if e.kind() == ErrorKind::InvalidSubcommand {
+                run(None);
+            }
+            e.exit()
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli_or_plugin();
 
     // `ConfigFlags.ToRESTConfig`: kubeconfig chain (or --kubeconfig) plus the
     // global flag overrides. The namespace is the global `-n/--namespace`, else

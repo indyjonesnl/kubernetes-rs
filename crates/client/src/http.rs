@@ -303,7 +303,7 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
         (None, v)
     }
     // `consumeMediaParam`: `(key, rest)`; `None` key on a malformed parameter.
-    fn consume_param(orig: &str) -> (Option<String>, &str) {
+    fn consume_param(orig: &str) -> (Option<(String, String)>, &str) {
         let v = orig.trim_start_matches(is_space);
         let Some(v) = v.strip_prefix(';') else {
             return (None, orig);
@@ -320,7 +320,9 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
         let v = v.trim_start_matches(is_space);
         let (value, rest) = consume_value(v);
         match value {
-            Some(val) if !(val.is_empty() && rest == v) => (Some(param.to_ascii_lowercase()), rest),
+            Some(val) if !(val.is_empty() && rest == v) => {
+                (Some((param.to_ascii_lowercase(), val)), rest)
+            }
             _ => (None, orig),
         }
     }
@@ -344,7 +346,7 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
             return Err("mime: unexpected content after media subtype");
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::HashMap::new();
     while !rest.is_empty() {
         rest = rest.trim_start_matches(is_space);
         if rest.is_empty() {
@@ -359,10 +361,13 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
                 }
                 return Err("mime: invalid media parameter");
             }
-            Some(k) => {
-                if !seen.insert(k) {
+            Some((k, val)) => {
+                // "Duplicate parameter names are incorrect, but we allow them
+                // if they are equal." (mediatype.go:178-181)
+                if seen.get(&k).is_some_and(|prev| *prev != val) {
                     return Err("mime: duplicate parameter name");
                 }
+                seen.insert(k, val);
             }
         }
         rest = after;
@@ -1317,6 +1322,8 @@ mod tests {
         assert_eq!(ok("text/"), None);
         assert_eq!(ok("text/plain/x"), None);
         assert_eq!(ok("text/plain; a=1; a=2"), None);
+        // Equal duplicates are allowed (mediatype.go:178-181).
+        assert_eq!(ok("text/plain; a=1; a=1"), Some("text/plain".into()));
         assert_eq!(ok(""), None);
     }
 

@@ -46,6 +46,9 @@ pub type RhinoStorage = rhino::RhinoStorage<::rhino::SqliteBackend>;
 #[cfg(feature = "redis")]
 pub type RhinoRedisStorage = rhino::RhinoStorage<::rhino::RedisBackend>;
 
+/// `storagebackend.DefaultHealthcheckTimeout` / `DefaultReadinessTimeout`.
+pub const READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Storage trait for persisting Kubernetes resources
 #[async_trait]
 pub trait Storage: Send + Sync {
@@ -651,6 +654,23 @@ pub trait Storage: Send + Sync {
     /// Check if a revision has been compacted (no longer available)
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool>;
 
+    /// `storage.Interface.ReadinessCheck` (etcd3/store.go:700) backing the
+    /// `etcd` / `etcd-readiness` health checks: one cheap read bounded by
+    /// `DefaultHealthcheckTimeout` / `DefaultReadinessTimeout` = 2s
+    /// (storagebackend/config.go:41-42), so a wedged backend fails the probe
+    /// instead of hanging it. The read is `current_revision()`: for etcd the
+    /// same single-key `Get` as `etcd3ProberMonitor.Probe`
+    /// (factory/etcd3.go:257-270, error "error getting data from etcd").
+    async fn readiness_check(&self) -> Result<()> {
+        match tokio::time::timeout(READINESS_TIMEOUT, self.current_revision()).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
+            Err(_) => Err(Error::Storage(
+                "error getting data from etcd: context deadline exceeded".to_string(),
+            )),
+        }
+    }
+
     /// `storage.Interface.Stats` (storage/interfaces.go): the object count and
     /// estimated average object size under `prefix`.
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
@@ -1238,6 +1258,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
 
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool> {
         (**self).is_revision_compacted(revision).await
+    }
+
+    async fn readiness_check(&self) -> Result<()> {
+        (**self).readiness_check().await
     }
 
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {

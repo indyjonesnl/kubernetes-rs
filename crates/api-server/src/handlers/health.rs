@@ -246,19 +246,17 @@ pub async fn readyz_check(
     handle_single_check(&checks, &name).await
 }
 
-/// Storage connectivity check (the `etcd` / `etcd-readiness` checks).
+/// Storage connectivity check (the `etcd` / `etcd-readiness` checks):
+/// `storage.Interface.ReadinessCheck`, a single bounded read rather than a
+/// list of every namespace.
 async fn check_storage(state: &Arc<ApiServerState>) -> Result<(), String> {
-    use kubernetes_rs_common::resources::namespace::Namespace;
     use kubernetes_rs_storage::Storage;
 
-    // Try to list namespaces as a health check
     state
         .storage
-        .list::<Namespace>("/registry/namespaces/")
+        .readiness_check()
         .await
-        .map_err(|e| format!("Storage check failed: {}", e))?;
-
-    Ok(())
+        .map_err(|e| format!("Storage check failed: {}", e))
 }
 
 /// Metrics endpoint - returns Prometheus metrics

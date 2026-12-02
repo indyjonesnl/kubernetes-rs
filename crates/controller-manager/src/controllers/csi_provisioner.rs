@@ -1085,7 +1085,12 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         &self,
     ) -> std::result::Result<&DriverCapabilities, ControllerError> {
         self.capabilities
-            .get_or_try_init(|| self.client.get_driver_capabilities())
+            .get_or_try_init(|| async {
+                // `ProbeForever` + `GetDriverName` against `--provisioner`
+                // (csi-provisioner.go) before the first controller RPC.
+                self.client.verify_driver(&self.driver_name).await?;
+                self.client.get_driver_capabilities().await
+            })
             .await
     }
 

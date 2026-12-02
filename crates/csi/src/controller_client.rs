@@ -33,7 +33,7 @@ use proto::{
     ControllerGetCapabilitiesRequest, ControllerPublishVolumeRequest,
     ControllerUnpublishVolumeRequest, CreateSnapshotRequest, CreateVolumeRequest,
     DeleteSnapshotRequest, DeleteVolumeRequest, GetCapacityRequest, GetPluginCapabilitiesRequest,
-    ListVolumesRequest, Snapshot, Volume,
+    GetPluginInfoRequest, ListVolumesRequest, ProbeRequest, Snapshot, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -248,6 +248,75 @@ impl CsiControllerClient {
             Err(_) => Err(ControllerError::Grpc(Box::new(
                 tonic::Status::deadline_exceeded("context deadline exceeded"),
             ))),
+        }
+    }
+
+    /// `rpc.GetDriverName` (csi-lib-utils `rpc/common.go`): the driver's
+    /// `GetPluginInfo` name, which sidecars compare to the provisioner /
+    /// attacher name before sending controller RPCs. An empty name is an error.
+    pub async fn get_driver_name(&self) -> Result<String, ControllerError> {
+        let resp = self
+            .call(IdentityClient::new(self.channel()?).get_plugin_info(GetPluginInfoRequest {}))
+            .await?;
+        if resp.name.is_empty() {
+            return Err(ControllerError::InvalidResponse(
+                "driver name is empty".into(),
+            ));
+        }
+        Ok(resp.name)
+    }
+
+    /// One `Probe` (csi-lib-utils `rpc.ProbeForever` loop body): `ready` unset
+    /// means ready (CSI spec: "If not set, the CO SHALL treat the plugin as
+    /// ready").
+    pub async fn probe(&self) -> Result<bool, ControllerError> {
+        let resp = self
+            .call(IdentityClient::new(self.channel()?).probe(ProbeRequest {}))
+            .await?;
+        Ok(resp.ready.unwrap_or(true))
+    }
+
+    /// `rpc.ProbeForever`: probe every `interval` until the driver reports
+    /// ready. Errors are retried too; an `Unimplemented` driver is treated as
+    /// ready (nothing to wait for).
+    pub async fn probe_forever(&self, interval: Duration) -> Result<(), ControllerError> {
+        loop {
+            match self.probe().await {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => {
+                    return Ok(())
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
+    /// Readiness + identity gate a sidecar runs before its first controller RPC
+    /// (external-provisioner `csi-provisioner.go`: `ProbeForever`, then
+    /// `GetDriverName` against `--provisioner`). Single attempt: a driver that
+    /// is not ready yet, or that serves another name, is an error the caller's
+    /// work queue retries. A driver without `Probe` / `GetPluginInfo`
+    /// (`Unimplemented`) is not gated on that part.
+    pub async fn verify_driver(&self, expected_name: &str) -> Result<(), ControllerError> {
+        match self.probe().await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(ControllerError::Grpc(Box::new(tonic::Status::unavailable(
+                    "CSI driver is not ready (Probe returned ready=false)",
+                ))))
+            }
+            Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => {}
+            Err(e) => return Err(e),
+        }
+        match self.get_driver_name().await {
+            Ok(name) if name == expected_name => Ok(()),
+            Ok(name) => Err(ControllerError::InvalidArgument(format!(
+                "CSI driver name {name:?} does not match {expected_name:?}"
+            ))),
+            Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => Ok(()),
+            Err(e) => Err(e),
         }
     }
 
@@ -703,6 +772,10 @@ mod tests {
         list_pages: HashMap<String, ListVolumesResponse>,
         capacity: Option<GetCapacityResponse>,
         group_caps: Vec<GroupControllerRpc>,
+        /// `GetPluginInfo` name; `None` answers `Unimplemented`.
+        plugin_name: Option<String>,
+        /// `Probe` answers, popped front-first; empty answers `Unimplemented`.
+        probe_answers: Arc<Mutex<Vec<Option<bool>>>>,
     }
 
     impl Fake {
@@ -724,12 +797,37 @@ mod tests {
                 list_pages: HashMap::new(),
                 capacity: None,
                 group_caps: vec![GroupControllerRpc::CreateDeleteGetVolumeGroupSnapshot],
+                plugin_name: None,
+                probe_answers: Default::default(),
             }
         }
     }
 
     #[tonic::async_trait]
     impl Identity for Fake {
+        async fn get_plugin_info(
+            &self,
+            _r: Request<GetPluginInfoRequest>,
+        ) -> Result<Response<GetPluginInfoResponse>, Status> {
+            match &self.plugin_name {
+                Some(n) => Ok(Response::new(GetPluginInfoResponse {
+                    name: n.clone(),
+                    ..Default::default()
+                })),
+                None => Err(Status::unimplemented("GetPluginInfo")),
+            }
+        }
+        async fn probe(
+            &self,
+            _r: Request<ProbeRequest>,
+        ) -> Result<Response<ProbeResponse>, Status> {
+            let mut a = self.probe_answers.lock().unwrap();
+            if a.is_empty() {
+                return Err(Status::unimplemented("Probe"));
+            }
+            let ready = a.remove(0);
+            Ok(Response::new(ProbeResponse { ready }))
+        }
         async fn get_plugin_capabilities(
             &self,
             _r: Request<GetPluginCapabilitiesRequest>,
@@ -996,6 +1094,45 @@ mod tests {
                 snapshot_id: "snap-9".into(),
             })),
         }
+    }
+
+    /// csi-lib-utils `rpc.GetDriverName` / `rpc.ProbeForever`: unset `ready` is
+    /// ready, `ready=false` is retried, an empty name is an error.
+    #[tokio::test]
+    async fn probe_and_driver_name() {
+        let mut f = Fake::full();
+        f.plugin_name = Some("csi.example.com".into());
+        f.probe_answers = Arc::new(Mutex::new(vec![
+            Some(false),
+            Some(false),
+            None,
+            Some(true),
+            Some(false),
+        ]));
+        let (_d, client, _rec) = start(f);
+        assert_eq!(client.get_driver_name().await.unwrap(), "csi.example.com");
+        client
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .expect("ready after two not-ready probes");
+        assert!(client.probe().await.unwrap(), "explicit ready=true");
+        // verify_driver: probe says not ready -> unavailable.
+        let err = client.verify_driver("csi.example.com").await.unwrap_err();
+        assert_eq!(err.status().unwrap().code(), tonic::Code::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn verify_driver_checks_the_name() {
+        let mut f = Fake::full();
+        f.plugin_name = Some("csi.example.com".into());
+        let (_d, client, _rec) = start(f);
+        // Probe unimplemented -> not gated; name matches.
+        client.verify_driver("csi.example.com").await.unwrap();
+        let err = client.verify_driver("other.example.com").await.unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        // GetPluginInfo unimplemented -> not gated.
+        let (_d2, c2, _r) = start(Fake::full());
+        c2.verify_driver("anything").await.unwrap();
     }
 
     #[tokio::test]

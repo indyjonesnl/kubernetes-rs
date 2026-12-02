@@ -499,6 +499,9 @@ impl<S: Storage + 'static> CsiAttacher<S> {
     async fn caps(&self) -> Result<Caps> {
         self.capabilities
             .get_or_try_init(|| async {
+                // `ProbeForever` + `GetDriverName` against the attacher's driver
+                // (csi-attacher main.go) before the first controller RPC.
+                self.client.verify_driver(&self.driver_name).await?;
                 Ok::<_, ControllerError>(Caps::of(&self.client.get_driver_capabilities().await?))
             })
             .await

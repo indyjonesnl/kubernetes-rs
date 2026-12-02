@@ -687,9 +687,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             Ok(StoreEvent::Added(p) | StoreEvent::Modified(p)) => {
                                 self.on_pod_event(&queue, &mut seen, p);
                             }
-                            Ok(StoreEvent::Deleted(p)) => {
+                            Ok(StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. }) => {
                                 self.on_pod_deleted(&queue, &mut seen, &p);
                             }
+                            Ok(StoreEvent::DeletedFinalStateUnknown { obj: None, .. }) => {}
                             // Lagged/closed: fall back to a full resync below.
                             Err(_) => { self.resync(&queue, &mut seen).await; }
                         }
@@ -699,9 +700,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             Ok(StoreEvent::Added(n) | StoreEvent::Modified(n)) => {
                                 self.on_node_event(&queue, &mut seen, n);
                             }
-                            Ok(StoreEvent::Deleted(n)) => {
+                            Ok(StoreEvent::Deleted(n) | StoreEvent::DeletedFinalStateUnknown { obj: Some(n), .. }) => {
                                 self.on_node_deleted(&queue, &mut seen, &n);
                             }
+                            Ok(StoreEvent::DeletedFinalStateUnknown { obj: None, .. }) => {}
                             Err(_) => { self.resync(&queue, &mut seen).await; }
                         }
                     }

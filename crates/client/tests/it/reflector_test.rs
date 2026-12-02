@@ -142,7 +142,7 @@ async fn initial_list_populates_store_and_watch_resumes_from_list_rv() {
         watch_calls: Mutex::new(vec![]),
     });
     let r = Reflector::new(lw.clone(), key);
-    r.sync_once().await.unwrap(); // one list + one (empty) watch session
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
     assert_eq!(r.store().get("a").unwrap().v, 1);
     // watch must have been started from the list's resourceVersion
     assert_eq!(
@@ -219,8 +219,8 @@ async fn bookmark_advances_rv_without_store_change() {
     let r = Reflector::new(lw.clone(), key);
     let mut events = r.subscribe();
     r.sync_once().await.unwrap();
-    r.sync_once().await.unwrap();
-    // second watch resumed from the bookmark-advanced rv
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
+                                 // second watch resumed from the bookmark-advanced rv
     assert_eq!(
         lw.watch_calls.lock().unwrap().as_slice(),
         &[Some("10".to_string()), Some("20".to_string())]
@@ -240,7 +240,7 @@ async fn has_synced_after_initial_list() {
     });
     let r = Reflector::new(lw, key);
     assert!(!r.has_synced());
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
     assert!(r.has_synced());
     r.wait_for_cache_sync().await;
 }
@@ -300,10 +300,10 @@ async fn reflector_list_page_size_selection() {
         paginated: false,
     });
     let r = Reflector::new(lw.clone(), key);
-    r.sync_once().await.unwrap();
-    // `run` re-lists only after an error; force one.
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
+                                 // `run` re-lists only after an error; force one.
     r.reset_for_relist();
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError
     let calls = lw.calls.lock().unwrap().clone();
     assert_eq!(calls[0], ("0".to_string(), None));
     assert_eq!(calls[1], ("77".to_string(), Some(0)));
@@ -317,9 +317,9 @@ async fn reflector_list_keeps_paging_after_a_paginated_initial_list() {
         paginated: true,
     });
     let r = Reflector::new(lw.clone(), key);
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
     r.reset_for_relist();
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError
     let calls = lw.calls.lock().unwrap().clone();
     assert_eq!(calls[0], ("0".to_string(), None));
     assert_eq!(calls[1], ("77".to_string(), None));
@@ -334,10 +334,10 @@ async fn reflector_list_expired_retries_at_empty_rv() {
         paginated: false,
     });
     let r = Reflector::new(lw.clone(), key);
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError (reflector.go:990)
     r.reset_for_relist();
     lw.errors.lock().unwrap().push(status(410, "Expired"));
-    r.sync_once().await.unwrap();
+    let _ = r.sync_once().await; // empty mock watch = VeryShortWatchError
     let calls = lw.calls.lock().unwrap().clone();
     assert_eq!(calls[1].0, "77");
     assert_eq!(calls[2], ("".to_string(), Some(0)));
@@ -420,4 +420,162 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
         Some(1),
         &[("", "other")]
     )));
+}
+
+// ---- informer event semantics (client-go DeltaFIFO.Replace + processDeltas) ----
+
+fn ob(name: &str, v: u64) -> Obj {
+    Obj {
+        name: name.into(),
+        v,
+    }
+}
+
+/// A list whose result a test can change between calls; its watch ends at
+/// once (zero events), which `run` treats as a very short watch.
+struct ListsLw {
+    lists: Mutex<Vec<(Vec<Obj>, String)>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for ListsLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        let mut l = self.lists.lock().unwrap();
+        Ok(if l.len() > 1 {
+            l.remove(0)
+        } else {
+            l[0].clone()
+        })
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        Ok(Box::pin(futures::stream::empty()))
+    }
+}
+
+/// `DeltaFIFO.Replace` + `processDeltas` (delta_fifo.go:555-630,
+/// controller.go:581-613): every list item is `OnAdd` when new and `OnUpdate`
+/// when its key is already known (the initial list included: `OnAdd`); a known
+/// key missing from the list is `OnDelete(DeletedFinalStateUnknown)`.
+#[tokio::test]
+async fn list_emits_add_update_and_final_state_unknown_deletes() {
+    let lw = Arc::new(ListsLw {
+        lists: Mutex::new(vec![
+            (vec![ob("a", 1), ob("b", 1)], "5".into()),
+            (vec![ob("a", 2), ob("c", 1)], "9".into()),
+        ]),
+    });
+    let r = Reflector::new(lw, key).announcing_initial_list();
+    let mut ev = r.subscribe();
+    let _ = r.sync_once().await; // empty watch = VeryShortWatchError
+    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "a"));
+    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "b"));
+    assert!(ev.try_recv().is_err());
+    r.reset_for_relist();
+    let _ = r.sync_once().await; // empty watch = VeryShortWatchError
+    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Modified(o) if o.name == "a" && o.v == 2));
+    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "c"));
+    match ev.try_recv().unwrap() {
+        StoreEvent::DeletedFinalStateUnknown { key, obj } => {
+            assert_eq!(key, "b");
+            assert_eq!(obj.unwrap().v, 1);
+        }
+        other => panic!("want DeletedFinalStateUnknown, got {other:?}"),
+    }
+    assert!(ev.try_recv().is_err());
+    assert!(r.store().get("b").is_none());
+}
+
+/// handleAnyWatch (reflector.go:970, :987-990): a watch that ends with no
+/// events in under a second is a `VeryShortWatchError`; ListAndWatch returns,
+/// so the next cycle LISTS again rather than re-watching.
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_closes_with_no_events_relists() {
+    let lw = Arc::new(ListsLw {
+        lists: Mutex::new(vec![
+            (vec![ob("a", 1)], "5".into()),
+            (vec![ob("a", 1), ob("b", 1)], "9".into()),
+        ]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    h.abort();
+    assert!(
+        r.store().get("b").is_some(),
+        "the second list must be applied"
+    );
+}
+
+/// A watch error event / establish error of 429 backs off and re-watches
+/// from the same rv; it does not re-list (reflector.go:526-546, :560-566).
+struct Watch429Lw {
+    list_calls: Mutex<usize>,
+    watch_calls: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for Watch429Lw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        *self.list_calls.lock().unwrap() += 1;
+        Ok((vec![ob("a", 1)], "5".into()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let n = {
+            let mut c = self.watch_calls.lock().unwrap();
+            c.push(rv);
+            c.len()
+        };
+        match n {
+            1 => Err(status(429, "TooManyRequests")),
+            2 => Ok(Box::pin(futures::stream::iter(vec![
+                Ok((WatchEvent::Modified(ob("a", 2)), Some("6".to_string()))),
+                Err(status(429, "TooManyRequests")),
+            ]))),
+            _ => Ok(Box::pin(futures::stream::pending())),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn too_many_requests_on_watch_backs_off_and_rewatches_without_relist() {
+    let lw = Arc::new(Watch429Lw {
+        list_calls: Mutex::new(0),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw.clone(), key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    h.abort();
+    assert_eq!(*lw.list_calls.lock().unwrap(), 1, "no re-list on 429");
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[
+            Some("5".to_string()),
+            Some("5".to_string()),
+            Some("6".to_string())
+        ]
+    );
+    assert_eq!(r.store().get("a").unwrap().v, 2);
+}
+
+/// `setLastSyncResourceVersion(meta.GetResourceVersion())` runs for every
+/// event, so an object without a resourceVersion resets it to "".
+#[tokio::test]
+async fn an_event_without_a_resource_version_clears_the_last_sync_rv() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(WatchEvent::Modified(ob("a", 2)), None)]]),
+        list_result: (vec![ob("a", 1)], "10".into()),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    r.sync_once().await.unwrap();
+    assert_eq!(r.last_sync_resource_version(), "");
 }

@@ -54,9 +54,10 @@ finds.
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
+| client-go reflector / informer (watch) | P0 | done (`watch/`, 76 cases) |
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |
-| Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
+| Admission, field management, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |
 
 Go oracle vs Kubernetes conformance: the oracle shows one Rust function behaves

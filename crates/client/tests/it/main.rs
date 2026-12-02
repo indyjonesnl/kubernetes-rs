@@ -16,6 +16,7 @@ mod get_not_found_test;
 mod http_retry;
 mod kubeconfig_loading;
 mod list_envelope_test;
+mod oracle_watch;
 mod pager_test;
 mod reflector_live_test;
 mod reflector_test;

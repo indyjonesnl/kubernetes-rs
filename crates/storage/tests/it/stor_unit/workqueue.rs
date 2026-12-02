@@ -13,6 +13,47 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_storage::workqueue::*;
 
+    /// Many parked workers and a shutdown racing their park must all return
+    /// `None` (queue.go ShutDown :307 wakes every `cond.Wait`er).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_wakes_every_worker_even_when_racing_the_park() {
+        for _ in 0..200 {
+            let q = WorkQueue::new();
+            let mut hs = Vec::new();
+            for _ in 0..8 {
+                let q = q.clone();
+                hs.push(tokio::spawn(async move { q.get().await }));
+            }
+            tokio::task::yield_now().await;
+            q.shutdown().await;
+            for h in hs {
+                let r = tokio::time::timeout(Duration::from_secs(5), h)
+                    .await
+                    .expect("worker hung after shutdown")
+                    .unwrap();
+                assert!(r.is_none());
+            }
+        }
+    }
+
+    /// `TestShutDownWithDrain`: drain blocks until in-flight items are done.
+    #[tokio::test]
+    async fn shut_down_with_drain_waits_for_processing() {
+        let q = WorkQueue::new();
+        q.add("a".into()).await;
+        let k = q.get().await.unwrap();
+        let q2 = q.clone();
+        let h = tokio::spawn(async move { q2.shut_down_with_drain().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(q.shutting_down().await);
+        assert!(!h.is_finished());
+        q.done(&k).await;
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("drain never finished")
+            .unwrap();
+    }
+
     /// A key that finished processing leaves no `last_dequeued` entry
     /// (queue.go `Done` :289-305 cleans per-key state).
     #[tokio::test]

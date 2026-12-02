@@ -66,6 +66,9 @@ pub struct WorkQueue {
     pub inner: Arc<Mutex<WorkQueueInner>>,
     pub notify: Arc<Notify>,
     pub config: Arc<WorkQueueConfig>,
+    /// Signalled by `done()` when `processing` empties; awaited by
+    /// `shut_down_with_drain`.
+    drained: Arc<Notify>,
 }
 
 pub struct WorkQueueInner {
@@ -163,6 +166,7 @@ impl WorkQueue {
             })),
             notify: Arc::new(Notify::new()),
             config: Arc::new(config),
+            drained: Arc::new(Notify::new()),
         }
     }
 
@@ -262,7 +266,18 @@ impl WorkQueue {
     /// both properties, since a pool over this queue depends on them.
     pub async fn get(&self) -> Option<String> {
         loop {
-            {
+            // Register for wake-ups BEFORE taking the lock and keep the
+            // registration across the unlock: `shutdown()` uses
+            // `notify_waiters()`, which stores no permit, so a `Notified`
+            // created after the lock was released could miss it and park the
+            // worker forever. client-go gets this for free because
+            // `cond.Wait` releases the same mutex `ShutDown` holds
+            // (queue.go Get :265-285, ShutDown :307).
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let next_deadline = {
                 let mut inner = self.inner.lock().await;
                 if inner.shutdown && inner.queue.is_empty() {
                     return None;
@@ -301,30 +316,26 @@ impl WorkQueue {
                     }
                     return Some(key);
                 }
-            }
-
-            // Nothing ready — wait for notification or next delayed deadline
-            let next_deadline = {
-                let inner = self.inner.lock().await;
                 if inner.shutdown {
                     return None;
                 }
                 inner.delayed.values().copied().min()
             };
 
+            // Nothing ready — wait for notification or next delayed deadline
             match next_deadline {
                 Some(deadline) => {
                     let now = Instant::now();
                     if deadline > now {
                         tokio::select! {
-                            _ = self.notify.notified() => {}
+                            _ = &mut notified => {}
                             _ = tokio::time::sleep(deadline - now) => {}
                         }
                     }
                     // Loop back to check/promote
                 }
                 None => {
-                    self.notify.notified().await;
+                    notified.await;
                 }
             }
         }
@@ -342,6 +353,11 @@ impl WorkQueue {
             m.done(key);
         }
         inner.processing.remove(key);
+        if inner.processing.is_empty() {
+            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
+            // empty (queue.go:327-342); `Done` broadcasts it (:300-303).
+            self.drained.notify_waiters();
+        }
         // The dequeue time is only needed for the re-queue decision below;
         // take it out so the map does not keep one entry per key ever
         // processed (client-go `Done`, queue.go:289-305, keeps no such
@@ -408,6 +424,26 @@ impl WorkQueue {
         inner.shutdown = true;
         drop(inner);
         self.notify.notify_waiters();
+    }
+
+    /// `ShuttingDown` (queue.go:344).
+    pub async fn shutting_down(&self) -> bool {
+        self.inner.lock().await.shutdown
+    }
+
+    /// `ShutDownWithDrain` (queue.go:327-342): shut down, then block until
+    /// every key a worker is processing has been `done()`.
+    pub async fn shut_down_with_drain(&self) {
+        self.shutdown().await;
+        loop {
+            let drained = self.drained.notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            if self.inner.lock().await.processing.is_empty() {
+                return;
+            }
+            drained.await;
+        }
     }
 
     /// Returns the number of keys currently waiting in the queue.

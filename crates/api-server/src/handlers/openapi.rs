@@ -546,7 +546,7 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let schema_value =
-                    build_crd_schema_definition(crd_preserves, version, group, kind, ver);
+                    build_crd_schema_definition(crd_preserves, version, group, kind, ver, false);
 
                 // Insert into components/schemas
                 if let Some(schemas) = spec_json
@@ -1133,7 +1133,7 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
 
             let schema_value =
-                build_crd_schema_definition(crd_preserves, version, group, kind, ver);
+                build_crd_schema_definition(crd_preserves, version, group, kind, ver, true);
             info!(
                 "OpenAPI: publishing CRD definition {} (group={}, kind={}, version={})",
                 def_key, group, kind, ver
@@ -1504,49 +1504,31 @@ fn build_crd_schema_definition(
     group: &str,
     kind: &str,
     ver: &str,
+    v2: bool,
 ) -> serde_json::Value {
-    let gvk = serde_json::json!([{
-        "group": group,
-        "kind": kind,
-        "version": ver,
-    }]);
-
-    if let Some(schema_val) = version.pointer("/schema/openAPIV3Schema") {
-        let schema_preserves = schema_val
-            .get("x-kubernetes-preserve-unknown-fields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if crd_preserves || schema_preserves {
-            // Replace entire schema with just {type: object}.
-            // K8s ref: builder.go:393-395
-            let mut def = serde_json::json!({
-                "type": "object",
-                "x-kubernetes-group-version-kind": gvk,
-            });
-            add_standard_crd_properties(&mut def);
-            return def;
-        }
-
-        let mut cleaned = schema_val.clone();
-        strip_false_extensions(&mut cleaned);
-        if let Some(obj) = cleaned.as_object_mut() {
-            obj.insert("x-kubernetes-group-version-kind".to_string(), gvk);
-        }
-        add_standard_crd_properties(&mut cleaned);
-        return cleaned;
+    // Port of apiextensions-apiserver builder.go `generateBuilder` +
+    // `buildKubeNative`; the oracle is conformance/oracle/crdopenapi.
+    let mut version = version.clone();
+    if let Some(obj) = version.as_object_mut() {
+        obj.insert("name".into(), serde_json::json!(ver));
     }
-
-    // No openAPIV3Schema declared. K8s still publishes a definition stub so
-    // kubectl explain / discovery sees the GVK. Conformance test
-    // "works for CRD without validation schema" depends on the definition
-    // being present.
-    let mut def = serde_json::json!({
-        "type": "object",
-        "x-kubernetes-group-version-kind": gvk,
+    let crd = serde_json::json!({
+        "spec": {
+            "group": group,
+            "preserveUnknownFields": crd_preserves,
+            "names": { "kind": kind },
+            "versions": [version],
+        }
     });
-    add_standard_crd_properties(&mut def);
-    def
+    let opts = kubernetes_rs_common::crd_openapi::Options {
+        v2,
+        include_selectable_fields: true,
+        ..Default::default()
+    };
+    match kubernetes_rs_common::crd_openapi::build_schemas(&crd, ver, &opts) {
+        Ok(s) => s.kind,
+        Err(_) => serde_json::json!({ "type": "object" }),
+    }
 }
 
 /// Add standard K8s properties (metadata, apiVersion, kind) to a CRD schema definition.

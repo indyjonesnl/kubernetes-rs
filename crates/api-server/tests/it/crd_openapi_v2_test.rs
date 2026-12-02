@@ -344,11 +344,8 @@ async fn crd_without_validation_schema_gets_stub_definition_in_openapi_v2() {
         .expect("GVK extension present on schema-less CRD");
     assert_eq!(gvk[0]["kind"], "Bar");
 
-    // Standard K8s wrapper properties (metadata, apiVersion, kind) must be injected.
-    let props = def["properties"].as_object().expect("properties present");
-    assert!(props.contains_key("metadata"));
-    assert!(props.contains_key("apiVersion"));
-    assert!(props.contains_key("kind"));
+    // buildKubeNative adds no properties without a schema (oracle: crdopenapi/no-schema).
+    assert!(def.get("properties").is_none());
 }
 
 /// [sig-api-machinery] CustomResourcePublishOpenAPI preserving unknown fields at schema root [Conformance]

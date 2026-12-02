@@ -44,6 +44,12 @@ pub(crate) fn add_warning(warning: &str) {
     let _ = COLLECTOR.try_with(|c| c.borrow_mut().warnings.push(warning.to_string()));
 }
 
+/// `attr.AddAnnotation(key, value)` with a key built by the dispatcher
+/// (the `failed-open.*` annotations).
+pub(crate) fn add_raw_audit_annotation(key: String, value: String) {
+    let _ = COLLECTOR.try_with(|c| c.borrow_mut().audit_annotations.push((key, value)));
+}
+
 /// `attr.AddAnnotation(webhookName + "/" + key, value)`.
 pub(crate) fn add_audit_annotations(
     webhook_name: &str,

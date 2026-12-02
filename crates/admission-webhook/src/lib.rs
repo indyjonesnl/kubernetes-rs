@@ -1169,6 +1169,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
+                                // dispatcher.go:152,207 / :396.
+                                let hook_index = invocations.len();
+                                side_effects::add_raw_audit_annotation(
+                                    format!(
+                                        "failed-open.validating.webhook.admission.k8s.io/round_0_index_{hook_index}"
+                                    ),
+                                    webhook.name.clone(),
+                                );
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(
@@ -1320,7 +1328,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // first one and return it after all results are processed.
         let mut first_outcome: Option<Result<AdmissionResponse>> = None;
 
-        for (result, (meta_name, meta_policy)) in results.into_iter().zip(handle_meta) {
+        for (hook_index, (result, (meta_name, meta_policy))) in
+            results.into_iter().zip(handle_meta).enumerate()
+        {
             let (webhook_name, failure_policy, _uid, call_result) = match result {
                 Ok(r) => r,
                 Err(e) => {
@@ -1365,6 +1375,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         warn!(
                             "Webhook {} failed, failing open (Ignore): {}",
                             webhook_name, e
+                        );
+                        // validating/dispatcher.go:152,207
+                        // (ValidatingAuditAnnotationFailedOpenKeyPrefix + "round_0_index_<idx>").
+                        side_effects::add_raw_audit_annotation(
+                            format!(
+                                "failed-open.validating.webhook.admission.k8s.io/round_0_index_{hook_index}"
+                            ),
+                            webhook_name.clone(),
                         );
                     }
                     _ => {
@@ -1803,6 +1821,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
+                                // dispatcher.go:152,207 / :396.
+                                side_effects::add_raw_audit_annotation(
+                                    format!(
+                                        "failed-open.mutating.webhook.admission.k8s.io/round_0_index_{index}"
+                                    ),
+                                    webhook.name.clone(),
+                                );
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(
@@ -1882,6 +1907,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     warn!(
                                         "Mutating webhook {} failed (Ignore): {}",
                                         webhook.name, e
+                                    );
+                                    // mutating/dispatcher.go:396 failedOpenAnnotationKey. The
+                                    // round is not tracked here (round 0).
+                                    side_effects::add_raw_audit_annotation(
+                                        format!(
+                                            "failed-open.mutating.webhook.admission.k8s.io/round_0_index_{index}"
+                                        ),
+                                        webhook.name.clone(),
                                     );
                                     // `select { case <-ctx.Done(): return
                                     // NewTimeoutError(...)` after a fail-open
@@ -7677,6 +7710,32 @@ mod dispatcher_failure_policy_tests {
         assert_eq!(
             rejection("fp-m-url-fail", "admit", "calling_webhook_error", "500"),
             1
+        );
+    }
+
+    /// validating/dispatcher.go:152,207 and mutating/dispatcher.go:396: a
+    /// failed-open webhook leaves a `failed-open.*` audit annotation naming it.
+    #[tokio::test]
+    async fn failed_open_webhooks_leave_audit_annotations() {
+        let (r, fx) =
+            side_effects::collect(run_validating("fo-v-ann", None, FailurePolicy::Ignore)).await;
+        assert!(r.is_ok());
+        assert!(
+            fx.audit_annotations.iter().any(|(k, _)| {
+                k == "failed-open.validating.webhook.admission.k8s.io/round_0_index_0"
+            }),
+            "{:?}",
+            fx.audit_annotations
+        );
+        let (r, fx) =
+            side_effects::collect(run_mutating("fo-m-ann", None, FailurePolicy::Ignore)).await;
+        assert!(r.is_ok());
+        assert!(
+            fx.audit_annotations.iter().any(|(k, _)| {
+                k == "failed-open.mutating.webhook.admission.k8s.io/round_0_index_0"
+            }),
+            "{:?}",
+            fx.audit_annotations
         );
     }
 

@@ -574,8 +574,14 @@ mod tests {
     // and pprof handlers ignore the method.
     #[tokio::test]
     async fn profiling_unavailable_and_wrong_methods() {
-        let (status, _) = get(profiling_router(), "/debug/pprof/profile", "text/plain").await;
+        let (status, _, headers) = get_full(profiling_router(), "/debug/pprof/profile").await;
         assert_eq!(status, 501);
+        assert_eq!(
+            headers
+                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
         let (status, _) = get(profiling_router(), "/debug/pprof/trace", "text/plain").await;
         assert_eq!(status, 501);
 

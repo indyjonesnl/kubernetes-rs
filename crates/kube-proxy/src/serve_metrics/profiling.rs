@@ -126,11 +126,13 @@ async fn handle_pprof_endpoint(uri: Uri) -> Response {
                 .into_response(),
         ),
         // `pprof.Profile`/`pprof.Trace`: the Go runtime is not available.
-        "profile" | "trace" => (
-            StatusCode::NOT_IMPLEMENTED,
-            format!("{name} profiling is not available in this build\n"),
-        )
-            .into_response(),
+        "profile" | "trace" => nosniff(
+            (
+                StatusCode::NOT_IMPLEMENTED,
+                format!("{name} profiling is not available in this build\n"),
+            )
+                .into_response(),
+        ),
         // `pprof.Index`: the listing, or "Unknown profile" for any other name.
         "" => nosniff(
             (

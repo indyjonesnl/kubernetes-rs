@@ -358,10 +358,8 @@ pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
 /// extended resource capacity no longer lists, then copy every capacity entry
 /// minus the node-allocatable reservation, clamped at zero.
 ///
-/// `reservation` is the [`crate::reservation::hard_eviction_reservation`]
-/// map (resource name → reserved quantity) for this status sync. This kubelet
-/// reserves nothing via `--system-reserved`/`--kube-reserved` (not yet
-/// implemented), so the reservation carries only the eviction thresholds.
+/// `reservation` is the [`crate::reservation::node_allocatable_reservation`]
+/// map (resource name → reserved quantity) for this status sync.
 /// Returns whether allocatable changed.
 pub fn sync_allocatable_with_capacity(
     status: &mut kubernetes_rs_common::resources::NodeStatus,
@@ -615,6 +613,11 @@ pub struct Kubelet {
     /// `MonitorInterval` (kubelet.go:714-721). `None` keeps container log
     /// rotation off (tests / callers that do not configure it).
     pub container_log_config: Option<crate::container_log_manager::ContainerLogConfig>,
+    /// `--system-reserved` / `--kube-reserved` (`NodeConfig.SystemReserved`,
+    /// `NodeConfig.KubeReserved`), subtracted from allocatable by
+    /// [`crate::reservation::node_allocatable_reservation`]. `None` reserves nothing.
+    pub system_reserved: Option<HashMap<String, String>>,
+    pub kube_reserved: Option<HashMap<String, String>>,
     /// `kl.containerLogManager`, built and started by [`Kubelet::run`].
     pub container_log_manager:
         std::sync::OnceLock<Arc<dyn crate::container_log_manager::ContainerLogManager>>,
@@ -1270,6 +1273,8 @@ impl Kubelet {
             node_status_report_frequency: Duration::from_secs(300),
             image_gc_policy: None,
             container_log_config: None,
+            system_reserved: None,
+            kube_reserved: None,
             container_log_manager: std::sync::OnceLock::new(),
             volume_stats_agg_period: Duration::from_secs(60),
             resource_analyzer: std::sync::OnceLock::new(),
@@ -1479,6 +1484,17 @@ impl Kubelet {
     /// Apply `containerLogMaxSize`, `containerLogMaxFiles`,
     /// `containerLogMaxWorkers` and `containerLogMonitorInterval`
     /// (callers pass `effective_container_log_config()`).
+    /// Apply `systemReserved` / `kubeReserved` to the node-allocatable reservation.
+    pub fn with_node_reserved(
+        mut self,
+        system_reserved: Option<HashMap<String, String>>,
+        kube_reserved: Option<HashMap<String, String>>,
+    ) -> Self {
+        self.system_reserved = system_reserved;
+        self.kube_reserved = kube_reserved;
+        self
+    }
+
     pub fn with_container_log_config(
         mut self,
         cfg: crate::container_log_manager::ContainerLogConfig,
@@ -2476,7 +2492,7 @@ impl Kubelet {
         rebooted
     }
 
-    /// Hard-eviction reservation for this status sync (`nodeAllocatableReservationFunc`,
+    /// Node-allocatable reservation for this status sync (`nodeAllocatableReservationFunc`,
     /// cm/node_container_manager_linux.go:278-297). Read once per sync; the
     /// eviction-manager lock is released before the status is modified.
     fn node_allocatable_reservation(
@@ -2485,7 +2501,12 @@ impl Kubelet {
     ) -> HashMap<String, kubernetes_rs_common::quantity::Quantity> {
         let capacity = status.capacity.clone().unwrap_or_default();
         let manager = self.eviction_manager.lock().unwrap();
-        crate::reservation::hard_eviction_reservation(&manager.thresholds, &capacity)
+        crate::reservation::node_allocatable_reservation(
+            &manager.thresholds,
+            &capacity,
+            self.system_reserved.as_ref(),
+            self.kube_reserved.as_ref(),
+        )
     }
 
     /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`

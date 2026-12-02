@@ -53,6 +53,7 @@ finds.
 |---|---|---|
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
+| kubelet node allocatable (`MachineInfo` setter, reservation) | P1 | done (`nodealloc/`, 146 cases, 0 pinned) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |

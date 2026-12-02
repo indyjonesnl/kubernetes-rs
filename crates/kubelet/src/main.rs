@@ -746,6 +746,10 @@ async fn main() -> Result<()> {
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
+        .with_node_reserved(
+            config_file.as_ref().and_then(|c| c.system_reserved.clone()),
+            config_file.as_ref().and_then(|c| c.kube_reserved.clone()),
+        )
         .with_volume_stats_agg_period(volume_stats_agg_period)
         .with_node_status_max_images(node_status_max_images)
         .with_shutdown_grace_periods(

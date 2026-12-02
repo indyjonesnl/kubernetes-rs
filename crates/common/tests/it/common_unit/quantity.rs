@@ -476,3 +476,17 @@ mod tests {
         assert!(q("0").neg().is_zero());
     }
 }
+
+mod binary_si_plain_digits {
+    use kubernetes_rs_common::quantity::*;
+
+    #[test]
+    fn binary_si_integer_not_divisible_by_1024_keeps_plain_digits() {
+        // Go: resource.NewQuantity(96636764000, BinarySI).String() == "96636764000"
+        // (quantity.go CanonicalizeBytes: exact integer stays BinarySI, exponent 0).
+        let q = Quantity::from_value(96636764000, Format::BinarySI);
+        assert_eq!(q.canonical_string(), "96636764000");
+        let q = Quantity::from_value(1500, Format::BinarySI);
+        assert_eq!(q.canonical_string(), "1500");
+    }
+}

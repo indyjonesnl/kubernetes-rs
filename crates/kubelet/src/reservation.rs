@@ -15,8 +15,8 @@
 //! Simplifications against upstream `GetNodeAllocatableReservation`
 //! (pkg/kubelet/cm/node_container_manager_linux.go:278-297):
 //!
-//! - `--system-reserved` / `--kube-reserved` are not implemented yet (PR #4733
-//!   covers that config), so only the eviction reservation is computed here.
+//! - [`node_allocatable_reservation`] adds `--system-reserved` and
+//!   `--kube-reserved` to the eviction reservation, as upstream does.
 //! - The operator filter (`OpLessThan`) is implicit: this kubelet only
 //!   carries hard thresholds, which upstream expresses as LessThan-style
 //!   thresholds with an empty grace period.
@@ -94,4 +94,40 @@ pub fn hard_eviction_reservation(
     // (node_container_manager_linux.go:292), AFTER the assignment loop.
     out.retain(|_, value| !value.is_zero());
     out
+}
+
+/// Port of `containerManagerImpl.GetNodeAllocatableReservation`
+/// (`pkg/kubelet/cm/node_container_manager_linux.go:278-297`): for every
+/// resource in `capacity`, `systemReserved + kubeReserved + eviction
+/// reservation`, keeping only non-zero totals. A reserved key absent from
+/// capacity is ignored (upstream ranges over `cm.capacity`).
+pub fn node_allocatable_reservation(
+    thresholds: &[EvictionThreshold],
+    capacity: &HashMap<String, String>,
+    system_reserved: Option<&HashMap<String, String>>,
+    kube_reserved: Option<&HashMap<String, String>>,
+) -> HashMap<String, Quantity> {
+    let eviction = hard_eviction_reservation(thresholds, capacity);
+    let parse = |m: Option<&HashMap<String, String>>, k: &str| {
+        m.and_then(|m| m.get(k))
+            .and_then(|s| Quantity::parse(s).ok())
+    };
+    let mut result = HashMap::new();
+    for k in capacity.keys() {
+        let mut value = Quantity::from_value(0, Format::DecimalSI);
+        for add in [
+            parse(system_reserved, k),
+            parse(kube_reserved, k),
+            eviction.get(k).cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            value = value.add(&add).unwrap_or(value);
+        }
+        if !value.is_zero() {
+            result.insert(k.clone(), value);
+        }
+    }
+    result
 }

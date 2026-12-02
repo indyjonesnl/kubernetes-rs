@@ -127,10 +127,7 @@ async fn wait_for_condition(
             format!("/{}/namespaces/{}/{}", api_path, namespace, resource_name)
         };
 
-        let resource: Value = client.get(&path).await.map_err(|e| match e {
-            GetError::NotFound(_) => anyhow::anyhow!("Resource not found"),
-            GetError::Other(e) => e,
-        })?;
+        let resource: Value = client.get(&path).await.map_err(crate::ops::map_get_error)?;
 
         // Check if condition is met
         if check_condition(&resource, condition_type, expected_status)? {

@@ -89,6 +89,37 @@ pub fn generic_reason_for_code(code: u16, verb: &str) -> &'static str {
     }
 }
 
+/// The message `NewGenericServerResponse` (errors.go:437-493) gives a
+/// response without a decodable `Status`. `server_message` is what
+/// `newUnstructuredResponseError` (rest/request.go:1337-1362) extracted from the
+/// body. The ` (<verb> <resource> <name>)` suffix of errors.go:488-493 needs
+/// the request's resource and name, which this layer does not have.
+pub fn generic_message_for_code(code: u16, server_message: &str) -> String {
+    match code {
+        409 => "the server reported a conflict".to_string(),
+        404 => "the server could not find the requested resource".to_string(),
+        400 => "the server rejected our request for an unknown reason".to_string(),
+        401 => "the server has asked for the client to provide credentials".to_string(),
+        // The server message has details about who is trying to perform what.
+        403 => server_message.to_string(),
+        406 if server_message.is_empty() || server_message == "unknown" => {
+            "the server was unable to respond with a content type that the client supports"
+                .to_string()
+        }
+        406 => server_message.to_string(),
+        415 => server_message.to_string(),
+        405 => "the server does not allow this method on the requested resource".to_string(),
+        422 => "the server rejected our request due to an error in our request".to_string(),
+        503 => "the server is currently unable to handle the request".to_string(),
+        504 => "the server was unable to return a response in the time allotted, but may still be processing the request".to_string(),
+        429 => "the server has received too many requests and has asked us to try again later".to_string(),
+        c if c >= 500 => format!(
+            "an error on the server ({server_message:?}) has prevented the request from succeeding"
+        ),
+        c => format!("the server responded with the status code {c} but did not return more information"),
+    }
+}
+
 /// `reasonAndCodeForError` (errors.go:817-822): finds an [`ApiStatusError`]
 /// anywhere in the chain (`errors.As`), else `("", 0)`.
 pub fn reason_and_code_for_error(err: &anyhow::Error) -> (String, u16) {

@@ -14,19 +14,30 @@ pub async fn execute(
         anyhow::bail!("At least one port must be specified");
     }
 
-    // Parse port mapping (format: "local:remote" or "port")
-    let (local_port, remote_port) = parse_port_mapping(&ports[0])?;
+    // `parsePorts` (client-go tools/portforward/portforward.go:85): every
+    // `PORT`, `LOCAL:REMOTE` and `:REMOTE` spec gets its own local listener,
+    // as `ForwardPorts` listens on each pair (portforward.go:200-240).
+    let forwards = parse_ports(ports)?;
 
-    // Build WebSocket URL
-    let url_path = format!(
-        "/api/v1/namespaces/{}/pods/{}/portforward?ports={}",
-        namespace, pod_name, remote_port
-    );
-
-    let ws_url = client.get_ws_url(&url_path)?;
-
-    // Start port forwarding
-    websocket::port_forward_stream(ws_url, local_port, remote_port, address).await
+    let mut set = tokio::task::JoinSet::new();
+    for (local_port, remote_port) in forwards {
+        let url_path = format!(
+            "/api/v1/namespaces/{}/pods/{}/portforward?ports={}",
+            namespace, pod_name, remote_port
+        );
+        let ws_url = client.get_ws_url(&url_path)?;
+        let address = address.to_string();
+        set.spawn(async move {
+            websocket::port_forward_stream(ws_url, local_port, remote_port, &address).await
+        });
+    }
+    // The first listener to fail (or finish) ends the command, like
+    // `ForwardPorts` returning the first error from its `errCh`.
+    match set.join_next().await {
+        Some(Ok(res)) => res,
+        Some(Err(e)) => Err(anyhow::anyhow!("port-forward task failed: {e}")),
+        None => Ok(()),
+    }
 }
 
 pub fn parse_port_mapping(port_spec: &str) -> Result<(u16, u16)> {

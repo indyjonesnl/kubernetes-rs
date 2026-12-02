@@ -62,32 +62,25 @@ fn taint_is_tolerated(taint: &Taint, tolerations: &[Toleration]) -> bool {
     false
 }
 
-/// Check if a toleration matches a taint
+/// `Toleration.ToleratesTaint`
+/// (`staging/src/k8s.io/api/core/v1/toleration.go:52-77`), with
+/// `TaintTolerationComparisonOperators` off (the 1.35 default), so `Gt` and
+/// `Lt` tolerate nothing. An empty effect and an empty key match any; an
+/// empty operator is `Equal`, which compares values with absent as empty.
 pub fn toleration_matches_taint(toleration: &Toleration, taint: &Taint) -> bool {
-    let operator = toleration.operator.as_deref().unwrap_or("Equal");
-
-    // Check effect
-    if let Some(ref effect) = toleration.effect {
-        if effect != &taint.effect {
-            return false;
-        }
+    let effect = toleration.effect.as_deref().unwrap_or("");
+    if !effect.is_empty() && effect != taint.effect {
+        return false;
     }
-
-    // Check operator
-    match operator {
-        "Exists" => {
-            // If key is empty, tolerate all taints
-            if toleration.key.is_none() {
-                return true;
-            }
-            // Otherwise check key matches
-            toleration.key.as_ref() == Some(&taint.key)
+    let key = toleration.key.as_deref().unwrap_or("");
+    if !key.is_empty() && key != taint.key {
+        return false;
+    }
+    match toleration.operator.as_deref().unwrap_or("") {
+        "" | "Equal" => {
+            toleration.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
         }
-        "Equal" => {
-            // Both key and value must match
-            toleration.key.as_ref() == Some(&taint.key)
-                && toleration.value.as_ref() == taint.value.as_ref()
-        }
+        "Exists" => true,
         _ => false,
     }
 }
@@ -216,39 +209,27 @@ pub fn fits_host_ports<'a>(
     true
 }
 
-/// Collect all (hostPort, protocol, hostIP) tuples from a pod's containers.
+/// `util.GetHostPorts` (`pkg/scheduler/util/utils.go:183-215`): the
+/// (hostPort, protocol, hostIP) tuples of a pod's containers with a
+/// `hostPort > 0` (0 means "no host port"; tracking it would make every
+/// such pod conflict). Of the init containers only restartable ones
+/// (`restartPolicy: Always`) count: they run for the pod's whole life, the
+/// others are done before the app containers start.
 pub fn collect_host_ports(pod: &Pod) -> Vec<(u16, String, String)> {
     let mut result = Vec::new();
-    if let Some(spec) = &pod.spec {
-        for container in &spec.containers {
-            if let Some(ports) = &container.ports {
-                for port in ports {
-                    // hostPort == 0 means "no host port" — it must NOT be tracked
-                    // as a used port, otherwise two pods that both leave hostPort
-                    // unset (0) would falsely conflict. The conformance netexec
-                    // pods (Networking Granular Checks, HostPort) declare
-                    // containerPort with hostPort: 0; treating 0 as a real port
-                    // made the 2nd/3rd such pod unschedulable on every node.
-                    if let Some(host_port) = port.host_port.filter(|&p| p != 0) {
-                        let protocol = port.protocol.clone();
-                        let host_ip = port.host_ip.clone().unwrap_or_default();
-                        result.push((host_port, protocol, host_ip));
-                    }
-                }
-            }
-        }
-        // Also check init containers
-        if let Some(init_containers) = &spec.init_containers {
-            for container in init_containers {
-                if let Some(ports) = &container.ports {
-                    for port in ports {
-                        if let Some(host_port) = port.host_port.filter(|&p| p != 0) {
-                            let protocol = port.protocol.clone();
-                            let host_ip = port.host_ip.clone().unwrap_or_default();
-                            result.push((host_port, protocol, host_ip));
-                        }
-                    }
-                }
+    let Some(spec) = &pod.spec else {
+        return result;
+    };
+    let init = spec
+        .init_containers
+        .iter()
+        .flatten()
+        .filter(|c| c.restart_policy.as_deref() == Some("Always"));
+    for container in init.chain(&spec.containers) {
+        for port in container.ports.iter().flatten() {
+            if let Some(host_port) = port.host_port.filter(|&p| p != 0) {
+                let host_ip = port.host_ip.clone().unwrap_or_default();
+                result.push((host_port, port.protocol.clone(), host_ip));
             }
         }
     }

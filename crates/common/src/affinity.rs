@@ -9,7 +9,9 @@
 //! cross-crate dependency edge — the scheduler already dev-depends on the
 //! controller-manager).
 
-use crate::resources::{Node, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, Pod};
+use crate::label_selector::{LabelOperator, LabelRequirement};
+use crate::resources::{Node, NodeSelector, NodeSelectorTerm, Pod};
+use std::collections::HashMap;
 use tracing::debug;
 
 /// Check node affinity requirements.
@@ -106,102 +108,83 @@ pub fn check_pod_anti_affinity(
     (true, penalty)
 }
 
-/// Check if node matches a node selector.
+/// `NodeSelector.Match` / `LazyErrorNodeSelector.Match`
+/// (`component-helpers/scheduling/corev1/nodeaffinity/nodeaffinity.go:96-131`):
+/// terms are ORed, an empty term matches no objects, and a term that fails to
+/// parse never matches (the schedulers ignore the parse error).
 pub fn matches_node_selector(node: &Node, selector: &NodeSelector) -> bool {
-    // At least one term must match (OR logic)
     selector
         .node_selector_terms
         .iter()
         .any(|term| matches_node_selector_term(node, term))
 }
 
-/// Check if node matches a single node selector term.
+/// `isEmptyNodeSelectorTerm` (nodeaffinity.go:135-137).
+fn is_empty_node_selector_term(term: &NodeSelectorTerm) -> bool {
+    term.match_expressions.as_ref().is_none_or(|v| v.is_empty())
+        && term.match_fields.as_ref().is_none_or(|v| v.is_empty())
+}
+
+/// `nodeSelectorTerm.match` (nodeaffinity.go:190-201) behind the
+/// empty-term skip of `NewLazyErrorNodeSelector` (:79-82) and
+/// `NewPreferredSchedulingTerms` (:158-160): an empty term, or one whose
+/// requirements do not parse, matches nothing.
 pub fn matches_node_selector_term(node: &Node, term: &NodeSelectorTerm) -> bool {
-    // Check match expressions (labels)
-    if let Some(ref expressions) = term.match_expressions {
-        if !expressions
-            .iter()
-            .all(|expr| matches_node_selector_requirement(node, expr, true))
-        {
+    if is_empty_node_selector_term(term) {
+        return false;
+    }
+    if let Some(exprs) = term.match_expressions.as_ref().filter(|v| !v.is_empty()) {
+        // `nodeSelectorRequirementsAsSelector` (:214-257).
+        let empty = HashMap::new();
+        let labels = node.metadata.labels.as_ref().unwrap_or(&empty);
+        for expr in exprs {
+            let op = match expr.operator.as_str() {
+                "In" => LabelOperator::In,
+                "NotIn" => LabelOperator::NotIn,
+                "Exists" => LabelOperator::Exists,
+                "DoesNotExist" => LabelOperator::DoesNotExist,
+                "Gt" => LabelOperator::GreaterThan,
+                "Lt" => LabelOperator::LessThan,
+                _ => return false,
+            };
+            let Ok(req) =
+                LabelRequirement::new(&expr.key, op, expr.values.clone().unwrap_or_default())
+            else {
+                return false;
+            };
+            if !req.matches(labels) {
+                return false;
+            }
+        }
+    }
+    if let Some(fields) = term.match_fields.as_ref().filter(|v| !v.is_empty()) {
+        // `nodeSelectorRequirementsAsFieldSelector` (:260-297): only
+        // `In`/`NotIn` with exactly one value parse. They are evaluated only
+        // when the node has fields (`extractNodeFields`: a name; :139-145).
+        let mut all_match = true;
+        for expr in fields {
+            let values = expr.values.as_deref().unwrap_or(&[]);
+            if values.len() != 1 {
+                return false;
+            }
+            let field = get_node_field(node, &expr.key).unwrap_or("");
+            match expr.operator.as_str() {
+                "In" => all_match &= field == values[0],
+                "NotIn" => all_match &= field != values[0],
+                _ => return false,
+            }
+        }
+        if !node.metadata.name.is_empty() && !all_match {
             return false;
         }
     }
-
-    // Check match fields
-    if let Some(ref fields) = term.match_fields {
-        if !fields
-            .iter()
-            .all(|expr| matches_node_selector_requirement(node, expr, false))
-        {
-            return false;
-        }
-    }
-
     true
 }
 
-/// Check if node matches a selector requirement.
-pub fn matches_node_selector_requirement(
-    node: &Node,
-    requirement: &NodeSelectorRequirement,
-    is_label: bool,
-) -> bool {
-    let value = if is_label {
-        // Get from node labels
-        node.metadata
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.get(&requirement.key))
-            .map(|s| s.as_str())
-    } else {
-        // Get from node fields
-        get_node_field(node, &requirement.key)
-    };
-
-    let values = requirement.values.as_deref().unwrap_or(&[]);
-
-    match requirement.operator.as_str() {
-        "In" => value
-            .map(|v| values.contains(&v.to_string()))
-            .unwrap_or(false),
-        "NotIn" => !value
-            .map(|v| values.contains(&v.to_string()))
-            .unwrap_or(false),
-        "Exists" => value.is_some(),
-        "DoesNotExist" => value.is_none(),
-        "Gt" => {
-            if let Some(v) = value {
-                if let Ok(node_val) = v.parse::<i64>() {
-                    if !values.is_empty() {
-                        if let Ok(req_val) = values[0].parse::<i64>() {
-                            return node_val > req_val;
-                        }
-                    }
-                }
-            }
-            false
-        }
-        "Lt" => {
-            if let Some(v) = value {
-                if let Ok(node_val) = v.parse::<i64>() {
-                    if !values.is_empty() {
-                        if let Ok(req_val) = values[0].parse::<i64>() {
-                            return node_val < req_val;
-                        }
-                    }
-                }
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-/// Get a field value from a node.
+/// Get a field value from a node (`extractNodeFields`: only `metadata.name`).
 fn get_node_field<'a>(node: &'a Node, field: &str) -> Option<&'a str> {
     match field {
         "metadata.name" => Some(&node.metadata.name),
-        "metadata.namespace" => node.metadata.namespace.as_deref(),
         _ => None,
     }
 }

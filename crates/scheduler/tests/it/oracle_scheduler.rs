@@ -1,0 +1,280 @@
+//! Differential test against the real in-tree scheduler plugins
+//! (`conformance/oracle/scheduler/oracle.go`): per node the Filter status,
+//! PreFilter result, PreScore status, raw Score and NormalizeScore output of
+//! NodeUnschedulable, NodeName, TaintToleration, NodeAffinity, NodePorts,
+//! NodeResourcesFit and NodeResourcesBalancedAllocation, driven as
+//! `RunFilterPlugins` / `RunScorePlugins` do (a Skip skips the coupled
+//! Filter / Score). Upstream feature gates are the release-1.35 defaults.
+//!
+//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
+//! first) instead of failing.
+
+use async_trait::async_trait;
+use kubernetes_rs_common::resources::{Node, NodeAffinity, Pod};
+use kubernetes_rs_scheduler::fwk::{
+    CycleState, Handle, NodeInfo, NodeScore, PreFilterResult, Status,
+};
+use kubernetes_rs_scheduler::in_tree::{
+    new_filter_plugin, new_pre_filter_plugin, new_pre_score_plugin, new_score_plugin,
+    FilterPluginArgs,
+};
+use kubernetes_rs_scheduler::pod_topology_spread_score::DefaultSelectorInputs;
+use kubernetes_rs_scheduler::scheduler_config::ResourceSpec;
+use kubernetes_rs_scheduler::score::{ResourceAllocationScorer, Strategy};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+
+struct EmptyListers;
+
+#[async_trait]
+impl Handle for EmptyListers {
+    async fn default_selector_inputs(&self, _pod: &Pod) -> Result<DefaultSelectorInputs, String> {
+        Ok(DefaultSelectorInputs {
+            service_selectors: Vec::new(),
+            owner: None,
+        })
+    }
+}
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/oracle/scheduler")
+}
+
+fn read(name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir().join(name)).unwrap()).unwrap()
+}
+
+fn st(s: &Status) -> Value {
+    let mut m = Map::new();
+    m.insert("code".into(), json!(s.code().as_str()));
+    let r = s.reasons();
+    if !r.is_empty() {
+        m.insert("reasons".into(), json!(r));
+    }
+    Value::Object(m)
+}
+
+/// The plugin registry name of the oracle's plugin label.
+fn registered(plugin: &str) -> &str {
+    plugin
+}
+
+fn rust(c: &Value) -> Value {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(rust_async(c))
+}
+
+async fn rust_async(c: &Value) -> Value {
+    let name = registered(c["plugin"].as_str().unwrap());
+    let pod: Pod = serde_json::from_value(c["pod"].clone()).unwrap();
+    let nodes: Vec<Node> = serde_json::from_value(c["nodes"].clone()).unwrap();
+    let pods: Vec<Pod> = serde_json::from_value(c["pods"].clone()).unwrap();
+    let added: Option<NodeAffinity> = c["args"]
+        .get("addedAffinity")
+        .map(|v| serde_json::from_value(v.clone()).unwrap());
+    let strategy = c["args"]
+        .get("strategy")
+        .and_then(Value::as_str)
+        .unwrap_or("LeastAllocated");
+    let res = || {
+        vec![
+            ResourceSpec {
+                name: "cpu".into(),
+                weight: 1,
+            },
+            ResourceSpec {
+                name: "memory".into(),
+                weight: 1,
+            },
+        ]
+    };
+    let fit_scorer = ResourceAllocationScorer {
+        strategy: if strategy == "MostAllocated" {
+            Strategy::MostAllocated
+        } else {
+            Strategy::LeastAllocated
+        },
+        resources: res(),
+        use_requested: false,
+        enable_pod_level_resources: false,
+    };
+    let balanced_scorer = ResourceAllocationScorer::balanced(res());
+    let args = FilterPluginArgs {
+        added_affinity: added.as_ref(),
+        fit_scorer: Some(&fit_scorer),
+        balanced_scorer: Some(&balanced_scorer),
+        ..Default::default()
+    };
+    let h = EmptyListers;
+    let mut state = CycleState::new();
+    let mut out = Map::new();
+    let mut skip_filter = false;
+    if let Some(p) = new_pre_filter_plugin(name, &args) {
+        let (r, s) = p.pre_filter(&mut state, &pod, &nodes, &pods, &h).await;
+        out.insert("preFilter".into(), st(&s));
+        if s.is_skip() {
+            skip_filter = true;
+        } else {
+            out.insert(
+                "preFilterAllNodes".into(),
+                json!(PreFilterResult::all_nodes(&r)),
+            );
+            if let Some(names) = r.and_then(|r| r.node_names) {
+                let mut v: Vec<_> = names.into_iter().collect();
+                v.sort();
+                out.insert("preFilterNodes".into(), json!(v));
+            }
+        }
+        if !s.is_success() && !s.is_skip() {
+            skip_filter = true;
+        }
+    }
+    let mut node_out: Vec<Map<String, Value>> = nodes
+        .iter()
+        .map(|n| {
+            let mut m = Map::new();
+            m.insert("name".into(), json!(n.metadata.name));
+            m
+        })
+        .collect();
+    if let Some(f) = new_filter_plugin(name, &args) {
+        if !skip_filter {
+            for (i, n) in nodes.iter().enumerate() {
+                let s = f.filter(&state, &pod, &NodeInfo::new(n, &pods)).await;
+                node_out[i].insert("filter".into(), st(&s));
+            }
+        }
+    }
+    let mut skip_score = false;
+    if let Some(p) = new_pre_score_plugin(name, &args) {
+        let refs: Vec<&Node> = nodes.iter().collect();
+        let s = p
+            .pre_score(&mut state, &pod, &refs, &pods, &nodes, &h)
+            .await;
+        out.insert("preScore".into(), st(&s));
+        if !s.is_success() {
+            skip_score = true;
+        }
+    }
+    if let Some(sp) = new_score_plugin(name, &args) {
+        if !skip_score {
+            let mut list = Vec::new();
+            for (i, n) in nodes.iter().enumerate() {
+                let (sc, s) = sp.score(&state, &pod, &NodeInfo::new(n, &pods));
+                assert!(s.is_success(), "score status {:?}", s.reasons());
+                node_out[i].insert("score".into(), json!(sc));
+                list.push(NodeScore {
+                    name: n.metadata.name.clone(),
+                    score: sc,
+                });
+            }
+            if let Some(s) = sp.normalize_score(&state, &pod, &mut list) {
+                out.insert("normalizeStatus".into(), st(&s));
+                for (i, ns) in list.iter().enumerate() {
+                    node_out[i].insert("normalized".into(), json!(ns.score));
+                }
+            }
+        }
+    }
+    out.insert(
+        "nodes".into(),
+        Value::Array(node_out.into_iter().map(Value::Object).collect()),
+    );
+    Value::Object(out)
+}
+
+/// Drop empty values so an omitted and an empty field compare equal, as the
+/// Go side's `omitempty` does.
+fn canon(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut o = Map::new();
+            for (k, x) in m {
+                let c = canon(x);
+                if !matches!(&c, Value::Null | Value::Bool(false))
+                    && c != json!({})
+                    && c != json!([])
+                    && c != json!("")
+                {
+                    o.insert(k.clone(), c);
+                }
+            }
+            Value::Object(o)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(canon).collect()),
+        o => o.clone(),
+    }
+}
+
+/// Comparable parts of one case's output, keyed by part name.
+fn parts(v: &Value) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for k in [
+        "preFilter",
+        "preFilterNodes",
+        "preFilterAllNodes",
+        "preScore",
+        "normalizeStatus",
+    ] {
+        // `false` is Go's zero `omitempty`: same as absent.
+        let val = if v[k] == Value::Bool(false) {
+            Value::Null
+        } else {
+            canon(&v[k])
+        };
+        out.push((k.to_string(), val));
+    }
+    for n in v["nodes"].as_array().into_iter().flatten() {
+        out.push((format!("node/{}", n["name"].as_str().unwrap()), canon(n)));
+    }
+    out
+}
+
+#[test]
+fn scheduler_plugins_match_upstream() {
+    let cases = read("cases.json");
+    let expected = read("expected.json");
+    let known = read("known-divergences.json");
+    let known = known.as_object().cloned().unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut failures = Vec::new();
+    for (c, x) in cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        let id = c["id"].as_str().unwrap();
+        assert_eq!(x["id"], c["id"]);
+        assert!(x["error"].is_null(), "oracle error in {id}: {}", x["error"]);
+        let got = rust(c);
+        let (up, rs) = (parts(x), parts(&got));
+        for ((k, u), (_, r)) in up.iter().zip(rs.iter()) {
+            if u == r {
+                continue;
+            }
+            let key = format!("{id}#{k}");
+            if let Some(kn) = known.get(&key) {
+                assert_eq!(r, &kn["rust"], "known divergence {key} changed");
+                seen.insert(key);
+            } else {
+                failures.push(json!({"id": key, "upstream": u, "rust": r}));
+            }
+        }
+    }
+    for k in known.keys() {
+        assert!(seen.contains(k), "stale known divergence: {k}");
+    }
+    if let Ok(p) = std::env::var("ORACLE_DUMP") {
+        std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();
+        return;
+    }
+    assert!(
+        failures.is_empty(),
+        "{} divergences; first: {}",
+        failures.len(),
+        serde_json::to_string_pretty(&failures[0]).unwrap()
+    );
+}

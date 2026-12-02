@@ -74,6 +74,17 @@ pub fn process_event_ttl() -> u64 {
 /// Records Kubernetes events on behalf of a component, routing each emission
 /// through a shared [`EventCorrelator`] before writing to `storage`.
 ///
+/// Optional `events.k8s.io/v1` metadata stamped on a freshly created event:
+/// the `action` argument of client-go's `EventRecorder.Eventf`, and the
+/// recorder's `reportingController` / `reportingInstance`
+/// (`recorderImpl.makeEvent`, client-go/tools/events/event_recorder.go).
+#[derive(Debug, Clone, Default)]
+pub struct EventDetails {
+    pub action: Option<String>,
+    pub reporting_component: Option<String>,
+    pub reporting_instance: Option<String>,
+}
+
 /// Cheap to `clone` for sharing across tasks — the correlator state lives behind
 /// an `Arc<Mutex<..>>` so all clones share one spam-filter / aggregation
 /// timeline (matching upstream where one broadcaster fronts one correlator).
@@ -133,6 +144,28 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         reason: &str,
         message: &str,
     ) -> Result<()> {
+        self.event_with_details(
+            involved,
+            source,
+            event_type,
+            reason,
+            message,
+            &EventDetails::default(),
+        )
+        .await
+    }
+
+    /// [`Self::event`] plus the `events.k8s.io/v1` action and reporting
+    /// identity, persisted on the created event.
+    pub async fn event_with_details(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+        details: &EventDetails,
+    ) -> Result<()> {
         let correlator_event =
             build_correlator_event(involved, source, &event_type, reason, message);
 
@@ -158,7 +191,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             .event
             .expect("a non-skipped correlation always yields an event");
 
-        self.persist(involved, source, event_type, &correlated)
+        self.persist(involved, source, event_type, &correlated, details)
             .await
     }
 
@@ -170,6 +203,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         source: &EventSource,
         event_type: EventType,
         correlated: &CorrelatorEvent,
+        details: &EventDetails,
     ) -> Result<()> {
         let namespace = involved.namespace.as_deref().unwrap_or("default");
         // Stable, message-independent name (object.reason.uid) — identical to
@@ -207,6 +241,9 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             event_type,
         );
         event.source = source.clone();
+        event.action = details.action.clone();
+        event.reporting_component = details.reporting_component.clone();
+        event.reporting_instance = details.reporting_instance.clone();
         event.count = correlated.count.max(1);
         event.first_timestamp = Some(correlated.first_timestamp);
         event.last_timestamp = Some(correlated.last_timestamp);

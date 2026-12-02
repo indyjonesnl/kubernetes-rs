@@ -108,29 +108,54 @@ pub struct StorageEventRecorder<S: kubernetes_rs_storage::Storage + ?Sized> {
     recorder: kubernetes_rs_storage::EventRecorder<S>,
     component: String,
     host: Option<String>,
+    reporting_instance: String,
 }
 
 impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<S> {
-    /// `host` is the node name (upstream stamps `kube-proxy-<hostname>` as
-    /// the reporting instance; kube-proxy's in-repo convention follows the
-    /// kubelet's, which stamps the node name as the event source host).
+    /// `NewRecorder(scheme, reportingController)` (client-go
+    /// events/event_broadcaster.go:164-168): the reporting controller is
+    /// `component` and the reporting instance is `component + "-" +
+    /// os.Hostname()`. `host` is the legacy `source.host` of the core/v1
+    /// event (the node name, as the kubelet stamps it).
     pub fn new(storage: Arc<S>, component: &str, host: Option<String>) -> Self {
+        Self::with_hostname(storage, component, host, &os_hostname())
+    }
+
+    /// [`Self::new`] with an explicit `os.Hostname()` (for tests).
+    pub fn with_hostname(
+        storage: Arc<S>,
+        component: &str,
+        host: Option<String>,
+        hostname: &str,
+    ) -> Self {
         Self {
             recorder: kubernetes_rs_storage::EventRecorder::new(storage),
             component: component.to_string(),
             host,
+            reporting_instance: format!("{component}-{hostname}"),
         }
     }
+}
+
+/// `os.Hostname()` (empty on error, as `hostname, _ := os.Hostname()`).
+fn os_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a valid writable buffer of the given length.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
 impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
     for StorageEventRecorder<S>
 {
-    /// `action` (the "Listen" action upstream stamps on the event) is not
-    /// carried: the shared [`kubernetes_rs_storage::EventRecorder`] has no
-    /// action parameter, same as the kubelet's in-process adapters. The
-    /// message and reason are preserved verbatim.
-    fn warning(&self, namespace: &str, name: &str, reason: &str, _action: &str, note: &str) {
+    /// `Eventf(svc, nil, Warning, reason, action, note)`: the action (e.g.
+    /// "Listen"), the reporting controller and the reporting instance are
+    /// persisted on the event along with the reason and message.
+    fn warning(&self, namespace: &str, name: &str, reason: &str, action: &str, note: &str) {
         let involved = kubernetes_rs_common::resources::ObjectReference {
             api_version: Some("v1".to_string()),
             kind: Some("Service".to_string()),
@@ -142,16 +167,22 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
             component: self.component.clone(),
             host: self.host.clone(),
         };
+        let details = kubernetes_rs_storage::EventDetails {
+            action: Some(action.to_string()),
+            reporting_component: Some(self.component.clone()),
+            reporting_instance: Some(self.reporting_instance.clone()),
+        };
         let (recorder, reason, note) =
             (self.recorder.clone(), reason.to_string(), note.to_string());
         tokio::spawn(async move {
             if let Err(err) = recorder
-                .event(
+                .event_with_details(
                     &involved,
                     &source,
                     kubernetes_rs_common::resources::EventType::Warning,
                     &reason,
                     &note,
+                    &details,
                 )
                 .await
             {
@@ -932,10 +963,11 @@ mod tests {
         use kubernetes_rs_storage::{Storage, StorageBackend};
 
         let storage = Arc::new(StorageBackend::new_memory());
-        let adapter = StorageEventRecorder::new(
+        let adapter = StorageEventRecorder::with_hostname(
             Arc::clone(&storage),
             KUBE_PROXY_COMPONENT,
             Some("node-x".to_string()),
+            "host-1",
         );
         adapter.warning(
             "a",
@@ -973,6 +1005,15 @@ mod tests {
             "node node-x failed to start healthcheck \"a/b\" on port 9376: boom"
         );
         assert_eq!(ev.event_type, EventType::Warning);
+        // events.k8s.io metadata (event_recorder.go makeEvent)
+        assert_eq!(ev.action.as_deref(), Some("Listen"));
+        assert_eq!(ev.reporting_component.as_deref(), Some("kube-proxy"));
+        assert_eq!(ev.reporting_instance.as_deref(), Some("kube-proxy-host-1"));
+        let v1 = ev.to_events_v1();
+        let v1 = serde_json::to_value(&v1).unwrap();
+        assert_eq!(v1["reportingController"], "kube-proxy");
+        assert_eq!(v1["reportingInstance"], "kube-proxy-host-1");
+        assert_eq!(v1["action"], "Listen");
         assert_eq!(ev.source.component, "kube-proxy");
         assert_eq!(ev.source.host.as_deref(), Some("node-x"));
         assert_eq!(ev.involved_object.kind.as_deref(), Some("Service"));

@@ -35,7 +35,7 @@ pub use memory::MemoryStorage;
 pub use event_bus::EventBus;
 
 // Re-export the unified event recorder
-pub use event_recorder::EventRecorder;
+pub use event_recorder::{EventDetails, EventRecorder};
 
 // Re-export work queue types
 pub use workqueue::{extract_key, WorkQueue, WorkQueueConfig, RECONCILE_ALL_SENTINEL};

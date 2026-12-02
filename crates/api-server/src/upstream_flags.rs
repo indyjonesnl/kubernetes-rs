@@ -182,11 +182,10 @@ impl UpstreamCompatArgs {
     /// `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     /// Applies the flag value (default `false`, upstream default) to the
     /// process-wide capabilities registry so validators can enforce the
-    /// privileged-container rejection. Idempotent; never fails.
+    /// privileged-container rejection. Once-only like upstream's `Initialize`
+    /// (later calls are ignored); never fails.
     pub fn apply_allow_privileged(&self) {
-        kubernetes_rs_common::capabilities::set_allow_privileged(
-            self.allow_privileged.unwrap_or(false),
-        );
+        kubernetes_rs_common::capabilities::setup(self.allow_privileged.unwrap_or(false));
     }
 
     /// Notes for flags that were accepted but only partly honoured.
@@ -413,10 +412,15 @@ mod tests {
         let b = parse(&["--allow-privileged=true"]);
         assert_eq!(b.allow_privileged, Some(true));
         assert!(!b.ignored_flags().join("\n").contains("--allow-privileged"));
+        kubernetes_rs_common::capabilities::reset_for_test();
         b.apply_allow_privileged();
         assert!(kubernetes_rs_common::capabilities::get().allow_privileged);
-        // Given false: explicitly disabled.
+        // Once-only (`sync.Once`): a second apply is ignored.
         let c = parse(&["--allow-privileged=false"]);
+        c.apply_allow_privileged();
+        assert!(kubernetes_rs_common::capabilities::get().allow_privileged);
+        // Given false: explicitly disabled.
+        kubernetes_rs_common::capabilities::reset_for_test();
         c.apply_allow_privileged();
         assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
         kubernetes_rs_common::capabilities::reset_for_test();

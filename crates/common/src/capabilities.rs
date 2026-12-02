@@ -8,11 +8,14 @@
 //! containers) when nothing was set, exactly like upstream's `Capabilities`
 //! zero value with the `once` guard.
 //!
+//! `Initialize` runs once per process (`sync.Once`); later calls are ignored.
+//! Tests reset the registry with `ResetForTest` and call `Setup` again.
+//!
 //! kubernetes-rs wires the `--allow-privileged` flag;
 //! `PerConnectionBandwidthLimitBytesPerSec` and `PrivilegedSources` are not
 //! implemented and are not exposed here.
 
-use std::sync::RwLock;
+use std::sync::Mutex;
 
 /// The set of system capabilities available within the process. A struct so
 /// the shape matches upstream `capabilities.Capabilities` (only the fields we
@@ -25,49 +28,70 @@ pub struct Capabilities {
     pub allow_privileged: bool,
 }
 
-static STATE: RwLock<Option<Capabilities>> = RwLock::new(None);
-
-/// `capabilities.Get()` — a read-only copy of the system capabilities.
-/// Returns the default (`AllowPrivileged: false`) when nothing was set,
-/// mirroring upstream.
-pub fn get() -> Capabilities {
-    STATE.read().unwrap().unwrap_or_default()
+/// `capInstance` (capabilities.go:49-53): the `sync.Once` is `initialized`.
+struct Instance {
+    initialized: bool,
+    capabilities: Option<Capabilities>,
 }
 
-/// `capabilities.Setup(allowPrivileged, _)` — the single supported call.
-/// `allow_privileged` is the flag value (`--allow-privileged`, upstream
-/// default `false`). Unlike upstream's once-only `Initialize` (which ignores
-/// repeated calls), this overwrites the previous value, so tests can flip
-/// the flag either way; it is called once from the binary's startup path
-/// and by tests.
-pub fn set_allow_privileged(allow_privileged: bool) {
-    *STATE.write().unwrap() = Some(Capabilities { allow_privileged });
-}
+static INSTANCE: Mutex<Instance> = Mutex::new(Instance {
+    initialized: false,
+    capabilities: None,
+});
 
-/// `capabilities.ResetForTest()` — clears the global state so the next
-/// [`get`] returns the default. Test-only; never call outside tests.
-pub fn reset_for_test() {
-    *STATE.write().unwrap() = None;
-}
-
-/// RAII guard that restores the previous `allow_privileged` value on drop.
-/// Created via [`with_allow_privileged`].
-#[must_use = "the guard restores the previous value when dropped"]
-pub struct AllowPrivilegedGuard {
-    previous: bool,
-}
-
-impl Drop for AllowPrivilegedGuard {
-    fn drop(&mut self) {
-        set_allow_privileged(self.previous);
+/// `capabilities.Initialize` (capabilities.go:56-61): "This can only be done
+/// once per binary, subsequent calls are ignored."
+fn initialize(inst: &mut Instance, c: Capabilities) {
+    if !inst.initialized {
+        inst.initialized = true;
+        inst.capabilities = Some(c);
     }
 }
 
-/// Set `allow_privileged` to `value` and return a guard that restores the
-/// previous value on drop. Mirrors the `feature_gates::with_feature` test
-/// helper.
+/// `capabilities.Setup(allowPrivileged, _)` (capabilities.go:64-70), called
+/// once from the binary's startup (`cmd/kube-apiserver/app/server.go:212`).
+/// Once-only: after the first call (or the first [`get`]) it is ignored.
+pub fn setup(allow_privileged: bool) {
+    initialize(
+        &mut INSTANCE.lock().unwrap(),
+        Capabilities { allow_privileged },
+    );
+}
+
+/// `capabilities.Get()` (capabilities.go:84-98): a read-only copy of the
+/// system capabilities; initializes the default (`AllowPrivileged: false`)
+/// when nothing was set.
+pub fn get() -> Capabilities {
+    let mut inst = INSTANCE.lock().unwrap();
+    if inst.capabilities.is_none() {
+        initialize(&mut inst, Capabilities::default());
+    }
+    inst.capabilities.unwrap_or_default()
+}
+
+/// `capabilities.ResetForTest()` (capabilities.go:73-79) — clears the state
+/// and the once-guard. Test-only; never call outside tests.
+pub fn reset_for_test() {
+    let mut inst = INSTANCE.lock().unwrap();
+    inst.capabilities = None;
+    inst.initialized = false;
+}
+
+/// RAII guard for the upstream test pattern
+/// `capabilities.ResetForTest(); capabilities.Setup(v, 0);
+/// defer capabilities.ResetForTest()`. Created via [`with_allow_privileged`].
+#[must_use = "the guard resets the capabilities when dropped"]
+pub struct AllowPrivilegedGuard;
+
+impl Drop for AllowPrivilegedGuard {
+    fn drop(&mut self) {
+        reset_for_test();
+    }
+}
+
+/// `ResetForTest` then `Setup(value)`; the guard `ResetForTest`s on drop.
 pub fn with_allow_privileged(value: bool) -> AllowPrivilegedGuard {
-    let previous = get().allow_privileged;
-    set_allow_privileged(value);
-    AllowPrivilegedGuard { previous }
+    reset_for_test();
+    setup(value);
+    AllowPrivilegedGuard
 }

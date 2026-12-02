@@ -1,56 +1,227 @@
-use anyhow::{Context, Result};
-use kubernetes_rs_client::http::ApiClient;
+//! `kubectl scale` — port of `kubectl/pkg/cmd/scale/scale.go` (`RunScale`) and
+//! `kubectl/pkg/scale/scale.go` (`genericScaler.Scale` / `ScaleSimple`).
+
+use crate::discovery::{ResourceMapping, RestMapper};
+use crate::ops::{label_selector_query, list_value, resource_label, value_name, value_namespace};
+use anyhow::{anyhow, bail, Result};
+use kubernetes_rs_client::api_status::is_conflict;
+use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
-/// Scale a resource (Deployment, ReplicaSet, StatefulSet, etc.)
-pub async fn execute(
+/// Flags of `kubectl scale` (`ScaleOptions`).
+#[derive(Debug, Clone)]
+pub struct ScaleArgs {
+    /// `TYPE NAME...` or `TYPE/NAME...`.
+    pub args: Vec<String>,
+    pub namespace: String,
+    pub replicas: i32,
+    /// `--current-replicas`; `-1` = no condition.
+    pub current_replicas: i32,
+    pub resource_version: String,
+    pub all: bool,
+    pub selector: Option<String>,
+    /// `--timeout`: wait for the new size; zero = don't wait.
+    pub timeout: Duration,
+    /// `None`, `Some("client")` or `Some("server")` (`--dry-run`).
+    pub dry_run: Option<String>,
+}
+
+/// `ScaleOptions.Validate` (scale.go:155).
+pub fn validate(a: &ScaleArgs) -> Result<()> {
+    if a.replicas < 0 {
+        bail!(
+            "The --replicas=COUNT flag is required, and COUNT must be greater than or equal to 0"
+        );
+    }
+    if a.current_replicas < -1 {
+        bail!("The --current-replicas must specify an integer of -1 or greater");
+    }
+    Ok(())
+}
+
+/// `ScalePrecondition.validate` (pkg/scale/scale.go:111); the error text is
+/// `PreconditionError.Error`.
+pub fn check_precondition(
+    size: i32,
+    resource_version: &str,
+    scale: &Value,
+) -> std::result::Result<(), String> {
+    let replicas = scale
+        .pointer("/spec/replicas")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if size != -1 && replicas != i64::from(size) {
+        return Err(format!("Expected replicas to be {size}, was {replicas}"));
+    }
+    let rv = scale
+        .pointer("/metadata/resourceVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !resource_version.is_empty() && rv != resource_version {
+        return Err(format!(
+            "Expected resource version to be {resource_version}, was {rv}"
+        ));
+    }
+    Ok(())
+}
+
+fn scale_path(m: &ResourceMapping, ns: &str, name: &str) -> String {
+    format!("{}/scale", crate::ops::build_path(m, Some(ns), Some(name)))
+}
+
+fn dry_run_query(a: &ScaleArgs) -> &'static str {
+    if a.dry_run.as_deref() == Some("server") {
+        "?dryRun=All"
+    } else {
+        ""
+    }
+}
+
+/// `ScaleSimple`: one attempt. Returns after the PUT/PATCH.
+async fn scale_simple(
     client: &ApiClient,
-    resource_type: &str,
+    a: &ScaleArgs,
+    m: &ResourceMapping,
+    ns: &str,
     name: &str,
-    namespace: &str,
-    replicas: i32,
 ) -> Result<()> {
-    let path = match resource_type {
-        "deployment" | "deployments" | "deploy" => {
-            format!(
-                "/apis/apps/v1/namespaces/{}/deployments/{}/scale",
-                namespace, name
-            )
+    let path = format!("{}{}", scale_path(m, ns, name), dry_run_query(a));
+    let preconditions = a.current_replicas != -1 || !a.resource_version.is_empty();
+    if preconditions {
+        let mut scale: Value = client
+            .get(&scale_path(m, ns, name))
+            .await
+            .map_err(|e| match e {
+                GetError::NotFound(s) => anyhow::Error::from(s),
+                GetError::Other(e) => e,
+            })?;
+        check_precondition(a.current_replicas, &a.resource_version, &scale)
+            .map_err(|e| anyhow!(e))?;
+        scale["spec"]["replicas"] = json!(a.replicas);
+        let _: Value = client.put(&path, &scale).await?;
+        return Ok(());
+    }
+    let patch = json!({"spec": {"replicas": a.replicas}});
+    let _: Value = client
+        .patch(&path, &patch, "application/merge-patch+json")
+        .await?;
+    Ok(())
+}
+
+/// `genericScaler.Scale`: retry on update conflicts (1s / 5m), then optionally
+/// wait for `status.replicas` to reach the new size (`WaitForScaleHasDesiredReplicas`).
+async fn scale_one(
+    client: &ApiClient,
+    a: &ScaleArgs,
+    m: &ResourceMapping,
+    ns: &str,
+    name: &str,
+) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match scale_simple(client, a, m, ns, name).await {
+            Ok(()) => break,
+            Err(e) if is_conflict(&e) && start.elapsed() < Duration::from_secs(300) => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(e) => return Err(e),
         }
-        "replicaset" | "replicasets" | "rs" => {
-            format!(
-                "/apis/apps/v1/namespaces/{}/replicasets/{}/scale",
-                namespace, name
-            )
+    }
+    if !a.timeout.is_zero() && a.dry_run.is_none() {
+        let start = Instant::now();
+        loop {
+            let s: Value = client
+                .get(&scale_path(m, ns, name))
+                .await
+                .map_err(|e| match e {
+                    GetError::NotFound(s) => anyhow::Error::from(s),
+                    GetError::Other(e) => e,
+                })?;
+            let spec = s
+                .pointer("/spec/replicas")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let status = s
+                .pointer("/status/replicas")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            // scaleHasDesiredReplicas: someone else changed the target -> done.
+            if spec != i64::from(a.replicas) || (spec == status && status == i64::from(a.replicas))
+            {
+                break;
+            }
+            if start.elapsed() >= a.timeout {
+                bail!("timed out waiting for the condition");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        "statefulset" | "statefulsets" | "sts" => {
-            format!(
-                "/apis/apps/v1/namespaces/{}/statefulsets/{}/scale",
-                namespace, name
-            )
-        }
-        "replicationcontroller" | "rc" => {
-            format!(
-                "/api/v1/namespaces/{}/replicationcontrollers/{}/scale",
-                namespace, name
-            )
-        }
-        _ => anyhow::bail!("Resource type {} does not support scaling", resource_type),
+    }
+    Ok(())
+}
+
+/// `RunScale`.
+pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
+    validate(a)?;
+    let mapper = RestMapper::from_server(client).await?;
+    let mut targets: Vec<(ResourceMapping, String, String)> = Vec::new();
+    let (first, rest) = a.args.split_first().ok_or_else(|| {
+        anyhow!("You must provide one or more resources by argument or filename.")
+    })?;
+    let pairs: Vec<(String, Option<String>)> = if first.contains('/') {
+        a.args
+            .iter()
+            .map(|x| {
+                let (t, n) = crate::commands::get::parse_resource_slash(x);
+                (t.to_string(), n.map(String::from))
+            })
+            .collect()
+    } else if rest.is_empty() {
+        first.split(',').map(|t| (t.to_string(), None)).collect()
+    } else {
+        rest.iter()
+            .map(|n| (first.clone(), Some(n.clone())))
+            .collect()
     };
-
-    let scale_body = json!({
-        "spec": {
-            "replicas": replicas
+    for (t, name) in pairs {
+        let m = mapper
+            .resolve(&t)
+            .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{t}\""))?;
+        match name {
+            Some(n) => targets.push((m.clone(), a.namespace.clone(), n)),
+            None => {
+                if !a.all && a.selector.is_none() {
+                    bail!("resource(s) were provided, but no name was specified");
+                }
+                let q = label_selector_query(a.selector.as_deref());
+                for it in list_value(client, m, Some(&a.namespace), false, &q).await? {
+                    if let Some(n) = value_name(&it) {
+                        targets.push((
+                            m.clone(),
+                            value_namespace(&it).unwrap_or_else(|| a.namespace.clone()),
+                            n,
+                        ));
+                    }
+                }
+            }
         }
-    });
-
-    // Use strategic merge patch for the scale subresource
-    let result: Value = client
-        .patch(&path, &scale_body, "application/merge-patch+json")
-        .await
-        .context("Failed to scale resource")?;
-
-    println!("{}", serde_json::to_string_pretty(&result)?);
-
+    }
+    if !a.resource_version.is_empty() && targets.len() > 1 {
+        bail!("cannot use --resource-version with multiple resources");
+    }
+    if targets.is_empty() {
+        bail!("no objects passed to scale");
+    }
+    let suffix = match a.dry_run.as_deref() {
+        Some("client") => " (dry run)",
+        Some("server") => " (server dry run)",
+        _ => "",
+    };
+    for (m, ns, name) in &targets {
+        if a.dry_run.as_deref() != Some("client") {
+            scale_one(client, a, m, ns, name).await?;
+        }
+        println!("{} scaled{suffix}", resource_label(m, name));
+    }
     Ok(())
 }

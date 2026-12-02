@@ -154,6 +154,50 @@ pub struct Map {
     /// `DefaultPercentageOfNodesToScore` = 0, types.go:217). Carried beside
     /// the profiles because both come from the one configuration.
     pub percentage_of_nodes_to_score: i32,
+    /// `KubeSchedulerConfiguration.Parallelism` (`scheduler.WithParallelism`);
+    /// 0 means unset and resolves to [`DEFAULT_PARALLELISM`].
+    pub parallelism: i32,
+    /// `PodInitialBackoffSeconds` (`WithPodInitialBackoffSeconds`); 0 = unset
+    /// (a configured value is validated > 0), default 1.
+    pub pod_initial_backoff_seconds: i64,
+    /// `PodMaxBackoffSeconds` (`WithPodMaxBackoffSeconds`); 0 = unset, default 10.
+    pub pod_max_backoff_seconds: i64,
+}
+
+/// `parallelize.DefaultParallelism` (parallelism.go:27).
+pub const DEFAULT_PARALLELISM: usize = 16;
+
+/// The resolved top-level numeric options of a `KubeSchedulerConfiguration`.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalOptions {
+    pub percentage_of_nodes_to_score: i32,
+    pub parallelism: i32,
+    pub pod_initial_backoff_seconds: i64,
+    pub pod_max_backoff_seconds: i64,
+}
+
+impl Map {
+    /// Effective parallelism (`parallelize.NewParallelizer`, parallelism.go:36-38).
+    pub fn effective_parallelism(&self) -> usize {
+        if self.parallelism > 0 {
+            self.parallelism as usize
+        } else {
+            DEFAULT_PARALLELISM
+        }
+    }
+
+    /// `(podInitialBackoff, podMaxBackoff)` as passed to
+    /// `WithPodInitialBackoffDuration` / `WithPodMaxBackoffDuration`
+    /// (scheduler.go:410-411); `None` keeps the queue defaults.
+    pub fn backoff_durations(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        if self.pod_initial_backoff_seconds <= 0 || self.pod_max_backoff_seconds <= 0 {
+            return None;
+        }
+        Some((
+            std::time::Duration::from_secs(self.pod_initial_backoff_seconds as u64),
+            std::time::Duration::from_secs(self.pod_max_backoff_seconds as u64),
+        ))
+    }
 }
 
 impl Map {

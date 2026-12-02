@@ -634,26 +634,30 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
         // (scheduler.go:407); every profile agrees on it (validated in
         // `Map::new_map`).
+        let mut queue_options = PriorityQueueOptions {
+            queueing_hint_map,
+            // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
+            // stay out of activeQ.
+            pre_enqueue_plugin_map:
+                crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
+                    self.profiles.profiles(),
+                    Some(&self.preemption),
+                ),
+            ..Default::default()
+        };
+        // `WithPodInitialBackoffDuration` / `WithPodMaxBackoffDuration`
+        // (scheduler.go:410-411) from the configuration.
+        if let Some((initial, max)) = self.profiles.backoff_durations() {
+            queue_options.pod_initial_backoff_duration = initial;
+            queue_options.pod_max_backoff_duration = max;
+        }
         let queue = PriorityQueue::new(
             self.profiles
                 .profiles()
                 .next()
                 .map(|p| p.framework.queue_sort_func())
                 .unwrap_or_else(priority_sort_less),
-            PriorityQueueOptions {
-                queueing_hint_map,
-                // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
-                // stay out of activeQ.
-                pre_enqueue_plugin_map:
-                    crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
-                        self.profiles.profiles(),
-                        Some(&self.preemption),
-                    ),
-                // Upstream default (5m): pods rejected by the volume plugins
-                // are requeued by the PV/PVC/StorageClass/CSI* events fed by
-                // `add_resource_event_handlers`, not by a short flush.
-                ..Default::default()
-            },
+            queue_options,
         );
         crate::resource_events::add_resource_event_handlers(
             &self.data,
@@ -3040,7 +3044,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     }
 
     /// `prepareCandidate` (preemption.go:464-500): evict the victims in
-    /// parallel, at most [`PREEMPTION_PARALLELISM`] at a time and giving up on
+    /// parallel, at most `Parallelism` (`profile::Map::effective_parallelism`) at a time and giving up on
     /// the first error (`parallelize.Until` + `errCh.SendErrorWithCancel`),
     /// then clear the nomination of the lower-priority pods nominated to the
     /// node, which may no longer fit there (their requeue lets the scheduler
@@ -3067,7 +3071,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 .filter(|v| v.metadata.deletion_timestamp.is_none())
                 .map(Ok::<&Pod, kubernetes_rs_common::Error>),
         )
-        .try_for_each_concurrent(PREEMPTION_PARALLELISM, |victim| {
+        .try_for_each_concurrent(self.profiles.effective_parallelism(), |victim| {
             self.preempt_pod(preemptor, node_name, victim)
         })
         .await?;
@@ -3097,7 +3101,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ///   queue meanwhile ([`AsyncPreemption`]).
     /// - The task first clears the nomination of the lower-priority pods
     ///   nominated to the node, then evicts every victim but the last, at most
-    ///   [`PREEMPTION_PARALLELISM`] at a time and giving up on the first error,
+    ///   `Parallelism` (`profile::Map::effective_parallelism`) at a time and giving up on the first error,
     ///   then registers the last victim in `lastVictimsPendingPreemption` and
     ///   evicts it. The pod leaves `preempting` only after that last deletion
     ///   was issued, so its removal event is never ignored.
@@ -3157,7 +3161,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 use futures::TryStreamExt;
                 // We can evict all victims in parallel, but the last one.
                 if let Err(e) = futures::stream::iter(rest.iter().map(Ok::<&Pod, _>))
-                    .try_for_each_concurrent(PREEMPTION_PARALLELISM, |victim| {
+                    .try_for_each_concurrent(this.profiles.effective_parallelism(), |victim| {
                         this.preempt_victim(&preemptor, &node_name, victim)
                     })
                     .await
@@ -3851,9 +3855,6 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
         Ok(snap)
     }
 }
-
-/// `parallelize.DefaultParallelism` (pkg/scheduler/framework/parallelize/parallelism.go:27).
-const PREEMPTION_PARALLELISM: usize = 16;
 
 /// `getLowerPriorityNominatedPods` (preemption.go:746-761): the pods nominated
 /// to `node_name` with a lower priority than `pod`.

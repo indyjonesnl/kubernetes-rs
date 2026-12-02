@@ -238,6 +238,11 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// a cycle is driven directly, where the listers fall back to an
     /// in-process list. API mode keeps its reflectors in the `DataPlane`.
     pub(crate) storage_volumes: std::sync::OnceLock<Arc<crate::data_plane::VolumeReflectors>>,
+    /// Storage mode only: the pods/nodes informers (#3794), started by
+    /// [`Scheduler::run`]. Unset while a cycle is driven directly, where the
+    /// reads fall back to an in-process list. API mode keeps its reflectors
+    /// in the `DataPlane`.
+    pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
 }
@@ -270,6 +275,7 @@ impl Scheduler<StorageBackend> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
         }
     }
@@ -307,6 +313,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
         }
     }
@@ -315,6 +322,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     pub fn with_extenders(mut self, extenders: Vec<Arc<crate::extender::HttpExtender>>) -> Self {
         self.extenders = extenders;
         self
+    }
+
+    /// The storage-mode pods/nodes informers, once the run loop has
+    /// started them. `None` while a cycle is driven directly (tests), where
+    /// reads fall back to an in-process list.
+    fn storage_listers(&self) -> Option<&crate::data_plane::StorageListers> {
+        self.storage_listers.get().map(|l| l.as_ref())
     }
 
     /// `hasExtenderFilters` (schedule_one.go).
@@ -727,6 +741,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             volumes.wait_for_cache_sync().await;
             let _ = self.storage_volumes.set(volumes);
         }
+        // The pods/nodes informers (#3794): the same start + WaitForCacheSync
+        // gate as the volume listers, so no scheduling cycle reads a
+        // half-populated store.
+        {
+            let listers = Arc::new(crate::data_plane::StorageListers::for_storage(&storage));
+            listers.spawn();
+            listers.wait_for_cache_sync().await;
+            let _ = self.storage_listers.set(listers);
+        }
         loop {
             self.resync(&queue, &mut seen).await;
 
@@ -1087,7 +1110,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// also perform): replays adds/updates/deletes the watch may have missed,
     /// The queue's own ticker runs `flushUnschedulablePodsLeftover`.
     pub async fn resync(&self, queue: &PriorityQueue, seen: &mut SeenObjects) {
-        match self.data.list_pods().await {
+        match self.data.list_pods(self.storage_listers()).await {
             Ok(pods) => {
                 let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
                 for pod in pods {
@@ -1108,7 +1131,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             }
             Err(e) => error!("Failed to list pods for resync: {}", e),
         }
-        match self.data.list_nodes().await {
+        match self.data.list_nodes(self.storage_listers()).await {
             Ok(nodes) => {
                 let live: std::collections::HashSet<String> =
                     nodes.iter().map(|n| n.metadata.name.clone()).collect();
@@ -1299,7 +1322,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
 
         // Get nodes and all pods for scheduling context
-        let nodes: Vec<Node> = self.data.list_nodes().await?;
+        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
         if nodes.is_empty() {
             // `ErrNoNodesAvailable` (scheduler.go:70): not a
             // FitError, so no plugins are recorded and the pod backs off.
@@ -1319,7 +1342,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // Preemption needs these; a failure to list them must not stop
         // scheduling, so fall back to "no budgets" and log rather than bail.
         let pdbs = self.load_pod_disruption_budgets().await;
-        let mut all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let mut all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
         // Stamp resolved priority onto every in-memory pod from its
         // priorityClassName. Controller-created pods (ReplicaSet, etc.) never
         // get spec.priority set — controllers write straight to storage,
@@ -1501,7 +1524,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         debug!("Looking for pending pods to schedule");
 
         // Get all pods
-        let all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
 
         // Filter pending pods without a node assignment that are assigned to this scheduler
         let pending_pods: Vec<Pod> = all_pods
@@ -1544,7 +1567,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         debug!("Found {} pending pods to schedule", pending_pods.len());
 
         // Get all nodes
-        let nodes: Vec<Node> = self.data.list_nodes().await?;
+        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
 
         if nodes.is_empty() {
             warn!("No nodes available for scheduling");
@@ -1613,7 +1636,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let diagnosis: Diagnosis = match schedule_result {
                 Ok((true, _)) => {
                     // Pod bound — re-read all_pods so next pod sees updated state
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
                     continue;
                 }
                 Ok((false, d)) => d, // No node found, try preemption below
@@ -1666,8 +1693,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     // our architecture the RS controller may create replacement pods
                     // that steal the freed resources before the next scheduling cycle.
                     // To avoid this race, re-read cluster state and attempt binding now.
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
-                    let fresh_nodes: Vec<Node> = self.data.list_nodes().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
+                    let fresh_nodes: Vec<Node> = self
+                        .data
+                        .list_nodes(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
 
                     // Re-read the pod for fresh state
                     let pod_ns = pod.metadata.namespace.as_deref().unwrap_or("default");
@@ -1730,7 +1765,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
 
                     // Re-read all_pods after potential binding so next pod sees updated state
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
                 } else {
                     warn!(
                         "No suitable node found for pod {} (even with preemption)",
@@ -1856,6 +1895,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -1957,6 +1997,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2053,6 +2094,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+                listers: self.storage_listers(),
             };
             profile
                 .framework
@@ -2263,6 +2305,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -2911,6 +2954,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile_ref.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
@@ -3240,7 +3284,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ) -> kubernetes_rs_common::Result<bool> {
         let pod_name = victim.metadata.name.as_str();
         let victim_ns = victim.metadata.namespace.as_deref().unwrap_or("default");
-        let all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
 
         for mut pod in all_pods {
             let pod_ns_matches =
@@ -3660,6 +3704,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     bind_poll: Duration,
     /// Storage mode's volume informers, once running.
     volumes: Option<&'a crate::data_plane::VolumeReflectors>,
+    /// Storage mode's pod/node informers (`nodeLister`), once running.
+    listers: Option<&'a crate::data_plane::StorageListers>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -3669,6 +3715,7 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
             binder: self.binder,
             data: self.data,
             volumes: self.volumes,
+            listers: self.listers,
             namespace: pod
                 .metadata
                 .namespace

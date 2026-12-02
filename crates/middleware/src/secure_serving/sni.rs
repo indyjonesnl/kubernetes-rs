@@ -196,7 +196,8 @@ pub fn select_cert_index(map: &HashMap<String, usize>, default: usize, server_na
 /// `NameToCertificate` map Go builds (plus the default certificate).
 ///
 /// The first entry of `certs` is the default (serving certificate, or the
-/// first SNI certificate when there is no serving certificate).
+/// first *named* SNI certificate when there is no serving certificate).
+/// SNI certificates that yield no names are not installed (`syncCerts`).
 #[derive(Debug)]
 pub struct NamedCertResolver {
     /// The serving certificate (if any) followed by every SNI certificate.
@@ -218,13 +219,13 @@ impl NamedCertResolver {
         default_cert: Option<Arc<CertifiedKey>>,
         sni_certs: &[(NamedCertKey, Arc<CertifiedKey>)],
     ) -> Result<Self, String> {
-        let mut certs: Vec<Arc<CertifiedKey>> = Vec::new();
+        let mut all: Vec<Arc<CertifiedKey>> = Vec::new();
         if let Some(c) = default_cert {
-            certs.push(c);
+            all.push(c);
         }
-        let sni_base = certs.len();
+        let sni_base = all.len();
         for (_, c) in sni_certs {
-            certs.push(c.clone());
+            all.push(c.clone());
         }
 
         let mut name_to_cert: HashMap<String, usize> = HashMap::new();
@@ -247,6 +248,25 @@ impl NamedCertResolver {
         // Explicit names win over extracted ones (named_certificates.go:53-56).
         for (name, idx) in by_name_explicit {
             name_to_cert.insert(name, idx);
+        }
+
+        // `syncCerts` (tlsconfig.go) appends only the certificates present in
+        // the resulting `NameToCertificate` map to `tls.Config.Certificates`:
+        // an SNI certificate that contributes no name (e.g. IP-only CN/SANs and
+        // no explicit names) is never installed, so it cannot become the
+        // default. Keep the serving certificate (if any) first, then the named
+        // SNI certificates in flag order, and remap the name indices.
+        let mut certs: Vec<Arc<CertifiedKey>> = all[..sni_base].to_vec();
+        let mut remap: HashMap<usize, usize> = HashMap::new();
+        let mut named: Vec<usize> = name_to_cert.values().copied().collect();
+        named.sort_unstable();
+        named.dedup();
+        for old_idx in named {
+            remap.insert(old_idx, certs.len());
+            certs.push(all[old_idx].clone());
+        }
+        for idx in name_to_cert.values_mut() {
+            *idx = remap[idx];
         }
 
         Ok(Self {

@@ -334,6 +334,41 @@ mod tests {
         assert!(!resolver.by_name.contains_key("serving.com"));
     }
 
+    /// `TestBuiltNamedCertificates` "ignore IPs" + `syncCerts`: an SNI cert
+    /// whose CN and SANs are IPs yields no names, so it is not installed and
+    /// cannot become the default when there is no serving certificate.
+    #[test]
+    fn build_does_not_install_unnamed_sni_cert_as_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let ip_only = write_pem_pair(&dir, "1.2.3.4", vec!["1.2.3.4"]);
+        let ip_cert = certified_key(&ip_only);
+        let resolver = NamedCertResolver::build(None, &[(ip_only, ip_cert)]).unwrap();
+        assert!(resolver.certs.is_empty());
+        assert!(resolver.by_name.is_empty());
+    }
+
+    /// An unnamed SNI cert is skipped while named ones keep working; indices
+    /// are remapped onto the compacted list.
+    #[test]
+    fn build_skips_unnamed_sni_cert_and_remaps_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        let serving_nck = write_pem_pair(&dir, "serving.com", vec![]);
+        let ip_only = write_pem_pair(&dir, "5.6.7.8", vec!["5.6.7.8"]);
+        let named = write_pem_pair(&dir, "named.com", vec![]);
+        let serving = certified_key(&serving_nck);
+        let ip_cert = certified_key(&ip_only);
+        let named_cert = certified_key(&named);
+        let resolver = NamedCertResolver::build(
+            Some(serving),
+            &[(ip_only, ip_cert), (named, named_cert.clone())],
+        )
+        .unwrap();
+        assert_eq!(resolver.certs.len(), 2);
+        let idx = *resolver.by_name.get("named.com").unwrap();
+        assert_eq!(idx, 1);
+        assert!(Arc::ptr_eq(&resolver.certs[idx], &named_cert));
+    }
+
     #[test]
     fn build_uses_first_sni_cert_as_default_without_serving_cert() {
         let dir = tempfile::tempdir().unwrap();

@@ -130,6 +130,17 @@ pub struct KubeletClientPaths {
 /// precedence over the env vars and the kubeadm default.
 static CONFIGURED: std::sync::OnceLock<KubeletClientPaths> = std::sync::OnceLock::new();
 
+/// Set when the flags name less than a certificate/key pair: client-go's
+/// `HasCertAuth()` is then false and the transport presents no client
+/// certificate. That is an explicit decision, so neither the env vars nor the
+/// kubeadm default files may substitute an identity the operator did not name.
+static DISABLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Present no kubelet client certificate (see [`DISABLED`]).
+pub fn disable_kubelet_client_identity() {
+    let _ = DISABLED.set(());
+}
+
 /// Configure the kubelet client identity in-process. May be called once; the
 /// paths are treated as explicit (unreadable files are errors).
 pub fn set_kubelet_client_paths(
@@ -196,6 +207,9 @@ fn load_kubelet_client_identity() -> Result<
     )>,
     String,
 > {
+    if DISABLED.get().is_some() {
+        return Ok(None);
+    }
     let p = kubelet_client_paths()?;
     let Some(cert_pem) = read_identity_file(&p.cert, p.explicit)? else {
         return Ok(None);
@@ -237,6 +251,9 @@ fn load_kubelet_client_identity() -> Result<
 /// for a caller that builds its own TLS config. `Ok(None)` when the default
 /// files are absent; `Err` on a misconfigured explicit identity.
 pub fn kubelet_client_identity_pem() -> Result<Option<Vec<u8>>, String> {
+    if DISABLED.get().is_some() {
+        return Ok(None);
+    }
     let p = kubelet_client_paths()?;
     let Some(mut pem) = read_identity_file(&p.cert, p.explicit)? else {
         return Ok(None);

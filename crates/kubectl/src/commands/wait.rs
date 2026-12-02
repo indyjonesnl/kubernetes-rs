@@ -1,147 +1,357 @@
+use crate::discovery::{ResourceMapping, RestMapper};
+use crate::ops::{
+    build_path, label_selector_query, list_value, resource_label, value_name, value_namespace,
+};
+use crate::printers::custom_columns::relaxed_json_path_expression;
+use crate::printers::jsonpath::JsonPath;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-/// Wait for a specific condition on resources
-pub async fn execute(
-    client: &ApiClient,
-    resources: &[String],
-    for_condition: Option<&str>,
-    for_delete: bool,
-    namespace: &str,
-    timeout: &str,
-    selector: Option<&str>,
-) -> Result<()> {
-    // Parse timeout (e.g., "30s", "5m")
-    let timeout_duration = parse_duration(timeout)?;
-    let start = Instant::now();
+/// Seconds-resolution poll interval. Upstream waits on a field-selected
+/// list+watch (`getObjAndCheckCondition`, `IsDeleted`); we poll GET at the
+/// cadence the `create` branch of `RunWait` itself uses (500ms).
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-    for resource in resources {
-        // Parse resource type and name
-        let (resource_type, name) = if let Some((rt, n)) = resource.split_once('/') {
-            (rt, Some(n))
-        } else {
-            (resource.as_str(), None)
+/// A parsed `--for` expression (`conditionFuncFor`, wait.go:193).
+#[derive(Debug)]
+pub enum WaitFor {
+    Delete,
+    Create,
+    /// `condition=<name>[=<value>]`
+    Condition {
+        name: String,
+        status: String,
+    },
+    /// `jsonpath=<expr>[=<value>]` (`jsonPathValue == None` matches any value).
+    JsonPath {
+        expr: String,
+        value: Option<String>,
+    },
+}
+
+/// `conditionFuncFor` (wait.go:193-236).
+pub fn parse_for(condition: &str) -> Result<WaitFor> {
+    let lower = condition.to_lowercase();
+    if lower == "delete" {
+        return Ok(WaitFor::Delete);
+    }
+    if lower == "create" {
+        return Ok(WaitFor::Create);
+    }
+    if let Some(rest) = condition.strip_prefix("condition=") {
+        let (name, status) = match rest.split_once('=') {
+            Some((n, v)) => (n, v),
+            None => (rest, "true"),
         };
+        return Ok(WaitFor::Condition {
+            name: name.to_string(),
+            status: status.to_string(),
+        });
+    }
+    if let Some(input) = condition.strip_prefix("jsonpath=") {
+        let (expr, value) = process_jsonpath_input(input)?;
+        // newJSONPathParser: validate the expression up front.
+        new_jsonpath_parser(&expr)?;
+        return Ok(WaitFor::JsonPath { expr, value });
+    }
+    anyhow::bail!("unrecognized condition: {:?}", condition)
+}
 
-        if for_delete {
-            // Wait for deletion
-            wait_for_deletion(
-                client,
-                resource_type,
-                name,
-                namespace,
-                selector,
-                start,
-                timeout_duration,
-            )
-            .await?;
-        } else if let Some(condition) = for_condition {
-            // Wait for specific condition
-            wait_for_condition(
-                client,
-                resource_type,
-                name,
-                namespace,
-                selector,
-                condition,
-                start,
-                timeout_duration,
-            )
-            .await?;
+fn new_jsonpath_parser(expr: &str) -> Result<JsonPath> {
+    if expr.is_empty() {
+        anyhow::bail!("jsonpath expression cannot be empty");
+    }
+    let mut j = JsonPath::new("wait").allow_missing_keys(true);
+    j.parse(expr).map_err(anyhow::Error::msg)?;
+    Ok(j)
+}
+
+/// `processJSONPathInput` (wait.go:251).
+fn process_jsonpath_input(input: &str) -> Result<(String, Option<String>)> {
+    let parts = split_jsonpath_input(input);
+    if parts.is_empty() || parts.len() > 2 {
+        anyhow::bail!("jsonpath wait format must be --for=jsonpath='{{.status.readyReplicas}}'=3 or --for=jsonpath='{{.status.readyReplicas}}'");
+    }
+    let relaxed = relaxed_json_path_expression(&parts[0]).map_err(anyhow::Error::msg)?;
+    if parts.len() == 1 {
+        return Ok((relaxed, None));
+    }
+    let value = parts[1].trim_matches(|c| c == '\'' || c == '"').to_string();
+    if value.is_empty() {
+        anyhow::bail!("jsonpath wait has to have a value after equal sign, like --for=jsonpath='{{.status.readyReplicas}}'=3");
+    }
+    Ok((relaxed, Some(value)))
+}
+
+/// `splitJSONPathInput` (wait.go:272): split on a single `=`; `==` is kept.
+pub fn split_jsonpath_input(input: &str) -> Vec<String> {
+    let b = input.as_bytes();
+    let mut out = Vec::new();
+    let mut el: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'=' {
+            if i + 1 < b.len() && b[i + 1] == b'=' {
+                el.extend_from_slice(b"==");
+                i += 2;
+                continue;
+            }
+            out.push(String::from_utf8_lossy(&el).into_owned());
+            el.clear();
+            i += 1;
+            continue;
+        }
+        el.push(b[i]);
+        i += 1;
+    }
+    out.push(String::from_utf8_lossy(&el).into_owned());
+    out
+}
+
+/// `getObservedGeneration` (condition.go).
+fn observed_generation(obj: &Value, condition: &Value) -> Option<i64> {
+    condition
+        .get("observedGeneration")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            obj.pointer("/status/observedGeneration")
+                .and_then(Value::as_i64)
+        })
+}
+
+/// `ConditionalWait.checkCondition` (condition.go): names and values compare
+/// with Unicode simple case folding, and a condition whose observedGeneration
+/// lags `metadata.generation` is not yet met.
+pub fn check_named_condition(obj: &Value, name: &str, status: &str) -> bool {
+    let Some(conds) = obj.pointer("/status/conditions").and_then(Value::as_array) else {
+        return false;
+    };
+    for c in conds {
+        let Some(t) = c.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if t.to_lowercase() != name.to_lowercase() {
+            continue;
+        }
+        let Some(st) = c.get("status").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(generation) = obj.pointer("/metadata/generation").and_then(Value::as_i64) {
+            if let Some(og) = observed_generation(obj, c) {
+                if og < generation {
+                    return false;
+                }
+            }
+        }
+        return st.to_lowercase() == status.to_lowercase();
+    }
+    false
+}
+
+/// `JSONPathWait.checkCondition` (json.go).
+pub fn check_jsonpath(j: &JsonPath, obj: &Value, want: Option<&str>) -> Result<bool> {
+    let results = j.find_results(obj).map_err(anyhow::Error::msg)?;
+    if results.is_empty() || results[0].is_empty() {
+        return Ok(false);
+    }
+    if results.len() > 1 {
+        anyhow::bail!("given jsonpath expression matches more than one list");
+    }
+    if results[0].len() > 1 {
+        anyhow::bail!("given jsonpath expression matches more than one value");
+    }
+    let Some(want) = want else {
+        return Ok(true);
+    };
+    let s = match &results[0][0] {
+        Value::Object(_) | Value::Array(_) => {
+            anyhow::bail!("jsonpath leads to a nested object or list which is not supported")
+        }
+        Value::String(s) => s.clone(),
+        Value::Null => "<nil>".to_string(),
+        other => other.to_string(),
+    };
+    Ok(s.trim() == want.trim())
+}
+
+/// One resolved wait target (`resource.Info`).
+struct Target {
+    mapping: ResourceMapping,
+    namespace: String,
+    name: String,
+}
+
+/// Options for [`execute`] (`WaitFlags`, wait.go:84).
+pub struct WaitArgs<'a> {
+    pub resources: &'a [String],
+    /// `--for`
+    pub for_condition: &'a str,
+    pub namespace: &'a str,
+    pub all_namespaces: bool,
+    /// `--all`: select every object of the type.
+    pub all: bool,
+    pub timeout: &'a str,
+    pub selector: Option<&'a str>,
+}
+
+/// `ToOptions` timeout rules: negative means one week; zero checks once.
+fn effective_timeout(timeout: &str) -> Result<Duration> {
+    if timeout.trim().starts_with('-') {
+        return Ok(Duration::from_secs(168 * 3600));
+    }
+    parse_duration(timeout)
+}
+
+/// Wait for a specific condition on resources (`WaitOptions.RunWait`).
+pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
+    if args.for_condition.is_empty() {
+        anyhow::bail!("--for must be specified");
+    }
+    let cond = parse_for(args.for_condition)?;
+    let timeout = effective_timeout(args.timeout)?;
+    let deadline = Instant::now() + timeout;
+    let mapper = RestMapper::from_server(client).await?;
+    let (want_type, names) = split_args(args.resources)?;
+
+    let is_delete = matches!(cond, WaitFor::Delete);
+    let mut targets: Vec<Target> = Vec::new();
+    for (rtype, name) in want_type_names(&want_type, &names) {
+        let m = mapper.resolve(&rtype).ok_or_else(|| {
+            anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
+        })?;
+        let ns = if args.all_namespaces {
+            None
         } else {
-            anyhow::bail!("Must specify --for=condition or --for=delete");
+            Some(args.namespace)
+        };
+        match name {
+            Some(n) => targets.push(Target {
+                mapping: m.clone(),
+                namespace: args.namespace.to_string(),
+                name: n,
+            }),
+            None => {
+                if !args.all && args.selector.is_none() {
+                    anyhow::bail!("resource(s) were provided, but no name was specified");
+                }
+                // `create` polls the finder until something shows up.
+                loop {
+                    let q = label_selector_query(args.selector);
+                    let items = list_value(client, m, ns, args.all_namespaces, &q).await?;
+                    for it in &items {
+                        if let Some(n) = value_name(it) {
+                            targets.push(Target {
+                                mapping: m.clone(),
+                                namespace: value_namespace(it)
+                                    .unwrap_or_else(|| args.namespace.to_string()),
+                                name: n,
+                            });
+                        }
+                    }
+                    if !targets.is_empty() || !matches!(cond, WaitFor::Create) {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        anyhow::bail!("timed out waiting for the condition");
+                    }
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+            }
         }
     }
+    if targets.is_empty() && !is_delete {
+        anyhow::bail!("no matching resources found");
+    }
 
+    let jp = match &cond {
+        WaitFor::JsonPath { expr, .. } => Some(new_jsonpath_parser(expr)?),
+        _ => None,
+    };
+
+    for t in &targets {
+        let label = resource_label(&t.mapping, &t.name);
+        let timed_out = || {
+            anyhow::anyhow!(
+                "timed out waiting for the condition on {}/{}",
+                t.mapping.plural,
+                t.name
+            )
+        };
+        let mut first = true;
+        loop {
+            let got = fetch(client, t).await;
+            match (&cond, got) {
+                (WaitFor::Delete, Err(GetError::NotFound(_))) => break,
+                (WaitFor::Delete, Err(GetError::Other(e))) => return Err(e),
+                (WaitFor::Delete, Ok(_)) => {}
+                (WaitFor::Create, Ok(_)) => break,
+                (WaitFor::Create, Err(GetError::NotFound(_))) => {}
+                (_, Err(GetError::NotFound(status))) => {
+                    // preconditionFunc: the object disappeared. Render the
+                    // server's Status message (#4756) via `map_get_error`.
+                    return Err(crate::ops::map_get_error(GetError::NotFound(status)));
+                }
+                (_, Err(GetError::Other(e))) => return Err(e),
+                (WaitFor::Condition { name, status }, Ok(o)) => {
+                    if check_named_condition(&o, name, status) {
+                        break;
+                    }
+                }
+                (WaitFor::JsonPath { value, .. }, Ok(o)) => {
+                    let j = jp.as_ref().expect("jsonpath parsed above");
+                    if check_jsonpath(j, &o, value.as_deref())? {
+                        break;
+                    }
+                }
+            }
+            if first && timeout.is_zero() {
+                anyhow::bail!("condition not met for {label}");
+            }
+            first = false;
+            if Instant::now() >= deadline {
+                return Err(timed_out());
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        println!("{label} condition met");
+    }
     Ok(())
 }
 
-async fn wait_for_deletion(
-    client: &ApiClient,
-    resource_type: &str,
-    name: Option<&str>,
-    namespace: &str,
-    _selector: Option<&str>,
-    start: Instant,
-    timeout: Duration,
-) -> Result<()> {
-    let (api_path, resource_name) = parse_resource_type(resource_type)?;
+async fn fetch(client: &ApiClient, t: &Target) -> Result<Value, GetError> {
+    let path = build_path(&t.mapping, Some(&t.namespace), Some(&t.name));
+    client.get::<Value>(&path).await
+}
 
-    loop {
-        if start.elapsed() > timeout {
-            anyhow::bail!("Timeout waiting for deletion");
-        }
-
-        let path = if let Some(n) = name {
-            format!(
-                "/{}/namespaces/{}/{}/{}",
-                api_path, namespace, resource_name, n
-            )
-        } else {
-            format!("/{}/namespaces/{}/{}", api_path, namespace, resource_name)
-        };
-
-        match client.get::<Value>(&path).await {
-            Err(GetError::NotFound(_)) => {
-                println!("{}/{} deleted", resource_type, name.unwrap_or("*"));
-                return Ok(());
-            }
-            Err(GetError::Other(e)) => return Err(e),
-            Ok(_) => {
-                // Still exists, wait and retry
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
+/// Split positional args into the `TYPE` and optional NAMEs
+/// (`ResourceTypeOrNameArgs`): `type/name type/name2` or `type name...`.
+fn split_args(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
+    if args.is_empty() {
+        anyhow::bail!("You must provide one or more resources by argument or filename.");
+    }
+    if args[0].contains('/') {
+        Ok((args.to_vec(), Vec::new()))
+    } else {
+        Ok((vec![args[0].clone()], args[1..].to_vec()))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn wait_for_condition(
-    client: &ApiClient,
-    resource_type: &str,
-    name: Option<&str>,
-    namespace: &str,
-    _selector: Option<&str>,
-    condition: &str,
-    start: Instant,
-    timeout: Duration,
-) -> Result<()> {
-    let (api_path, resource_name) = parse_resource_type(resource_type)?;
-
-    // Parse condition (e.g., "Ready", "condition=Ready", "condition=Ready=true")
-    let (condition_type, expected_status) = parse_condition(condition);
-
-    loop {
-        if start.elapsed() > timeout {
-            anyhow::bail!("Timeout waiting for condition {}", condition);
-        }
-
-        let path = if let Some(n) = name {
-            format!(
-                "/{}/namespaces/{}/{}/{}",
-                api_path, namespace, resource_name, n
-            )
-        } else {
-            format!("/{}/namespaces/{}/{}", api_path, namespace, resource_name)
-        };
-
-        let resource: Value = client.get(&path).await.map_err(crate::ops::map_get_error)?;
-
-        // Check if condition is met
-        if check_condition(&resource, condition_type, expected_status)? {
-            println!(
-                "{}/{} condition met: {}",
-                resource_type,
-                name.unwrap_or("*"),
-                condition
-            );
-            return Ok(());
-        }
-
-        // Wait and retry
-        tokio::time::sleep(Duration::from_millis(500)).await;
+fn want_type_names(types: &[String], names: &[String]) -> Vec<(String, Option<String>)> {
+    if names.is_empty() {
+        types
+            .iter()
+            .map(|t| match t.split_once('/') {
+                Some((r, n)) => (r.to_string(), Some(n.to_string())),
+                None => (t.clone(), None),
+            })
+            .collect()
+    } else {
+        names
+            .iter()
+            .map(|n| (types[0].clone(), Some(n.clone())))
+            .collect()
     }
 }
 

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
+| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
 | Upstream tests | each plugin's `*_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh scheduler` |
@@ -10,7 +10,7 @@
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-321 cases over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+672 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -34,8 +34,23 @@ reasons), PreScore status, raw score and normalized score.
   `fit.go:63-92`/`:224`), BalancedAllocation honours it. Faithful to upstream
   even though it looks like an upstream bug.
 
+- `labels.NewRequirement` error value: an absent `values` is a Go nil slice and
+  prints `null`, an explicit `values: []` prints `[]` (InterPodAffinity
+  PreFilter/PreScore parse errors; fixed in `common::types`).
+
+## Handle-based plugins
+ImageLocality, InterPodAffinity and PodTopologySpread need a framework handle.
+The oracle builds one like `plugintesting.SetupPluginWithInformers` (a
+`cache.NewSnapshot` shared lister plus a fake informer factory holding the
+case's namespaces). 351 more cases (seed 20261202): required and preferred
+(anti-)affinity, namespaces / namespaceSelector, matchLabelKeys /
+mismatchLabelKeys, existing pods' terms (symmetry, hard weight, ignore
+preferred), invalid selectors; topology spread with hard and soft constraints,
+minDomains, node inclusion policies, label keys, default constraints (List and
+System); image locality with shared, tiny and huge images. 0 pinned divergences.
+
 ## Not covered (issues filed)
-InterPodAffinity, PodTopologySpread, VolumeBinding/Restrictions/Zone,
-DynamicResources, ImageLocality, preemption and nominated-node behaviour, the
-scheduling queue and `Handle`-dependent plugins, NodeAffinity PreScore parse
-errors (an Error status upstream).
+VolumeBinding/Restrictions/Zone/NodeVolumeLimits, DynamicResources,
+preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
+hints), Services/controller-derived default selectors for PodTopologySpread
+scoring, NodeAffinity PreScore parse errors (an Error status upstream).

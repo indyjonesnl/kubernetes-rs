@@ -13,13 +13,21 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"testing"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/scheduler/apis/config"
+	"k8s.io/kubernetes/pkg/scheduler/backend/cache"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/imagelocality"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/interpodaffinity"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/podtopologyspread"
+	plugintesting "k8s.io/kubernetes/pkg/scheduler/framework/plugins/testing"
+	schedruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
+	schedmetrics "k8s.io/kubernetes/pkg/scheduler/metrics"
 	plfeature "k8s.io/kubernetes/pkg/scheduler/framework/plugins/feature"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodeaffinity"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodename"
@@ -36,6 +44,9 @@ type Case struct {
 	Nodes  []v1.Node       `json:"nodes"`
 	Pods   []v1.Pod        `json:"pods"`
 	Args   json.RawMessage `json:"args"`
+	// Namespaces known to the informer factory (InterPodAffinity's
+	// namespaceSelector resolution).
+	Namespaces []v1.Namespace `json:"namespaces"`
 }
 
 type St struct {
@@ -118,20 +129,109 @@ func newPlugin(c Case, fts plfeature.Features) (fwk.Plugin, error) {
 	return nil, fmt.Errorf("unknown plugin %s", c.Plugin)
 }
 
+// newHandlePlugin builds the plugins that need a framework handle (a snapshot
+// shared lister and an informer factory), the way plugintesting does.
+func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (fwk.Plugin, bool, error) {
+	ctx := context.Background()
+	t := &testing.T{}
+	var objs []runtime.Object
+	for i := range c.Namespaces {
+		objs = append(objs, &c.Namespaces[i])
+	}
+	switch c.Plugin {
+	case "ImageLocality":
+		return plugintesting.SetupPluginWithInformers(ctx, t, func(ctx context.Context, a runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
+			return imagelocality.New(ctx, a, h)
+		}, nil, snapshot, objs), true, nil
+	case "InterPodAffinity":
+		a := &config.InterPodAffinityArgs{HardPodAffinityWeight: 1}
+		if len(c.Args) > 0 {
+			var in struct {
+				Hard    *int32 `json:"hardPodAffinityWeight"`
+				Ignore  bool   `json:"ignorePreferredTermsOfExistingPods"`
+			}
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				return nil, true, err
+			}
+			if in.Hard != nil {
+				a.HardPodAffinityWeight = *in.Hard
+			}
+			a.IgnorePreferredTermsOfExistingPods = in.Ignore
+		}
+		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, interpodaffinity.New), a, snapshot, objs), true, nil
+	case "PodTopologySpread":
+		a := &config.PodTopologySpreadArgs{DefaultingType: config.ListDefaulting}
+		if len(c.Args) > 0 {
+			var in struct {
+				Defaulting  string                    `json:"defaultingType"`
+				Constraints []v1.TopologySpreadConstraint `json:"defaultConstraints"`
+			}
+			if err := json.Unmarshal(c.Args, &in); err != nil {
+				return nil, true, err
+			}
+			if in.Defaulting != "" {
+				a.DefaultingType = config.PodTopologySpreadConstraintsDefaulting(in.Defaulting)
+			}
+			a.DefaultConstraints = in.Constraints
+		}
+		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, podtopologyspread.New), a, snapshot, objs), true, nil
+	}
+	return nil, false, nil
+}
+
 func run(c Case, fts plfeature.Features) Out {
 	o := Out{ID: c.ID, Nodes: []NodeOut{}}
-	pl, err := newPlugin(c, fts)
-	if err != nil {
-		o.Error = "new: " + err.Error()
-		return o
-	}
 	var pod v1.Pod
 	if err := json.Unmarshal(c.Pod, &pod); err != nil {
 		o.Error = "pod: " + err.Error()
 		return o
 	}
-	infos := make([]fwk.NodeInfo, 0, len(c.Nodes))
+	var pl fwk.Plugin
+	var infos []fwk.NodeInfo
+	var podPtrs []*v1.Pod
+	for i := range c.Pods {
+		podPtrs = append(podPtrs, &c.Pods[i])
+	}
+	var nodePtrs []*v1.Node
 	for i := range c.Nodes {
+		nodePtrs = append(nodePtrs, &c.Nodes[i])
+	}
+	snapshot := cache.NewSnapshot(podPtrs, nodePtrs)
+	hp, isHandle, herr := newHandlePlugin(c, fts, snapshot)
+	if herr != nil {
+		o.Error = "new: " + herr.Error()
+		return o
+	}
+	if isHandle {
+		pl = hp
+		all, err := snapshot.NodeInfos().List()
+		if err != nil {
+			o.Error = "snapshot: " + err.Error()
+			return o
+		}
+		// Report in the case's node order.
+		byName := map[string]fwk.NodeInfo{}
+		for _, ni := range all {
+			if ni.Node() == nil {
+				continue
+			}
+			byName[ni.Node().Name] = ni
+		}
+		for i := range c.Nodes {
+			infos = append(infos, byName[c.Nodes[i].Name])
+		}
+	} else {
+		var err error
+		pl, err = newPlugin(c, fts)
+		if err != nil {
+			o.Error = "new: " + err.Error()
+			return o
+		}
+	}
+	for i := range c.Nodes {
+		if isHandle {
+			break
+		}
 		var on []*v1.Pod
 		for j := range c.Pods {
 			if c.Pods[j].Spec.NodeName == c.Nodes[i].Name {
@@ -201,6 +301,7 @@ func run(c Case, fts plfeature.Features) Out {
 }
 
 func main() {
+	schedmetrics.Register()
 	b, err := os.ReadFile(os.Args[1])
 	if err != nil {
 		panic(err)

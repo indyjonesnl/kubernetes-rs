@@ -277,5 +277,235 @@ for i in range(20):
     ps = [hp(rnd.choice([8080, 9090, 7000]), rnd.choice(["TCP", "UDP"]), rnd.choice([None, "10.0.0.1", "0.0.0.0", "10.0.0.2"])) for _ in range(rnd.randint(1, 3))]
     add("NodePorts", f"rand-{i}", pod(containers=[ctr(ports=ps)]))
 
+
+# =====================================================================
+# Handle-based plugins: ImageLocality, InterPodAffinity, PodTopologySpread.
+# Own RNG so the cases above keep their exact content.
+# =====================================================================
+rnd2 = random.Random(20261202)
+MB = 1024 * 1024
+def lpod(name, labels=None, ns="default", node_name=None, containers=None, **spec):
+    p = pod(name, containers, **spec)
+    p["metadata"]["namespace"] = ns
+    if labels: p["metadata"]["labels"] = labels
+    if node_name: p["spec"]["nodeName"] = node_name
+    return p
+NAMESPACES = [
+  {"metadata": {"name": "default", "labels": {"team": "x", "kubernetes.io/metadata.name": "default"}}},
+  {"metadata": {"name": "ns-a", "labels": {"team": "a", "kubernetes.io/metadata.name": "ns-a"}}},
+  {"metadata": {"name": "ns-b", "labels": {"team": "b", "kubernetes.io/metadata.name": "ns-b"}}},
+]
+def add2(plugin, id, p, args=None, nodes=None, pods=None):
+    c = {"id": f"{plugin}/{id}", "plugin": plugin, "pod": p,
+         "nodes": NODES if nodes is None else nodes, "pods": [] if pods is None else pods,
+         "args": args or {}, "namespaces": NAMESPACES}
+    cases.append(c)
+
+# ---- ImageLocality
+P = "ImageLocality"
+def img(names, mb): return {"names": names, "sizeBytes": int(mb * MB)}
+def with_images(n, images):
+    n = json.loads(json.dumps(n)); n["status"]["images"] = images; return n
+IMG_NODES = [
+  with_images(NODES[0], [img(["busybox:latest", "docker.io/library/busybox:latest"], 40), img(["nginx:1.25"], 150), img(["registry.k8s.io/pause:3.9"], 1)]),
+  with_images(NODES[1], [img(["nginx:1.25"], 150), img(["redis:7"], 900)]),
+  with_images(NODES[3], [img(["busybox:latest"], 40), img(["nginx:1.25"], 150), img(["redis:7"], 900), img(["big:1"], 3000)]),
+  with_images(NODES[4], [img(["tiny:1"], 5), img(["app@sha256:abcd"], 300)]),
+  NODES[5], NODES[7],
+]
+imgs = ["busybox", "busybox:latest", "nginx:1.25", "nginx", "redis:7", "big:1", "tiny:1", "app@sha256:abcd",
+        "docker.io/library/busybox:latest", "registry.k8s.io/pause:3.9", "unknown:1"]
+for i, im in enumerate(imgs):
+    add2(P, f"single-{i}", pod(containers=[ctr(image=im)]), nodes=IMG_NODES)
+add2(P, "multi", pod(containers=[ctr("a", image="busybox:latest"), ctr("b", image="nginx:1.25")]), nodes=IMG_NODES)
+add2(P, "init", pod(containers=[ctr("a", image="busybox:latest")], initContainers=[ctr("i", image="redis:7")]), nodes=IMG_NODES)
+add2(P, "dup", pod(containers=[ctr("a", image="nginx:1.25"), ctr("b", image="nginx:1.25")]), nodes=IMG_NODES)
+add2(P, "empty-nodes", pod(containers=[ctr(image="busybox:latest")]), nodes=NODES)
+add2(P, "single-node", pod(containers=[ctr(image="busybox:latest")]), nodes=IMG_NODES[:1])
+for i in range(25):
+    cs = [ctr(f"c{j}", image=rnd2.choice(imgs)) for j in range(rnd2.randint(1, 4))]
+    ins = [ctr("i", image=rnd2.choice(imgs))] if rnd2.random() < .3 else []
+    add2(P, f"rand-{i}", pod(containers=cs, **({"initContainers": ins} if ins else {})), nodes=rnd2.sample(IMG_NODES, rnd2.randint(1, len(IMG_NODES))))
+
+# ---- InterPodAffinity
+P = "InterPodAffinity"
+EXISTING = [
+  lpod("e1", {"app": "web", "tier": "fe"}, node_name="n1"),
+  lpod("e2", {"app": "web", "tier": "fe"}, node_name="n5"),
+  lpod("e3", {"app": "db"}, node_name="n2"),
+  lpod("e4", {"app": "web"}, ns="ns-a", node_name="n4"),
+  lpod("e5", {"app": "cache"}, ns="ns-b", node_name="n8"),
+  lpod("e6", {"app": "anti"}, node_name="n1", affinity={"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
+      {"labelSelector": {"matchLabels": {"app": "web"}}, "topologyKey": "zone"}]}}),
+  lpod("e7", {"app": "aff"}, node_name="n5", affinity={"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [
+      {"labelSelector": {"matchLabels": {"app": "web"}}, "topologyKey": "zone"}],
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+      {"weight": 7, "podAffinityTerm": {"labelSelector": {"matchLabels": {"app": "web"}}, "topologyKey": "zone"}}]}}),
+  lpod("e8", {"app": "panti"}, node_name="n4", affinity={"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
+      {"weight": 5, "podAffinityTerm": {"labelSelector": {"matchLabels": {"app": "web"}}, "topologyKey": "kubernetes.io/hostname"}}]}}),
+]
+def term(sel, key="zone", **k):
+    t = {"labelSelector": sel, "topologyKey": key}; t.update(k); return t
+def paff(req=None, pref=None): 
+    a = {}
+    if req: a["requiredDuringSchedulingIgnoredDuringExecution"] = req
+    if pref: a["preferredDuringSchedulingIgnoredDuringExecution"] = [{"weight": w, "podAffinityTerm": t} for w, t in pref]
+    return a
+def ipod(name, labels=None, aff=None, anti=None, ns="default"):
+    a = {}
+    if aff: a["podAffinity"] = aff
+    if anti: a["podAntiAffinity"] = anti
+    return lpod(name, labels, ns=ns, **({"affinity": a} if a else {}))
+web = {"matchLabels": {"app": "web"}}
+ipa = {
+ "no-affinity": ipod("p"),
+ "no-affinity-matches-existing-anti": ipod("p", {"app": "web"}),
+ "no-affinity-label-nomatch": ipod("p", {"app": "zzz"}),
+ "req-affinity-zone": ipod("p", aff=paff(req=[term(web)])),
+ "req-affinity-host": ipod("p", aff=paff(req=[term(web, "kubernetes.io/hostname")])),
+ "req-affinity-nomatch": ipod("p", aff=paff(req=[term({"matchLabels": {"app": "nothing"}})])),
+ "req-affinity-self": ipod("p", {"app": "self"}, aff=paff(req=[term({"matchLabels": {"app": "self"}})])),
+ "req-affinity-self-ns-mismatch": ipod("p", {"app": "self"}, ns="ns-a", aff=paff(req=[term({"matchLabels": {"app": "self"}})])),
+ "req-anti-zone": ipod("p", anti=paff(req=[term(web)])),
+ "req-anti-host": ipod("p", anti=paff(req=[term(web, "kubernetes.io/hostname")])),
+ "req-anti-nomatch": ipod("p", anti=paff(req=[term({"matchLabels": {"app": "nothing"}})])),
+ "req-both": ipod("p", aff=paff(req=[term({"matchLabels": {"app": "db"}})]), anti=paff(req=[term(web, "kubernetes.io/hostname")])),
+ "pref-affinity": ipod("p", aff=paff(pref=[(10, term(web))])),
+ "pref-anti": ipod("p", anti=paff(pref=[(10, term(web))])),
+ "pref-both": ipod("p", aff=paff(pref=[(10, term(web)), (3, term({"matchLabels": {"app": "db"}}, "kubernetes.io/hostname"))]), anti=paff(pref=[(6, term({"matchLabels": {"app": "cache"}}, "zone", namespaces=["ns-b"]))])),
+ "ns-list": ipod("p", aff=paff(req=[term(web, namespaces=["ns-a"])])),
+ "ns-list-two": ipod("p", aff=paff(req=[term(web, namespaces=["ns-a", "default"])])),
+ "ns-selector-team-a": ipod("p", aff=paff(req=[term(web, namespaceSelector={"matchLabels": {"team": "a"}})])),
+ "ns-selector-all": ipod("p", aff=paff(req=[term(web, namespaceSelector={})])),
+ "ns-selector-and-list": ipod("p", aff=paff(req=[term(web, namespaces=["default"], namespaceSelector={"matchLabels": {"team": "b"}})])),
+ "ns-selector-nomatch": ipod("p", aff=paff(req=[term(web, namespaceSelector={"matchLabels": {"team": "zzz"}})])),
+ "ns-selector-expr": ipod("p", aff=paff(req=[term(web, namespaceSelector={"matchExpressions": [{"key": "team", "operator": "In", "values": ["a", "b"]}]})])),
+ "missing-topology-key": ipod("p", aff=paff(req=[term(web, "no-such-key")])),
+ "anti-missing-topology-key": ipod("p", anti=paff(req=[term(web, "no-such-key")])),
+ "expr-selector": ipod("p", aff=paff(req=[term({"matchExpressions": [{"key": "app", "operator": "In", "values": ["web", "db"]}]})])),
+ "expr-notin": ipod("p", aff=paff(req=[term({"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["web"]}]}, "kubernetes.io/hostname")])),
+ "expr-exists": ipod("p", aff=paff(req=[term({"matchExpressions": [{"key": "tier", "operator": "Exists"}]})])),
+ "empty-selector": ipod("p", aff=paff(req=[term({})])),
+ "nil-selector": ipod("p", aff=paff(req=[{"topologyKey": "zone"}])),
+ "bad-selector-op": ipod("p", aff=paff(req=[term({"matchExpressions": [{"key": "app", "operator": "Bogus", "values": ["x"]}]})])),
+ "bad-selector-in-novalues": ipod("p", aff=paff(req=[term({"matchExpressions": [{"key": "app", "operator": "In"}]})])),
+ "bad-selector-pref": ipod("p", aff=paff(pref=[(5, term({"matchExpressions": [{"key": "app", "operator": "Bogus", "values": ["x"]}]}))])),
+ "bad-nsselector": ipod("p", aff=paff(req=[term(web, namespaceSelector={"matchExpressions": [{"key": "team", "operator": "Bogus", "values": ["x"]}]})])),
+ "matchLabelKeys": ipod("p", {"app": "web"}, aff=paff(req=[term({"matchLabels": {"tier": "fe"}}, matchLabelKeys=["app"])])),
+ "mismatchLabelKeys": ipod("p", {"app": "db"}, anti=paff(req=[term({"matchLabels": {"tier": "fe"}}, mismatchLabelKeys=["app"])])),
+ "matchLabelKeys-missing-key": ipod("p", {"x": "y"}, aff=paff(req=[term(web, matchLabelKeys=["app"])])),
+ "labelkeys-pref": ipod("p", {"app": "web"}, aff=paff(pref=[(4, term({"matchLabels": {"tier": "fe"}}, matchLabelKeys=["app"]))])),
+ "weights-mixed": ipod("p", aff=paff(pref=[(100, term(web)), (1, term({"matchLabels": {"app": "db"}}))]), anti=paff(pref=[(50, term(web, "kubernetes.io/hostname"))])),
+}
+for k, v in ipa.items():
+    add2(P, k, v, pods=EXISTING)
+    add2(P, k + "/hard0", v, args={"hardPodAffinityWeight": 0}, pods=EXISTING)
+    add2(P, k + "/hard100-ignore", v, args={"hardPodAffinityWeight": 100, "ignorePreferredTermsOfExistingPods": True}, pods=EXISTING)
+add2(P, "no-existing-pods-self", ipa["req-affinity-self"], pods=[])
+add2(P, "no-existing-pods-aff", ipa["req-affinity-zone"], pods=[])
+add2(P, "existing-with-unscheduled-node", ipa["req-affinity-zone"], pods=EXISTING + [lpod("ghost", {"app": "web"}, node_name="gone")])
+def rsel():
+    k = rnd2.choice(["app", "tier"]); vs = {"app": ["web", "db", "cache", "anti"], "tier": ["fe", "be"]}[k]
+    op = rnd2.choice(["In", "NotIn", "Exists", "DoesNotExist", "eq"])
+    if op == "eq": return {"matchLabels": {k: rnd2.choice(vs)}}
+    if op in ("Exists", "DoesNotExist"): return {"matchExpressions": [{"key": k, "operator": op}]}
+    return {"matchExpressions": [{"key": k, "operator": op, "values": rnd2.sample(vs, rnd2.randint(1, len(vs)))}]}
+def rterm():
+    t = term(rsel(), rnd2.choice(["zone", "kubernetes.io/hostname", "zone", "rack"]))
+    r = rnd2.random()
+    if r < .2: t["namespaces"] = rnd2.sample(["default", "ns-a", "ns-b"], rnd2.randint(1, 2))
+    elif r < .4: t["namespaceSelector"] = rnd2.choice([{}, {"matchLabels": {"team": "a"}}, {"matchLabels": {"team": "x"}}])
+    return t
+for i in range(60):
+    aff = anti = None
+    if rnd2.random() < .5: aff = paff(req=[rterm() for _ in range(rnd2.randint(0, 2))] or None, pref=[(rnd2.randint(1, 100), rterm()) for _ in range(rnd2.randint(0, 2))] or None)
+    if rnd2.random() < .5: anti = paff(req=[rterm() for _ in range(rnd2.randint(0, 2))] or None, pref=[(rnd2.randint(1, 100), rterm()) for _ in range(rnd2.randint(0, 2))] or None)
+    lab = rnd2.choice([{"app": "web"}, {"app": "db", "tier": "be"}, {"tier": "fe"}, {}])
+    add2(P, f"rand-{i}", ipod("p", lab or None, aff or None, anti or None, ns=rnd2.choice(["default", "default", "ns-a"])), pods=EXISTING)
+
+# ---- PodTopologySpread
+P = "PodTopologySpread"
+PTS_NODES = [
+  node("n1", {"zone": "a", "rack": "r1"}),
+  node("n2", {"zone": "a", "rack": "r2"}),
+  node("n3", {"zone": "b", "rack": "r1"}),
+  node("n4", {"zone": "b"}, taints=[{"key": "dedicated", "value": "gpu", "effect": "NoSchedule"}]),
+  node("n5", {"zone": "c"}),
+  node("n6", {"rack": "r9"}),
+  node("n7", {"zone": "a", "disk": "ssd"}),
+]
+PTS_PODS = [
+  lpod("s1", {"app": "web"}, node_name="n1"), lpod("s2", {"app": "web"}, node_name="n1"),
+  lpod("s3", {"app": "web"}, node_name="n2"), lpod("s4", {"app": "web"}, node_name="n3"),
+  lpod("s5", {"app": "db"}, node_name="n3"), lpod("s6", {"app": "web"}, node_name="n4"),
+  lpod("s7", {"app": "web"}, ns="ns-a", node_name="n5"), lpod("s8", {"app": "web", "ver": "1"}, node_name="n5"),
+  lpod("s9", {"app": "web", "ver": "2"}, node_name="n7"),
+]
+def tsc(skew=1, key="zone", when="DoNotSchedule", sel=web, **k):
+    c = {"maxSkew": skew, "topologyKey": key, "whenUnsatisfiable": when}
+    if sel is not None: c["labelSelector"] = sel
+    c.update(k); return c
+def tpod(cs, labels=None, **spec): return lpod("p", labels or {"app": "web"}, topologySpreadConstraints=cs, **spec)
+pts = {
+ "none": lpod("p", {"app": "web"}),
+ "zone-skew1": tpod([tsc()]),
+ "zone-skew2": tpod([tsc(2)]),
+ "zone-skew3": tpod([tsc(3)]),
+ "host-skew1": tpod([tsc(1, "kubernetes.io/hostname")]),
+ "rack": tpod([tsc(1, "rack")]),
+ "zone-anyway": tpod([tsc(1, "zone", "ScheduleAnyway")]),
+ "host-anyway": tpod([tsc(1, "kubernetes.io/hostname", "ScheduleAnyway")]),
+ "both-hard": tpod([tsc(1, "zone"), tsc(1, "kubernetes.io/hostname")]),
+ "hard-and-soft": tpod([tsc(1, "zone"), tsc(1, "kubernetes.io/hostname", "ScheduleAnyway")]),
+ "two-soft": tpod([tsc(1, "zone", "ScheduleAnyway"), tsc(2, "rack", "ScheduleAnyway")]),
+ "mindomains2": tpod([tsc(1, "zone", minDomains=2)]),
+ "mindomains5": tpod([tsc(1, "zone", minDomains=5)]),
+ "mindomains-anyway": tpod([tsc(1, "zone", "ScheduleAnyway", minDomains=5)]),
+ "sel-db": tpod([tsc(1, "zone", sel={"matchLabels": {"app": "db"}})]),
+ "sel-nomatch": tpod([tsc(1, "zone", sel={"matchLabels": {"app": "nothing"}})]),
+ "sel-nil": tpod([tsc(1, "zone", sel=None)]),
+ "sel-empty": tpod([tsc(1, "zone", sel={})]),
+ "sel-expr": tpod([tsc(1, "zone", sel={"matchExpressions": [{"key": "app", "operator": "In", "values": ["web", "db"]}]})]),
+ "sel-bad": tpod([tsc(1, "zone", sel={"matchExpressions": [{"key": "app", "operator": "Bogus", "values": ["x"]}]})]),
+ "sel-bad-soft": tpod([tsc(1, "zone", "ScheduleAnyway", sel={"matchExpressions": [{"key": "app", "operator": "Bogus", "values": ["x"]}]})]),
+ "matchLabelKeys": tpod([tsc(1, "zone", matchLabelKeys=["ver"])], {"app": "web", "ver": "1"}),
+ "matchLabelKeys-missing": tpod([tsc(1, "zone", matchLabelKeys=["nokey"])], {"app": "web"}),
+ "matchLabelKeys-nosel": tpod([tsc(1, "zone", sel=None, matchLabelKeys=["app"])], {"app": "web"}),
+ "nodeaffinity-ignore": tpod([tsc(1, "zone", nodeAffinityPolicy="Ignore")], nodeSelector={"zone": "a"}),
+ "nodeaffinity-honor": tpod([tsc(1, "zone", nodeAffinityPolicy="Honor")], nodeSelector={"zone": "a"}),
+ "nodeaffinity-default": tpod([tsc(1, "zone")], nodeSelector={"zone": "a"}),
+ "nodetaints-honor": tpod([tsc(1, "zone", nodeTaintsPolicy="Honor")]),
+ "nodetaints-ignore": tpod([tsc(1, "zone", nodeTaintsPolicy="Ignore")]),
+ "nodetaints-honor-tolerated": tpod([tsc(1, "zone", nodeTaintsPolicy="Honor")], tolerations=[{"key": "dedicated", "operator": "Exists"}]),
+ "missing-key-hard": tpod([tsc(1, "disk")]),
+ "missing-key-soft": tpod([tsc(1, "disk", "ScheduleAnyway")]),
+ "pod-in-other-ns": lpod("p", {"app": "web"}, ns="ns-a", topologySpreadConstraints=[tsc()]),
+ "self-nomatch-labels": tpod([tsc(1, "zone")], {"app": "other"}),
+}
+for k, v in pts.items():
+    add2(P, k, v, nodes=PTS_NODES, pods=PTS_PODS)
+    add2(P, k + "/no-pods", v, nodes=PTS_NODES, pods=[])
+DEFC = [tsc(1, "zone", "ScheduleAnyway", sel=None)]
+add2(P, "default-list", lpod("p", {"app": "web"}), args={"defaultingType": "List", "defaultConstraints": DEFC}, nodes=PTS_NODES, pods=PTS_PODS)
+add2(P, "default-list-podspec-wins", tpod([tsc(2)]), args={"defaultingType": "List", "defaultConstraints": DEFC}, nodes=PTS_NODES, pods=PTS_PODS)
+add2(P, "default-system", lpod("p", {"app": "web"}), args={"defaultingType": "System"}, nodes=PTS_NODES, pods=PTS_PODS)
+add2(P, "default-system-nolabels", lpod("p"), args={"defaultingType": "System"}, nodes=PTS_NODES, pods=PTS_PODS)
+add2(P, "default-list-nolabels", lpod("p"), args={"defaultingType": "List", "defaultConstraints": DEFC}, nodes=PTS_NODES, pods=PTS_PODS)
+for i in range(60):
+    cs = []
+    for _ in range(rnd2.randint(1, 3)):
+        extra = {}
+        if rnd2.random() < .2: extra["minDomains"] = rnd2.randint(1, 5)
+        if rnd2.random() < .2: extra["nodeAffinityPolicy"] = rnd2.choice(["Honor", "Ignore"])
+        if rnd2.random() < .2: extra["nodeTaintsPolicy"] = rnd2.choice(["Honor", "Ignore"])
+        when = rnd2.choice(["DoNotSchedule", "ScheduleAnyway"])
+        if when == "ScheduleAnyway": extra.pop("minDomains", None)
+        cs.append(tsc(rnd2.randint(1, 3), rnd2.choice(["zone", "kubernetes.io/hostname", "rack", "disk"]), when,
+                      rnd2.choice([web, {"matchLabels": {"app": "db"}}, {}, None]), **extra))
+    spec = {}
+    if rnd2.random() < .3: spec["nodeSelector"] = {"zone": rnd2.choice(["a", "b", "c"])}
+    if rnd2.random() < .2: spec["tolerations"] = [{"key": "dedicated", "operator": "Exists"}]
+    add2(P, f"rand-{i}", lpod("p", rnd2.choice([{"app": "web"}, {"app": "web", "ver": "1"}, {"app": "db"}]), topologySpreadConstraints=cs, **spec), nodes=PTS_NODES, pods=PTS_PODS)
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

@@ -96,3 +96,34 @@ fn label_selector_as_selector_string() {
         .unwrap_err()
         .contains("values set can't be empty"));
 }
+
+/// `labels.NewRequirement` (`labels/selector.go:200`) reports the values it was
+/// given: a Go nil slice marshals to `null`, an empty one to `[]`. An absent
+/// `values` decodes to nil, so only an explicit `values: []` prints `[]`.
+#[test]
+fn in_without_values_reports_null_and_empty_values_reports_brackets() {
+    let absent = LabelSelector {
+        match_labels: None,
+        match_expressions: Some(vec![LabelSelectorRequirement {
+            key: "k".into(),
+            operator: "In".into(),
+            values: None,
+        }]),
+    };
+    assert_eq!(
+        absent.as_selector_string().unwrap_err(),
+        "values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty"
+    );
+    let empty = LabelSelector {
+        match_labels: None,
+        match_expressions: Some(vec![LabelSelectorRequirement {
+            key: "k".into(),
+            operator: "In".into(),
+            values: Some(vec![]),
+        }]),
+    };
+    assert_eq!(
+        empty.as_selector_string().unwrap_err(),
+        "values: Invalid value: []: for 'in', 'notin' operators, values set can't be empty"
+    );
+}

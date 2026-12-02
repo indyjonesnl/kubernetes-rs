@@ -334,7 +334,7 @@ impl LabelSelector {
         let mut requirements: Vec<(String, String)> = Vec::new();
         let mut errs = Vec::new();
         // `NewRequirement` (labels/selector.go:185-225).
-        let mut require = |key: &str, op: &str, values: &[String]| {
+        let mut require = |key: &str, op: &str, values: &[String], nil: bool| {
             let key_errs = is_qualified_name(key);
             if !key_errs.is_empty() {
                 errs.push(Error::invalid(&Path::new("key"), key, key_errs.join("; ")));
@@ -353,7 +353,17 @@ impl LabelSelector {
                 _ => None,
             };
             if let Some(msg) = count_error {
-                errs.push(Error::invalid(&values_path, values.to_vec(), msg));
+                // The bad value is the slice as given: a Go nil slice (absent
+                // `values`) marshals to `null`, an empty one to `[]`.
+                if nil {
+                    errs.push(Error::invalid(
+                        &values_path,
+                        crate::validation::field::BadValue::Json(serde_json::Value::Null),
+                        msg,
+                    ));
+                } else {
+                    errs.push(Error::invalid(&values_path, values.to_vec(), msg));
+                }
             }
             for value in values {
                 let value_errs = is_valid_label_value(value);
@@ -382,7 +392,7 @@ impl LabelSelector {
 
         if let Some(labels) = &self.match_labels {
             for (k, v) in labels {
-                require(k, "=", std::slice::from_ref(v));
+                require(k, "=", std::slice::from_ref(v), false);
             }
         }
         for expr in self.match_expressions.iter().flatten() {
@@ -397,7 +407,12 @@ impl LabelSelector {
                     ))
                 }
             };
-            require(&expr.key, op, expr.values.as_deref().unwrap_or_default());
+            require(
+                &expr.key,
+                op,
+                expr.values.as_deref().unwrap_or_default(),
+                expr.values.is_none(),
+            );
         }
         match errs.len() {
             0 => {}

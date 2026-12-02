@@ -24,10 +24,20 @@ use kubernetes_rs_scheduler::score::{ResourceAllocationScorer, Strategy};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
-struct EmptyListers;
+/// The handle's listers: no services or controllers, and the case's
+/// namespaces (`SetupPluginWithInformers` feeds the namespace lister).
+struct EmptyListers {
+    namespaces: Vec<kubernetes_rs_common::resources::Namespace>,
+}
 
 #[async_trait]
 impl Handle for EmptyListers {
+    async fn list_namespaces(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::Namespace>, String> {
+        Ok(self.namespaces.clone())
+    }
+
     async fn default_selector_inputs(&self, _pod: &Pod) -> Result<DefaultSelectorInputs, String> {
         Ok(DefaultSelectorInputs {
             service_selectors: Vec::new(),
@@ -101,13 +111,43 @@ async fn rust_async(c: &Value) -> Value {
         enable_pod_level_resources: false,
     };
     let balanced_scorer = ResourceAllocationScorer::balanced(res());
+    let hard = c["args"]
+        .get("hardPodAffinityWeight")
+        .and_then(Value::as_i64)
+        .unwrap_or(1) as i32;
+    let ipa_args = kubernetes_rs_scheduler::inter_pod_affinity_score::Args {
+        hard_pod_affinity_weight: hard,
+        ignore_preferred_terms_of_existing_pods: c["args"]
+            .get("ignorePreferredTermsOfExistingPods")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    // `PodTopologySpreadArgs`: `List` (the oracle's default) uses the given
+    // constraints, `System` the built-in ones.
+    let pts_args = if c["args"].get("defaultingType").and_then(Value::as_str) == Some("System") {
+        kubernetes_rs_scheduler::pod_topology_spread_score::Args::default()
+    } else {
+        kubernetes_rs_scheduler::pod_topology_spread_score::Args {
+            default_constraints: c["args"]
+                .get("defaultConstraints")
+                .map(|v| serde_json::from_value(v.clone()).unwrap())
+                .unwrap_or_default(),
+            system_defaulted: false,
+        }
+    };
     let args = FilterPluginArgs {
+        inter_pod_affinity: ipa_args,
+        pod_topology_spread: Some(&pts_args),
         added_affinity: added.as_ref(),
         fit_scorer: Some(&fit_scorer),
         balanced_scorer: Some(&balanced_scorer),
         ..Default::default()
     };
-    let h = EmptyListers;
+    let namespaces: Vec<kubernetes_rs_common::resources::Namespace> = c
+        .get("namespaces")
+        .map(|v| serde_json::from_value(v.clone()).unwrap())
+        .unwrap_or_default();
+    let h = EmptyListers { namespaces };
     let mut state = CycleState::new();
     let mut out = Map::new();
     let mut skip_filter = false;
@@ -142,7 +182,13 @@ async fn rust_async(c: &Value) -> Value {
     if let Some(f) = new_filter_plugin(name, &args) {
         if !skip_filter {
             for (i, n) in nodes.iter().enumerate() {
-                let s = f.filter(&state, &pod, &NodeInfo::new(n, &pods)).await;
+                let s = f
+                    .filter(
+                        &state,
+                        &pod,
+                        &NodeInfo::new(n, &pods).with_all_nodes(&nodes),
+                    )
+                    .await;
                 node_out[i].insert("filter".into(), st(&s));
             }
         }
@@ -162,7 +208,11 @@ async fn rust_async(c: &Value) -> Value {
         if !skip_score {
             let mut list = Vec::new();
             for (i, n) in nodes.iter().enumerate() {
-                let (sc, s) = sp.score(&state, &pod, &NodeInfo::new(n, &pods));
+                let (sc, s) = sp.score(
+                    &state,
+                    &pod,
+                    &NodeInfo::new(n, &pods).with_all_nodes(&nodes),
+                );
                 assert!(s.is_success(), "score status {:?}", s.reasons());
                 node_out[i].insert("score".into(), json!(sc));
                 list.push(NodeScore {

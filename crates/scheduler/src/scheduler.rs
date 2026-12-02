@@ -664,6 +664,40 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         );
         queue.run();
 
+        // `CacheDebugger.ListenForSignal` (debugger.go:55-76; signal.go: SIGUSR2):
+        // compare the listers with the cache and dump both.
+        {
+            let this = Arc::clone(&self);
+            let q = Arc::clone(&queue);
+            tokio::spawn(async move {
+                let Ok(mut sig) =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())
+                else {
+                    return;
+                };
+                while sig.recv().await.is_some() {
+                    let nodes = this
+                        .data
+                        .list_nodes(this.storage_listers())
+                        .await
+                        .unwrap_or_default();
+                    let pods = this
+                        .data
+                        .list_pods(this.storage_listers())
+                        .await
+                        .unwrap_or_default();
+                    let (pending, summary) = q.pending_pods();
+                    crate::debugger::compare(&nodes, &pods, &this.cache, &pending);
+                    crate::debugger::dump_all(
+                        &this.cache,
+                        |n| q.nominated_pods_for_node(n),
+                        &pending,
+                        &summary,
+                    );
+                }
+            });
+        }
+
         let worker_queue = Arc::clone(&queue);
         let worker_self = Arc::clone(&self);
         tokio::spawn(async move {

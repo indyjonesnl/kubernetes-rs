@@ -110,9 +110,16 @@ async fn mtls_server(pki: &Pki) -> (u16, tokio::task::JoinHandle<bool>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
-        // Judge the first connection's handshake.
-        let (tcp, _) = listener.accept().await.unwrap();
-        acceptor.accept(tcp).await.is_ok()
+        // Judge the first connection's handshake; bounded so a client that
+        // never connects fails the test instead of hanging it.
+        let limit = std::time::Duration::from_secs(10);
+        let Ok(Ok((tcp, _))) = tokio::time::timeout(limit, listener.accept()).await else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(limit, acceptor.accept(tcp)).await,
+            Ok(Ok(_))
+        )
     });
     (port, task)
 }

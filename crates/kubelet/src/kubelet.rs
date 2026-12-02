@@ -509,6 +509,8 @@ pub struct Kubelet {
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
     /// Upstream: `Kubelet.runtimeState` (pkg/kubelet/runtime.go).
     pub runtime_state: crate::runtime_state::RuntimeState,
+    /// `updatePodCIDRMux` (kubelet.go:1381).
+    update_pod_cidr_mux: tokio::sync::Mutex<()>,
     /// `Kubelet.recorder` for `recordNodeStatusEvent` (kubelet_node_status.go:632).
     pub node_event_recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
     pub sync_interval: Duration,
@@ -1234,6 +1236,7 @@ impl Kubelet {
             node_capacity_info,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
+            update_pod_cidr_mux: tokio::sync::Mutex::new(()),
             runtime_state: crate::runtime_state::RuntimeState::new(
                 crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
             ),
@@ -2784,11 +2787,43 @@ impl Kubelet {
         self.publish_host_ips();
     }
 
+    /// `updatePodCIDR` (pkg/kubelet/kubelet_network.go:30-53): hand `cidr` to
+    /// the runtime when it differs from the last value, remembering it in the
+    /// runtime state. Returns whether the pod CIDR changed.
+    pub async fn update_pod_cidr(&self, cidr: &str) -> Result<bool> {
+        let _guard = self.update_pod_cidr_mux.lock().await;
+        let current = self.runtime_state.pod_cidr();
+        if current == cidr {
+            return Ok(false);
+        }
+        // kubelet -> generic runtime -> runtime shim -> network plugin.
+        self.runtime
+            .update_pod_cidr(cidr)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to update pod CIDR: {e}"))?;
+        info!(original = %current, new = %cidr, "Updating Pod CIDR");
+        self.runtime_state.set_pod_cidr(cidr);
+        Ok(true)
+    }
+
     pub async fn update_node_status(&self) -> Result<()> {
         debug!("Updating node status");
 
         let key = build_key("nodes", None, &self.node_name);
         let mut node: Node = self.storage.get(&key).await?;
+
+        // `updateNode` (kubelet_node_status.go:544-558): Pod CIDR could have
+        // been updated before, so `spec.podCIDR` alone is not enough.
+        if let Some(cidrs) = node
+            .spec
+            .as_ref()
+            .and_then(|s| s.pod_cidrs.as_ref())
+            .filter(|c| !c.is_empty())
+        {
+            if let Err(err) = self.update_pod_cidr(&cidrs.join(",")).await {
+                error!(%err, "Error updating pod CIDR");
+            }
+        }
         // `originalNode` of tryUpdateNodeStatus: change detection compares
         // against it (kubelet_node_status.go:483-531).
         let original_node = node.clone();

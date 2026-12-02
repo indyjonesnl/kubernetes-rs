@@ -59,6 +59,7 @@ finds.
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | RBAC authorizer (RuleAllows, bindings, subjects) | P1 | done (`rbac/`, 942 cases, 0 pinned, #4795) |
 | RBAC escalation (ConfirmNoEscalation, bind, escalate, Covers) | P1 | done (`rbacesc/`, 2069 cases, 0 pinned, #4795/#4824) |
+| Node authorizer (graph relationships, selectors, static node rules) | P1 | done (`authznode/`, 2151 cases, 0 pinned, #4795) |
 | Service-account authentication (JWT, bound objects, audiences) | P1 | done (`authn/`, 182 cases, 0 pinned; x509, OIDC not yet) |
 | Request authenticators (front-proxy headers, anonymous, union, group adder) | P1 | done (`authnreq/`, 126 cases, 0 pinned) |
 | Bootstrap-token authenticator | P1 | done (`authnboot/`, 133 cases, 0 pinned) |

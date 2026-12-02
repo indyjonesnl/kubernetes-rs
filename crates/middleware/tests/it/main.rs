@@ -28,6 +28,7 @@ mod lifecycle_signals;
 mod mw_unit;
 mod retry_after_filter;
 mod secure_serving;
+mod secure_serving_sni_ip;
 mod upstream_golden;
 mod warning_request_recorder;
 

@@ -14,9 +14,8 @@
 //!   (the in-cluster request-header lookup)
 //! * `server/dynamiccertificates/{dynamic_cafile_content.go,configmap_cafile_content.go}`
 //!
-//! Not offered (see the module docs of [`super::serve`]): `--tls-sni-cert-key`,
-//! `--http2-max-streams-per-connection`, `--permit-port-sharing`,
-//! `--permit-address-sharing`.
+//! Not offered (see the module docs of [`super::serve`]):
+//! `--permit-port-sharing`, `--permit-address-sharing`.
 //!
 //! Deliberate reduction: the in-cluster CA / request-header configmap is
 //! re-polled every [`CONFIGMAP_REFRESH_DURATION`] instead of being
@@ -28,6 +27,7 @@ use super::authn::{
 };
 use super::authz::{new_path_authorizer, DelegatingAuthorizerConfig};
 use super::serve::{tls_cipher_suites, tls_version, SecureServingInfo, ServingCert};
+use super::sni::{parse_named_cert_key, NamedCertKey};
 use super::webhook::{ApiClientReviewClient, Backoff, ReviewClient, ReviewError};
 use async_trait::async_trait;
 use kubernetes_rs_common::authz::{Authorizer, PrivilegedGroupAuthorizer, UnionAuthorizer};
@@ -82,6 +82,8 @@ pub struct SecureServingOptions {
     pub disable_http2_serving: bool,
     /// `HTTP2MaxStreamsPerConnection` (serving.go:71-73); 0 = the server default.
     pub http2_max_streams_per_connection: i32,
+    /// `TLSSniCertKey` (serving.go:62-72): SNI certificates. Empty means none.
+    pub sni_cert_keys: Vec<NamedCertKey>,
 }
 
 impl SecureServingOptions {
@@ -101,6 +103,7 @@ impl SecureServingOptions {
             min_tls_version: String::new(),
             disable_http2_serving: false,
             http2_max_streams_per_connection: 0,
+            sni_cert_keys: vec![],
         }
     }
 
@@ -180,6 +183,21 @@ impl SecureServingOptions {
                 })
         };
 
+        // Keep the SNI pairs loadable up front: `NewDynamicSNIContentFromFiles`
+        // in `ApplyTo` reads every pair eagerly.
+        // `loadCertKeyPair` (dynamic_serving_content.go) runs `tls.X509KeyPair`,
+        // which also checks that the key belongs to the certificate.
+        for nck in &self.sni_cert_keys {
+            let (certs, key) = nck
+                .load()
+                .map_err(|e| format!("failed to load SNI cert and key: {e}"))?;
+            rustls::sign::CertifiedKey::from_der(
+                certs,
+                key,
+                &rustls::crypto::aws_lc_rs::default_provider(),
+            )
+            .map_err(|e| format!("failed to load SNI cert and key: tls: {e}"))?;
+        }
         let cipher_suites = if self.cipher_suites.is_empty() {
             vec![]
         } else {
@@ -194,6 +212,7 @@ impl SecureServingOptions {
             min_tls_version,
             disable_http2: self.disable_http2_serving,
             http2_max_streams_per_connection: self.http2_max_streams_per_connection,
+            sni_cert_keys: self.sni_cert_keys.clone(),
             client_cas: vec![],
         }))
     }
@@ -375,6 +394,19 @@ pub struct SecureServingFlags {
     /// VersionTLS11, VersionTLS12, VersionTLS13
     #[arg(long = "tls-min-version")]
     pub tls_min_version: Option<String>,
+
+    /// A pair of x509 certificate and private key file paths, optionally
+    /// suffixed with a list of domain patterns which are fully qualified
+    /// domain names, possibly with prefixed wildcard segments. The domain
+    /// patterns also allow IP addresses, but IPs should only be used if the
+    /// apiserver has visibility to the IP address requested by a client. If
+    /// no domain patterns are provided, the names of the certificate are
+    /// extracted. Non-wildcard matches trump over wildcard matches, explicit
+    /// domain patterns trump over extracted names. For multiple key/certificate
+    /// pairs, use the --tls-sni-cert-key multiple times. Examples:
+    /// "example.crt,example.key" or "foo.crt,foo.key:*.foo.com,foo.com".
+    #[arg(long = "tls-sni-cert-key", value_parser = parse_named_cert_key)]
+    pub sni_cert_keys: Vec<NamedCertKey>,
 }
 
 impl SecureServingFlags {
@@ -406,6 +438,9 @@ impl SecureServingFlags {
         }
         if let Some(v) = &self.tls_min_version {
             o.min_tls_version = v.clone();
+        }
+        if !self.sni_cert_keys.is_empty() {
+            o.sni_cert_keys = self.sni_cert_keys.clone();
         }
     }
 }

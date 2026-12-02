@@ -52,6 +52,12 @@ impl Identity for Fake {
 
 #[tonic::async_trait]
 impl Controller for Fake {
+    async fn validate_volume_capabilities(
+        &self,
+        _r: tonic::Request<ValidateVolumeCapabilitiesRequest>,
+    ) -> Result<tonic::Response<ValidateVolumeCapabilitiesResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ValidateVolumeCapabilities"))
+    }
     async fn create_volume(
         &self,
         _r: Request<CreateVolumeRequest>,

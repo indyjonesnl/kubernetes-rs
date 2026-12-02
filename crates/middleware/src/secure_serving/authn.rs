@@ -745,7 +745,9 @@ fn unescape_extra_key(encoded: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8(out).unwrap_or_else(|_| encoded.to_string())
+    // `url.PathUnescape` keeps the decoded bytes even when they are not UTF-8;
+    // a Rust `String` can only hold their lossy form.
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn new_extra(h: &HeaderMap, prefixes: &[String]) -> HashMap<String, Vec<String>> {

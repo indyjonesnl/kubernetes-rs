@@ -58,7 +58,8 @@ finds.
 | API defaulting | P0 | next |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | RBAC authorizer (RuleAllows, bindings, subjects) | P1 | done (`rbac/`, 942 cases, 0 pinned, #4795) |
-| Service-account authentication (JWT, bound objects, audiences) | P1 | done (`authn/`, 182 cases, 0 pinned; x509, request-header, anonymous, OIDC not yet) |
+| Service-account authentication (JWT, bound objects, audiences) | P1 | done (`authn/`, 182 cases, 0 pinned; x509, OIDC not yet) |
+| Request authenticators (front-proxy headers, anonymous, union, group adder) | P1 | done (`authnreq/`, 126 cases, 0 pinned) |
 | Aggregator, OpenAPI, CEL | P2 | not started |
 
 Go oracle vs Kubernetes conformance: the oracle shows one Rust function behaves

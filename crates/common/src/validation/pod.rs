@@ -752,6 +752,13 @@ fn validate_pod_spec_for(
         ));
     }
 
+    // nodeSelector labels, serviceAccountName, nodeName, hostname, subdomain,
+    // hostAliases, priorityClassName, runtimeClassName, preemptionPolicy
+    // (upstream `ValidatePodSpec` :4655-4700, :4087).
+    errs.extend(crate::validation::pod_spec_extra::validate_pod_spec_extra(
+        spec, fld_path,
+    ));
+
     errs
 }
 

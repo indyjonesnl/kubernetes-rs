@@ -3177,7 +3177,7 @@ async fn should_mutate_everything_except_skip_me_configmaps() {
 /// [sig-api-machinery] AdmissionWebhook — a validating webhook scoped to the
 /// DELETE operation on a CORE resource must be invoked when that resource is
 /// deleted through the HTTP DELETE handler, and its denial must turn into a
-/// 403 with the upstream "admission webhook denied the request" prefix.
+/// 403 with the upstream `admission webhook "<name>" denied the request` message.
 ///
 /// This exercises the api-server's *handler wiring* (not just the manager):
 /// before this change, only custom resources ran webhooks on DELETE, so core
@@ -3237,7 +3237,7 @@ async fn should_deny_configmap_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request") && msg.contains("nope, keep it"),
+        msg.contains("denied the request") && msg.contains("nope, keep it"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3456,8 +3456,7 @@ async fn should_deny_deployment_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("no deployers allowed"),
+        msg.contains("denied the request") && msg.contains("no deployers allowed"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3516,7 +3515,7 @@ async fn should_deny_service_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request") && msg.contains("service is precious"),
+        msg.contains("denied the request") && msg.contains("service is precious"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3574,8 +3573,7 @@ async fn should_deny_job_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("job is still running"),
+        msg.contains("denied the request") && msg.contains("job is still running"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3632,8 +3630,7 @@ async fn should_deny_namespace_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("namespace is protected"),
+        msg.contains("denied the request") && msg.contains("namespace is protected"),
         "deny message should carry the webhook reason: {body}"
     );
 

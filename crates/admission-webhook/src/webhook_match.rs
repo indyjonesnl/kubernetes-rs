@@ -129,6 +129,31 @@ pub fn match_webhook_conditions(
 /// (staging/src/k8s.io/apimachinery/pkg/api/errors/errors.go:209-217), as
 /// `ShouldCallHook` builds it from `attr.GetResource().GroupResource()` and
 /// `attr.GetName()` (webhook.go:231-234).
+/// Port of the message of `ToStatusErr`
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/errors/statuserror.go:28-56):
+/// `admission webhook "<name>" denied the request` followed by `: <message>`,
+/// else `: <reason>`, else ` without explanation`. (The status code and reason
+/// are not yet carried: #4885.)
+pub fn webhook_denial_message(
+    webhook_name: &str,
+    result: Option<&kubernetes_rs_common::admission::AdmissionStatus>,
+) -> String {
+    let denied_by = format!("admission webhook \"{webhook_name}\" denied the request");
+    if let Some(m) = result
+        .and_then(|r| r.message.as_deref())
+        .filter(|m| !m.is_empty())
+    {
+        return format!("{denied_by}: {m}");
+    }
+    if let Some(r) = result
+        .and_then(|r| r.reason.as_deref())
+        .filter(|r| !r.is_empty())
+    {
+        return format!("{denied_by}: {r}");
+    }
+    format!("{denied_by} without explanation")
+}
+
 pub fn forbidden_message(group: &str, resource: &str, name: &str, err: &str) -> String {
     // GroupResource.String() (runtime/schema/group_version.go:62).
     let qualified = if group.is_empty() {
@@ -431,5 +456,34 @@ mod tests {
             panic!("expected Forbidden")
         };
         assert!(!msg.starts_with('['), "got {msg}");
+    }
+
+    // errors/statuserror_test.go: message, else reason, else "without explanation".
+    #[test]
+    fn denial_message_follows_to_status_err() {
+        use kubernetes_rs_common::admission::AdmissionStatus;
+        let st = |m: Option<&str>, r: Option<&str>| AdmissionStatus {
+            status: "Failure".into(),
+            message: m.map(Into::into),
+            reason: r.map(Into::into),
+            code: None,
+            metadata: None,
+        };
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(Some("no"), Some("Why")))),
+            "admission webhook \"w\" denied the request: no"
+        );
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(None, Some("Why")))),
+            "admission webhook \"w\" denied the request: Why"
+        );
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(Some(""), None))),
+            "admission webhook \"w\" denied the request without explanation"
+        );
+        assert_eq!(
+            webhook_denial_message("w", None),
+            "admission webhook \"w\" denied the request without explanation"
+        );
     }
 }

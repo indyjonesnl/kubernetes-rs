@@ -800,10 +800,7 @@ pub async fn run_connect_admission(
             )
             .await?;
         if let AdmissionResponse::Deny(reason) = mutating {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(mutated.unwrap_or(options))
     })
@@ -823,10 +820,7 @@ pub async fn run_connect_admission(
             )
             .await?
         {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(())
     })

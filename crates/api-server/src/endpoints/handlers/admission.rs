@@ -66,7 +66,9 @@ pub struct Admission<'a> {
 }
 
 fn denied(reason: &str) -> Error {
-    Error::Forbidden(format!("admission webhook denied the request: {reason}"))
+    // The webhook dispatchers already built the `ToStatusErr` message
+    // (`admission webhook "<name>" denied the request: ...`).
+    Error::Forbidden(reason.to_string())
 }
 
 /// The object the admission chain works on, type-erased. The chain runs for

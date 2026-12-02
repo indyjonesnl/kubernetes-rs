@@ -123,6 +123,9 @@ pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
+/// `minConnectionTimeout` (cri-client remote_runtime.go:62).
+pub const MIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub fn with_deadline<T>(msg: T, deadline: Option<Duration>) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
     if let Some(d) = deadline {
@@ -160,7 +163,14 @@ impl CriClient {
 
         // The URI is a placeholder required by Endpoint; the connector below
         // ignores its authority and always dials the fixed socket path.
-        let endpoint = Endpoint::try_from("http://[::]:50051").map_err(CriError::Endpoint)?;
+        // `minConnectionTimeout` (cri-client remote_runtime.go:59-62,108-118,
+        // `connParams.MinConnectTimeout`): a dial attempt is abandoned after 5s.
+        // grpc-go's `Backoff.BaseDelay`/`MaxDelay` (100ms/3s) have no tonic
+        // counterpart: a lazy channel redials on the next RPC without backoff,
+        // which reconnects at least as fast after a runtime restart.
+        let endpoint = Endpoint::try_from("http://[::]:50051")
+            .map_err(CriError::Endpoint)?
+            .connect_timeout(MIN_CONNECTION_TIMEOUT);
 
         // Lazy connection: like bollard's `Docker` handle, the socket is dialed
         // on the first RPC, not here — so the kubelet can construct the runtime
@@ -837,6 +847,11 @@ mod tests {
             normalize_socket_path(Path::new("/run/bare.sock")),
             PathBuf::from("/run/bare.sock")
         );
+    }
+
+    #[test]
+    fn upstream_connection_timeout() {
+        assert_eq!(MIN_CONNECTION_TIMEOUT, Duration::from_secs(5));
     }
 
     #[test]

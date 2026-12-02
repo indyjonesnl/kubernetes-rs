@@ -1895,6 +1895,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -1996,6 +1997,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2092,6 +2094,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+                listers: self.storage_listers(),
             };
             profile
                 .framework
@@ -2302,6 +2305,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -2950,6 +2954,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile_ref.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
@@ -3699,6 +3704,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     bind_poll: Duration,
     /// Storage mode's volume informers, once running.
     volumes: Option<&'a crate::data_plane::VolumeReflectors>,
+    /// Storage mode's pod/node informers (`nodeLister`), once running.
+    listers: Option<&'a crate::data_plane::StorageListers>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -3708,6 +3715,7 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
             binder: self.binder,
             data: self.data,
             volumes: self.volumes,
+            listers: self.listers,
             namespace: pod
                 .metadata
                 .namespace

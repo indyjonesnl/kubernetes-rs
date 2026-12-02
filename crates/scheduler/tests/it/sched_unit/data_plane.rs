@@ -355,4 +355,56 @@ mod tests {
         assert_eq!(data.list_pods(Some(&listers)).await.unwrap().len(), 1);
         assert_eq!(data.list_pods(None).await.unwrap().len(), 1);
     }
+
+    /// `newPodInformer` (scheduler.go:651-656): the pod informer carries the
+    /// field selector `status.phase!=Succeeded,status.phase!=Failed`, so a
+    /// terminal pod is never listed, and a pod that turns terminal leaves the
+    /// cache as a DELETED.
+    #[tokio::test]
+    async fn storage_pod_lister_excludes_terminal_pods() {
+        use kubernetes_rs_storage::MemoryStorage;
+        let with_phase = |name: &str, phase: &str| {
+            let mut p = pod("default", name);
+            p.status = Some(serde_json::from_value(json!({ "phase": phase })).unwrap());
+            p
+        };
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create("/registry/pods/default/run", &with_phase("run", "Running"))
+            .await
+            .unwrap();
+        storage
+            .create(
+                "/registry/pods/default/done",
+                &with_phase("done", "Succeeded"),
+            )
+            .await
+            .unwrap();
+
+        let listers = StorageListers::for_storage(&storage);
+        listers.spawn();
+        listers.wait_for_cache_sync().await;
+        let names = |l: &StorageListers| {
+            let mut n: Vec<_> = l.pods().into_iter().map(|p| p.metadata.name).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(&listers), vec!["run"], "terminal pod not listed");
+
+        // A watch event for a pod that never matched is not reported.
+        storage
+            .create("/registry/pods/default/bad", &with_phase("bad", "Failed"))
+            .await
+            .unwrap();
+        // A running pod turning Failed leaves the cache; a new one enters it.
+        storage
+            .update("/registry/pods/default/run", &with_phase("run", "Failed"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/pods/default/new", &with_phase("new", "Pending"))
+            .await
+            .unwrap();
+        until(|| names(&listers) == vec!["new"]).await;
+    }
 }

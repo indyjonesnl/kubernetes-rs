@@ -138,6 +138,10 @@ fn retry_after_seconds(response: &reqwest::Response) -> i32 {
 struct ErrorMeta {
     retry_after: i32,
     text_response: bool,
+    /// Whether `Negotiator.Decoder` yields a decoder for the response's media
+    /// type (`transformResponse`, rest/request.go): only then does
+    /// `Result.Error` try to decode a `Status` from the body.
+    status_decodable: bool,
     /// `Request.resource` / `Request.resourceName` plus the content config's
     /// group, parsed from the request path (see [`request_target`]).
     target: RequestTarget,
@@ -198,6 +202,7 @@ impl From<i32> for ErrorMeta {
         Self {
             retry_after,
             text_response: true,
+            status_decodable: true,
             target: RequestTarget::default(),
         }
     }
@@ -217,9 +222,28 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
         Some("") => true,
         Some(ct) => parse_media_type(ct).is_some_and(|m| m.starts_with("text/")),
     };
+    // An empty `Content-Type` falls back to the client's configured
+    // `application/json`; otherwise the negotiator knows JSON and YAML (the
+    // only ones this client can decode). A body this server sends as
+    // protobuf/CBOR takes the generic path.
+    let status_decodable = match response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+    {
+        None => response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none(),
+        Some("") => true,
+        Some(ct) => {
+            parse_media_type(ct).is_some_and(|m| m == "application/json" || m == "application/yaml")
+        }
+    };
     ErrorMeta {
         retry_after: retry_after_seconds(response),
         text_response,
+        status_decodable,
         target: request_target(response.url().path()),
     }
 }
@@ -351,9 +375,13 @@ fn format_status_error(
     let ErrorMeta {
         retry_after,
         text_response,
+        status_decodable,
         target,
     } = meta.into();
-    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+    if let Some(v) = status_decodable
+        .then(|| serde_json::from_slice::<serde_json::Value>(body).ok())
+        .flatten()
+    {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
             && v.get("status").and_then(|s| s.as_str()) == Some("Failure")
         {
@@ -1346,6 +1374,7 @@ mod tests {
         let meta = |path: &str| ErrorMeta {
             retry_after: 0,
             text_response: true,
+            status_decodable: true,
             target: request_target(path),
         };
         let err = format_status_error(
@@ -1382,6 +1411,34 @@ mod tests {
         assert!(err.to_string().contains('\u{FFFD}'));
     }
 
+    /// `Result.Error` decodes a `Status` only when a decoder was negotiated
+    /// for the response's media type; a `text/plain` JSON body is generic.
+    #[test]
+    fn status_body_with_undecodable_content_type_is_generic() {
+        let body = r#"{"kind":"Status","status":"Failure","reason":"Forbidden","message":"nope","code":403}"#;
+        let meta = |decodable: bool| ErrorMeta {
+            retry_after: 0,
+            text_response: !decodable,
+            status_decodable: decodable,
+            target: RequestTarget::default(),
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            body,
+            meta(true),
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): nope");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            body,
+            meta(false),
+        );
+        // Generic 403 message is the (text) server message: the raw body.
+        assert!(err.to_string().ends_with(&format!("): {body}")), "{err}");
+    }
+
     #[test]
     fn generic_not_found_renders_like_standard_error_message() {
         use crate::api_status::is_not_found;
@@ -1410,6 +1467,7 @@ mod tests {
         let non_text = ErrorMeta {
             retry_after: 0,
             text_response: false,
+            status_decodable: false,
             target: RequestTarget::default(),
         };
         let err = format_status_error(

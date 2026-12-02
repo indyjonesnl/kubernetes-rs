@@ -246,7 +246,6 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     let event_recorder = Arc::new(service_health::StorageEventRecorder::new(
         Arc::clone(&storage),
         service_health::KUBE_PROXY_COMPONENT,
-        Some(config.node_name.clone()),
     ));
     kube_proxy.lock().await.set_service_health_server(Arc::new(
         service_health::new_std_service_health_server(

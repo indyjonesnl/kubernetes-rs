@@ -107,7 +107,6 @@ pub const KUBE_PROXY_COMPONENT: &str = "kube-proxy";
 pub struct StorageEventRecorder<S: kubernetes_rs_storage::Storage + ?Sized> {
     recorder: kubernetes_rs_storage::EventRecorder<S>,
     component: String,
-    host: Option<String>,
     reporting_instance: String,
 }
 
@@ -115,23 +114,17 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
     /// `NewRecorder(scheme, reportingController)` (client-go
     /// events/event_broadcaster.go:164-168): the reporting controller is
     /// `component` and the reporting instance is `component + "-" +
-    /// os.Hostname()`. `host` is the legacy `source.host` of the core/v1
-    /// event (the node name, as the kubelet stamps it).
-    pub fn new(storage: Arc<S>, component: &str, host: Option<String>) -> Self {
-        Self::with_hostname(storage, component, host, &os_hostname())
+    /// os.Hostname()`. `makeEvent` (event_recorder.go) populates no legacy
+    /// core/v1 `source.host`, so none is set here.
+    pub fn new(storage: Arc<S>, component: &str) -> Self {
+        Self::with_hostname(storage, component, &os_hostname())
     }
 
     /// [`Self::new`] with an explicit `os.Hostname()` (for tests).
-    pub fn with_hostname(
-        storage: Arc<S>,
-        component: &str,
-        host: Option<String>,
-        hostname: &str,
-    ) -> Self {
+    pub fn with_hostname(storage: Arc<S>, component: &str, hostname: &str) -> Self {
         Self {
             recorder: kubernetes_rs_storage::EventRecorder::new(storage),
             component: component.to_string(),
-            host,
             reporting_instance: format!("{component}-{hostname}"),
         }
     }
@@ -165,7 +158,7 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
         };
         let source = kubernetes_rs_common::resources::EventSource {
             component: self.component.clone(),
-            host: self.host.clone(),
+            host: None,
         };
         let details = kubernetes_rs_storage::EventDetails {
             action: Some(action.to_string()),
@@ -966,7 +959,6 @@ mod tests {
         let adapter = StorageEventRecorder::with_hostname(
             Arc::clone(&storage),
             KUBE_PROXY_COMPONENT,
-            Some("node-x".to_string()),
             "host-1",
         );
         adapter.warning(
@@ -1014,7 +1006,7 @@ mod tests {
         assert_eq!(v1["reportingInstance"], "kube-proxy-host-1");
         assert_eq!(v1["action"], "Listen");
         assert_eq!(ev.source.component, "kube-proxy");
-        assert_eq!(ev.source.host.as_deref(), Some("node-x"));
+        assert_eq!(ev.source.host, None, "makeEvent sets no source.host");
         assert_eq!(ev.involved_object.kind.as_deref(), Some("Service"));
         assert_eq!(ev.involved_object.namespace.as_deref(), Some("a"));
         assert_eq!(ev.involved_object.name.as_deref(), Some("b"));
@@ -1033,13 +1025,11 @@ mod tests {
         let a = StorageEventRecorder::with_hostname(
             Arc::clone(&storage),
             KUBE_PROXY_COMPONENT,
-            None,
             "host-a",
         );
         let b = StorageEventRecorder::with_hostname(
             Arc::clone(&storage),
             KUBE_PROXY_COMPONENT,
-            None,
             "host-b",
         );
         for r in [&a, &b] {

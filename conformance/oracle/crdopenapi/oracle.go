@@ -25,12 +25,14 @@ type kase struct {
 }
 
 type side struct {
-	Error  string                     `json:"error,omitempty"`
-	Kind   json.RawMessage            `json:"kind,omitempty"`
-	List   json.RawMessage            `json:"list,omitempty"`
-	Defs   []string                   `json:"definitions,omitempty"`
-	Paths  map[string]json.RawMessage `json:"paths,omitempty"`
-	Info   json.RawMessage            `json:"info,omitempty"`
+	Error string                     `json:"error,omitempty"`
+	Kind  json.RawMessage            `json:"kind,omitempty"`
+	List  json.RawMessage            `json:"list,omitempty"`
+	Defs  []string                   `json:"definitions,omitempty"`
+	Paths map[string]json.RawMessage `json:"paths,omitempty"`
+	Info  json.RawMessage            `json:"info,omitempty"`
+	// Params: the shared parameters the v2 builder hoists (deduplicateParameters).
+	Params json.RawMessage            `json:"parameters,omitempty"`
 	Others map[string]json.RawMessage `json:"otherDefinitions,omitempty"`
 }
 
@@ -89,6 +91,7 @@ func fill(s *side, doc []byte, defsKey string, crd *apiextensionsv1.CustomResour
 	if withPaths {
 		_ = json.Unmarshal(top["paths"], &s.Paths)
 		s.Info = top["info"]
+		s.Params = top["parameters"]
 		s.Others = map[string]json.RawMessage{}
 		for k, v := range defs {
 			if k != kind && k != list {

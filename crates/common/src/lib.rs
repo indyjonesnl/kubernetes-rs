@@ -30,6 +30,7 @@ pub mod compat_version_metrics;
 pub mod compatibility;
 pub mod correlated;
 pub mod crd_openapi;
+pub mod crd_openapi_spec;
 pub mod csi_migration;
 pub mod csi_translation;
 pub mod defaults;

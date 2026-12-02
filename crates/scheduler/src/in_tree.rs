@@ -51,6 +51,7 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::NODE_NAME => Some(Arc::new(NodeName)),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
+        names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
@@ -76,6 +77,7 @@ pub fn new_pre_filter_plugin(
         })),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
+        names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
@@ -1985,8 +1987,70 @@ impl FilterPlugin for VolumeRestrictions {
     }
 }
 
-/// `volumezone.VolumeZone` as a signer (its Filter still runs inline); this
-/// object only carries `SignPod`.
+const VOLUME_ZONE_STATE_KEY: &str = "PreFilterVolumeZone";
+
+/// `volumezone.ErrReasonConflict`.
+pub const ERR_REASON_VOLUME_ZONE_CONFLICT: &str = "node(s) had no available volume zone";
+
+/// `volumezone.topologyLabels` (volume_zone.go:84-89).
+const VOLUME_ZONE_TOPOLOGY_LABELS: [&str; 4] = [
+    "failure-domain.beta.kubernetes.io/zone",
+    "failure-domain.beta.kubernetes.io/region",
+    "topology.kubernetes.io/zone",
+    "topology.kubernetes.io/region",
+];
+
+/// `volumezone.translateToGALabel` (volume_zone.go:91-99).
+fn translate_to_ga_label(label: &str) -> &str {
+    match label {
+        "failure-domain.beta.kubernetes.io/region" => "topology.kubernetes.io/region",
+        "failure-domain.beta.kubernetes.io/zone" => "topology.kubernetes.io/zone",
+        o => o,
+    }
+}
+
+/// `volumezone.pvTopology`.
+struct PvTopology {
+    key: &'static str,
+    values: HashSet<String>,
+}
+
+struct VolumeZoneState {
+    pod_pv_topologies: Vec<PvTopology>,
+}
+
+/// `volumehelpers.LabelZonesToSet` (cloud-provider/volume/helpers/zones.go:
+/// 33-35, 52-66): split on `__`, trim, an empty element is an error.
+fn label_zones_to_set(v: &str) -> Option<HashSet<String>> {
+    let mut set = HashSet::new();
+    for z in v.split("__") {
+        let z = z.trim();
+        if z.is_empty() {
+            return None;
+        }
+        set.insert(z.to_string());
+    }
+    Some(set)
+}
+
+/// `VolumeZone.getPVTopologies` (volume_zone.go:387-404): a label whose value
+/// does not parse is ignored.
+fn pv_topologies(pv: &kubernetes_rs_common::resources::PersistentVolume) -> Vec<PvTopology> {
+    let mut out = Vec::new();
+    for key in VOLUME_ZONE_TOPOLOGY_LABELS {
+        if let Some(v) = pv.metadata.labels.as_ref().and_then(|l| l.get(key)) {
+            if let Some(values) = label_zones_to_set(v) {
+                out.push(PvTopology { key, values });
+            }
+        }
+    }
+    out
+}
+
+/// `volumezone.VolumeZone` (`plugins/volumezone/volume_zone.go`): PreFilter
+/// (:119-130) resolves the topology labels of the PVs bound to the pod's
+/// PVCs and Skips when there are none; Filter (:198-246) requires each of
+/// them to match the node's equivalent (beta or GA) label.
 pub struct VolumeZone;
 
 impl Plugin for VolumeZone {
@@ -1999,6 +2063,149 @@ impl SignPlugin for VolumeZone {
     /// volume_zone.go:107-112.
     fn sign_pod(&self, pod: &Pod) -> (Vec<SignFragment>, Status) {
         volumes_fragment(pod)
+    }
+}
+
+#[async_trait]
+impl PreFilterPlugin for VolumeZone {
+    /// `getPVbyPod` (:133-175).
+    async fn pre_filter(
+        &self,
+        state: &mut CycleState,
+        pod: &Pod,
+        _nodes: &[Node],
+        _all_pods: &[Pod],
+        handle: &dyn Handle,
+    ) -> (Option<PreFilterResult>, Status) {
+        use crate::volume_binding::claim_class;
+        use kubernetes_rs_common::resources::volume::VolumeBindingMode;
+        let unresolvable = |m: String| Status::new(Code::UnschedulableAndUnresolvable, vec![m]);
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("");
+        let claims: Vec<&str> = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .filter_map(|v| v.persistent_volume_claim.as_ref())
+            .map(|c| c.claim_name.as_str())
+            .collect();
+        let mut topologies = Vec::new();
+        if !claims.is_empty() {
+            let snapshot = match handle.volume_binding_snapshot(ns).await {
+                Ok(s) => s,
+                Err(e) => return (None, Status::from_error(e)),
+            };
+            for name in claims {
+                if name.is_empty() {
+                    return (
+                        None,
+                        unresolvable("PersistentVolumeClaim had no name".into()),
+                    );
+                }
+                let Some(pvc) = snapshot.pvcs.iter().find(|p| {
+                    p.metadata.namespace.as_deref().unwrap_or("") == ns && p.metadata.name == name
+                }) else {
+                    return (
+                        None,
+                        unresolvable(format!("persistentvolumeclaim {name:?} not found")),
+                    );
+                };
+                let pv_name = pvc.spec.volume_name.clone().unwrap_or_default();
+                if pv_name.is_empty() {
+                    let sc_name = claim_class(pvc);
+                    if sc_name.is_empty() {
+                        return (
+                            None,
+                            unresolvable(
+                                "PersistentVolumeClaim had no pv name and storageClass name".into(),
+                            ),
+                        );
+                    }
+                    let Some(class) = snapshot.classes.iter().find(|c| c.metadata.name == sc_name)
+                    else {
+                        return (
+                            None,
+                            unresolvable(format!(
+                                "storageclass.storage.k8s.io {sc_name:?} not found"
+                            )),
+                        );
+                    };
+                    match &class.volume_binding_mode {
+                        None => {
+                            return (
+                                None,
+                                unresolvable(format!(
+                                    "VolumeBindingMode not set for StorageClass {sc_name:?}"
+                                )),
+                            )
+                        }
+                        // Skip unbound volumes.
+                        Some(VolumeBindingMode::WaitForFirstConsumer) => continue,
+                        Some(_) => {
+                            return (None, unresolvable("PersistentVolume had no name".into()))
+                        }
+                    }
+                }
+                let Some(pv) = snapshot.pvs.iter().find(|p| p.metadata.name == pv_name) else {
+                    return (
+                        None,
+                        unresolvable(format!("persistentvolume {pv_name:?} not found")),
+                    );
+                };
+                topologies.extend(pv_topologies(pv));
+            }
+        }
+        if topologies.is_empty() {
+            return (None, Status::new(Code::Skip, Vec::new()));
+        }
+        state.write(
+            VOLUME_ZONE_STATE_KEY,
+            VolumeZoneState {
+                pod_pv_topologies: topologies,
+            },
+        );
+        (None, Status::success())
+    }
+
+    fn pre_filter_extensions(&self) -> Option<&dyn PreFilterExtensions> {
+        None
+    }
+}
+
+#[async_trait]
+impl FilterPlugin for VolumeZone {
+    async fn filter(&self, state: &CycleState, pod: &Pod, node_info: &NodeInfo<'_>) -> Status {
+        // Fast path (:202-204).
+        if pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.volumes.as_ref())
+            .is_none_or(|v| v.is_empty())
+        {
+            return Status::success();
+        }
+        // Upstream falls back to recomputing the topologies when PreFilter
+        // wrote no state; the framework only reaches Filter that way when
+        // PreFilter was not run, which this runtime never does.
+        let Some(s) = state.read::<VolumeZoneState>(VOLUME_ZONE_STATE_KEY) else {
+            return Status::success();
+        };
+        let labels = node_info.node().metadata.labels.as_ref();
+        let has = |k: &str| labels.is_some_and(|l| l.contains_key(k));
+        if !VOLUME_ZONE_TOPOLOGY_LABELS.iter().any(|k| has(k)) {
+            // A single-zone cluster's node may carry no topology labels.
+            return Status::success();
+        }
+        for t in &s.pod_pv_topologies {
+            let v =
+                labels.and_then(|l| l.get(t.key).or_else(|| l.get(translate_to_ga_label(t.key))));
+            if !v.is_some_and(|v| t.values.contains(v)) {
+                return Status::new(
+                    Code::UnschedulableAndUnresolvable,
+                    vec![ERR_REASON_VOLUME_ZONE_CONFLICT.to_string()],
+                );
+            }
+        }
+        Status::success()
     }
 }
 

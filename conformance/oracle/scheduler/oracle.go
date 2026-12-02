@@ -17,6 +17,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	fwk "k8s.io/kube-scheduler/framework"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/interpodaffinity"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/podtopologyspread"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumerestrictions"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumezone"
 	plugintesting "k8s.io/kubernetes/pkg/scheduler/framework/plugins/testing"
 	schedruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 	schedmetrics "k8s.io/kubernetes/pkg/scheduler/metrics"
@@ -58,6 +60,9 @@ type Case struct {
 	StatefulSets           []appsv1.StatefulSet       `json:"statefulSets"`
 	// PersistentVolumeClaims in the PVC lister (VolumeRestrictions).
 	PVCs []v1.PersistentVolumeClaim `json:"pvcs"`
+	// PersistentVolumes and StorageClasses (VolumeZone).
+	PVs            []v1.PersistentVolume   `json:"pvs"`
+	StorageClasses []storagev1.StorageClass `json:"storageClasses"`
 }
 
 type St struct {
@@ -164,6 +169,12 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 	for i := range c.PVCs {
 		objs = append(objs, &c.PVCs[i])
 	}
+	for i := range c.PVs {
+		objs = append(objs, &c.PVs[i])
+	}
+	for i := range c.StorageClasses {
+		objs = append(objs, &c.StorageClasses[i])
+	}
 	switch c.Plugin {
 	case "ImageLocality":
 		return plugintesting.SetupPluginWithInformers(ctx, t, func(ctx context.Context, a runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
@@ -187,6 +198,8 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, interpodaffinity.New), a, snapshot, objs), true, nil
 	case "VolumeRestrictions":
 		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, volumerestrictions.New), nil, snapshot, objs), true, nil
+	case "VolumeZone":
+		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, volumezone.New), nil, snapshot, objs), true, nil
 	case "PodTopologySpread":
 		a := &config.PodTopologySpreadArgs{DefaultingType: config.ListDefaulting}
 		if len(c.Args) > 0 {

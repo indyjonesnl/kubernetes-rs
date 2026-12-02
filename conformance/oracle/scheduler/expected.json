@@ -48136,5 +48136,1976 @@
    "code": "Success"
   },
   "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/no-volumes",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/emptydir-only",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pv-no-labels",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pv-ga-zone",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-ga-zone-region",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-ga-region-only",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-beta-zone",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-beta-zone-region",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-multi-zone",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-multi-zone-spaces",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-empty-element",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pv-empty-value",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pv-unparsable-and-valid",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-both-beta-and-ga",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-other-labels",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/two-pvcs-two-zones",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/two-pvcs-compatible",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/two-pvcs-zone-region",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/same-pvc-twice",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-missing",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"c\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-other-ns",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"c\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-empty-name",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "PersistentVolumeClaim had no name"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pv-missing",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolume \"pv\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-no-class",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "PersistentVolumeClaim had no pv name and storageClass name"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-empty-class",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "PersistentVolumeClaim had no pv name and storageClass name"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-class-missing",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "storageclass.storage.k8s.io \"fast\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-wffc",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-immediate",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "PersistentVolume had no name"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-mode-unset",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "VolumeBindingMode not set for StorageClass \"fast\""
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-unbound-beta-class",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/pvc-beta-class-wins",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeZone/wffc-then-bound",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/bound-then-immediate",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "PersistentVolume had no name"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/bound-pvc-ignores-class",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/first-pvc-bad-second-fine",
+  "nodes": [
+   {
+    "name": "a1"
+   },
+   {
+    "name": "b1"
+   },
+   {
+    "name": "c2"
+   },
+   {
+    "name": "beta-a"
+   },
+   {
+    "name": "beta-b"
+   },
+   {
+    "name": "zone-only"
+   },
+   {
+    "name": "unlabeled"
+   },
+   {
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"bad\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pod-in-ns-a",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/single-node-unlabeled",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "only"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/single-node-region-only",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "only"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/node-beta-region-pv-ga-region",
+  "nodes": [
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "n"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "m"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/node-ga-pv-beta-region",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "m"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeZone/pvc-and-gce",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "a1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "b1"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "c2"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-a"
+   },
+   {
+    "filter": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "node(s) had no available volume zone"
+     ]
+    },
+    "name": "beta-b"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "zone-only"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "unlabeled"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "other-label"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
  }
 ]

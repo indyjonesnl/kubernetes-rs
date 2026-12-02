@@ -37,6 +37,9 @@ struct CaseListers {
     stateful_sets: Vec<kubernetes_rs_common::resources::StatefulSet>,
     /// The PVC lister (VolumeRestrictions).
     pvcs: Vec<kubernetes_rs_common::resources::PersistentVolumeClaim>,
+    /// The PV and StorageClass listers (VolumeZone).
+    pvs: Vec<kubernetes_rs_common::resources::PersistentVolume>,
+    classes: Vec<kubernetes_rs_common::resources::StorageClass>,
 }
 
 fn ns_of(pod: &Pod) -> &str {
@@ -63,6 +66,8 @@ impl Handle for CaseListers {
                 .filter(|p| p.metadata.namespace.as_deref().unwrap_or("default") == ns)
                 .cloned()
                 .collect(),
+            pvs: self.pvs.clone(),
+            classes: self.classes.clone(),
             ..Default::default()
         })
     }
@@ -214,6 +219,8 @@ async fn rust_async(c: &Value) -> Value {
         replica_sets: serde_json::from_value(objs("replicaSets")).unwrap(),
         stateful_sets: serde_json::from_value(objs("statefulSets")).unwrap(),
         pvcs: serde_json::from_value(objs("pvcs")).unwrap(),
+        pvs: serde_json::from_value(objs("pvs")).unwrap(),
+        classes: serde_json::from_value(objs("storageClasses")).unwrap(),
     };
     let mut state = CycleState::new();
     let mut out = Map::new();

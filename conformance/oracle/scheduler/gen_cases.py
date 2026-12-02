@@ -639,5 +639,77 @@ vr("gce-and-unused-rwop", vpod([pvcv("c1"), gce("d1")]), [vex("e2", "n2", [gce("
 vr("rwop-and-gce-no-conflict", vpod([pvcv("c1"), gce("d1")]), [vex("e1", "n1", [gce("d9")])], [pvc("c1", RWOP)])
 vr("no-pods", vpod([pvcv("c1"), gce("d1")]), [], [pvc("c1", RWOP)])
 
+# ---- VolumeZone: PV topology labels against node labels.
+P = "VolumeZone"
+BZ, BR = "failure-domain.beta.kubernetes.io/zone", "failure-domain.beta.kubernetes.io/region"
+GZ, GR = "topology.kubernetes.io/zone", "topology.kubernetes.io/region"
+VZ_NODES = [
+    node("a1", {GZ: "a", GR: "r1"}),
+    node("b1", {GZ: "b", GR: "r1"}),
+    node("c2", {GZ: "c", GR: "r2"}),
+    node("beta-a", {BZ: "a", BR: "r1"}),
+    node("beta-b", {BZ: "b", BR: "r1"}),
+    node("zone-only", {GZ: "a"}),
+    node("unlabeled"),
+    node("other-label", {"foo": "bar"}),
+]
+def pv(name, labels=None):
+    return {"metadata": {"name": name, "labels": labels or {}}, "spec": {}}
+def sc(name, mode="WaitForFirstConsumer"):
+    o = {"metadata": {"name": name}, "provisioner": "x"}
+    if mode: o["volumeBindingMode"] = mode
+    return o
+def bpvc(name, volume=None, cls=None, ns="default", beta=None):
+    m = {"name": name, "namespace": ns}
+    if beta: m["annotations"] = {"volume.beta.kubernetes.io/storage-class": beta}
+    sp = {}
+    if volume is not None: sp["volumeName"] = volume
+    if cls is not None: sp["storageClassName"] = cls
+    return {"metadata": m, "spec": sp}
+def vz(id, p, pvcs=None, pvs=None, classes=None, nodes=None):
+    cases.append({"id": f"{P}/{id}", "plugin": P, "pod": p, "args": {}, "nodes": nodes or VZ_NODES,
+                  "pods": [], "namespaces": [], "pvcs": pvcs or [], "pvs": pvs or [], "storageClasses": classes or []})
+vz("no-volumes", lpod("p"))
+vz("emptydir-only", vpod([{"name": "x", "emptyDir": {}}]))
+vz("pv-no-labels", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv")])
+vz("pv-ga-zone", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})])
+vz("pv-ga-zone-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a", GR: "r1"})])
+vz("pv-ga-region-only", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GR: "r2"})])
+vz("pv-beta-zone", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BZ: "b"})])
+vz("pv-beta-zone-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BZ: "a", BR: "r1"})])
+vz("pv-multi-zone", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a__b"})])
+vz("pv-multi-zone-spaces", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: " a __ c "})])
+vz("pv-empty-element", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a____b"})])
+vz("pv-empty-value", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: ""})])
+vz("pv-unparsable-and-valid", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a__", GR: "r1"})])
+vz("pv-both-beta-and-ga", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BZ: "a", GZ: "b"})])
+vz("pv-other-labels", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {"foo": "a"})])
+vz("two-pvcs-two-zones", vpod([pvcv("c1"), pvcv("c2")]), [bpvc("c1", "p1"), bpvc("c2", "p2")], [pv("p1", {GZ: "a"}), pv("p2", {GZ: "b"})])
+vz("two-pvcs-compatible", vpod([pvcv("c1"), pvcv("c2")]), [bpvc("c1", "p1"), bpvc("c2", "p2")], [pv("p1", {GZ: "a__b"}), pv("p2", {GZ: "b"})])
+vz("two-pvcs-zone-region", vpod([pvcv("c1"), pvcv("c2")]), [bpvc("c1", "p1"), bpvc("c2", "p2")], [pv("p1", {GZ: "a"}), pv("p2", {GR: "r2"})])
+vz("same-pvc-twice", vpod([pvcv("c"), {"name": "again", "persistentVolumeClaim": {"claimName": "c"}}]), [bpvc("c", "pv")], [pv("pv", {GZ: "b"})])
+vz("pvc-missing", vpod([pvcv("c")]))
+vz("pvc-other-ns", vpod([pvcv("c")]), [bpvc("c", "pv", ns="ns-a")], [pv("pv", {GZ: "a"})])
+vz("pvc-empty-name", vpod([pvcv("")]))
+vz("pv-missing", vpod([pvcv("c")]), [bpvc("c", "pv")])
+vz("pvc-unbound-no-class", vpod([pvcv("c")]), [bpvc("c")])
+vz("pvc-unbound-empty-class", vpod([pvcv("c")]), [bpvc("c", cls="")])
+vz("pvc-unbound-class-missing", vpod([pvcv("c")]), [bpvc("c", cls="fast")])
+vz("pvc-unbound-wffc", vpod([pvcv("c")]), [bpvc("c", cls="fast")], None, [sc("fast")])
+vz("pvc-unbound-immediate", vpod([pvcv("c")]), [bpvc("c", cls="fast")], None, [sc("fast", "Immediate")])
+vz("pvc-unbound-mode-unset", vpod([pvcv("c")]), [bpvc("c", cls="fast")], None, [sc("fast", None)])
+vz("pvc-unbound-beta-class", vpod([pvcv("c")]), [bpvc("c", beta="fast")], None, [sc("fast")])
+vz("pvc-beta-class-wins", vpod([pvcv("c")]), [bpvc("c", cls="slow", beta="fast")], None, [sc("fast"), sc("slow", "Immediate")])
+vz("wffc-then-bound", vpod([pvcv("c1"), pvcv("c2")]), [bpvc("c1", cls="fast"), bpvc("c2", "pv")], [pv("pv", {GZ: "c"})], [sc("fast")])
+vz("bound-then-immediate", vpod([pvcv("c2"), pvcv("c1")]), [bpvc("c1", cls="fast"), bpvc("c2", "pv")], [pv("pv", {GZ: "c"})], [sc("fast", "Immediate")])
+vz("bound-pvc-ignores-class", vpod([pvcv("c")]), [bpvc("c", "pv", cls="missing")], [pv("pv", {GZ: "a"})])
+vz("first-pvc-bad-second-fine", vpod([pvcv("bad"), pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})])
+vz("pod-in-ns-a", vpod([pvcv("c")], ns="ns-a"), [bpvc("c", "pv", ns="ns-a")], [pv("pv", {GZ: "b"})])
+vz("single-node-unlabeled", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})], None, [node("only")])
+vz("single-node-region-only", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})], None, [node("only", {GR: "r1"})])
+vz("node-beta-region-pv-ga-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {GR: "r1"})], None, [node("n", {BR: "r1"}), node("m", {BR: "r2"})])
+vz("node-ga-pv-beta-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BR: "r1"})], None, [node("n", {GR: "r1"}), node("m", {GR: "r2"})])
+vz("pvc-and-gce", vpod([pvcv("c"), gce("d1")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})])
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

@@ -60,7 +60,8 @@ finds.
 | RBAC authorizer (RuleAllows, bindings, subjects) | P1 | done (`rbac/`, 942 cases, 0 pinned, #4795) |
 | RBAC escalation (ConfirmNoEscalation, bind, escalate, Covers) | P1 | done (`rbacesc/`, 2069 cases, 0 pinned, #4795/#4824) |
 | Node authorizer (graph relationships, selectors, static node rules) | P1 | done (`authznode/`, 2151 cases, 0 pinned, #4795) |
-| Service-account authentication (JWT, bound objects, audiences) | P1 | done (`authn/`, 182 cases, 0 pinned; x509, OIDC not yet) |
+| Service-account authentication (JWT, ES256/384/512, key rotation, bound objects, audiences) and TokenReview | P1 | done (`authn/`, 226 cases, 0 pinned; OIDC/webhook not yet, #4828) |
+| SubjectAccessReview / LocalSubjectAccessReview / SelfSubjectAccessReview REST | P1 | done (`sar/`, 256 cases, see ORACLE.md, #4828) |
 | Request authenticators (front-proxy headers, anonymous, union, group adder) | P1 | done (`authnreq/`, 126 cases, 0 pinned) |
 | Bootstrap-token authenticator | P1 | done (`authnboot/`, 133 cases, 0 pinned) |
 | Aggregator, OpenAPI, CEL | P2 | not started |

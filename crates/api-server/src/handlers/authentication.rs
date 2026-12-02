@@ -53,121 +53,14 @@ pub async fn create_token_review(
         ));
     }
 
-    // Authenticate the provided token using the available authentication mechanisms
-    // Try service account token first
-    // Upstream puts `spec.audiences` in the request context so the token's
-    // audience is matched against them (tokenreview/storage.go:83-85), then the
-    // JWT authenticator verifies signature + issuer + audience and the
-    // validator checks the bound objects (jwt.go:334-411, claims.go:144-263).
-    let requested_audiences = token_review.spec.audiences.clone().unwrap_or_default();
-    let mut observations = kubernetes_rs_middleware::AuthObservations::default();
-    // jwt.go:383-387 observes a legacy token before the audience check, so
-    // one rejected for its audience is still annotated and counted.
-    let authenticated = state.token_manager.authenticate_token_observed(
+    // `TokenREST.Create` past the empty-token check (storage.go:83-124).
+    let (status, observations) = token_review_status(
+        &state.token_manager,
+        &state.storage,
         &token_review.spec.token,
-        // tokenreview/storage.go:83-85: only a non-empty `spec.audiences` is
-        // put in the request context.
-        Some(requested_audiences.as_slice()).filter(|r| !r.is_empty()),
-        &mut |claims| observations.observe_legacy_token(&claims.sub),
-    );
-    let authn = match authenticated {
-        Ok((claims, matched)) => {
-            match kubernetes_rs_middleware::validate_service_account_token(
-                &state.storage,
-                &token_review.spec.token,
-                &claims,
-                state.token_manager.service_account_lookup(),
-                &mut observations,
-            )
-            .await
-            {
-                Ok(()) => Ok((claims, matched)),
-                Err(e) => Err(e),
-            }
-        }
-        Err(e) => Err(e.to_string()),
-    };
-    let authn_error = authn.as_ref().err().cloned().unwrap_or_default();
-    let status = if let Ok((claims, matched_audiences)) = authn {
-        // Valid service account token
-        TokenReviewStatus {
-            authenticated: Some(true),
-            user: Some(UserInfo {
-                username: Some(claims.sub.clone()),
-                uid: Some(claims.uid),
-                groups: Some(vec![
-                    "system:serviceaccounts".to_string(),
-                    format!("system:serviceaccounts:{}", claims.namespace),
-                    "system:authenticated".to_string(),
-                ]),
-                extra: Some({
-                    let mut extra = std::collections::HashMap::new();
-                    // `ServiceAccountInfo.UserInfo` (util.go:147-151): only when the
-                    // token carries a `jti` (claims.go:279-290).
-                    let credential_id =
-                        kubernetes_rs_common::auth::credential_id_for_jti(&claims.jti);
-                    if !credential_id.is_empty() {
-                        extra.insert(
-                            "authentication.kubernetes.io/credential-id".to_string(),
-                            vec![credential_id],
-                        );
-                    }
-                    // Include pod binding info if present in claims
-                    if let Some(ref pod_name) = claims.pod_name {
-                        extra.insert(
-                            "authentication.kubernetes.io/pod-name".to_string(),
-                            vec![pod_name.clone()],
-                        );
-                    }
-                    if let Some(ref pod_uid) = claims.pod_uid {
-                        extra.insert(
-                            "authentication.kubernetes.io/pod-uid".to_string(),
-                            vec![pod_uid.clone()],
-                        );
-                    }
-                    if let Some(ref node_name) = claims.node_name {
-                        extra.insert(
-                            "authentication.kubernetes.io/node-name".to_string(),
-                            vec![node_name.clone()],
-                        );
-                    }
-                    if let Some(ref node_uid) = claims.node_uid {
-                        extra.insert(
-                            "authentication.kubernetes.io/node-uid".to_string(),
-                            vec![node_uid.clone()],
-                        );
-                    }
-                    extra
-                }),
-            }),
-            // With --api-audiences configured the status carries the matched
-            // audiences like upstream; otherwise keep echoing the request.
-            audiences: if state.token_manager.api_audiences().is_empty() {
-                token_review.spec.audiences.clone()
-            } else {
-                Some(matched_audiences)
-            },
-            error: None,
-        }
-    } else {
-        // Token validation failed - could be bootstrap token, OIDC, or invalid
-        // For now, mark as unauthenticated
-        // Note: Full implementation would try other auth mechanisms here
-        // (bootstrap tokens, OIDC, webhook auth, etc.)
-        TokenReviewStatus {
-            authenticated: Some(false),
-            user: None,
-            audiences: None,
-            // `Status.Error = err.Error()` (tokenreview/storage.go:88-93);
-            // nothing when no authenticator claimed the token.
-            error: Some(
-                state
-                    .token_manager
-                    .authenticator_error_text(&token_review.spec.token, &authn_error),
-            )
-            .filter(|e| !e.is_empty()),
-        }
-    };
+        token_review.spec.audiences.as_deref().unwrap_or_default(),
+    )
+    .await?;
 
     token_review.status = Some(status);
     // The authenticator's audit annotations and warnings land on this
@@ -562,4 +455,142 @@ mod tests {
     async fn test_self_subject_review() {
         // This test would verify that SelfSubjectReview returns the current user's info
     }
+}
+
+/// What `tokenreview.REST.Create` does once it has a token
+/// (`pkg/registry/authentication/tokenreview/storage.go:83-124`): the
+/// requested audiences (else the API audiences) go in the request context,
+/// the authenticator -- the bearer-token request authenticator over the
+/// service-account JWT authenticator (`bearertoken.go:36-75`) -- runs, and the
+/// status is `Authenticated = ok`, `Error = err.Error()`, and, when the
+/// authenticator produced a user, its name/uid/groups/extra and the audiences
+/// the authenticator chose (`resp.Audiences`).
+pub async fn token_review_status(
+    tm: &kubernetes_rs_common::auth::TokenManager,
+    storage: &kubernetes_rs_storage::StorageBackend,
+    token: &str,
+    spec_audiences: &[String],
+) -> Result<(
+    TokenReviewStatus,
+    kubernetes_rs_middleware::AuthObservations,
+)> {
+    // The token travels as `Authorization: Bearer <token>`; the bearer-token
+    // authenticator trims it, splits on the first spaces and takes the second
+    // part (`bearertoken.go:43-56`). An empty one is not claimed and is not an
+    // error either: `authenticated: false` with no `error`.
+    let header = format!("Bearer {token}");
+    let token = header.trim().split(' ').nth(1).unwrap_or("");
+    if token.is_empty() {
+        return Ok((
+            TokenReviewStatus {
+                authenticated: Some(false),
+                user: None,
+                audiences: None,
+                error: None,
+            },
+            kubernetes_rs_middleware::AuthObservations::default(),
+        ));
+    }
+    // `auds := Spec.Audiences; if len(auds) == 0 { auds = r.apiAudiences }`;
+    // only a non-empty list is put in the context
+    // (`authenticator.WithAudiences`). With none, the JWT authenticator
+    // defaults to its implicit (API) audiences itself (`jwt.go:393-396`).
+    let requested: Vec<String> = if spec_audiences.is_empty() {
+        tm.api_audiences().to_vec()
+    } else {
+        spec_audiences.to_vec()
+    };
+    let mut observations = kubernetes_rs_middleware::AuthObservations::default();
+    // jwt.go:383-387 observes a legacy token before the audience check, so
+    // one rejected for its audience is still annotated and counted.
+    let authenticated = tm.authenticate_token_observed(
+        token,
+        Some(requested.as_slice()).filter(|r| !r.is_empty()),
+        &mut |claims| observations.observe_legacy_token(&claims.sub),
+    );
+    let authn = match authenticated {
+        Ok((claims, matched)) => {
+            match kubernetes_rs_middleware::validate_service_account_token(
+                storage,
+                token,
+                &claims,
+                tm.service_account_lookup(),
+                &mut observations,
+            )
+            .await
+            {
+                Ok(()) => Ok((claims, matched)),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    let (claims, matched_audiences) = match authn {
+        Ok(ok) => ok,
+        Err(failure) => {
+            return Ok((
+                TokenReviewStatus {
+                    authenticated: Some(false),
+                    user: None,
+                    audiences: None,
+                    // `Status.Error = err.Error()` (storage.go:88-93), where
+                    // the error is the authenticator's, or `invalidToken`
+                    // when it did not claim the token.
+                    error: Some(match tm.authenticator_error_text(token, &failure) {
+                        e if e.is_empty() => "invalid bearer token".to_string(),
+                        e => e,
+                    }),
+                },
+                observations,
+            ));
+        }
+    };
+
+    // storage.go:111-114: the authenticator's audiences must intersect the
+    // requested ones, else `badAuthenticatorAuds`.
+    if !requested.is_empty() && !requested.iter().any(|a| matched_audiences.contains(a)) {
+        return Err(kubernetes_rs_common::Error::Internal(
+            // `apierrors.NewInternalError(errors.New("error validating audiences"))`
+            "Internal error occurred: error validating audiences".to_string(),
+        ));
+    }
+
+    let mut extra = std::collections::HashMap::new();
+    // `ServiceAccountInfo.UserInfo` (util.go:147-151): only when the token
+    // carries a `jti` (claims.go:279-290).
+    let credential_id = kubernetes_rs_common::auth::credential_id_for_jti(&claims.jti);
+    if !credential_id.is_empty() {
+        extra.insert(
+            "authentication.kubernetes.io/credential-id".to_string(),
+            vec![credential_id],
+        );
+    }
+    for (key, value) in [
+        ("authentication.kubernetes.io/pod-name", &claims.pod_name),
+        ("authentication.kubernetes.io/pod-uid", &claims.pod_uid),
+        ("authentication.kubernetes.io/node-name", &claims.node_name),
+        ("authentication.kubernetes.io/node-uid", &claims.node_uid),
+    ] {
+        if let Some(v) = value {
+            extra.insert(key.to_string(), vec![v.clone()]);
+        }
+    }
+    Ok((
+        TokenReviewStatus {
+            authenticated: Some(true),
+            user: Some(UserInfo {
+                username: Some(claims.sub.clone()),
+                uid: Some(claims.uid),
+                groups: Some(vec![
+                    "system:serviceaccounts".to_string(),
+                    format!("system:serviceaccounts:{}", claims.namespace),
+                    "system:authenticated".to_string(),
+                ]),
+                extra: Some(extra),
+            }),
+            audiences: Some(matched_audiences).filter(|a| !a.is_empty()),
+            error: None,
+        },
+        observations,
+    ))
 }

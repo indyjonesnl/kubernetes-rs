@@ -10741,14 +10741,2514 @@
     "signKey": "main",
     "sub": "system:serviceaccount:default:app"
    }
+  },
+  {
+   "id": "ec256-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec256-trusted-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec256-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec256-nokid-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec256-nokid-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec256-nokid-vs-rsa-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main"
+   ]
+  },
+  {
+   "id": "main-nokid-vs-ec256-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "main-kid-vs-ec256-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec384-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec384"
+   ]
+  },
+  {
+   "id": "ec384-trusted-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec384"
+   ]
+  },
+  {
+   "id": "ec384-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec384-nokid-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec384"
+   ]
+  },
+  {
+   "id": "ec384-nokid-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec384-nokid-vs-rsa-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main"
+   ]
+  },
+  {
+   "id": "main-nokid-vs-ec384-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec384"
+   ]
+  },
+  {
+   "id": "main-kid-vs-ec384-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec384"
+   ]
+  },
+  {
+   "id": "ec521-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec521"
+   ]
+  },
+  {
+   "id": "ec521-trusted-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "ec521-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec521-nokid-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec521"
+   ]
+  },
+  {
+   "id": "ec521-nokid-untrusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   }
+  },
+  {
+   "id": "ec521-nokid-vs-rsa-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec521",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main"
+   ]
+  },
+  {
+   "id": "main-nokid-vs-ec521-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "main-kid-vs-ec521-only",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "ec256-nokid-vs-ec384",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec384"
+   ]
+  },
+  {
+   "id": "ec256-nokid-vs-ec384-ec521",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec384",
+    "ec521"
+   ]
+  },
+  {
+   "id": "ec256-expired",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 946684800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec256-aud-mismatch",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://other"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "ec256-bound-pod",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "pod": {
+      "name": "app-pod",
+      "uid": "pod-uid"
+     },
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "ec256",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "ec256"
+   ]
+  },
+  {
+   "id": "rotate-new-key-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main2",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-new-key-trusted-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main2",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-old-key-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-old-key-trusted-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-old-key-second",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main2",
+    "main"
+   ]
+  },
+  {
+   "id": "rotate-old-key-second-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main2",
+    "main"
+   ]
+  },
+  {
+   "id": "rotate-new-key-not-yet-trusted",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main2",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main"
+   ]
+  },
+  {
+   "id": "rotate-new-key-not-yet-trusted-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main2",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main"
+   ]
+  },
+  {
+   "id": "rotate-old-key-retired",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-old-key-retired-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-unknown-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "other",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-unknown-key-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "other",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2"
+   ]
+  },
+  {
+   "id": "rotate-duplicate-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "signKey": "main",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main"
+   ]
+  },
+  {
+   "id": "rotate-nokid-three-wrong",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "other",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "main2",
+    "ec256"
+   ]
+  },
+  {
+   "id": "rotate-three-mixed-nokid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "aud": [
+     "https://kubernetes.default.svc"
+    ],
+    "exp": 4102444800,
+    "k8s": {
+     "namespace": "default",
+     "serviceaccount": {
+      "name": "app",
+      "uid": "sa-uid"
+     }
+    },
+    "noKid": true,
+    "signKey": "ec384",
+    "sub": "system:serviceaccount:default:app"
+   },
+   "verifyKeys": [
+    "main",
+    "ec256",
+    "ec384"
+   ]
   }
  ],
  "keys": {
+  "ec256": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdzE0J8NPyv0QZTex\ns0uD+Lg2Op9AdwUKyIx6Wf6vQuOhRANCAATWlbmks9rrvQzqJMWuZ672+RbS90rO\nL62yBQXLDkkbQiFuYBpZEMgpVq/Gqh5SdIoJSO1R/WYwgO68rqDJGLJV\n-----END PRIVATE KEY-----\n",
+  "ec384": "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDC6u0DWSod+I8GXQ4v3\nZA9xzeY+Y1oHpVFwcCg2zt6FNULAuDcoVwnTnXnaQ4/lYEKhZANiAARQWjYWDy7v\nwfeJppzecONfOjygRfi4T3hu1vFa2GGhd+kIT0M1Q+d9Ep0cOZK2RmT1/w+CbhG1\n4jtkkbu6pQtQGfl8SljpTeXLadwYjS/Jfz73EgWkxKD6zkOHkAdUQfk=\n-----END PRIVATE KEY-----\n",
+  "ec521": "-----BEGIN PRIVATE KEY-----\nMIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIB/e0+ie7MbK4Fk0Md\nFc53o9dz1TeWrQrzl06Hn7DNPBPPZGraij+8g5v9nLnVWTWkPCyb4riNV/x30DdY\nIHtyjqqhgYkDgYYABABCKikUop0Uz9NtxdcgyRgI/vedv2PU9kq2gNTM78ASytv3\nANF9tb/heFIWsFzGg35TWICILyxvOigDzNkoWK2rRAE3qR21Gngy3HkSodf/Hl+B\nq0HF7rP/ldIEkPjekszbTztZT2bPIFc8/aqV5UlMa7UV5JZNoZNyOTjNmn3sYrR/\nSA==\n-----END PRIVATE KEY-----\n",
   "main": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDEG81Jply928DD\nmYG5GQ4l9M9EdkukcWeZoy/y/vsTi71N1Tautl/5Amd6gfeHhJxCNhZhINs3gTQz\nnpRFvnzUPoUrg2FpEWmJZDat1P589Q48Jz1ohjVvIkrpYa/yKBbbEFdZk69sE5xM\nj4EdcExOI+miaUgTdPNrQbUDkyZ24oMzyBPUsd4g98hS80JL4PL3xoHEWgzlE4Nt\nhYL6Py2qmtSgdMz5u5XdPfUQEV0ApUYhr/eJfVduudI7fXjr4WcEYaUXx7YACEqG\niVeAcAPLOHsygxdt1coN8myXORweI5cLQ/n5pbhQHcZqlvyHcPbO2UZMZVHjeUPl\neXCTn3TxAgMBAAECggEAD/digKFQki2a1WIBX4hUcE8s89o8wNvxzx6r5/kOCJKb\nPEPEcreK+0tQkPcVZ91qWnKsYkaKSovUq/I4iLAgWihn77m/283M3aCA2ijJ+nL6\nMHgSZhjtL0nntvYa3NiaOcYsEnE1elNjaZFSdgrfT4pZen1fXqQqMFyWZ/7aRhn5\nD6y2add8pZBKL/Fxh6NtSvYq9qVqQJgr24/MHLv8uIbIn23uVNQ6DWZGV1Qsm8nU\nRd2wABnShe8BZ1uSMB0Z72/lz6b/AXodv7fhztRipuzWXhutaxCAie5qgcEt8RTd\nFlSs+TPKtIIeOtW8EICDraVjatbXK078wo3ETLMnJQKBgQDh7p3UGtkSgygxDH9U\nfYWKfirUmbWVzYYiEZ7xBqFKL+5nVQA0zlDjTK+h+72u0RM45u0Y6E8PHJkqf8Nw\n+Xa9uZbXTN47jTwcsTYdZ8hMuZMu80YRikhrhg6H7wEAEZJaGT2lu/Xt8XlrctY2\ntvV+W0VukOA0fDJGWbTAZ6Ao9QKBgQDeNR17hCn5ox2UXIEsFwWvrhw2uqrBVoDf\nTX/vsAjbt9JVp70ybmRDGujZE+TzGK0GRntXKUFxoTr3k2DQMweMQGB/AopCA+n5\nhVzw95/0nDIHLEXWdncpkOZ5mPDvt3aXDR6s6R/P67f0fQziD+4Fnqu4iSR2VgJ2\nUTi3+E2OjQKBgQC4++FX1/+hi6etuTjL2dYsFa9F0PB/Tf6kCF9lovMORf5htpPr\nqH1MDe7DptWgu+iML28zdIm+qsCxrlg8ONTC9KCPeY1/ntz39RSEsQOr5kmfKGpX\nVCyFdQaSv9rGzpxQjtgNyb7Lamnq0uSXeee45EwOAirAbmvPdAVtf6r/vQKBgAJT\ncAGQ+peAW5jn9votK4QRQH5aKdtoOmUb/JDXuOAD5pG69cIHYclKCNHs4WKiCX2d\nU0EwT10PIPzicAr93cBcFCaAMk5KmDJicPycuvHmiKeGkRyTlN+8go0XSr5Xn0gp\nfP62WfzlLMHEZVQgco9gf8+or9cFQ3VVmFBkqvspAoGADNgfdcZap1zjRnvBC2cB\n0BF/27B3/ObxtRXnh1p6k1u861q5ptgInxD5q+OOoajz31BilNiYlaIqRqSSht/w\nh58Vg0qakwzksCuX4zmU7A4I9OEffY+ST5syNPpjvTFQy/cwdzANUjlEgM9On8rO\nTrSVViwUMCANSRGr2rO6oOA=\n-----END PRIVATE KEY-----\n",
+  "main2": "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDMr5g/Gqq1U4ZE\noOpA7bLWUb1HqkQm+b+INSzOGZPShoHcY8oNjkY57e8giA0Va6dZ25cEYVqC1pp5\nsKCETajhSHfUZzZP2Z4ImyKJWsnU8rpjfQ6bx/C1V52czR/SCeVbYwAj4Vn3cBZ8\nlaW2FX5+HqCK1im0F0iMG0L5ivRQ1CSLLU+CotpMXU6M+EsvnTjJVkTDRjadSkZf\n7QMV9DmUsUFy2Z8ih8f7GWfNhxzH+bRPHMTIVgrlioeHAeb2f1NgNZ8hkwBu0nI1\n6/7yDglHY5Siq/Oaw3mAPVrcWggZ45etry3/EaVW8Y06MBIrgXHlOUemWa5gvpZP\nV/wQoKppAgMBAAECgf8rU6L0FbbK7Rt1Ggdkwq3ryxAoz7FTvUgF96gpJtBjlyDp\n1WQ7XzHnDWEeWQODQV+ldTUEQgui0RQcB2hAeigYvijs6ioma2wSBVBIQuHugR1z\nK/Qj6mMXB36CCbr6W9v0vDwqY+wtIO/AodVkYjvDW26cYXcJsa23MN+N52HETU23\nGRMwbTKQT2NCHReWf8RJALZ7zTaFowfmqy/pUHU4+h6oNW8mRalm+y0tmgdUqdkz\nznx4mWoG3DSOw69nH693hJ38e8C0X7eOs5U6cIRnytQnuM3vk4RfNRS19fIT65Om\nCewe+VScMpFzX7BNor9QXU7f+yDntwQHsUcjJFUCgYEA/7+6PjsY5oeLooseFTmh\nImfGroYDIJtzAjvBr2q+HLBinhx0rSYa5qY6NUJjxOolgERFK8RQn6oMLgnr6GEi\nB2t5ck82U9BaumXTxXEd9lNL71Qd0qF35FVPdq8F1opNbf3yiN034pXABTjbmaJu\nIf8tHuDClSAK6icQ0Z65AJUCgYEAzOMI1ZYyRGl8HVnHqbejccSazGGOPr7NLKC0\nDeUu21S0zznJMG2L8TijoU9hWvo7kzIDw/B4V9j1U2Yb+COG5XUCNhtKZvGwBt+e\nTs7Q/pspVCui5f/oRn9ekFoVXEpApehh3uSRhEyIDN7IBRoipDSKtLjFpN4XN9Sf\nCnddqYUCgYEAkYnbA7T/y5iRJvPCL9P21ax2zTRoLTMpNLkq1JeLDqp1xIJvB2Xq\n4xzvfQWF3zZcFu1C69AxDVtoyP5OaJR2GADaQOnBAdtM9kwiQnbH1Ti7uruEqSvI\nHYFK0kBxsxBLVe+xCJ/TQLd1acNcfMaJpAEh/TNsqA5vB6cplBCeOS0CgYEAoSdC\nX51P1HeT5BIl9dw3dtjJWVCyba/t+dg9R2CoxmOOBCDTmn/PvuBp9AtX7BM+oLyK\nMagHQDGqZPq/rSFkjT7Hin9UujwH1KA3CI2r3Vd13nqkGnx62lh8rNXuTzUoPFbY\nBFWMD5+Ss2zXrwuri7S4FQXwj4kQgh1/KuBQj3ECgYBoQq6bJauf8MKdupeeaKFV\nnimZ0WLrNfoRVGqDTZD+deuD+5As8r6TCxKIQlKkwn7q9NpTWYknGVH4vyUU1lTN\n9+XA8NM/QTvwCF5D1e0Kz3gqal8v54WJV2tl5CAxLIXR0B7wRVvRU3Ue99vtcfU2\nRIiYPkJq1NnR6AYEeDkI9g==\n-----END PRIVATE KEY-----\n",
   "other": "-----BEGIN PRIVATE KEY-----\nMIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQDO4RpO1hadInJJ\nGzgOJ7F3Z+AoZYKCz3Eesragt6/Y+t8EDjkriNgZCYIYh8dhxfeLIPypfmKw/PNf\nSWd/BbzEOusjpiRqEV7JlxuIVtdWYlzLJj3amJvahP7AtuRpqUdw6Ov9DqZwTQN5\nx/rhW0KOzWomys2aypzlhQtQMzaQjxvGcfQP+mU0j3Xxi59PNOWY2xkd410mC5WU\nRrip7CLp69rzhJlrjmXlvCtBOyjTTGlxdqF8xwsbu27F/rawNyf1Xr9xFpbauxfn\nf9p0ZHGwNZ7ErI8HiYploNJ7QZPvzT8zrkU+uRSzvEL89fmMiEX2Teq1+uPrEkXT\nwzGTEg2pAgMBAAECggEAHuIk0sMMAi4rwHUjQ52yVQB5Sp6Iwq1kFjCYqdpyEmK1\nGz5iU3jsxaQRO0c9wP9UKn1kqorXAdPpIv7qx+Ab43FmO96oDfuE2nRH5G0OXXN2\npc8SKclhbtguzacf5xQhuZ3T6OWgfCBLFgmADtdYUsgggiUBV4vKq0rWuwTCLwch\nPGvGxj05uDJuGlVWuI8tD6+lax9UBEo/d2T7eOVL+TPO/JrIjxsoYU1I+TYFESC6\nkFAAGKIShnuaP2FNyA5FDqengKB5mPC+guE9Bidf7DBNHad1etXscTQb8PhSmG+c\nVNkGRN5C3nEp1gOgbQCMY65VneRRekTdchVUVhqFtwKBgQD3GuuvF22XuoWsozWh\nZfl9JD0Ijb37GZq05Nwv/lDaM0XcdCpM3wNXbuk1arLq3xw4pB4LrhcNmNOvXhFp\n8E9XUQvoCyIw1TAVcEESS5ZG663m1gYlyzc1aFlV/a9Ym6wfxyHShe3PSdH9gCm6\nKxaZ13acGoajL3gI7GtU2aHJlwKBgQDWU4ACsNPfODm94J8MG+tV2tGBXB7dKK5F\nSq0rnMNciNzcP28Y3CYsAdemZYhGI950XOuDMxIi/lD1COAzAWYhf5SN8Qe+JxRb\n353tATEgdNjnufztV7UXFtRZkbnBKd12Vk+U7/ceuKLebRKfvETGAZgYFVo70waP\nxjxCNoFKvwKBgQCeXgCCvM8eGQqm9ArhH8vf6iO7oawKjARcvvhnQeRrk8TIXyLl\nFWC83nZUJ8f3Q3qAyp3++loH+tRgZjde4AbZfTXWR5xoE5m3g7QQl6T+WvmfIbfa\n7Py7G991fxqr/Uk5LJR+qhsZaMROZZ9Yk1juy+pWbaGwYDHb9jlrrfdEjQKBgQCU\nb54vvuHuLhWnkML2cvupKXSCABgMGZmgudh3ZQnUs6ErFO/PquDxB5GgV59q3Hq7\n4oLmCd/cxn+xRSVpjeV6+84aBD3Vj2FFQ/kvZOzuSp7S1nf6tQzhYdlN82RQCLut\nspdJUmy3JS7/l1EXuh9zdzUsMNWeq0dXGfcv8GnZJwKBgQDl/H+jFFksGtWkjNJr\ny5jqDCIpIv+czrV4V2t7xrH7YVhn3aHLbPGm4ygwWROvXsWV2euaoFyrhDrf+EIF\nNIjrcyKytGdnh5WhJEcfZ6fiig4IUQRx0MitJyyYPdYnUGAwzq+tQ/RARAWji8pj\nF7n8E0QtqC5A1fzwJfhlmkNCiQ==\n-----END PRIVATE KEY-----\n"
  },
  "publicKeys": {
+  "ec256": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1pW5pLPa670M6iTFrmeu9vkW0vdK\nzi+tsgUFyw5JG0IhbmAaWRDIKVavxqoeUnSKCUjtUf1mMIDuvK6gyRiyVQ==\n-----END PUBLIC KEY-----\n",
+  "ec384": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEUFo2Fg8u78H3iaac3nDjXzo8oEX4uE94\nbtbxWthhoXfpCE9DNUPnfRKdHDmStkZk9f8Pgm4RteI7ZJG7uqULUBn5fEpY6U3l\ny2ncGI0vyX8+9xIFpMSg+s5Dh5AHVEH5\n-----END PUBLIC KEY-----\n",
+  "ec521": "-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQAQiopFKKdFM/TbcXXIMkYCP73nb9j\n1PZKtoDUzO/AEsrb9wDRfbW/4XhSFrBcxoN+U1iAiC8sbzooA8zZKFitq0QBN6kd\ntRp4Mtx5EqHX/x5fgatBxe6z/5XSBJD43pLM2087WU9mzyBXPP2qleVJTGu1FeSW\nTaGTcjk4zZp97GK0f0g=\n-----END PUBLIC KEY-----\n",
   "main": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxBvNSaZcvdvAw5mBuRkO\nJfTPRHZLpHFnmaMv8v77E4u9TdU2rrZf+QJneoH3h4ScQjYWYSDbN4E0M56URb58\n1D6FK4NhaRFpiWQ2rdT+fPUOPCc9aIY1byJK6WGv8igW2xBXWZOvbBOcTI+BHXBM\nTiPpomlIE3Tza0G1A5MmduKDM8gT1LHeIPfIUvNCS+Dy98aBxFoM5RODbYWC+j8t\nqprUoHTM+buV3T31EBFdAKVGIa/3iX1XbrnSO3146+FnBGGlF8e2AAhKholXgHAD\nyzh7MoMXbdXKDfJslzkcHiOXC0P5+aW4UB3Gapb8h3D2ztlGTGVR43lD5Xlwk590\n8QIDAQAB\n-----END PUBLIC KEY-----\n",
+  "main2": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzK+YPxqqtVOGRKDqQO2y\n1lG9R6pEJvm/iDUszhmT0oaB3GPKDY5GOe3vIIgNFWunWduXBGFagtaaebCghE2o\n4Uh31Gc2T9meCJsiiVrJ1PK6Y30Om8fwtVednM0f0gnlW2MAI+FZ93AWfJWlthV+\nfh6gitYptBdIjBtC+Yr0UNQkiy1PgqLaTF1OjPhLL504yVZEw0Y2nUpGX+0DFfQ5\nlLFBctmfIofH+xlnzYccx/m0TxzEyFYK5YqHhwHm9n9TYDWfIZMAbtJyNev+8g4J\nR2OUoqvzmsN5gD1a3FoIGeOXra8t/xGlVvGNOjASK4Fx5TlHplmuYL6WT1f8EKCq\naQIDAQAB\n-----END PUBLIC KEY-----\n",
   "other": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzuEaTtYWnSJySRs4Diex\nd2fgKGWCgs9xHrK2oLev2PrfBA45K4jYGQmCGIfHYcX3iyD8qX5isPzzX0lnfwW8\nxDrrI6YkahFeyZcbiFbXVmJcyyY92pib2oT+wLbkaalHcOjr/Q6mcE0Decf64VtC\njs1qJsrNmsqc5YULUDM2kI8bxnH0D/plNI918YufTzTlmNsZHeNdJguVlEa4qewi\n6eva84SZa45l5bwrQTso00xpcXahfMcLG7tuxf62sDcn9V6/cRaW2rsX53/adGRx\nsDWexKyPB4mKZaDSe0GT780/M65FPrkUs7xC/PX5jIhF9k3qtfrj6xJF08MxkxIN\nqQIDAQAB\n-----END PUBLIC KEY-----\n"
  }
 }

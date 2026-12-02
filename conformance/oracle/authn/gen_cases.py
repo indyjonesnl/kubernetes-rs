@@ -9,6 +9,19 @@ try:
     old = json.load(open(path)); keys = old["keys"]; pubs = old["publicKeys"]
 except Exception:
     sys.exit("cases.json with a keys object must exist")
+# Keys added after the first version: a second RSA key (rotation) and ECDSA
+# keys of the three curves go-jose / serviceaccount support. Generated once and
+# then kept, so regeneration is stable.
+from cryptography.hazmat.primitives import serialization as _ser
+from cryptography.hazmat.primitives.asymmetric import ec as _ec, rsa as _rsa
+for _n, _mk in (("main2", lambda: _rsa.generate_private_key(65537, 2048)),
+                ("ec256", lambda: _ec.generate_private_key(_ec.SECP256R1())),
+                ("ec384", lambda: _ec.generate_private_key(_ec.SECP384R1())),
+                ("ec521", lambda: _ec.generate_private_key(_ec.SECP521R1()))):
+    if _n not in keys:
+        _k = _mk()
+        keys[_n] = _k.private_bytes(_ser.Encoding.PEM, _ser.PrivateFormat.PKCS8, _ser.NoEncryption()).decode()
+        pubs[_n] = _k.public_key().public_bytes(_ser.Encoding.PEM, _ser.PublicFormat.SubjectPublicKeyInfo).decode()
 ISS = "https://kubernetes.default.svc"
 PAST, FUT = 946684800, 4102444800
 OBJS = dict(
@@ -34,8 +47,10 @@ def tok(**kw):
 cases = []
 
 
-def add(cid, token, issuers=(ISS,), implicit=(ISS,), requested=None, **objs):
+def add(cid, token, issuers=(ISS,), implicit=(ISS,), requested=None, verify=None, **objs):
     c = dict(id=cid, issuers=list(issuers), implicitAuds=list(implicit), requestedAuds=requested, token=token)
+    if verify is not None:
+        c["verifyKeys"] = list(verify)
     o = json.loads(json.dumps(OBJS))
     for k, v in objs.items():
         o[k] = v
@@ -139,6 +154,35 @@ for n in range(120):
     if d["iss"] is not None:
         t["iss"] = d["iss"]
     add(f"rand-{n}", t, implicit=d["implicit"], requested=d["requested"])
+
+# ES256/384/512 and key rotation: the verifier trusts the keys named in
+# `verifyKeys` (default ["main"]). A token carries the signer's `kid`, so the
+# right key is picked; `noKid` removes it so every trusted key is tried in turn.
+for k in ("ec256", "ec384", "ec521"):
+    add(f"{k}-trusted", tok(signKey=k), verify=("main", k))
+    add(f"{k}-trusted-only", tok(signKey=k), verify=(k,))
+    add(f"{k}-untrusted", tok(signKey=k))
+    add(f"{k}-nokid-trusted", tok(signKey=k, noKid=True), verify=("main", k))
+    add(f"{k}-nokid-untrusted", tok(signKey=k, noKid=True))
+    add(f"{k}-nokid-vs-rsa-only", tok(signKey=k, noKid=True), verify=("main",))
+    add(f"main-nokid-vs-{k}-only", tok(signKey="main", noKid=True), verify=(k,))
+    add(f"main-kid-vs-{k}-only", tok(signKey="main"), verify=(k,))
+add("ec256-nokid-vs-ec384", tok(signKey="ec256", noKid=True), verify=("ec384",))
+add("ec256-nokid-vs-ec384-ec521", tok(signKey="ec256", noKid=True), verify=("ec384", "ec521"))
+add("ec256-expired", tok(signKey="ec256", exp=PAST), verify=("ec256",))
+add("ec256-aud-mismatch", tok(signKey="ec256", aud=["https://other"]), verify=("ec256",))
+add("ec256-bound-pod", tok(signKey="ec256", k8s=k8s(pod=dict(name="app-pod", uid="pod-uid"))), verify=("ec256",))
+for sk, vk, nm in (("main2", ("main", "main2"), "new-key-trusted"),
+                   ("main", ("main", "main2"), "old-key-trusted"),
+                   ("main", ("main2", "main"), "old-key-second"),
+                   ("main2", ("main",), "new-key-not-yet-trusted"),
+                   ("main", ("main2",), "old-key-retired"),
+                   ("other", ("main", "main2"), "unknown-key")):
+    add(f"rotate-{nm}", tok(signKey=sk), verify=vk)
+    add(f"rotate-{nm}-nokid", tok(signKey=sk, noKid=True), verify=vk)
+add("rotate-duplicate-key", tok(signKey="main"), verify=("main", "main"))
+add("rotate-nokid-three-wrong", tok(signKey="other", noKid=True), verify=("main", "main2", "ec256"))
+add("rotate-three-mixed-nokid", tok(signKey="ec384", noKid=True), verify=("main", "ec256", "ec384"))
 
 json.dump(dict(keys=keys, publicKeys=pubs, cases=cases), open(path, "w"), indent=1, sort_keys=True)
 open(path, "a").write("\n")

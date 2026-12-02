@@ -475,6 +475,7 @@ mod oracle_authnreq;
 mod oracle_authnx509;
 mod oracle_rbac;
 mod oracle_rbacesc;
+mod oracle_sar;
 mod patch_and_watch_error_mapping_test;
 mod pod_binding_admission_test;
 mod pod_status_proto_state_test;

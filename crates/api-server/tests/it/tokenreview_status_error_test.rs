@@ -4,8 +4,10 @@
 //! (`pkg/registry/authentication/tokenreview/storage.go:88-93`) does
 //! `Status.Authenticated = ok; if err != nil { Status.Error = err.Error() }`.
 //! A token the service-account authenticator does not claim (not a JWT, or a
-//! JWT from another issuer) is `(nil, false, nil)`: authenticated=false and NO
-//! error. A token with this cluster's issuer that is then rejected carries the
+//! JWT from another issuer) is `(nil, false, nil)`, which the bearer-token
+//! request authenticator in front of it turns into its own `invalidToken`
+//! (`request/bearertoken/bearertoken.go:70-73`): authenticated=false and the
+//! error "invalid bearer token" (the `authn` oracle's `tokenReview` block). A token with this cluster's issuer that is then rejected carries the
 //! authenticator's error (`jwt.go:334-411`, e.g. go-jose's
 //! "error in cryptographic primitive" for a bad signature). The handler used
 //! to answer every failure with one invented sentence.
@@ -63,20 +65,20 @@ async fn review(token: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_token_that_is_not_a_jwt_is_unauthenticated_without_an_error() {
+async fn a_token_that_is_not_a_jwt_is_unauthenticated_with_invalid_bearer_token() {
     let status = review("not-a-jwt").await;
     assert_eq!(status["authenticated"], json!(false), "{status}");
-    assert!(status.get("error").is_none(), "{status}");
+    assert_eq!(status["error"], json!("invalid bearer token"), "{status}");
 }
 
 #[tokio::test]
-async fn a_jwt_from_another_issuer_is_unauthenticated_without_an_error() {
+async fn a_jwt_from_another_issuer_is_unauthenticated_with_invalid_bearer_token() {
     let token = TokenManager::new(b"other")
         .generate_token(claims("https://elsewhere.example"))
         .unwrap();
     let status = review(&token).await;
     assert_eq!(status["authenticated"], json!(false), "{status}");
-    assert!(status.get("error").is_none(), "{status}");
+    assert_eq!(status["error"], json!("invalid bearer token"), "{status}");
 }
 
 #[tokio::test]

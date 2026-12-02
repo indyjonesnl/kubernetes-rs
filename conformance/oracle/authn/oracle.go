@@ -10,7 +10,9 @@ package main
 
 import (
 	"context"
-	"crypto/rsa"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -28,6 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
+	"k8s.io/apiserver/pkg/authentication/request/bearertoken"
+	authenticationapi "k8s.io/kubernetes/pkg/apis/authentication"
+	"k8s.io/kubernetes/pkg/registry/authentication/tokenreview"
 	"k8s.io/kubernetes/pkg/serviceaccount"
 )
 
@@ -59,7 +64,8 @@ type Obj struct {
 
 type Spec struct {
 	Raw     string    `json:"raw"`     // used verbatim when non-empty
-	SignKey string    `json:"signKey"` // main|other
+	SignKey string    `json:"signKey"` // a key name from `keys`
+	NoKid   bool      `json:"noKid"`   // sign without a key id (every trusted key is tried)
 	Iss     *string   `json:"iss"`
 	Sub     string    `json:"sub"`
 	Aud     []string  `json:"aud"`
@@ -73,6 +79,7 @@ type Spec struct {
 type Case struct {
 	ID              string   `json:"id"`
 	Issuers         []string `json:"issuers"`
+	VerifyKeys      []string `json:"verifyKeys"` // trusted public keys; default ["main"]
 	ImplicitAuds    []string `json:"implicitAuds"`
 	RequestedAuds   []string `json:"requestedAuds"`
 	Token           Spec     `json:"token"`
@@ -80,6 +87,23 @@ type Case struct {
 	Pods            []Obj    `json:"pods"`
 	Secrets         []Obj    `json:"secrets"`
 	Nodes           []Obj    `json:"nodes"`
+}
+
+// TR is the TokenReview REST outcome for the same token: the registry
+// (pkg/registry/authentication/tokenreview) over the bearer-token request
+// authenticator wrapping the service-account token authenticator, with the
+// case's implicit audiences as --api-audiences and its requestedAuds as
+// spec.audiences.
+type TR struct {
+	Authenticated bool                `json:"authenticated"`
+	Error         string              `json:"error,omitempty"`
+	User          string              `json:"user,omitempty"`
+	UID           string              `json:"uid,omitempty"`
+	Groups        []string            `json:"groups,omitempty"`
+	Extra         map[string][]string `json:"extra,omitempty"`
+	Audiences     []string            `json:"audiences,omitempty"`
+	APIError      string              `json:"apiError,omitempty"` // the Status message when Create fails
+	APICode       int32               `json:"apiCode,omitempty"`
 }
 
 type Out struct {
@@ -92,6 +116,7 @@ type Out struct {
 	Groups        []string            `json:"groups,omitempty"`
 	Extra         map[string][]string `json:"extra,omitempty"`
 	Audiences     []string            `json:"audiences,omitempty"`
+	TokenReview   *TR                 `json:"tokenReview,omitempty"`
 }
 
 type Input struct {
@@ -148,13 +173,64 @@ func (g getters) GetNode(name string) (*v1.Node, error) {
 	return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, name)
 }
 
-func parseKey(s string) *rsa.PrivateKey {
+func parseKey(s string) crypto.Signer {
 	b, _ := pem.Decode([]byte(s))
 	k, err := x509.ParsePKCS8PrivateKey(b.Bytes)
 	if err != nil {
 		panic(err)
 	}
-	return k.(*rsa.PrivateKey)
+	return k.(crypto.Signer)
+}
+
+// signerFor mirrors signerFromRSAPrivateKey / signerFromECDSAPrivateKey
+// (pkg/serviceaccount/jwt.go), with the key id optionally left out.
+func signerFor(key crypto.Signer, noKid bool) jose.Signer {
+	pub, _ := x509.MarshalPKIXPublicKey(key.Public())
+	h := sha256.Sum256(pub)
+	kid := base64.RawURLEncoding.EncodeToString(h[:])
+	if noKid {
+		kid = ""
+	}
+	alg := jose.RS256
+	if ek, ok := key.(*ecdsa.PrivateKey); ok {
+		switch ek.Curve {
+		case elliptic.P256():
+			alg = jose.ES256
+		case elliptic.P384():
+			alg = jose.ES384
+		case elliptic.P521():
+			alg = jose.ES512
+		}
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: &jose.JSONWebKey{
+		Algorithm: string(alg), Key: key, KeyID: kid, Use: "sig"}}, nil)
+	if err != nil {
+		panic(err)
+	}
+	return signer
+}
+
+func tokenReview(auth authenticator.Token, c *Case, tok string) *TR {
+	rest := tokenreview.NewREST(bearertoken.New(auth), c.ImplicitAuds)
+	in := &authenticationapi.TokenReview{Spec: authenticationapi.TokenReviewSpec{Token: tok, Audiences: c.RequestedAuds}}
+	res, err := rest.Create(context.Background(), in, nil, nil)
+	if err != nil {
+		t := &TR{APIError: err.Error()}
+		if st, ok := err.(apierrors.APIStatus); ok {
+			t.APICode = st.Status().Code
+		}
+		return t
+	}
+	st := res.(*authenticationapi.TokenReview).Status
+	t := &TR{Authenticated: st.Authenticated, Error: st.Error, Audiences: st.Audiences}
+	if st.Authenticated || st.User.Username != "" {
+		t.User, t.UID, t.Groups = st.User.Username, st.User.UID, st.User.Groups
+		t.Extra = map[string][]string{}
+		for k, v := range st.User.Extra {
+			t.Extra[k] = []string(v)
+		}
+	}
+	return t
 }
 
 func main() {
@@ -166,13 +242,9 @@ func main() {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		panic(err)
 	}
-	keys := map[string]*rsa.PrivateKey{}
+	keys := map[string]crypto.Signer{}
 	for n, p := range in.Keys {
 		keys[n] = parseKey(p)
-	}
-	getter, err := serviceaccount.StaticPublicKeysGetter([]interface{}{keys["main"].Public()})
-	if err != nil {
-		panic(err)
 	}
 	outs := []Out{}
 	for i := range in.Cases {
@@ -204,17 +276,15 @@ func main() {
 			if c.Token.Iat != 0 {
 				cl.IssuedAt = jwt.NewNumericDate(time.Unix(c.Token.Iat, 0))
 			}
-			if c.Token.Iss != nil {
-				// GenerateToken forces the generator's own issuer; an issuer
-				// override needs the builder used directly.
-				pub, _ := x509.MarshalPKIXPublicKey(keys[sk].Public())
-				h := sha256.Sum256(pub)
-				signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: &jose.JSONWebKey{
-					Algorithm: "RS256", Key: keys[sk], KeyID: base64.RawURLEncoding.EncodeToString(h[:]), Use: "sig"}}, nil)
-				if err != nil {
-					panic(err)
+			if c.Token.Iss != nil || c.Token.NoKid {
+				// GenerateToken forces the generator's own issuer and always sets
+				// the key id; an issuer override or a key-id-less token needs the
+				// builder used directly.
+				var err error
+				if c.Token.Iss == nil {
+					cl.Issuer = "https://kubernetes.default.svc"
 				}
-				tok, err = jwt.Signed(signer).Claims(private{Kubernetes: c.Token.K8s}).Claims(cl).CompactSerialize()
+				tok, err = jwt.Signed(signerFor(keys[sk], c.Token.NoKid)).Claims(private{Kubernetes: c.Token.K8s}).Claims(cl).CompactSerialize()
 				if err != nil {
 					panic(err)
 				}
@@ -226,6 +296,18 @@ func main() {
 			}
 		}
 		o.Token = tok
+		vk := c.VerifyKeys
+		if len(vk) == 0 {
+			vk = []string{"main"}
+		}
+		var pubs []interface{}
+		for _, n := range vk {
+			pubs = append(pubs, keys[n].Public())
+		}
+		getter, err := serviceaccount.StaticPublicKeysGetter(pubs)
+		if err != nil {
+			panic(err)
+		}
 		auth := serviceaccount.JWTTokenAuthenticator(c.Issuers, getter, authenticator.Audiences(c.ImplicitAuds), serviceaccount.NewValidator(getters{c}))
 		ctx := context.Background()
 		if c.RequestedAuds != nil {
@@ -243,6 +325,7 @@ func main() {
 			o.Extra = resp.User.GetExtra()
 			o.Audiences = []string(resp.Audiences)
 		}
+		o.TokenReview = tokenReview(auth, c, tok)
 		outs = append(outs, o)
 	}
 	b, _ := json.Marshal(outs)

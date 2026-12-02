@@ -859,6 +859,8 @@ impl TokenManager {
     /// `pkg/registry/authentication/tokenreview/storage.go:88-93`) print it.
     /// `AuthenticateToken` returns `(nil, false, nil)` for a token that is not
     /// ours (`hasCorrectIssuer`), so there is no error then: the empty string.
+    /// (TokenReview's bearer-token request authenticator turns that into its
+    /// own `invalidToken`, `bearertoken.go:70-73`: see `token_review_status`.)
     /// `failure` is the Rust error text of the rejection; the "Authentication
     /// error: Invalid token: " wrapper is ours, not upstream's.
     pub fn authenticator_error_text(&self, token: &str, failure: &str) -> String {
@@ -966,7 +968,21 @@ impl TokenManager {
                 Err(e) => errors.push(e.to_string()),
             }
         }
-        let mut claims = decoded.ok_or_else(|| invalid(errors.join("; ")))?;
+        // `utilerrors.NewAggregate(errlist).Error()`: identical messages
+        // collapse, one error is itself, several read `[a, b]`.
+        let aggregate = || {
+            let mut uniq: Vec<&str> = Vec::new();
+            for e in &errors {
+                if !uniq.contains(&e.as_str()) {
+                    uniq.push(e);
+                }
+            }
+            match uniq.as_slice() {
+                [one] => (*one).to_string(),
+                many => format!("[{}]", many.join(", ")),
+            }
+        };
+        let mut claims = decoded.ok_or_else(|| invalid(aggregate()))?;
 
         // jwt.go:383-387: a token without an audience is a legacy token; it is
         // observed here, before the audience intersection can reject it.

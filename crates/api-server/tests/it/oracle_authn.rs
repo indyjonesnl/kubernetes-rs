@@ -59,12 +59,29 @@ fn strs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// (authenticated, error, user, uid, extra, audiences)
-async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Value {
-    let key_file = tmp.join("sa.pub");
-    std::fs::write(&key_file, keys["publicKeys"]["main"].as_str().unwrap()).unwrap();
+/// The `TokenManager` (trusting `verifyKeys`) and the seeded storage of a case.
+async fn setup(
+    keys: &Value,
+    tmp: &std::path::Path,
+    c: &Value,
+) -> Result<(TokenManager, StorageBackend), String> {
+    // `verifyKeys` (default `["main"]`) are the trusted public keys, one
+    // `--service-account-key-file` each, in order (RSA, ECDSA P-256/384/521).
+    let verify: Vec<String> = c["verifyKeys"]
+        .as_array()
+        .map(|_| strs(&c["verifyKeys"]))
+        .unwrap_or_else(|| vec!["main".to_string()]);
+    let key_files: Vec<String> = verify
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let f = tmp.join(format!("sa{i}.pub"));
+            std::fs::write(&f, keys["publicKeys"][name].as_str().unwrap()).unwrap();
+            f.to_string_lossy().into_owned()
+        })
+        .collect();
     let opts = ServiceAccountOptions {
-        key_files: vec![key_file.to_string_lossy().into_owned()],
+        key_files,
         issuers: strs(&c["issuers"]),
         api_audiences: strs(&c["implicitAuds"]),
         signing_key_file: None,
@@ -85,7 +102,12 @@ async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Va
         }),
         ..opts
     })
-    .unwrap();
+    // A key file Rust cannot load (P-521) fails at startup; the message is
+    // pinned with the temp dir masked.
+    .map_err(|e| {
+        e.to_string()
+            .replace(&tmp.to_string_lossy().into_owned(), "<tmp>")
+    })?;
 
     let mem = Arc::new(MemoryStorage::new());
     seed::<ServiceAccount>(
@@ -98,8 +120,15 @@ async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Va
     seed::<Pod>(&mem, "pods", "Pod", &c["pods"]).await;
     seed::<Secret>(&mem, "secrets", "Secret", &c["secrets"]).await;
     seed::<Node>(&mem, "nodes", "Node", &c["nodes"]).await;
-    let storage = StorageBackend::Memory(mem);
+    Ok((tm, StorageBackend::Memory(mem)))
+}
 
+/// (authenticated, error, user, uid, extra, audiences)
+async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Value {
+    let (tm, storage) = match setup(keys, tmp, c).await {
+        Ok(v) => v,
+        Err(e) => return json!({"authenticated": false, "error": format!("setup: {e}")}),
+    };
     let requested: Option<Vec<String>> = c["requestedAuds"]
         .as_array()
         .map(|_| strs(&c["requestedAuds"]));
@@ -211,7 +240,7 @@ async fn service_account_authn_matches_upstream() {
             }
         }
     }
-    for k in known.keys() {
+    for k in known.keys().filter(|k| !k.contains("#tokenreview-")) {
         assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
@@ -224,4 +253,142 @@ async fn service_account_authn_matches_upstream() {
         failures.len(),
         serde_json::to_string_pretty(&failures[0]).unwrap()
     );
+}
+
+/// `tokenreview.REST.Create` (the Go `tokenReview` block of the oracle): the
+/// registry over the bearer-token request authenticator.
+#[tokio::test]
+async fn token_review_matches_upstream() {
+    use kubernetes_rs_api_server::handlers::authentication::token_review_status;
+    let input = read("cases.json");
+    let expected = read("expected.json");
+    let tmp = tempfile::tempdir().unwrap();
+    let known = read("known-divergences.json");
+    let known = known.as_object().cloned().unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut failures = Vec::new();
+    for (c, x) in input["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected.as_array().unwrap())
+    {
+        let id = c["id"].as_str().unwrap();
+        let token = x["token"].as_str().unwrap();
+        let (tm, storage) = match setup(&input, tmp.path(), c).await {
+            Ok(v) => v,
+            Err(e) => {
+                let key = format!("{id}#tokenreview-setup");
+                let rust = json!(format!("setup: {e}"));
+                match known.get(&key) {
+                    Some(k) => {
+                        assert_eq!(&rust, &k["rust"], "known divergence {key} changed");
+                        seen.insert(key);
+                    }
+                    None => failures
+                        .push(json!({"id": key, "upstream": x["tokenReview"], "rust": rust})),
+                }
+                continue;
+            }
+        };
+        let spec_auds = strs(&c["requestedAuds"]);
+        let got = token_review_status(&tm, &storage, token, &spec_auds).await;
+        let up = &x["tokenReview"];
+        let mut parts: Vec<(&str, Value, Value)> = Vec::new();
+        match got {
+            Err(e) => {
+                let msg = e.to_string();
+                let code = e.status_code();
+                if up["apiError"].as_str() != Some(&msg) || up["apiCode"] != json!(code) {
+                    parts.push((
+                        "api-error",
+                        up.clone(),
+                        json!({"message": msg, "code": code}),
+                    ));
+                }
+            }
+            Ok((st, _)) => {
+                if let Some(api) = up["apiError"].as_str() {
+                    parts.push(("api-error", json!(api), json!("no error")));
+                    continue_push(&mut failures, &known, &mut seen, id, parts);
+                    continue;
+                }
+                let ua = up["authenticated"].as_bool().unwrap_or(false);
+                if ua != st.authenticated.unwrap_or(false) {
+                    parts.push(("authenticated", json!(ua), json!(st.authenticated)));
+                }
+                let (ue, re) = (
+                    up["error"].as_str().unwrap_or(""),
+                    st.error.clone().unwrap_or_default(),
+                );
+                if ue != re {
+                    parts.push(("error", json!(ue), json!(re)));
+                }
+                let (ua_, ra) = (
+                    strs(&up["audiences"]),
+                    st.audiences.clone().unwrap_or_default(),
+                );
+                if ua_ != ra {
+                    parts.push(("audiences", json!(ua_), json!(ra)));
+                }
+                if ua {
+                    let u = st.user.clone().unwrap_or_default();
+                    let name = u.username.clone().unwrap_or_default();
+                    if up["user"].as_str().unwrap_or("") != name {
+                        parts.push(("user", up["user"].clone(), json!(name)));
+                    }
+                    if up["uid"].as_str().unwrap_or("") != u.uid.clone().unwrap_or_default() {
+                        parts.push(("uid", up["uid"].clone(), json!(u.uid)));
+                    }
+                    let groups: Vec<String> = u
+                        .groups
+                        .clone()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|g| g != "system:authenticated")
+                        .collect();
+                    if strs(&up["groups"]) != groups {
+                        parts.push(("groups", up["groups"].clone(), json!(groups)));
+                    }
+                    let extra = json!(u.extra.clone().unwrap_or_default());
+                    let ue = if up["extra"].is_null() {
+                        json!({})
+                    } else {
+                        up["extra"].clone()
+                    };
+                    if ue != extra {
+                        parts.push(("extra", ue, extra));
+                    }
+                }
+            }
+        }
+        continue_push(&mut failures, &known, &mut seen, id, parts);
+    }
+    for k in known.keys().filter(|k| k.contains("#tokenreview-")) {
+        assert!(seen.contains(k), "stale known divergence: {k}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} TokenReview divergences; first: {}",
+        failures.len(),
+        serde_json::to_string_pretty(&failures[0]).unwrap()
+    );
+}
+
+fn continue_push(
+    failures: &mut Vec<Value>,
+    known: &serde_json::Map<String, Value>,
+    seen: &mut std::collections::BTreeSet<String>,
+    id: &str,
+    parts: Vec<(&str, Value, Value)>,
+) {
+    for (part, u, r) in parts {
+        let key = format!("{id}#tokenreview-{part}");
+        if let Some(k) = known.get(&key) {
+            assert_eq!(&r, &k["rust"], "known divergence {key} changed");
+            seen.insert(key);
+        } else {
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
+        }
+    }
 }

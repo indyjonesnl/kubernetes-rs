@@ -18,7 +18,7 @@ authenticated, error text, user name/uid, groups (minus the union's
 (`hasCorrectIssuer` false) is `(nil, false, nil)` upstream; the test reads it
 the way the filter does (`has_correct_issuer`).
 
-Corpus (182 cases): valid shapes, audiences (legacy no-aud, implicit vs
+Corpus (226 cases; the first 182 are RSA-only and unchanged): valid shapes, audiences (legacy no-aud, implicit vs
 requested, empty requested), exp/nbf/iat, wrong key/issuer, malformed and
 forged tokens (alg none/HS256, bad kid), every bound-object failure
 (ServiceAccount, Secret, Pod, Node: missing, UID mismatch, deleted,
@@ -43,7 +43,22 @@ Fixed with this oracle (test-first; first run: 139 mismatches, 0 after):
   go-jose's `error in cryptographic primitive`; a header without a known `alg`
   is a verification failure, not "not our token".
 
-Not covered (issue): x509 / request-header / anonymous authenticators and the
-union order, bootstrap and OIDC/JWT-config authenticators, the Node and Webhook
-authorizers, SubjectAccessReview, escalation checks, audit annotations,
-ES256/EdDSA keys, key rotation, external JWT signer.
+Added with the ES256 / key rotation / TokenReview round (44 cases):
+- `verifyKeys` per case: the trusted public keys, one `--service-account-key-file`
+  each (RSA `main`/`main2`, ECDSA P-256/384/521). Tokens signed by an ECDSA key
+  (`JWTTokenGenerator` picks ES256/384/512 from the curve) or by the old/new RSA
+  key; with the key id (picks the key) and without it (`noKid`: every trusted
+  key is tried, go-jose's error text is deduplicated by `NewAggregate`).
+  Covers rotation: new key trusted, old key retired, both orders, unknown key,
+  a key listed twice, an ECDSA token against RSA-only keys and vice versa.
+- `tokenReview` block: the same token through the real `tokenreview.REST.Create`
+  over `bearertoken.New(JWTTokenAuthenticator)` with `--api-audiences` = the
+  case's implicit audiences and `spec.audiences` = its requested audiences.
+  Compared: authenticated, error, user/uid/groups/extra, status audiences (the
+  authenticator's intersection), and the registry's own errors. A token that
+  is not ours reads "invalid bearer token" (the bearer-token authenticator's
+  `invalidToken`, `bearertoken.go:70-73`), not an empty error.
+  Rust: `handlers::authentication::token_review_status`, used by the handler.
+
+Not covered (issue #4828): OIDC / webhook / JWT-config token authenticators,
+audit annotations of the other authenticators, EdDSA, the external JWT signer.

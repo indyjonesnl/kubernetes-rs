@@ -330,24 +330,39 @@ fn parse_media_type(v: &str) -> Option<String> {
 /// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
 const MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES: usize = 2048;
 
+/// The raw failure body (`io.ReadAll(resp.Body)`, rest/request.go): bytes, not
+/// charset-decoded text; `format_status_error` caps and converts them.
+async fn error_body(response: reqwest::Response) -> Vec<u8> {
+    response
+        .bytes()
+        .await
+        .map(|b| b.to_vec())
+        .unwrap_or_default()
+}
+
 fn format_status_error(
     status: reqwest::StatusCode,
     verb: &reqwest::Method,
-    body: &str,
+    body: impl AsRef<[u8]>,
     meta: impl Into<ErrorMeta>,
 ) -> anyhow::Error {
+    let body = body.as_ref();
     use crate::api_status::{generic_message_for_code, generic_reason_for_code, ApiStatusError};
     let ErrorMeta {
         retry_after,
         text_response,
         target,
     } = meta.into();
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
             && v.get("status").and_then(|s| s.as_str()) == Some("Failure")
         {
             let reason = v.get("reason").and_then(|r| r.as_str()).unwrap_or("");
-            let message = v.get("message").and_then(|m| m.as_str()).unwrap_or(body);
+            let message = v
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
             let code = v
                 .get("code")
                 .and_then(|c| c.as_u64())
@@ -380,11 +395,10 @@ fn format_status_error(
     // `newUnstructuredResponseError` (rest/request.go:1337-1362): the body is
     // capped, and is the server message only for a text response.
     let server_message = if text_response {
-        let mut end = body.len().min(MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES);
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        body[..end].trim().to_string()
+        // `string(body[:2048])`: Go converts raw bytes, invalid UTF-8 becomes
+        // U+FFFD on use; the cap applies to the bytes, not to decoded text.
+        let end = body.len().min(MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES);
+        String::from_utf8_lossy(&body[..end]).trim().to_string()
     } else {
         "unknown".to_string()
     };
@@ -880,7 +894,7 @@ impl ApiClient {
 
         if status == StatusCode::NOT_FOUND {
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             let err = format_status_error(status, &reqwest::Method::GET, &body, retry_after);
             return Err(match err.downcast::<crate::api_status::ApiStatusError>() {
                 Ok(status_err) => GetError::NotFound(status_err),
@@ -890,7 +904,7 @@ impl ApiClient {
 
         if !status.is_success() {
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
                 &reqwest::Method::GET,
@@ -933,7 +947,7 @@ impl ApiClient {
         // callers can match is_gone / is_forbidden / is_expired etc.
         if !status.is_success() {
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
                 &reqwest::Method::GET,
@@ -978,7 +992,7 @@ impl ApiClient {
         let status = response.status();
         if !status.is_success() {
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return (
                 status.as_u16(),
                 Err(format_status_error(
@@ -1012,7 +1026,7 @@ impl ApiClient {
         if !response.status().is_success() {
             let status = response.status();
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::PUT,
@@ -1062,7 +1076,7 @@ impl ApiClient {
 
         if !status.is_success() && status != StatusCode::NOT_FOUND {
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::DELETE,
@@ -1116,7 +1130,7 @@ impl ApiClient {
         if !response.status().is_success() {
             let status = response.status();
             let retry_after = error_meta(&response);
-            let body = response.text().await.unwrap_or_default();
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::PATCH,
@@ -1354,6 +1368,18 @@ mod tests {
             err.to_string(),
             "Error from server (NotFound): the server could not find the requested resource (get deployments.apps)"
         );
+    }
+
+    /// `string(body[:2048])`: the cap is on raw bytes and invalid UTF-8 is
+    /// lossy-converted, never charset-decoded.
+    #[test]
+    fn generic_error_body_is_raw_bytes_capped_then_lossy() {
+        let mut body = vec![0xE9u8; 10]; // Latin-1 "é" x10: invalid UTF-8
+        body.extend(std::iter::repeat_n(b'a', 3000));
+        let err = format_status_error(StatusCode::FORBIDDEN, &reqwest::Method::GET, &body, 0);
+        let want = String::from_utf8_lossy(&body[..2048]).trim().to_string();
+        assert!(err.to_string().contains(&want), "{err}");
+        assert!(err.to_string().contains('\u{FFFD}'));
     }
 
     #[test]

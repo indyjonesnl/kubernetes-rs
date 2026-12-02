@@ -984,17 +984,16 @@ mod tests {
             name: Some("b".into()),
             ..Default::default()
         };
-        let key = format!(
-            "/registry/events/a/{}",
-            Event::generate_name(&involved, "FailedToStartServiceHealthcheck")
-        );
+        let _ = &involved;
 
         // fire-and-forget: poll until the spawned emit lands
         let mut ev: Option<Event> = None;
         for _ in 0..200 {
-            if let Ok(e) = storage.get::<Event>(&key).await {
-                ev = Some(e);
-                break;
+            if let Ok(mut l) = storage.list::<Event>("/registry/events/a/").await {
+                if let Some(e) = l.pop() {
+                    ev = Some(e);
+                    break;
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -1020,6 +1019,68 @@ mod tests {
         assert_eq!(ev.involved_object.namespace.as_deref(), Some("a"));
         assert_eq!(ev.involved_object.name.as_deref(), Some("b"));
         assert_eq!(ev.count, 1, "a single emission starts a count-1 event");
+    }
+
+    /// Upstream's isomorphic-event identity (client-go `getKey`) includes the
+    /// reporting instance: two kube-proxy instances reporting the same Service
+    /// and reason stay two events, and a repeat from one instance bumps its own.
+    #[tokio::test]
+    async fn storage_event_recorder_keeps_reporting_instances_distinct() {
+        use kubernetes_rs_common::resources::Event;
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+
+        let storage = Arc::new(StorageBackend::new_memory());
+        let a = StorageEventRecorder::with_hostname(
+            Arc::clone(&storage),
+            KUBE_PROXY_COMPONENT,
+            None,
+            "host-a",
+        );
+        let b = StorageEventRecorder::with_hostname(
+            Arc::clone(&storage),
+            KUBE_PROXY_COMPONENT,
+            None,
+            "host-b",
+        );
+        for r in [&a, &b] {
+            r.warning(
+                "a",
+                "b",
+                "FailedToStartServiceHealthcheck",
+                "Listen",
+                "boom",
+            );
+        }
+        // a repeat from host-a updates its own event
+        a.warning(
+            "a",
+            "b",
+            "FailedToStartServiceHealthcheck",
+            "Listen",
+            "boom",
+        );
+
+        let mut events = vec![];
+        for _ in 0..300 {
+            events = storage.list::<Event>("/registry/events/a/").await.unwrap();
+            if events.len() == 2 && events.iter().map(|e| e.count).sum::<i32>() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(events.len(), 2, "one event per reporting instance");
+        let mut by_instance: Vec<(String, i32)> = events
+            .iter()
+            .map(|e| (e.reporting_instance.clone().unwrap(), e.count))
+            .collect();
+        by_instance.sort();
+        assert_eq!(
+            by_instance,
+            vec![
+                ("kube-proxy-host-a".to_string(), 2),
+                ("kube-proxy-host-b".to_string(), 1)
+            ]
+        );
     }
 
     /// service_health.go:62-74: all addresses when MatchAll, else the matched

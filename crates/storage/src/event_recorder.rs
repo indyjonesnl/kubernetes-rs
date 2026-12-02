@@ -85,6 +85,33 @@ pub struct EventDetails {
     pub reporting_instance: Option<String>,
 }
 
+impl EventDetails {
+    /// A stable short hash of `(action, reportingController,
+    /// reportingInstance)` used to keep events from different reporters apart
+    /// in storage; `None` when no details were given.
+    fn identity_suffix(&self) -> Option<String> {
+        if self.action.is_none()
+            && self.reporting_component.is_none()
+            && self.reporting_instance.is_none()
+        {
+            return None;
+        }
+        // FNV-1a (32-bit): stable across Rust versions, unlike `DefaultHasher`.
+        let mut h: u32 = 0x811c_9dc5;
+        for part in [
+            self.action.as_deref().unwrap_or(""),
+            self.reporting_component.as_deref().unwrap_or(""),
+            self.reporting_instance.as_deref().unwrap_or(""),
+        ] {
+            for b in part.bytes().chain(std::iter::once(0u8)) {
+                h ^= u32::from(b);
+                h = h.wrapping_mul(0x0100_0193);
+            }
+        }
+        Some(format!("{h:08x}"))
+    }
+}
+
 /// Cheap to `clone` for sharing across tasks — the correlator state lives behind
 /// an `Arc<Mutex<..>>` so all clones share one spam-filter / aggregation
 /// timeline (matching upstream where one broadcaster fronts one correlator).
@@ -167,7 +194,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         details: &EventDetails,
     ) -> Result<()> {
         let correlator_event =
-            build_correlator_event(involved, source, &event_type, reason, message);
+            build_correlator_event(involved, source, &event_type, reason, message, details);
 
         // Lock only for the synchronous correlate call; drop before any await.
         let result = {
@@ -209,7 +236,14 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         // Stable, message-independent name (object.reason.uid) — identical to
         // the key the controller-manager already uses, so emissions from any
         // component de-duplicate against the same stored object.
-        let name = Event::generate_name(involved, &correlated.reason);
+        let mut name = Event::generate_name(involved, &correlated.reason);
+        // Upstream's isomorphic-event identity (`getKey`, client-go
+        // events/event_broadcaster.go) includes action, reportingController and
+        // reportingInstance, so events from different reporters stay distinct.
+        // Events recorded without details keep the shared name above.
+        if let Some(suffix) = details.identity_suffix() {
+            name = format!("{name}.{suffix}");
+        }
         let key = format!("/registry/events/{}/{}", namespace, name);
 
         if let Ok(mut existing) = self.storage.get::<Event>(&key).await {
@@ -262,6 +296,7 @@ fn build_correlator_event(
     event_type: &EventType,
     reason: &str,
     message: &str,
+    details: &EventDetails,
 ) -> CorrelatorEvent {
     let now = chrono::Utc::now();
     CorrelatorEvent {
@@ -286,8 +321,14 @@ fn build_correlator_event(
             EventType::Normal => CorrelatorEventType::Normal,
             EventType::Warning => CorrelatorEventType::Warning,
         },
-        reporting_controller: source.component.clone(),
-        reporting_instance: source.host.clone().unwrap_or_default(),
+        reporting_controller: details
+            .reporting_component
+            .clone()
+            .unwrap_or_else(|| source.component.clone()),
+        reporting_instance: details
+            .reporting_instance
+            .clone()
+            .unwrap_or_else(|| source.host.clone().unwrap_or_default()),
         count: 1,
         first_timestamp: now,
         last_timestamp: now,

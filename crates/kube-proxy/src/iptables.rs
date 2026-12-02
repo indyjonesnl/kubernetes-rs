@@ -1971,6 +1971,31 @@ impl IptablesManager {
         Ok(())
     }
 
+    /// `iptables.CleanupLeftovers` (pkg/proxy/iptables/proxier.go:406-412): tear
+    /// down the rules of every IP family the host supports
+    /// (`utiliptables.NewBestEffort` skips a family whose binary is missing)
+    /// and report whether any family hit an error (`encounteredError`).
+    /// Backs `kube-proxy --cleanup` (`platformCleanup`,
+    /// cmd/kube-proxy/app/server_linux.go:427-445). The rules torn down are the
+    /// ones this proxier programs.
+    pub fn cleanup_leftovers(cluster_cidr: &str, nodeport_range: &str) -> bool {
+        let mut encountered_error = false;
+        for family in [IpFamily::V4, IpFamily::V6] {
+            let (iptables_cmd, _) = detect_iptables();
+            let bin = family.binary(&iptables_cmd);
+            if family == IpFamily::V6 && Command::new(&bin).arg("--version").output().is_err() {
+                continue;
+            }
+            let mgr =
+                Self::new_for_family(family, cluster_cidr.to_string(), nodeport_range.to_string());
+            if let Err(e) = mgr.cleanup() {
+                error!("Error cleaning up {family:?} iptables rules: {e}");
+                encountered_error = true;
+            }
+        }
+        encountered_error
+    }
+
     /// Clean up all kube-proxy iptables rules
     pub fn cleanup(&self) -> Result<()> {
         info!("Cleaning up kube-proxy iptables rules");

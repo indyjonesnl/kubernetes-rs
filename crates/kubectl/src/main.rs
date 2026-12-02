@@ -195,6 +195,18 @@ enum Commands {
         /// Namespace for the resource
         #[arg(skip)]
         namespace: Option<String>,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none")]
+        dry_run: String,
+
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them
+        #[arg(long)]
+        force: bool,
+
+        /// The length of time to wait before giving up on a delete with --force (0 = 5 minutes)
+        #[arg(long)]
+        timeout: Option<String>,
     },
 
     /// Run a particular image on the cluster
@@ -1306,8 +1318,22 @@ async fn main() -> Result<()> {
         Commands::Replace {
             file,
             namespace: _namespace,
+            dry_run,
+            force,
+            timeout,
         } => {
-            commands::replace::execute(&client, &file).await?;
+            let opts = commands::replace::ReplaceOptions {
+                dry_run,
+                force,
+                timeout: match timeout.as_deref() {
+                    Some(t) => kubernetes_rs_kubectl::config_flags::parse_timeout(t)
+                        .map_err(anyhow::Error::msg)?,
+                    None => std::time::Duration::ZERO,
+                },
+            };
+            commands::replace::validate_options(&opts, timeout.is_some())
+                .map_err(anyhow::Error::msg)?;
+            commands::replace::execute_with(&client, &file, &opts).await?;
         }
         Commands::Run {
             name,

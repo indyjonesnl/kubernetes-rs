@@ -38,6 +38,7 @@ etcd-client.workspace = true
 # matching on the message text. Same tonic release etcd-client links.
 tonic.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 async-stream.workspace = true
 tracing.workspace = true
 futures.workspace = true

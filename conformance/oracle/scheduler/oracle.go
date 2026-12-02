@@ -26,6 +26,7 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/imagelocality"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/interpodaffinity"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/podtopologyspread"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumerestrictions"
 	plugintesting "k8s.io/kubernetes/pkg/scheduler/framework/plugins/testing"
 	schedruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
 	schedmetrics "k8s.io/kubernetes/pkg/scheduler/metrics"
@@ -55,6 +56,8 @@ type Case struct {
 	ReplicationControllers []v1.ReplicationController `json:"replicationControllers"`
 	ReplicaSets            []appsv1.ReplicaSet        `json:"replicaSets"`
 	StatefulSets           []appsv1.StatefulSet       `json:"statefulSets"`
+	// PersistentVolumeClaims in the PVC lister (VolumeRestrictions).
+	PVCs []v1.PersistentVolumeClaim `json:"pvcs"`
 }
 
 type St struct {
@@ -158,6 +161,9 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 	for i := range c.StatefulSets {
 		objs = append(objs, &c.StatefulSets[i])
 	}
+	for i := range c.PVCs {
+		objs = append(objs, &c.PVCs[i])
+	}
 	switch c.Plugin {
 	case "ImageLocality":
 		return plugintesting.SetupPluginWithInformers(ctx, t, func(ctx context.Context, a runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
@@ -179,6 +185,8 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 			a.IgnorePreferredTermsOfExistingPods = in.Ignore
 		}
 		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, interpodaffinity.New), a, snapshot, objs), true, nil
+	case "VolumeRestrictions":
+		return plugintesting.SetupPluginWithInformers(ctx, t, schedruntime.FactoryAdapter(fts, volumerestrictions.New), nil, snapshot, objs), true, nil
 	case "PodTopologySpread":
 		a := &config.PodTopologySpreadArgs{DefaultingType: config.ListDefaulting}
 		if len(c.Args) > 0 {

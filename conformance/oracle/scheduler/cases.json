@@ -306441,5 +306441,10427 @@
     }
    }
   ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/no-volumes",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/emptydir-only",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "x"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-rw-rw",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-ro-ro",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": true
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": true
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-ro-rw",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": true
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-rw-ro",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": true
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-different",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d2",
+        "readOnly": false
+       },
+       "name": "v-d2"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-two-nodes",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n3",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": true
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/ebs-same",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "awsElasticBlockStore": {
+       "volumeID": "vol-1"
+      },
+      "name": "v-vol-1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "awsElasticBlockStore": {
+        "volumeID": "vol-1"
+       },
+       "name": "v-vol-1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/ebs-different",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "awsElasticBlockStore": {
+       "volumeID": "vol-1"
+      },
+      "name": "v-vol-1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "awsElasticBlockStore": {
+        "volumeID": "vol-2"
+       },
+       "name": "v-vol-2"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/iscsi-rw-rw",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "iscsi": {
+       "iqn": "iqn.a",
+       "lun": 0,
+       "readOnly": false,
+       "targetPortal": "10.0.0.1:3260"
+      },
+      "name": "v-iqn.a"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "iqn.a",
+        "lun": 0,
+        "readOnly": false,
+        "targetPortal": "10.0.0.1:3260"
+       },
+       "name": "v-iqn.a"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/iscsi-ro-ro",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "iscsi": {
+       "iqn": "iqn.a",
+       "lun": 0,
+       "readOnly": true,
+       "targetPortal": "10.0.0.1:3260"
+      },
+      "name": "v-iqn.a"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "iqn.a",
+        "lun": 0,
+        "readOnly": true,
+        "targetPortal": "10.0.0.1:3260"
+       },
+       "name": "v-iqn.a"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/iscsi-ro-rw",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "iscsi": {
+       "iqn": "iqn.a",
+       "lun": 0,
+       "readOnly": true,
+       "targetPortal": "10.0.0.1:3260"
+      },
+      "name": "v-iqn.a"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "iqn.a",
+        "lun": 0,
+        "readOnly": false,
+        "targetPortal": "10.0.0.1:3260"
+       },
+       "name": "v-iqn.a"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/iscsi-different",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "iscsi": {
+       "iqn": "iqn.a",
+       "lun": 0,
+       "readOnly": false,
+       "targetPortal": "10.0.0.1:3260"
+      },
+      "name": "v-iqn.a"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "iqn.b",
+        "lun": 0,
+        "readOnly": false,
+        "targetPortal": "10.0.0.1:3260"
+       },
+       "name": "v-iqn.b"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-same",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1",
+        "m2"
+       ],
+       "pool": "p",
+       "readOnly": false
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-i",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m2",
+         "m3"
+        ],
+        "pool": "p",
+        "readOnly": false
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-no-overlap",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1"
+       ],
+       "pool": "p",
+       "readOnly": false
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-i",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m2"
+        ],
+        "pool": "p",
+        "readOnly": false
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-other-pool",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1"
+       ],
+       "pool": "p",
+       "readOnly": false
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-i",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m1"
+        ],
+        "pool": "q",
+        "readOnly": false
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-other-image",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1"
+       ],
+       "pool": "p",
+       "readOnly": false
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-j",
+       "rbd": {
+        "image": "j",
+        "monitors": [
+         "m1"
+        ],
+        "pool": "p",
+        "readOnly": false
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-ro-ro",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1"
+       ],
+       "pool": "p",
+       "readOnly": true
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-i",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m1"
+        ],
+        "pool": "p",
+        "readOnly": true
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rbd-ro-rw",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-i",
+      "rbd": {
+       "image": "i",
+       "monitors": [
+        "m1"
+       ],
+       "pool": "p",
+       "readOnly": true
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-i",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m1"
+        ],
+        "pool": "p",
+        "readOnly": false
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/kinds-do-not-cross",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "awsElasticBlockStore": {
+        "volumeID": "d1"
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/mixed-volumes",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     },
+     {
+      "awsElasticBlockStore": {
+       "volumeID": "vol-1"
+      },
+      "name": "v-vol-1"
+     },
+     {
+      "emptyDir": {},
+      "name": "x"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d9",
+        "readOnly": false
+       },
+       "name": "v-d9"
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "awsElasticBlockStore": {
+        "volumeID": "vol-1"
+       },
+       "name": "v-vol-1"
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e3",
+     "namespace": "default",
+     "uid": "e3-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n3",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": true
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/two-existing-pods-one-node",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d9",
+        "readOnly": false
+       },
+       "name": "v-d9"
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/unscheduled-existing",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-unused",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c2",
+       "persistentVolumeClaim": {
+        "claimName": "c2"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "c2",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-used",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-used-unscheduled",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-used-other-ns",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "ns-a",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-used-by-two",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwo-used",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOnce"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwo-and-rwop-modes",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOnce",
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/pvc-no-modes",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": []
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/pvc-missing",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [],
+  "pvcs": []
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/pvc-missing-second",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "name": "v-c2",
+      "persistentVolumeClaim": {
+       "claimName": "c2"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/pvc-other-ns-only",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "ns-a"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-pod-in-ns-a",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "ns-a",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "ns-a",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "ns-a"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-two-claims-one-used",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "name": "v-c2",
+      "persistentVolumeClaim": {
+       "claimName": "c2"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c2",
+       "persistentVolumeClaim": {
+        "claimName": "c2"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "c2",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-same-claim-twice",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "name": "again",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-and-gce-conflict",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "name": "v-c1",
+       "persistentVolumeClaim": {
+        "claimName": "c1"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/gce-and-unused-rwop",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e2",
+     "namespace": "default",
+     "uid": "e2-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n2",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d1",
+        "readOnly": false
+       },
+       "name": "v-d1"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/rwop-and-gce-no-conflict",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "e1",
+     "namespace": "default",
+     "uid": "e1-uid"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "nodeName": "n1",
+     "volumes": [
+      {
+       "gcePersistentDisk": {
+        "pdName": "d9",
+        "readOnly": false
+       },
+       "name": "v-d9"
+      }
+     ]
+    }
+   }
+  ],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "args": {},
+  "id": "VolumeRestrictions/no-pods",
+  "namespaces": [],
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1",
+      "rack": "r1",
+      "zone": "a"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2",
+      "rack": "r2",
+      "zone": "a"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3",
+      "rack": "r1",
+      "zone": "b"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n4",
+      "zone": "b"
+     },
+     "name": "n4"
+    },
+    "spec": {
+     "taints": [
+      {
+       "effect": "NoSchedule",
+       "key": "dedicated",
+       "value": "gpu"
+      }
+     ]
+    },
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n5",
+      "zone": "c"
+     },
+     "name": "n5"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n6",
+      "rack": "r9"
+     },
+     "name": "n6"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "disk": "ssd",
+      "kubernetes.io/hostname": "n7",
+      "zone": "a"
+     },
+     "name": "n7"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "plugin": "VolumeRestrictions",
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "p-uid"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "name": "v-c1",
+      "persistentVolumeClaim": {
+       "claimName": "c1"
+      }
+     },
+     {
+      "gcePersistentDisk": {
+       "pdName": "d1",
+       "readOnly": false
+      },
+      "name": "v-d1"
+     }
+    ]
+   }
+  },
+  "pods": [],
+  "pvcs": [
+   {
+    "metadata": {
+     "name": "c1",
+     "namespace": "default"
+    },
+    "spec": {
+     "accessModes": [
+      "ReadWriteOncePod"
+     ]
+    }
+   }
+  ]
  }
 ]

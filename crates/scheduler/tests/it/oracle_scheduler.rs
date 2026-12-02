@@ -35,6 +35,8 @@ struct CaseListers {
     replication_controllers: Vec<kubernetes_rs_common::resources::ReplicationController>,
     replica_sets: Vec<kubernetes_rs_common::resources::ReplicaSet>,
     stateful_sets: Vec<kubernetes_rs_common::resources::StatefulSet>,
+    /// The PVC lister (VolumeRestrictions).
+    pvcs: Vec<kubernetes_rs_common::resources::PersistentVolumeClaim>,
 }
 
 fn ns_of(pod: &Pod) -> &str {
@@ -47,6 +49,22 @@ impl Handle for CaseListers {
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::Namespace>, String> {
         Ok(self.namespaces.clone())
+    }
+
+    /// The PVC lister of namespace `ns`.
+    async fn volume_binding_snapshot(
+        &self,
+        ns: &str,
+    ) -> Result<kubernetes_rs_scheduler::volume_binding::VolumeSnapshot, String> {
+        Ok(kubernetes_rs_scheduler::volume_binding::VolumeSnapshot {
+            pvcs: self
+                .pvcs
+                .iter()
+                .filter(|p| p.metadata.namespace.as_deref().unwrap_or("default") == ns)
+                .cloned()
+                .collect(),
+            ..Default::default()
+        })
     }
 
     /// The listers' answers to `helper.DefaultSelector`, by namespace and name
@@ -195,6 +213,7 @@ async fn rust_async(c: &Value) -> Value {
         replication_controllers: serde_json::from_value(objs("replicationControllers")).unwrap(),
         replica_sets: serde_json::from_value(objs("replicaSets")).unwrap(),
         stateful_sets: serde_json::from_value(objs("statefulSets")).unwrap(),
+        pvcs: serde_json::from_value(objs("pvcs")).unwrap(),
     };
     let mut state = CycleState::new();
     let mut out = Map::new();

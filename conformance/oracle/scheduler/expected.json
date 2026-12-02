@@ -46013,5 +46013,2128 @@
   "preScore": {
    "code": "Success"
   }
+ },
+ {
+  "id": "VolumeRestrictions/no-volumes",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/emptydir-only",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/gce-rw-rw",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-ro-ro",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-ro-rw",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-rw-ro",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-different",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-two-nodes",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/ebs-same",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/ebs-different",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/iscsi-rw-rw",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/iscsi-ro-ro",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/iscsi-ro-rw",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/iscsi-different",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-same",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-no-overlap",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-other-pool",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-other-image",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-ro-ro",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rbd-ro-rw",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/kinds-do-not-cross",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/mixed-volumes",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/two-existing-pods-one-node",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/unscheduled-existing",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-unused",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/rwop-used",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-used-unscheduled",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/rwop-used-other-ns",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/rwop-used-by-two",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwo-used",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/rwo-and-rwop-modes",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/pvc-no-modes",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Skip"
+  }
+ },
+ {
+  "id": "VolumeRestrictions/pvc-missing",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"c1\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/pvc-missing-second",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"c2\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/pvc-other-ns-only",
+  "nodes": [
+   {
+    "name": "n1"
+   },
+   {
+    "name": "n2"
+   },
+   {
+    "name": "n3"
+   },
+   {
+    "name": "n4"
+   },
+   {
+    "name": "n5"
+   },
+   {
+    "name": "n6"
+   },
+   {
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "UnschedulableAndUnresolvable",
+   "reasons": [
+    "persistentvolumeclaim \"c1\" not found"
+   ]
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-pod-in-ns-a",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-two-claims-one-used",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-same-claim-twice",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-and-gce-conflict",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+     ]
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/gce-and-unused-rwop",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Unschedulable",
+     "reasons": [
+      "node(s) had no available disk"
+     ]
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/rwop-and-gce-no-conflict",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
+ },
+ {
+  "id": "VolumeRestrictions/no-pods",
+  "nodes": [
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n1"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n2"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n3"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n4"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n5"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n6"
+   },
+   {
+    "filter": {
+     "code": "Success"
+    },
+    "name": "n7"
+   }
+  ],
+  "preFilter": {
+   "code": "Success"
+  },
+  "preFilterAllNodes": true
  }
 ]

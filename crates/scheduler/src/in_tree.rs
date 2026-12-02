@@ -50,6 +50,7 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::NODE_UNSCHEDULABLE => Some(Arc::new(NodeUnschedulable)),
         names::NODE_NAME => Some(Arc::new(NodeName)),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
+        names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
@@ -74,6 +75,7 @@ pub fn new_pre_filter_plugin(
             ignored: args.fit_ignored.cloned().unwrap_or_default(),
         })),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
+        names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
@@ -1763,8 +1765,41 @@ impl SignPlugin for BalancedAllocation {
     }
 }
 
-/// `volumerestrictions.VolumeRestrictions` as a signer (its Filter still runs
-/// inline); this object only carries `SignPod`.
+/// `volumerestrictions.ErrReasonDiskConflict`.
+pub const ERR_REASON_DISK_CONFLICT: &str = "node(s) had no available disk";
+/// `volumerestrictions.ErrReasonReadWriteOncePodConflict`.
+pub const ERR_REASON_READ_WRITE_ONCE_POD_CONFLICT: &str = "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod";
+
+/// `preFilterStateKey` of the VolumeRestrictions plugin.
+const VOLUME_RESTRICTIONS_STATE_KEY: &str = "PreFilterVolumeRestrictions";
+
+/// `volumerestrictions.preFilterState`: the pod's ReadWriteOncePod PVCs and
+/// how many of them scheduled pods already reference.
+struct VolumeRestrictionsState {
+    read_write_once_pod_pvcs: HashSet<String>,
+    conflicting_pvc_ref_count: i64,
+}
+
+impl VolumeRestrictionsState {
+    /// `conflictingPVCRefCountForPod`: how many of `pod`'s PVC references are
+    /// one of the ReadWriteOncePod PVCs.
+    fn conflicting_pvc_ref_count_for_pod(&self, pod: &Pod) -> i64 {
+        pod.spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .filter_map(|v| v.persistent_volume_claim.as_ref())
+            .filter(|c| self.read_write_once_pod_pvcs.contains(&c.claim_name))
+            .count() as i64
+    }
+}
+
+/// `volumerestrictions.VolumeRestrictions`
+/// (`plugins/volumerestrictions/volume_restrictions.go`): PreFilter (:174-201)
+/// finds the pod's ReadWriteOncePod PVCs and whether a scheduled pod already
+/// uses one, and Skips when the pod has no legacy disk volume and no
+/// conflicting PVC; Filter (:318-327) rejects a node that holds a conflicting
+/// GCE PD / AWS EBS / RBD / ISCSI volume, and any node when a
+/// ReadWriteOncePod PVC is in use.
 pub struct VolumeRestrictions;
 
 impl Plugin for VolumeRestrictions {
@@ -1777,6 +1812,176 @@ impl SignPlugin for VolumeRestrictions {
     /// volume_restrictions.go:105-110.
     fn sign_pod(&self, pod: &Pod) -> (Vec<SignFragment>, Status) {
         volumes_fragment(pod)
+    }
+}
+
+#[async_trait]
+impl PreFilterPlugin for VolumeRestrictions {
+    async fn pre_filter(
+        &self,
+        state: &mut CycleState,
+        pod: &Pod,
+        _nodes: &[Node],
+        all_pods: &[Pod],
+        handle: &dyn Handle,
+    ) -> (Option<PreFilterResult>, Status) {
+        use crate::queue::volume_hints::volume_restrictions::needs_restrictions_check;
+        let volumes = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .collect::<Vec<_>>();
+        let needs_check = volumes.iter().any(|v| needs_restrictions_check(v));
+
+        // `readWriteOncePodPVCsForPod` (:254-272).
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("");
+        let mut pvcs: HashSet<String> = HashSet::new();
+        if volumes.iter().any(|v| v.persistent_volume_claim.is_some()) {
+            let snapshot = match handle.volume_binding_snapshot(ns).await {
+                Ok(s) => s,
+                Err(e) => return (None, Status::from_error(e)),
+            };
+            for v in &volumes {
+                let Some(claim) = &v.persistent_volume_claim else {
+                    continue;
+                };
+                let pvc = snapshot.pvcs.iter().find(|p| {
+                    p.metadata.namespace.as_deref().unwrap_or("") == ns
+                        && p.metadata.name == claim.claim_name
+                });
+                let Some(pvc) = pvc else {
+                    // `apierrors.IsNotFound(err)` (:185-187).
+                    return (
+                        None,
+                        Status::new(
+                            Code::UnschedulableAndUnresolvable,
+                            vec![format!(
+                                "persistentvolumeclaim {:?} not found",
+                                claim.claim_name
+                            )],
+                        ),
+                    );
+                };
+                let read_write_once_pod = pvc
+                    .spec
+                    .access_modes
+                    .iter()
+                    .flatten()
+                    .any(|m| format!("{m:?}") == "ReadWriteOncePod");
+                if read_write_once_pod {
+                    pvcs.insert(pvc.metadata.name.clone());
+                }
+            }
+        }
+
+        // `calPreFilterState` (:239-252): `IsPVCUsedByPods` is membership in
+        // the snapshot's set of PVCs referenced by pods bound to a node
+        // (`createUsedPVCSet`).
+        let used: HashSet<(&str, &str)> = all_pods
+            .iter()
+            .filter(|p| {
+                p.spec
+                    .as_ref()
+                    .and_then(|s| s.node_name.as_deref())
+                    .is_some_and(|n| !n.is_empty())
+            })
+            .flat_map(|p| {
+                let pns = p.metadata.namespace.as_deref().unwrap_or("");
+                p.spec
+                    .iter()
+                    .flat_map(|s| s.volumes.iter().flatten())
+                    .filter_map(move |v| {
+                        v.persistent_volume_claim
+                            .as_ref()
+                            .map(|c| (pns, c.claim_name.as_str()))
+                    })
+            })
+            .collect();
+        let conflicting = pvcs
+            .iter()
+            .filter(|c| used.contains(&(ns, c.as_str())))
+            .count() as i64;
+
+        if !needs_check && conflicting == 0 {
+            return (None, Status::new(Code::Skip, Vec::new()));
+        }
+        state.write(
+            VOLUME_RESTRICTIONS_STATE_KEY,
+            VolumeRestrictionsState {
+                read_write_once_pod_pvcs: pvcs,
+                conflicting_pvc_ref_count: conflicting,
+            },
+        );
+        (None, Status::success())
+    }
+
+    fn pre_filter_extensions(&self) -> Option<&dyn PreFilterExtensions> {
+        Some(self)
+    }
+}
+
+/// `getPreFilterState` + `updateWithPod` (:71-73, :204-221).
+fn update_volume_restrictions_state(state: &mut CycleState, pod: &Pod, delta: i64) -> Status {
+    match state.read_mut::<VolumeRestrictionsState>(VOLUME_RESTRICTIONS_STATE_KEY) {
+        Some(s) => {
+            s.conflicting_pvc_ref_count += delta * s.conflicting_pvc_ref_count_for_pod(pod);
+            Status::success()
+        }
+        None => missing_state(VOLUME_RESTRICTIONS_STATE_KEY),
+    }
+}
+
+impl PreFilterExtensions for VolumeRestrictions {
+    fn add_pod(
+        &self,
+        state: &mut CycleState,
+        _pod_to_schedule: &Pod,
+        pod_to_add: &Pod,
+        _node_info: &NodeInfo<'_>,
+    ) -> Status {
+        update_volume_restrictions_state(state, pod_to_add, 1)
+    }
+
+    fn remove_pod(
+        &self,
+        state: &mut CycleState,
+        _pod_to_schedule: &Pod,
+        pod_to_remove: &Pod,
+        _node_info: &NodeInfo<'_>,
+    ) -> Status {
+        update_volume_restrictions_state(state, pod_to_remove, -1)
+    }
+}
+
+#[async_trait]
+impl FilterPlugin for VolumeRestrictions {
+    async fn filter(&self, state: &CycleState, pod: &Pod, node_info: &NodeInfo<'_>) -> Status {
+        use crate::queue::volume_hints::volume_restrictions::{
+            is_volume_conflict, needs_restrictions_check,
+        };
+        // `satisfyVolumeConflicts` (:276-289).
+        for v in pod.spec.iter().flat_map(|s| s.volumes.iter().flatten()) {
+            if !needs_restrictions_check(v) {
+                continue;
+            }
+            if node_info.pods().any(|ev| is_volume_conflict(v, ev)) {
+                return Status::new(
+                    Code::Unschedulable,
+                    vec![ERR_REASON_DISK_CONFLICT.to_string()],
+                );
+            }
+        }
+        let Some(s) = state.read::<VolumeRestrictionsState>(VOLUME_RESTRICTIONS_STATE_KEY) else {
+            return missing_state(VOLUME_RESTRICTIONS_STATE_KEY);
+        };
+        // `satisfyReadWriteOncePod` (:292-300).
+        if s.conflicting_pvc_ref_count > 0 {
+            return Status::new(
+                Code::Unschedulable,
+                vec![ERR_REASON_READ_WRITE_ONCE_POD_CONFLICT.to_string()],
+            );
+        }
+        Status::success()
     }
 }
 

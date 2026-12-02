@@ -579,5 +579,65 @@ for dn, da in (("sys", SYS), ("list", LST)):
     add3(dn + "-svc-selects-nolabel-pod", dpod({}), da, services=[svc("s", {"app": "web"})])
     add3(dn + "-rc-and-svc-merge", dpod({"app": "web", "ver": "1"}, own("ReplicationController", "rc1", "v1")), da, replicationControllers=[RC("rc1", {"ver": "1"})], services=[svc("s", {"app": "web"})])
 
+# ---- VolumeRestrictions: legacy disk conflicts (GCE PD / AWS EBS / ISCSI /
+# RBD) against the pods on each node, and ReadWriteOncePod PVCs in use.
+P = "VolumeRestrictions"
+def gce(pd, ro=False): return {"name": "v-" + pd, "gcePersistentDisk": {"pdName": pd, "readOnly": ro}}
+def ebs(vid): return {"name": "v-" + vid, "awsElasticBlockStore": {"volumeID": vid}}
+def iscsi(iqn, ro=False): return {"name": "v-" + iqn, "iscsi": {"targetPortal": "10.0.0.1:3260", "iqn": iqn, "lun": 0, "readOnly": ro}}
+def rbd(mons, pool, image, ro=False): return {"name": "v-" + image, "rbd": {"monitors": mons, "pool": pool, "image": image, "readOnly": ro}}
+def pvcv(claim): return {"name": "v-" + claim, "persistentVolumeClaim": {"claimName": claim}}
+def pvc(name, modes, ns="default"):
+    return {"metadata": {"name": name, "namespace": ns}, "spec": {"accessModes": modes}}
+def vr(id, p, existing, pvcs=None, ns_pods=None):
+    cases.append({"id": f"{P}/{id}", "plugin": P, "pod": p, "args": {}, "nodes": PTS_NODES,
+                  "pods": existing, "namespaces": [], "pvcs": pvcs or []})
+def vpod(vols, ns="default", name="p"): return lpod(name, None, ns=ns, volumes=vols)
+def vex(name, node_name, vols, ns="default"): return lpod(name, None, ns=ns, node_name=node_name, volumes=vols)
+vr("no-volumes", lpod("p"), [vex("e1", "n1", [gce("d1")])])
+vr("emptydir-only", vpod([{"name": "x", "emptyDir": {}}]), [vex("e1", "n1", [gce("d1")])])
+vr("gce-rw-rw", vpod([gce("d1")]), [vex("e1", "n1", [gce("d1")])])
+vr("gce-ro-ro", vpod([gce("d1", True)]), [vex("e1", "n1", [gce("d1", True)])])
+vr("gce-ro-rw", vpod([gce("d1", True)]), [vex("e1", "n1", [gce("d1")])])
+vr("gce-rw-ro", vpod([gce("d1")]), [vex("e1", "n1", [gce("d1", True)])])
+vr("gce-different", vpod([gce("d1")]), [vex("e1", "n1", [gce("d2")])])
+vr("gce-two-nodes", vpod([gce("d1")]), [vex("e1", "n1", [gce("d1")]), vex("e2", "n3", [gce("d1", True)])])
+vr("ebs-same", vpod([ebs("vol-1")]), [vex("e1", "n2", [ebs("vol-1")])])
+vr("ebs-different", vpod([ebs("vol-1")]), [vex("e1", "n2", [ebs("vol-2")])])
+vr("iscsi-rw-rw", vpod([iscsi("iqn.a")]), [vex("e1", "n1", [iscsi("iqn.a")])])
+vr("iscsi-ro-ro", vpod([iscsi("iqn.a", True)]), [vex("e1", "n1", [iscsi("iqn.a", True)])])
+vr("iscsi-ro-rw", vpod([iscsi("iqn.a", True)]), [vex("e1", "n1", [iscsi("iqn.a")])])
+vr("iscsi-different", vpod([iscsi("iqn.a")]), [vex("e1", "n1", [iscsi("iqn.b")])])
+vr("rbd-same", vpod([rbd(["m1", "m2"], "p", "i")]), [vex("e1", "n1", [rbd(["m2", "m3"], "p", "i")])])
+vr("rbd-no-overlap", vpod([rbd(["m1"], "p", "i")]), [vex("e1", "n1", [rbd(["m2"], "p", "i")])])
+vr("rbd-other-pool", vpod([rbd(["m1"], "p", "i")]), [vex("e1", "n1", [rbd(["m1"], "q", "i")])])
+vr("rbd-other-image", vpod([rbd(["m1"], "p", "i")]), [vex("e1", "n1", [rbd(["m1"], "p", "j")])])
+vr("rbd-ro-ro", vpod([rbd(["m1"], "p", "i", True)]), [vex("e1", "n1", [rbd(["m1"], "p", "i", True)])])
+vr("rbd-ro-rw", vpod([rbd(["m1"], "p", "i", True)]), [vex("e1", "n1", [rbd(["m1"], "p", "i")])])
+vr("kinds-do-not-cross", vpod([gce("d1")]), [vex("e1", "n1", [ebs("d1")])])
+vr("mixed-volumes", vpod([gce("d1"), ebs("vol-1"), {"name": "x", "emptyDir": {}}]), [vex("e1", "n1", [gce("d9")]), vex("e2", "n2", [ebs("vol-1")]), vex("e3", "n3", [gce("d1", True)])])
+vr("two-existing-pods-one-node", vpod([gce("d1")]), [vex("e1", "n1", [gce("d9")]), vex("e2", "n1", [gce("d1")])])
+vr("unscheduled-existing", vpod([gce("d1")]), [lpod("e1", None, volumes=[gce("d1")])])
+# ReadWriteOncePod
+RWOP = ["ReadWriteOncePod"]
+vr("rwop-unused", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c2")])], [pvc("c1", RWOP), pvc("c2", RWOP)])
+vr("rwop-used", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")])], [pvc("c1", RWOP)])
+vr("rwop-used-unscheduled", vpod([pvcv("c1")]), [lpod("e1", None, volumes=[pvcv("c1")])], [pvc("c1", RWOP)])
+vr("rwop-used-other-ns", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")], ns="ns-a")], [pvc("c1", RWOP)])
+vr("rwop-used-by-two", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")]), vex("e2", "n2", [pvcv("c1")])], [pvc("c1", RWOP)])
+vr("rwo-used", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")])], [pvc("c1", ["ReadWriteOnce"])])
+vr("rwo-and-rwop-modes", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")])], [pvc("c1", ["ReadWriteOnce", "ReadWriteOncePod"])])
+vr("pvc-no-modes", vpod([pvcv("c1")]), [vex("e1", "n1", [pvcv("c1")])], [pvc("c1", [])])
+vr("pvc-missing", vpod([pvcv("c1")]), [], [])
+vr("pvc-missing-second", vpod([pvcv("c1"), pvcv("c2")]), [], [pvc("c1", RWOP)])
+vr("pvc-other-ns-only", vpod([pvcv("c1")]), [], [pvc("c1", RWOP, ns="ns-a")])
+vr("rwop-pod-in-ns-a", vpod([pvcv("c1")], ns="ns-a"), [vex("e1", "n1", [pvcv("c1")], ns="ns-a")], [pvc("c1", RWOP, ns="ns-a")])
+vr("rwop-two-claims-one-used", vpod([pvcv("c1"), pvcv("c2")]), [vex("e1", "n1", [pvcv("c2")])], [pvc("c1", RWOP), pvc("c2", RWOP)])
+vr("rwop-same-claim-twice", vpod([pvcv("c1"), {"name": "again", "persistentVolumeClaim": {"claimName": "c1"}}]), [vex("e1", "n1", [pvcv("c1")])], [pvc("c1", RWOP)])
+vr("rwop-and-gce-conflict", vpod([pvcv("c1"), gce("d1")]), [vex("e1", "n1", [pvcv("c1")]), vex("e2", "n2", [gce("d1")])], [pvc("c1", RWOP)])
+vr("gce-and-unused-rwop", vpod([pvcv("c1"), gce("d1")]), [vex("e2", "n2", [gce("d1")])], [pvc("c1", RWOP)])
+vr("rwop-and-gce-no-conflict", vpod([pvcv("c1"), gce("d1")]), [vex("e1", "n1", [gce("d9")])], [pvc("c1", RWOP)])
+vr("no-pods", vpod([pvcv("c1"), gce("d1")]), [], [pvc("c1", RWOP)])
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

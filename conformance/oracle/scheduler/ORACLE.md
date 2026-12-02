@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
+| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality,volumerestrictions}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
 | Upstream tests | each plugin's `*_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh scheduler` |
@@ -10,7 +10,7 @@
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-739 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+781 cases. 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -65,7 +65,16 @@ ReplicaSet / StatefulSet selectors with expressions, empty and invalid
 selectors, missing owner, non-controller reference, unsupported kinds and
 versions) fed to the informer factory; no divergence found.
 
+VolumeRestrictions (42 cases, hand-written): legacy disk conflicts (GCE PD
+read-only sharing, AWS EBS, ISCSI, RBD monitor overlap / pool / image),
+ReadWriteOncePod PVCs in use by a bound pod, a missing PVC (an
+`UnschedulableAndUnresolvable` PreFilter), namespaces and Skip. **Found:** the
+plugin had no PreFilter/Filter at all (only its signer), so two pods could
+land on a node with the same GCE PD / EBS volume and a ReadWriteOncePod PVC was
+not exclusive; 301 mismatches before, 0 after
+(`in_tree::VolumeRestrictions`, ported from `volume_restrictions.go`).
+
 ## Not covered (issues filed)
-VolumeBinding/Restrictions/Zone/NodeVolumeLimits, DynamicResources,
+VolumeBinding/Zone/NodeVolumeLimits, DynamicResources,
 preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
 hints).

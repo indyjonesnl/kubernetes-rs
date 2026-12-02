@@ -77,6 +77,10 @@ enum Commands {
         /// Sort output by JSONPath expression (e.g. .metadata.name, .status.startTime)
         #[arg(long)]
         sort_by: Option<String>,
+
+        /// If the requested object does not exist the command will return exit code 0
+        #[arg(long = "ignore-not-found")]
+        ignore_not_found: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1417,13 +1421,14 @@ async fn main() -> Result<()> {
             watch,
             show_labels,
             sort_by,
+            ignore_not_found,
         } => {
             let ns = if all_namespaces {
                 None
             } else {
                 Some(namespace.as_deref().unwrap_or(&default_namespace))
             };
-            commands::get::execute_enhanced(
+            let result = commands::get::execute_enhanced(
                 &client,
                 &resource_type,
                 name.as_deref(),
@@ -1437,7 +1442,13 @@ async fn main() -> Result<()> {
                 show_labels,
                 sort_by.as_deref(),
             )
-            .await?;
+            .await;
+            // get.go `r.IgnoreErrors(apierrors.IsNotFound)` for --ignore-not-found.
+            match result {
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {}
+                other => other?,
+            }
         }
         Commands::Create {
             file,

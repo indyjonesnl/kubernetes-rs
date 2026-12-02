@@ -3916,6 +3916,29 @@ mod tests {
         assert_eq!(st.phase, Some(Phase::Running));
     }
 
+    /// #3687/#3901: the terminal write also goes through the host-IP block of
+    /// `generateAPIPodStatus` (kubelet_pods.go:2005-2040): a hostNetwork pod
+    /// reaching a terminal phase inherits the node IPs as PodIPs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn terminal_status_applies_host_ips_to_host_network_pod() {
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage.clone(), "node-t", &["10.1.1.1"], false).await;
+        let pod = terminal_test_pod("th1", "uid-th1", Phase::Running);
+        let key = "/registry/pods/default/th1";
+        storage.create(key, &pod).await.unwrap();
+
+        k.publish_terminal_pod_status(&pod, false, |_| {}).await;
+
+        let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
+        assert_eq!(st.phase, Some(Phase::Succeeded));
+        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
+    }
+
     /// Natural completion (restartPolicy Never, a container failed) publishes
     /// through `generateAPIPodStatus` (#3901): the Failed phase, the site's
     /// message and observed container statuses are written, the kubelet-owned

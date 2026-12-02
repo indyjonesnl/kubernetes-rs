@@ -86,10 +86,13 @@ pub struct EventDetails {
 }
 
 impl EventDetails {
-    /// A stable short hash of `(action, reportingController,
-    /// reportingInstance)` used to keep events from different reporters apart
-    /// in storage; `None` when no details were given.
-    fn identity_suffix(&self) -> Option<String> {
+    /// A stable short hash of the isomorphic-event identity that the base
+    /// storage name (`object.reason.uid`) does not carry: `(type, source
+    /// component/host, action, reportingController, reportingInstance)`,
+    /// i.e. the remaining fields of client-go's `getKey`
+    /// (events/event_broadcaster.go) and `EventAggregatorByReasonFunc`.
+    /// `None` when no details were given.
+    fn identity_suffix(&self, source: &EventSource, event_type: &EventType) -> Option<String> {
         if self.action.is_none()
             && self.reporting_component.is_none()
             && self.reporting_instance.is_none()
@@ -98,7 +101,14 @@ impl EventDetails {
         }
         // FNV-1a (32-bit): stable across Rust versions, unlike `DefaultHasher`.
         let mut h: u32 = 0x811c_9dc5;
+        let type_str = match event_type {
+            EventType::Normal => "Normal",
+            EventType::Warning => "Warning",
+        };
         for part in [
+            type_str,
+            source.component.as_str(),
+            source.host.as_deref().unwrap_or(""),
             self.action.as_deref().unwrap_or(""),
             self.reporting_component.as_deref().unwrap_or(""),
             self.reporting_instance.as_deref().unwrap_or(""),
@@ -241,7 +251,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         // events/event_broadcaster.go) includes action, reportingController and
         // reportingInstance, so events from different reporters stay distinct.
         // Events recorded without details keep the shared name above.
-        if let Some(suffix) = details.identity_suffix() {
+        if let Some(suffix) = details.identity_suffix(source, &event_type) {
             name = format!("{name}.{suffix}");
         }
         let key = format!("/registry/events/{}/{}", namespace, name);

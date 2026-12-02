@@ -1083,6 +1083,47 @@ mod tests {
         );
     }
 
+    /// `getKey` also includes the event type and the source host: otherwise
+    /// identical detailed events differing in either stay separate.
+    #[tokio::test]
+    async fn storage_event_recorder_identity_includes_type_and_source_host() {
+        use kubernetes_rs_common::resources::{Event, EventSource, EventType, ObjectReference};
+        use kubernetes_rs_storage::{EventDetails, EventRecorder, Storage, StorageBackend};
+
+        let storage = Arc::new(StorageBackend::new_memory());
+        let rec = EventRecorder::new(Arc::clone(&storage));
+        let involved = ObjectReference {
+            kind: Some("Service".into()),
+            namespace: Some("a".into()),
+            name: Some("b".into()),
+            ..Default::default()
+        };
+        let details = EventDetails {
+            action: Some("Listen".into()),
+            reporting_component: Some("kube-proxy".into()),
+            reporting_instance: Some("kube-proxy-h".into()),
+        };
+        let src = |host: &str| EventSource {
+            component: "kube-proxy".into(),
+            host: Some(host.into()),
+        };
+        for (t, host) in [
+            (EventType::Warning, "n1"),
+            (EventType::Normal, "n1"),
+            (EventType::Warning, "n2"),
+        ] {
+            rec.event_with_details(&involved, &src(host), t, "R", "m", &details)
+                .await
+                .unwrap();
+        }
+        let events = storage.list::<Event>("/registry/events/a/").await.unwrap();
+        assert_eq!(
+            events.len(),
+            3,
+            "type and source host are part of the identity"
+        );
+    }
+
     /// service_health.go:62-74: all addresses when MatchAll, else the matched
     /// node IPs, and all addresses again if the lookup fails.
     #[test]

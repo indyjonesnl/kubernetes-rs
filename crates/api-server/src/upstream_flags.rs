@@ -257,20 +257,22 @@ impl UpstreamCompatArgs {
     /// Built once at startup and passed to
     /// [`kubernetes_rs_storage::StorageConfig::Etcd`].
     ///
-    /// Fails startup when:
+    /// Fails startup (upstream builds the transport config eagerly:
+    /// `TLSInfo.ClientConfig()`, `tlsutil.NewCert`, `tlsutil.NewCertPool`) when:
     /// - any file is unreadable;
-    /// - a half-set cert/key pair is given (upstream `baseConfig()`: "KeyFile and
-    ///   CertFile must both be present", vendor/go.etcd.io/etcd/client/pkg/v3/transport/
-    ///   listener.go:370);
-    /// - any endpoint is `http://` or `unix:`/`unixs:` while TLS is set.
-    ///   Upstream drops the credentials for `http:` (CredsDrop,
-    ///   vendor/go.etcd.io/etcd/client/v3/internal/endpoint/endpoint.go:62-66)
-    ///   and TLS-over-unix is CredsRequire — deliberate, loud divergence here:
-    ///   a security-relevant flag set on an endpoint where it cannot work is
-    ///   a mistake the operator must not commit.
+    /// - a half-set cert/key pair is given (`baseConfig()`: "KeyFile and
+    ///   CertFile must both be present", client/pkg/v3/transport/listener.go:370);
+    /// - the CA file holds no certificate, the certificate file holds none,
+    ///   the key file holds no private key, or the key does not match the
+    ///   certificate (`tls.X509KeyPair`).
+    ///
+    /// Which endpoints the credentials apply to (`http://` drops them,
+    /// `https://`/`unixs:` require them, `unix:`/bare `host:port` use them if
+    /// supplied: endpoint.go `schemeToCredsRequirement`) is decided by the
+    /// storage layer, which owns the connection.
     ///
     /// Returns `None` when no flag is given at all (plain connection).
-    pub fn etcd_tls(&self, endpoints: &[String]) -> Result<Option<EtcdTlsConfig>> {
+    pub fn etcd_tls(&self) -> Result<Option<EtcdTlsConfig>> {
         if self.etcd_cafile.is_none() && self.etcd_certfile.is_none() && self.etcd_keyfile.is_none()
         {
             return Ok(None);
@@ -294,19 +296,8 @@ impl UpstreamCompatArgs {
         if tls.is_none() {
             return Ok(None);
         }
-        for ep in endpoints {
-            if ep.starts_with("http://") {
-                bail!(
-                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are set but endpoint {ep:?} is http://; \
-                     TLS credentials would be silently ignored. Use an https:// endpoint, or drop the flag."
-                );
-            }
-            if ep.starts_with("unix:") || ep.starts_with("unixs:") {
-                bail!(
-                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are set but endpoint {ep:?} is a unix socket; \
-                     unix endpoints do not support TLS client certificates"
-                );
-            }
+        if let Some(t) = &tls {
+            validate_etcd_pems(t)?;
         }
         Ok(tls)
     }
@@ -334,6 +325,43 @@ pub fn resolve_bind_address(bind: &str, secure_port: Option<u16>) -> Result<Stri
 /// (kubeadm and Talos never pass `--tls`) must not leave the port plaintext.
 pub fn implies_tls(cert: &Option<String>, key: &Option<String>) -> bool {
     cert.is_some() && key.is_some()
+}
+
+/// `tlsutil.NewCert` / `tlsutil.NewCertPool` (etcd client/pkg/v3/tlsutil):
+/// the CA must contribute at least one certificate, and the client
+/// certificate/key must parse and form a pair (`tls.X509KeyPair`).
+fn validate_etcd_pems(tls: &EtcdTlsConfig) -> Result<()> {
+    if let Some(ca) = &tls.ca_pem {
+        let certs = rustls_pemfile::certs(&mut ca.as_slice())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("--etcd-cafile: invalid PEM")?;
+        if certs.is_empty() {
+            bail!("--etcd-cafile: failed to append certificates: no certificate found");
+        }
+    }
+    if let (Some(cert), Some(key)) = (&tls.cert_pem, &tls.key_pem) {
+        let certs = rustls_pemfile::certs(&mut cert.as_slice())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("--etcd-certfile: invalid PEM")?;
+        if certs.is_empty() {
+            bail!("--etcd-certfile: tls: failed to find any PEM data in certificate input");
+        }
+        let key = rustls_pemfile::private_key(&mut key.as_slice())
+            .context("--etcd-keyfile: invalid PEM")?
+            .context("--etcd-keyfile: tls: failed to find any PEM data in key input")?;
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let signing = provider.key_provider.load_private_key(key).map_err(|e| {
+            anyhow::anyhow!("--etcd-keyfile: tls: failed to parse private key: {e}")
+        })?;
+        rustls::sign::CertifiedKey::new(certs, signing)
+            .keys_match()
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "--etcd-certfile/--etcd-keyfile: tls: private key does not match public key: {e}"
+                )
+            })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -567,47 +595,56 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    /// A CA plus a client leaf (cert, key) signed by it, as PEM.
+    fn pki() -> (String, String, String) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut p = CertificateParams::new(Vec::new()).unwrap();
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = p.self_signed(&ca_key).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .signed_by(&key, &ca, &ca_key)
+            .unwrap();
+        (ca.pem(), cert.pem(), key.serialize_pem())
+    }
+
     #[test]
     fn etcd_tls_unset_is_none() {
         let a = Args::try_parse_from(["api-server"]).unwrap();
-        let tls = a
-            .upstream
-            .etcd_tls(&["https://127.0.0.1:2379".to_string()])
-            .unwrap();
-        assert!(tls.is_none());
+        assert!(a.upstream.etcd_tls().unwrap().is_none());
     }
 
     #[test]
     fn etcd_tls_cafile_only_loads() {
-        // Upstream `Empty()` consults only the cert/key pair: a cafile-only
-        // set is a valid connection (RootCAs, no identity).
+        // A cafile-only set is a valid connection (RootCAs, no identity).
         let dir = tempfile::tempdir().unwrap();
-        let ca = write_tmp(&dir, "ca.crt", b"ca-pem");
+        let (ca_pem, _, _) = pki();
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
         let a = Args::try_parse_from(["api-server", "--etcd-cafile", &ca]).unwrap();
-        let tls = a
-            .upstream
-            .etcd_tls(&["https://127.0.0.1:2379".to_string()])
-            .unwrap()
-            .expect("cafile-only must be Some");
-        assert_eq!(tls.ca_pem.as_deref(), Some(b"ca-pem".as_slice()));
+        let tls = a.upstream.etcd_tls().unwrap().expect("cafile-only is Some");
+        assert_eq!(tls.ca_pem.as_deref(), Some(ca_pem.as_bytes()));
         assert!(tls.cert_pem.is_none() && tls.key_pem.is_none());
     }
 
     #[test]
     fn etcd_tls_half_set_pair_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let cert = write_tmp(&dir, "cert.crt", b"cert-pem");
+        let (_, cert_pem, _) = pki();
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
         let a = Args::try_parse_from(["api-server", "--etcd-certfile", &cert]).unwrap();
-        let e = expect_err(a.upstream.etcd_tls(&["https://127.0.0.1:2379".to_string()]));
+        let e = expect_err(a.upstream.etcd_tls());
         assert!(e.contains("KeyFile and CertFile"), "{e}");
     }
 
     #[test]
-    fn etcd_tls_full_pair_loads_all_three_files() {
+    fn etcd_tls_full_pair_loads_and_validates() {
         let dir = tempfile::tempdir().unwrap();
-        let cert = write_tmp(&dir, "cert.crt", b"cert-pem");
-        let key = write_tmp(&dir, "key.key", b"key-pem");
-        let ca = write_tmp(&dir, "ca.crt", b"ca-pem");
+        let (ca_pem, cert_pem, key_pem) = pki();
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
+        let key = write_tmp(&dir, "key.key", key_pem.as_bytes());
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
         let a = Args::try_parse_from([
             "api-server",
             "--etcd-certfile",
@@ -618,37 +655,45 @@ mod tests {
             &ca,
         ])
         .unwrap();
-        let tls = a
-            .upstream
-            .etcd_tls(&["https://127.0.0.1:2379".to_string()])
-            .unwrap()
-            .expect("full pair must be Some");
-        assert_eq!(tls.cert_pem.as_deref(), Some(b"cert-pem".as_slice()));
-        assert_eq!(tls.key_pem.as_deref(), Some(b"key-pem".as_slice()));
-        assert_eq!(tls.ca_pem.as_deref(), Some(b"ca-pem".as_slice()));
+        let tls = a.upstream.etcd_tls().unwrap().expect("full pair is Some");
+        assert_eq!(tls.cert_pem.as_deref(), Some(cert_pem.as_bytes()));
+        assert_eq!(tls.key_pem.as_deref(), Some(key_pem.as_bytes()));
+        assert_eq!(tls.ca_pem.as_deref(), Some(ca_pem.as_bytes()));
     }
 
+    /// `tlsutil.NewCertPool` / `tls.X509KeyPair` fail at construction, so
+    /// malformed PEM or a mismatched pair stops startup, not the first connect.
     #[test]
-    fn etcd_tls_http_endpoint_is_refused() {
-        // Upstream silently drops credentials for `http://` (CredsDrop);
-        // we refuse instead, because TLS-relevant flags on an endpoint where
-        // they cannot work are a mistake, not a no-op.
+    fn etcd_tls_invalid_pem_and_mismatched_pair_fail_at_startup() {
         let dir = tempfile::tempdir().unwrap();
-        let ca = write_tmp(&dir, "ca.crt", b"ca-pem");
-        let a = Args::try_parse_from(["api-server", "--etcd-cafile", &ca]).unwrap();
-        let e = expect_err(a.upstream.etcd_tls(&["http://127.0.0.1:2379".to_string()]));
-        assert!(e.contains("http://"), "{e}");
-    }
-
-    #[test]
-    fn etcd_tls_unix_endpoint_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let ca = write_tmp(&dir, "ca.crt", b"ca-pem");
-        let a = Args::try_parse_from(["api-server", "--etcd-cafile", &ca]).unwrap();
-        for endpoint in ["unix:///tmp/etcd.sock", "unixs:///tmp/etcd.sock"] {
-            let e = expect_err(a.upstream.etcd_tls(&[endpoint.to_string()]));
-            assert!(e.contains("unix"), "{e}");
-        }
+        let (ca_pem, cert_pem, key_pem) = pki();
+        let (_, _, other_key) = pki();
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
+        let key = write_tmp(&dir, "key.key", key_pem.as_bytes());
+        let other = write_tmp(&dir, "other.key", other_key.as_bytes());
+        let junk = write_tmp(&dir, "junk.pem", b"not pem");
+        let run = |argv: &[&str]| {
+            let mut v = vec!["api-server".to_string()];
+            v.extend(argv.iter().map(|s| s.to_string()));
+            expect_err(Args::try_parse_from(v).unwrap().upstream.etcd_tls())
+        };
+        assert!(run(&["--etcd-cafile", &junk]).contains("--etcd-cafile"));
+        assert!(
+            run(&["--etcd-certfile", &junk, "--etcd-keyfile", &key]).contains("--etcd-certfile")
+        );
+        assert!(
+            run(&["--etcd-certfile", &cert, "--etcd-keyfile", &junk]).contains("--etcd-keyfile")
+        );
+        let e = run(&[
+            "--etcd-certfile",
+            &cert,
+            "--etcd-keyfile",
+            &other,
+            "--etcd-cafile",
+            &ca,
+        ]);
+        assert!(e.contains("does not match"), "{e}");
     }
 
     #[test]
@@ -661,12 +706,12 @@ mod tests {
             "/definitely/not/here.key",
         ])
         .unwrap();
-        let e = expect_err(a.upstream.etcd_tls(&["https://127.0.0.1:2379".to_string()]));
+        let e = expect_err(a.upstream.etcd_tls());
         assert!(e.contains("reading --etcd-certfile"), "{e}");
 
         let a = Args::try_parse_from(["api-server", "--etcd-cafile", "/definitely/not/here.crt"])
             .unwrap();
-        let e = expect_err(a.upstream.etcd_tls(&["https://127.0.0.1:2379".to_string()]));
+        let e = expect_err(a.upstream.etcd_tls());
         assert!(e.contains("reading --etcd-cafile"), "{e}");
     }
 }

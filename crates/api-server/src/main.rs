@@ -795,7 +795,7 @@ async fn main() -> Result<()> {
             // `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile`
             // (etcd.go:177-183): load and validate the client TLS config once
             // at startup; a failure stops the server here, before serving.
-            let etcd_tls = args.upstream.etcd_tls(&etcd_endpoints)?;
+            let etcd_tls = args.upstream.etcd_tls()?;
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
                 tls: etcd_tls,

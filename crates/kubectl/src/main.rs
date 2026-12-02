@@ -911,6 +911,26 @@ enum Commands {
         /// The IP address on which to serve
         #[arg(long, default_value = "127.0.0.1")]
         address: String,
+
+        /// Regular expression for paths that the proxy should accept
+        #[arg(long = "accept-paths", default_value = commands::proxy::DEFAULT_PATH_ACCEPT_RE)]
+        accept_paths: String,
+
+        /// Regular expression for paths that the proxy should reject. Paths specified here will be rejected even accepted by --accept-paths
+        #[arg(long = "reject-paths", default_value = commands::proxy::DEFAULT_PATH_REJECT_RE)]
+        reject_paths: String,
+
+        /// Regular expression for hosts that the proxy should accept
+        #[arg(long = "accept-hosts", default_value = commands::proxy::DEFAULT_HOST_ACCEPT_RE)]
+        accept_hosts: String,
+
+        /// Regular expression for HTTP methods that the proxy should reject (example --reject-methods='POST,PUT,PATCH')
+        #[arg(long = "reject-methods", default_value = commands::proxy::DEFAULT_METHOD_REJECT_RE)]
+        reject_methods: String,
+
+        /// If true, disable request filtering in the proxy. This is dangerous, and can leave you vulnerable to XSRF attacks, when used with an accessible port
+        #[arg(long = "disable-filter")]
+        disable_filter: bool,
     },
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
@@ -1938,7 +1958,15 @@ async fn main() -> Result<()> {
         Commands::ClusterInfo { dump } => {
             commands::cluster_info::execute(&client, dump).await?;
         }
-        Commands::Proxy { port, address } => {
+        Commands::Proxy {
+            port,
+            address,
+            accept_paths,
+            reject_paths,
+            accept_hosts,
+            reject_methods,
+            disable_filter,
+        } => {
             let proxy_config = commands::proxy::ProxyConfig {
                 address,
                 port,
@@ -1946,7 +1974,26 @@ async fn main() -> Result<()> {
                 token: client.get_token().cloned(),
                 skip_tls_verify: resolved.cluster.insecure_skip_tls_verify,
             };
-            commands::proxy::execute(proxy_config).await?;
+            // proxy.go `Complete` (:166-182): --disable-filter drops the
+            // filter (with a warning); otherwise it is built from the flags
+            // (`MakeRegexpArrayOrDie`).
+            let filter = if disable_filter {
+                eprintln!(
+                    "Request filter disabled, your proxy is vulnerable to XSRF attacks, please be cautious"
+                );
+                None
+            } else {
+                Some(
+                    commands::proxy::FilterServer::new(
+                        &accept_paths,
+                        &reject_paths,
+                        &accept_hosts,
+                        &reject_methods,
+                    )
+                    .map_err(|e| anyhow::anyhow!("Invalid regular expression: {e}"))?,
+                )
+            };
+            commands::proxy::execute_with_filter(proxy_config, filter).await?;
         }
         Commands::Autoscale {
             resource_type,

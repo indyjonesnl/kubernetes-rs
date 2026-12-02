@@ -107,6 +107,22 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
+    /// `SetTransform` (shared_informer.go:513): applied to every listed and
+    /// watched object before it reaches the store and subscribers.
+    transform: Option<Transform<T>>,
+}
+
+/// `cache.TransformFunc`: rewrites an object before it is stored.
+pub type Transform<T> = Arc<dyn Fn(T) -> T + Send + Sync>;
+
+/// `cache.TransformStripManagedFields` (tools/cache/controller.go) for
+/// JSON-valued informers: drops `metadata.managedFields`, which is large and
+/// unused by controllers (matters on a 512 MB node).
+pub fn strip_managed_fields(mut obj: serde_json::Value) -> serde_json::Value {
+    if let Some(meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+        meta.remove("managedFields");
+    }
+    obj
 }
 
 impl<T, K> Reflector<T, K>
@@ -126,6 +142,22 @@ where
             last_sync_rv: RwLock::new(String::new()),
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
+            transform: None,
+        }
+    }
+
+    /// `SharedInformer.SetTransform` (shared_informer.go:513; applied in
+    /// `processDeltas`, controller.go): every object is passed through `f`
+    /// before it is stored or emitted. Set it before running the reflector.
+    pub fn with_transform(mut self, f: impl Fn(T) -> T + Send + Sync + 'static) -> Self {
+        self.transform = Some(Arc::new(f));
+        self
+    }
+
+    fn apply_transform(&self, obj: T) -> T {
+        match &self.transform {
+            Some(f) => f(obj),
+            None => obj,
         }
     }
 
@@ -228,6 +260,7 @@ where
             let mut store = self.store.write().unwrap();
             store.clear();
             for item in items {
+                let item = self.apply_transform(item);
                 store.insert((self.key_fn)(&item), item);
             }
             drop(store);
@@ -240,6 +273,12 @@ where
         let mut stream = self.lw.watch(rv).await.context("reflector watch")?;
         while let Some(item) = stream.next().await {
             let (event, obj_rv) = item.context("reflector watch event")?;
+            let event = match event {
+                WatchEvent::Added(o) => WatchEvent::Added(self.apply_transform(o)),
+                WatchEvent::Modified(o) => WatchEvent::Modified(self.apply_transform(o)),
+                WatchEvent::Deleted(o) => WatchEvent::Deleted(self.apply_transform(o)),
+                other => other,
+            };
             match event {
                 WatchEvent::Added(obj) => {
                     self.store

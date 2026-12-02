@@ -421,3 +421,48 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
         &[("", "other")]
     )));
 }
+
+/// `SetTransform` is applied to listed and watched objects before they reach
+/// the store and subscribers (cf. shared_informer_test.go TestTransformer).
+#[tokio::test]
+async fn transform_applies_to_list_and_watch_items() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Added(Obj {
+                name: "w".into(),
+                v: 5,
+            }),
+            Some("11".into()),
+        )]]),
+        list_result: (
+            vec![Obj {
+                name: "l".into(),
+                v: 1,
+            }],
+            "10".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key).with_transform(|mut o: Obj| {
+        o.v += 100;
+        o
+    });
+    let mut rx = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert_eq!(r.store().get("l").unwrap().v, 101);
+    assert_eq!(r.store().get("w").unwrap().v, 105);
+    match rx.recv().await.unwrap() {
+        StoreEvent::Added(o) => assert_eq!(o.v, 105),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn strip_managed_fields_drops_only_managed_fields() {
+    let v = serde_json::json!({"metadata": {"name": "a", "managedFields": [{"manager": "x"}]}, "spec": {"x": 1}});
+    let out = kubernetes_rs_client::reflector::strip_managed_fields(v);
+    assert_eq!(
+        out,
+        serde_json::json!({"metadata": {"name": "a"}, "spec": {"x": 1}})
+    );
+}

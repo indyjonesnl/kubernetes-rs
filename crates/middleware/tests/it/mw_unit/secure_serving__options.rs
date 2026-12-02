@@ -221,7 +221,7 @@ mod tests {
     fn port_sharing_keeps_default_so_reuseaddr_and_sets_so_reuseport() {
         let mut o = SecureServingOptions::new();
         o.bind_address = "127.0.0.1".parse().unwrap();
-        o.bind_port = 0;
+        o.bind_port = free_loopback_port() as i32;
         o.permit_port_sharing = true;
         let info = o.apply_to().unwrap().unwrap();
         let sock = socket2::SockRef::from(&info.listener);
@@ -234,7 +234,7 @@ mod tests {
     fn address_sharing_alone_does_not_set_so_reuseport() {
         let mut o = SecureServingOptions::new();
         o.bind_address = "127.0.0.1".parse().unwrap();
-        o.bind_port = 0;
+        o.bind_port = free_loopback_port() as i32;
         o.permit_address_sharing = true;
         let info = o.apply_to().unwrap().unwrap();
         let sock = socket2::SockRef::from(&info.listener);

@@ -525,6 +525,12 @@ fn parse_authority(authority: &str) -> Result<String, String> {
     Ok(host)
 }
 
+/// `url.ParseRequestURI` validity, as `govalidator.IsRequestURI` uses it for
+/// the `uri` format.
+pub(crate) fn parse_request_uri_ok(raw: &str) -> bool {
+    parse_url(raw, true).is_ok()
+}
+
 /// `Parse` (`via_request == false`, a fragment is cut first) and
 /// `ParseRequestURI` (`via_request == true`).
 fn parse_url(raw: &str, via_request: bool) -> Result<GoUrl, UrlError> {

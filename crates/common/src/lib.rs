@@ -51,6 +51,7 @@ pub mod leaderelection;
 pub mod lru_expire_cache;
 pub mod names;
 pub mod observability;
+pub mod openapi_validate;
 pub mod pagination;
 pub mod patch;
 pub mod pdbhelper;

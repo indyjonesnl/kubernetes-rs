@@ -2797,6 +2797,7 @@ dependencies = [
  "hyper-util",
  "kubernetes-rs-common",
  "prost",
+ "prost-build",
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",

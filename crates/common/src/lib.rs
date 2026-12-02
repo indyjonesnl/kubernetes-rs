@@ -16,6 +16,7 @@ pub mod cel_crd_cost;
 pub mod cel_dra;
 pub mod cel_dra_decls;
 pub mod cel_env;
+pub mod cel_k8s_libs;
 pub mod cel_list_types;
 pub mod cel_metrics;
 pub mod cel_mutation_types;

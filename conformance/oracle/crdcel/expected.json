@@ -792,7 +792,7 @@
  },
  {
   "errors": [
-   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType284052300.()'\n | self.size() > 5\n | .........^"
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType638155819.()'\n | self.size() > 5\n | .........^"
   ],
   "id": "fn-preserve",
   "ok": true,
@@ -824,6 +824,2336 @@
   "id": "fn-bytes",
   "ok": true,
   "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isLessThan(quantity('1'))"
+  ],
+  "id": "quantity-0",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isGreaterThan(quantity('10'))"
+  ],
+  "id": "quantity-1",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).compareTo(quantity('5')) == 1"
+  ],
+  "id": "quantity-2",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-3",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).compareTo(quantity('50Mi')) == 1"
+  ],
+  "id": "quantity-4",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-5",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-6",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger()"
+  ],
+  "id": "quantity-7",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger()"
+  ],
+  "id": "quantity-8",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 1"
+  ],
+  "id": "quantity-9",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 1"
+  ],
+  "id": "quantity-10",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 1"
+  ],
+  "id": "quantity-11",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-12",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() < 1.0"
+  ],
+  "id": "quantity-13",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: sign(quantity(self.q)) == 1"
+  ],
+  "id": "quantity-14",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: sign(quantity(self.q)) == 1"
+  ],
+  "id": "quantity-15",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: sign(quantity(self.q)) == -1"
+  ],
+  "id": "quantity-16",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).add(quantity('20k')) == quantity('70k')"
+  ],
+  "id": "quantity-17",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-18",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-19",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).add(20) == quantity('50021')"
+  ],
+  "id": "quantity-20",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).sub(quantity('20k')) == quantity('30k')"
+  ],
+  "id": "quantity-21",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).sub(20000) == quantity('30k')"
+  ],
+  "id": "quantity-22",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-23",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-24",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-25",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-26",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-27",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-28",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-29",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-30",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-31",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-32",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-33",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-34",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-35",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-36",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q) == quantity('1000')"
+  ],
+  "id": "quantity-37",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-38",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q) != quantity('1')"
+  ],
+  "id": "quantity-39",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-40",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isGreaterThan(quantity(self.r))"
+  ],
+  "id": "quantity-41",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).add(quantity(self.r)).isGreaterThan(quantity('100'))"
+  ],
+  "id": "quantity-42",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).isInteger()"
+  ],
+  "id": "quantity-43",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: sign(quantity(self.q)) > 0"
+  ],
+  "id": "quantity-44",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-0",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-0",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-0",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-0",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-1",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-1",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-1",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-1",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-2",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-2",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-2",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-2",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-3",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-3",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-3",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-3",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-4",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-4",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-4",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-4",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-5",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-5",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-5",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-5",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-6",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-6",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-6",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-6",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-7",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-7",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-7",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-7",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-8",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-8",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-8",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-8",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-9",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-9",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-9",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-9",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-10",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-10",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-10",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-10",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-11",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-11",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-11",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-11",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-12",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-12",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-12",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-12",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-13",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-13",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-13",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-13",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-14",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-14",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-14",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-14",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-15",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-15",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-15",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-15",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-16",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-16",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-16",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-16",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-17",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-17",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-17",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-17",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-18",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-18",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-18",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-18",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-19",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-19",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-19",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-19",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-20",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-20",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-20",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-20",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-21",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-21",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-21",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-21",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-22",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-22",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-22",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-22",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-23",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-23",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-23",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-23",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-24",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-24",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-24",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-24",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-25",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-25",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-25",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-25",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-26",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-26",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-26",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-26",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-27",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-27",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-27",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-27",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-28",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-28",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-28",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-28",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-29",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-29",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-29",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-29",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-30",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-30",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$' evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-30",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-30",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-31",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-31",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-31",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-31",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-32",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-32",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-32",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-32",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-33",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-33",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-33",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-33",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-34",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-34",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-34",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-34",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-35",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-35",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-35",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-35",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-36",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-36",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-36",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-36",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-37",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-37",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-37",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-37",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-38",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-38",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-38",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-38",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-39",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-39",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-39",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-39",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-40",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-40",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-40",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-40",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-41",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-41",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-41",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-41",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-42",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-42",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-42",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-42",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-43",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-43",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-43",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-43",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-44",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-44",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-44",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-44",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isQuantity(self.q)"
+  ],
+  "id": "quantity-parse-45",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-45",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": unable to parse quantity's suffix evaluating rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-45",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-45",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "quantity-parse-46",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": cannot convert value to integer evaluating rule: quantity(self.q).asInteger() == 424242"
+  ],
+  "id": "quantity-int-46",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).asApproximateFloat() == 424242.0"
+  ],
+  "id": "quantity-flt-46",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: quantity(self.q).isInteger() && false"
+  ],
+  "id": "quantity-isint-46",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: q=7"
+  ],
+  "id": "quantity-msgexpr",
+  "ok": true,
+  "remainingBudget": 9999989,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: type(quantity(self.q)) == int"
+  ],
+  "id": "quantity-type-int",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-0",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHost() == 'x'"
+  ],
+  "id": "url-1",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHostname() == 'x'"
+  ],
+  "id": "url-2",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHostname() == 'x'"
+  ],
+  "id": "url-3",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHost() == 'x'"
+  ],
+  "id": "url-4",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getPort() == 'x'"
+  ],
+  "id": "url-5",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getPort() == 'x'"
+  ],
+  "id": "url-6",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getEscapedPath() == 'x'"
+  ],
+  "id": "url-7",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getEscapedPath() == 'x'"
+  ],
+  "id": "url-8",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getEscapedPath() == 'x'"
+  ],
+  "id": "url-9",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getQuery()['q'] == ['x']"
+  ],
+  "id": "url-10",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: zz evaluating rule: url(self.u).getQuery()['zz'] == ['x']"
+  ],
+  "id": "url-11",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: size(url(self.u).getQuery()) == 99"
+  ],
+  "id": "url-12",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getQuery()['q'] == ['x']"
+  ],
+  "id": "url-13",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-14",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": URL parse error during conversion from string: parse \"not a url\": invalid URI for request evaluating rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-15",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": URL parse error during conversion from string: parse \"\": empty url evaluating rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-16",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-17",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-18",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getEscapedPath() == 'x'"
+  ],
+  "id": "url-19",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getQuery()['q'] == ['x']"
+  ],
+  "id": "url-20",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": URL parse error during conversion from string: parse \"http://exa mple.com/\": invalid character \" \" in host name evaluating rule: url(self.u).getHost() == 'x'"
+  ],
+  "id": "url-21",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": URL parse error during conversion from string: parse \"http://example.com:abc/\": invalid port \":abc\" after host evaluating rule: url(self.u).getHost() == 'x'"
+  ],
+  "id": "url-22",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHost() == 'x'"
+  ],
+  "id": "url-23",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getScheme() == 'x'"
+  ],
+  "id": "url-24",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: url(self.u).getHostname() == 'x'"
+  ],
+  "id": "url-25",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "url-26",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "url-27",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isURL(self.u)"
+  ],
+  "id": "url-28",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isURL(self.u)"
+  ],
+  "id": "url-29",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isURL(self.u)"
+  ],
+  "id": "url-30",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isURL(self.u)"
+  ],
+  "id": "url-31",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: isURL(self.u)"
+  ],
+  "id": "url-32",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "url-33",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "url-34",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "url-35",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: type(url(self.u)) == string"
+  ],
+  "id": "url-36",
+  "ok": true,
+  "remainingBudget": 9999993,
   "warnings": []
  },
  {

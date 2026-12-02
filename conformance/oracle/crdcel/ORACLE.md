@@ -37,17 +37,34 @@ evaluator, 62 of 98 cases differed. Fixed:
 - cel-go runtime error text (`no such key`, `division by zero`,
   `integer overflow`, `index out of bounds`).
 
-## Pinned divergences (17, `known-divergences.json`)
+## Added later: kubernetes.quantity / kubernetes.urls (#4816)
+`quantity()`, `isQuantity`, `sign(q)`, `isLessThan/GreaterThan`, `compareTo`,
+`add/sub` (Quantity and int), `isInteger/asInteger/asApproximateFloat`, and
+`url()`, `isURL`, `getScheme/Host/Hostname/Port/EscapedPath/Query` were
+undeclared (85 mismatching cases when the corpus was added, red before the
+fix). Ported from `apiserver/pkg/cel/library/{quantity,urls}.go` in
+`crates/common/src/cel_k8s_libs.rs`, with Go's `net/url` parser ported rather
+than the WHATWG `url` crate. The corpus also pins `ParseQuantity` edge cases
+(`quantity-parse-*`, `quantity-int-*`): upstream accepts `Mi`, `.`, `-` as 0,
+and `AsInt64` only succeeds for an `int64Amount` with scale >= 0 (`1500m`,
+`1Pi`, 19-digit values do not convert). `Quantity::parse` was a stricter
+re-derivation and is now a port of `parseQuantityString`/`ParseQuantity`
+(`Quantity::parse_go`), error text included. Cost: a standard type
+identifier (`int`, `string`, ...) is a checker-folded constant and costs 0
+(`type(x) == int`).
+
+## Pinned divergences (12, `known-divergences.json`)
 - Static checking: upstream compiles every rule against the schema type and
   reports `rule compile error: compilation failed: ...`; the Rust CEL has no
-  type checker, so unknown fields, type mismatches, undeclared names and a
-  non-bool rule evaluate (or fail) at run time with other text
-  (`rt-nosuchkey`, `fn-escape`, `fn-preserve`, `compile-*`).
-- Missing functions: `quantity()` and `url()` are undeclared (`fn-quantity`,
-  `fn-url`).
+  type checker in this path, so unknown fields, type mismatches, undeclared
+  names and a non-bool rule evaluate (or fail) at run time with other text
+  (`rt-nosuchkey`, `fn-escape`, `fn-preserve`, `compile-*`). A CRD with such a
+  rule is rejected at create time, so the text is not reachable through the API.
+  Not covered either: `q.sign()` and `string(url)` are compile errors upstream
+  (kept out of the corpus).
 - Runtime cost differs by 1-3 units from the cel-go cost tracker
-  (`msgexpr-*`, `int-or-string*`, `fn-set`, `fn-map`, `plain-4`: a value that
-  fails conversion is charged by upstream, free here).
+  (`msgexpr-*`, `fn-set`, `plain-4`: a value that fails conversion is charged
+  by upstream, free here).
 
 ## Not wired
 The create/update handler (`validate_cr_rules`, `evaluate_cr_rules_with_paths`)

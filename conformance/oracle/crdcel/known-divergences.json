@@ -1,7 +1,7 @@
 {
   "compile-error": {
     "errors": [
-      "root: Invalid value: \"object\": Error executing function 'compile': Failed to compile CEL expression 'self.a >> 2': ERROR: <input>:1:9: Syntax error: extraneous input '>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n| self.a >> 2\n| ........^ evaluating rule: self.a >> 2"
+      "root: Invalid value: \"object\": Failed to compile CEL expression 'self.a >> 2': ERROR: <input>:1:9: Syntax error: extraneous input '>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}\n| self.a >> 2\n| ........^ evaluating rule: self.a >> 2"
     ],
     "id": "compile-error",
     "ok": true,
@@ -53,15 +53,6 @@
     "remainingBudget": 9999997,
     "warnings": []
   },
-  "fn-quantity": {
-    "errors": [
-      "root: Invalid value: \"object\": Undeclared reference to 'quantity' evaluating rule: small"
-    ],
-    "id": "fn-quantity",
-    "ok": true,
-    "remainingBudget": 9999995,
-    "warnings": []
-  },
   "fn-set": {
     "errors": [
       "root: Invalid value: uniq"
@@ -69,33 +60,6 @@
     "id": "fn-set",
     "ok": true,
     "remainingBudget": 9999974,
-    "warnings": []
-  },
-  "fn-url": {
-    "errors": [
-      "root: Invalid value: \"object\": Undeclared reference to 'url' evaluating rule: host"
-    ],
-    "id": "fn-url",
-    "ok": true,
-    "remainingBudget": 9999994,
-    "warnings": []
-  },
-  "int-or-string": {
-    "errors": [
-      "root: Invalid value: 0: failed rule: type(self) == int ? self > 1 : self != ''"
-    ],
-    "id": "int-or-string",
-    "ok": true,
-    "remainingBudget": 9999994,
-    "warnings": []
-  },
-  "int-or-string-str": {
-    "errors": [
-      "root: Invalid value: \"\": failed rule: type(self) == int ? self > 1 : self != ''"
-    ],
-    "id": "int-or-string-str",
-    "ok": true,
-    "remainingBudget": 9999995,
     "warnings": []
   },
   "msgexpr-2": {

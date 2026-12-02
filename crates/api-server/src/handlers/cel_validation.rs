@@ -124,6 +124,8 @@ fn cel_go_error_text(e: &CostEvalError) -> String {
         return e.to_string();
     };
     match exec {
+        // cel-go's `types.NewErr(...)` carries the bare message.
+        E::FunctionError { message, .. } => message.clone(),
         E::NoSuchKey(k) => format!("no such key: {k}"),
         E::DivisionByZero(_) => "division by zero".to_string(),
         E::RemainderByZero(_) => "modulus by zero".to_string(),

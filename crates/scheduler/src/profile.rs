@@ -315,3 +315,33 @@ pub fn pod_scheduler_name(pod: &Pod) -> &str {
         .and_then(|s| s.scheduler_name.as_deref())
         .unwrap_or(DEFAULT_SCHEDULER_NAME)
 }
+
+#[cfg(test)]
+mod global_options_tests {
+    use crate::scheduler_config::profiles_from_config;
+    use std::time::Duration;
+
+    #[test]
+    fn config_backoff_and_parallelism_applied() {
+        let m = profiles_from_config(
+            "apiVersion: kubescheduler.config.k8s.io/v1\nkind: KubeSchedulerConfiguration\nparallelism: 4\npodInitialBackoffSeconds: 2\npodMaxBackoffSeconds: 20\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!(m.effective_parallelism(), 4);
+        assert_eq!(
+            m.backoff_durations(),
+            Some((Duration::from_secs(2), Duration::from_secs(20)))
+        );
+    }
+
+    #[test]
+    fn defaults_when_unset() {
+        let m = profiles_from_config("kind: KubeSchedulerConfiguration\n", false).unwrap();
+        assert_eq!(m.effective_parallelism(), 16);
+        assert_eq!(
+            m.backoff_durations(),
+            Some((Duration::from_secs(1), Duration::from_secs(10)))
+        );
+    }
+}

@@ -41,6 +41,7 @@ pub mod equality;
 pub mod error;
 pub mod event_correlator;
 pub mod feature_gates;
+pub mod field_label;
 pub mod field_selector;
 pub mod fieldmanager;
 pub mod flagz;

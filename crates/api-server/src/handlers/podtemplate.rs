@@ -238,7 +238,11 @@ pub async fn list_podtemplates(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut podtemplates, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut podtemplates,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PodTemplate"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset
@@ -359,7 +363,11 @@ pub async fn list_all_podtemplates(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut podtemplates, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut podtemplates,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PodTemplate"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset

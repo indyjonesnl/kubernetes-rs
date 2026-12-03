@@ -72,6 +72,44 @@ impl FieldSelector {
         self.requirements.iter().all(|req| req.matches(resource))
     }
 
+    /// `Selector.Matches(fields.Set)` (fields/selector.go): every term is
+    /// evaluated against a flat set, where a key that is not in the set reads
+    /// as `""` (`Set.Get`). The set is what the kind's `ToSelectableFields`
+    /// produced (see [`crate::field_label::selectable_fields`]).
+    pub fn matches_set(&self, set: &std::collections::BTreeMap<String, String>) -> bool {
+        self.requirements.iter().all(|req| {
+            let value = set.get(&req.field).map(String::as_str).unwrap_or("");
+            match req.operator {
+                FieldOperator::Equals => value == req.value,
+                FieldOperator::NotEquals => value != req.value,
+            }
+        })
+    }
+
+    /// `Selector.Transform(fn)` (fields/selector.go:99-108,147-156, `andTerm`
+    /// :215-236): rewrite every `(field, value)` term, abort on the first
+    /// error, and drop a term that comes back with an empty field and value.
+    /// The API server uses it with `Scheme.ConvertFieldLabel` to reject
+    /// unsupported labels and resolve aliases (`handlers/get.go:212-224`).
+    pub fn transform<F>(&self, mut f: F) -> Result<Self, String>
+    where
+        F: FnMut(&str, &str) -> Result<(String, String), String>,
+    {
+        let mut requirements = Vec::with_capacity(self.requirements.len());
+        for r in &self.requirements {
+            let (field, value) = f(&r.field, &r.value)?;
+            if field.is_empty() && value.is_empty() {
+                continue;
+            }
+            requirements.push(FieldRequirement {
+                field,
+                operator: r.operator,
+                value,
+            });
+        }
+        Ok(Self { requirements })
+    }
+
     /// Get the individual requirements
     pub fn requirements(&self) -> &[FieldRequirement] {
         &self.requirements

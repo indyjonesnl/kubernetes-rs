@@ -85,6 +85,11 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub tracing_config_file: Option<String>,
 
+    /// `--authentication-config` (authentication.go:349): structured
+    /// `AuthenticationConfiguration` file; mutually exclusive with `--oidc-*`.
+    #[arg(long)]
+    pub authentication_config: Option<String>,
+
     /// `--oidc-issuer-url` (authentication.go:377). Requires `--oidc-client-id`.
     #[arg(long)]
     pub oidc_issuer_url: Option<String>,
@@ -370,6 +375,69 @@ impl UpstreamCompatArgs {
             || self.oidc_groups_prefix.is_some()
             || !self.oidc_signing_algs.is_empty()
             || !self.oidc_required_claim.is_empty()
+    }
+
+    /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`)
+    /// and install one JWT authenticator per `jwt` entry. Features not
+    /// implemented yet (CEL expressions, `extra`, `uid.expression`,
+    /// `discoveryURL`, egress selector, `anonymous`) are startup errors rather
+    /// than silently ignored.
+    pub fn apply_authentication_config(&self) -> Result<()> {
+        use kubernetes_rs_api_server::authentication_config as ac;
+        use kubernetes_rs_api_server::oidc_authenticator as oidc;
+        let Some(path) = &self.authentication_config else {
+            return Ok(());
+        };
+        if self.oidc_flags_set() {
+            bail!("authentication-config file and oidc-* flags are mutually exclusive");
+        }
+        let (cfg, _) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
+        let errs = ac::validate_authentication_configuration(&cfg);
+        if !errs.is_empty() {
+            bail!("invalid authentication config: {}", errs.join(", "));
+        }
+        let unsupported = |what: &str| {
+            anyhow::anyhow!("invalid authentication config: {what} is not supported yet")
+        };
+        if cfg.anonymous.is_some() {
+            return Err(unsupported("anonymous"));
+        }
+        let mut auths: Vec<
+            std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
+        > = vec![];
+        for j in &cfg.jwt {
+            let m = &j.claim_mappings;
+            if j.issuer
+                .discovery_url
+                .as_deref()
+                .is_some_and(|d| !d.is_empty())
+                || !j.issuer.egress_selector_type.is_empty()
+            {
+                return Err(unsupported("issuer.discoveryURL / egressSelectorType"));
+            }
+            if !m.username.expression.is_empty()
+                || !m.groups.expression.is_empty()
+                || !m.uid.expression.is_empty()
+                || !m.extra.is_empty()
+                || j.claim_validation_rules
+                    .iter()
+                    .any(|r| !r.expression.is_empty())
+                || !j.user_validation_rules.is_empty()
+            {
+                return Err(unsupported("CEL claim mapping / validation expressions"));
+            }
+            let opts =
+                oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
+            auths.push(std::sync::Arc::new(
+                oidc::OidcAuthenticator::from_options(opts).map_err(|e| anyhow::anyhow!(e))?,
+            ));
+        }
+        if !auths.is_empty() {
+            kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(
+                oidc::UnionTokenAuthenticator(auths),
+            ));
+        }
+        Ok(())
     }
 
     /// `validateOIDCOptions` (authentication.go:851-860) +
@@ -1190,6 +1258,34 @@ mod tests {
     }
 
     #[test]
+    fn authentication_config_flag_rules() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_authentication_config().is_ok());
+        let a = Args::try_parse_from([
+            "api-server",
+            "--authentication-config=/nonexistent",
+            "--oidc-groups-claim=g",
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config().unwrap_err();
+        assert!(e.to_string().contains("mutually exclusive"), "{e}");
+        let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.yaml");
+        std::fs::write(
+            &f,
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a]}\n  claimMappings: {username: {expression: 'claims.sub'}}\n",
+        )
+        .unwrap();
+        let a = Args::try_parse_from([
+            "api-server".to_string(),
+            format!("--authentication-config={}", f.display()),
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config().unwrap_err();
+        assert!(e.to_string().contains("CEL claim mapping"), "{e}");
     }
 
     #[test]

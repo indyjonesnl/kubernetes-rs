@@ -73,6 +73,16 @@ enum Commands {
         /// Sort output by JSONPath expression (e.g. .metadata.name, .status.startTime)
         #[arg(long)]
         sort_by: Option<String>,
+
+        /// Accepts a comma separated list of labels that are going to be
+        /// presented as columns. Names are case-sensitive. You can also use
+        /// multiple flag options like -L label1 -L label2...
+        #[arg(short = 'L', long = "label-columns", value_delimiter = ',')]
+        label_columns: Vec<String>,
+
+        /// If present, list the resource type for the requested object(s).
+        #[arg(long)]
+        show_kind: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1158,13 +1168,15 @@ async fn main() -> Result<()> {
             watch,
             show_labels,
             sort_by,
+            label_columns,
+            show_kind,
         } => {
             let ns = if all_namespaces {
                 None
             } else {
                 Some(namespace.as_deref().unwrap_or(&default_namespace))
             };
-            commands::get::execute_enhanced(
+            commands::get::execute_enhanced_with(
                 &client,
                 &resource_type,
                 name.as_deref(),
@@ -1177,6 +1189,10 @@ async fn main() -> Result<()> {
                 watch,
                 show_labels,
                 sort_by.as_deref(),
+                &commands::get::GetPrintExtras {
+                    label_columns,
+                    show_kind,
+                },
             )
             .await?;
         }

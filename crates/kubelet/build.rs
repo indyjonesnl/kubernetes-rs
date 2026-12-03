@@ -20,5 +20,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("cargo:rerun-if-changed={reg}");
     println!("cargo:rerun-if-changed={podres}");
+
+    // Device-plugin API (`v1beta1.Registration` / `v1beta1.DevicePlugin`): client
+    // for the kubelet device manager, server for the Registration service and
+    // the test fake plugin. Maps are BTreeMaps so `ContainerAllocateResponse`
+    // keeps a deterministic order (checkpointed by podDevices).
+    let dp = "proto/deviceplugin/v1beta1/api.proto";
+    tonic_build::configure()
+        .build_server(true)
+        .build_client(true)
+        .btree_map(["."])
+        .compile_protos(&[dp], &["proto"])?;
+    println!("cargo:rerun-if-changed={dp}");
     Ok(())
 }

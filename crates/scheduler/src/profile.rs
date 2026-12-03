@@ -157,6 +157,13 @@ pub struct Map {
 }
 
 impl Map {
+    /// `frameworkruntime.WithParallelism` for every profile (scheduler.go `New`).
+    pub fn set_parallelism(&mut self, parallelism: usize) {
+        for p in self.profiles.values_mut() {
+            p.framework.set_parallelism(parallelism);
+        }
+    }
+
     /// `NewMap` over the in-tree registry.
     pub fn new_map(cfgs: Vec<Profile>) -> Result<Map, String> {
         Self::new_map_with_registry(cfgs, &Registry::in_tree())

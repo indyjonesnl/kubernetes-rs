@@ -2457,7 +2457,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // checkNode, metrics.Filter)`, :694); the nominated/hinted
                 // node is a search over one node.
                 if full_search {
-                    crate::parallelize::Parallelizer::default()
+                    fw.parallelizer()
                 } else {
                     crate::parallelize::Parallelizer::new(1)
                 },

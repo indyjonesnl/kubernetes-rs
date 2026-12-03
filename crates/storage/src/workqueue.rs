@@ -9,7 +9,8 @@
 //! - **Fair FIFO**: keys processed in arrival order
 //! - **Shutdown**: graceful drain via `shutdown()`
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
@@ -101,6 +102,12 @@ pub struct WorkQueueInner {
     pub failures: HashMap<String, u32>,
     /// Keys delayed until a deadline (waiting for backoff).
     pub delayed: HashMap<String, Instant>,
+    /// Min-heap over `delayed` deadlines (`waitForPriorityQueue`,
+    /// delaying_queue.go:38-84), so promotion pops only matured entries
+    /// instead of scanning every delayed key on each `get()`. Entries are
+    /// removed lazily: one is live only while `delayed[key]` still holds the
+    /// same deadline (a later `add`/earlier re-insert leaves a stale twin).
+    delayed_heap: BinaryHeap<Reverse<(Instant, String)>>,
     /// When each key was last dequeued for processing.
     /// Used to prevent self-write feedback loops: if a key is re-dirtied
     /// within `min_reprocess_interval` of being dequeued, the re-queue
@@ -200,6 +207,7 @@ impl WorkQueue {
                 processing: HashSet::new(),
                 failures: HashMap::new(),
                 delayed: HashMap::new(),
+                delayed_heap: BinaryHeap::new(),
                 last_dequeued: HashMap::new(),
                 shutdown: false,
                 drain: false,
@@ -267,10 +275,12 @@ impl WorkQueue {
         let deadline = Instant::now() + delay;
         // delaying_queue.go `insert`: "if the entry already exists, update
         // the time only if it would cause the item to be queued sooner".
-        let entry = inner.delayed.entry(key).or_insert(deadline);
+        let entry = inner.delayed.entry(key.clone()).or_insert(deadline);
         if deadline < *entry {
             *entry = deadline;
         }
+        let effective = *entry;
+        inner.delayed_heap.push(Reverse((effective, key)));
         drop(inner);
         // Wake up get() so it can recalculate its sleep deadline
         self.notify.notify_one();
@@ -327,15 +337,18 @@ impl WorkQueue {
                     return None;
                 }
 
-                // Promote delayed items that are now ready
+                // Promote delayed items that are now ready (`waitingLoop`,
+                // delaying_queue.go:276-307: pop the heap while the head is due).
                 let now = Instant::now();
-                let ready: Vec<String> = inner
-                    .delayed
-                    .iter()
-                    .filter(|(_, &deadline)| now >= deadline)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in ready {
+                while let Some(Reverse((deadline, _))) = inner.delayed_heap.peek() {
+                    if *deadline > now {
+                        break;
+                    }
+                    let Reverse((deadline, key)) = inner.delayed_heap.pop().expect("peeked");
+                    // Stale twin: the key was promoted, re-added or moved earlier.
+                    if inner.delayed.get(&key) != Some(&deadline) {
+                        continue;
+                    }
                     inner.delayed.remove(&key);
                     // `waitingLoop` hands the matured entry to `Add`
                     // (delaying_queue.go:305): a key being processed is only
@@ -363,7 +376,16 @@ impl WorkQueue {
                 if inner.shutdown {
                     return None;
                 }
-                inner.delayed.values().copied().min()
+                // Skip stale heap heads so the sleep targets a live deadline.
+                loop {
+                    let Some(Reverse((deadline, key))) = inner.delayed_heap.peek() else {
+                        break None;
+                    };
+                    if inner.delayed.get(key) == Some(deadline) {
+                        break Some(*deadline);
+                    }
+                    inner.delayed_heap.pop();
+                }
             };
 
             // Nothing ready — wait for notification or next delayed deadline
@@ -430,6 +452,9 @@ impl WorkQueue {
                     }
                     inner.dirty.remove(key);
                     inner.delayed.insert(key.to_string(), now + remaining);
+                    inner
+                        .delayed_heap
+                        .push(Reverse((now + remaining, key.to_string())));
                     drop(inner);
                     self.notify.notify_one();
                     if processing_empty {

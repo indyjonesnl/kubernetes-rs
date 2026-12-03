@@ -41,12 +41,15 @@ pub const ALL_VALID_SIGNING_ALGORITHMS: [&str; 9] = [
 #[derive(Debug, Clone)]
 pub struct OidcOptions {
     pub issuer_url: String,
-    pub client_id: String,
+    /// `Issuer.Audiences` (`--oidc-client-id` is the single audience).
+    pub audiences: Vec<String>,
     pub username_claim: String,
     /// Final prefix (after the legacy `issuer#` / `-` handling).
     pub username_prefix: String,
     pub groups_claim: String,
     pub groups_prefix: String,
+    /// `ClaimMappings.UID.Claim` (empty: no UID).
+    pub uid_claim: String,
     pub ca_pem: Option<Vec<u8>>,
     pub signing_algs: Vec<Algorithm>,
     pub required_claims: BTreeMap<String, String>,
@@ -96,14 +99,52 @@ impl OidcOptions {
         }
         Ok(Self {
             issuer_url: issuer_url.to_string(),
-            client_id: client_id.to_string(),
+            audiences: vec![client_id.to_string()],
             username_claim: username_claim.to_string(),
             username_prefix: prefix,
             groups_claim: groups_claim.to_string(),
             groups_prefix: groups_prefix.to_string(),
+            uid_claim: String::new(),
             ca_pem,
             signing_algs: algs,
             required_claims: req,
+        })
+    }
+}
+
+impl OidcOptions {
+    /// An `AuthenticationConfiguration` `JWTAuthenticator` (claim mappings
+    /// only; CEL expressions are rejected before this is called). Signing
+    /// algorithms: with a config file every known algorithm is allowed
+    /// (`ret.OIDCSigningAlgs = oidc.AllValidSigningAlgorithms()`,
+    /// authentication.go:526-529), minus the ones this build cannot verify.
+    pub fn from_jwt_authenticator(
+        j: &crate::authentication_config::JwtAuthenticator,
+    ) -> Result<Self, String> {
+        let m = &j.claim_mappings;
+        let mut required_claims = BTreeMap::new();
+        for r in &j.claim_validation_rules {
+            required_claims.insert(r.claim.clone(), r.required_value.clone());
+        }
+        let signing_algs = ALL_VALID_SIGNING_ALGORITHMS
+            .iter()
+            .filter_map(|a| parse_algorithm(a).ok())
+            .collect();
+        Ok(Self {
+            issuer_url: j.issuer.url.clone(),
+            audiences: j.issuer.audiences.clone(),
+            username_claim: m.username.claim.clone(),
+            username_prefix: m.username.prefix.clone().unwrap_or_default(),
+            groups_claim: m.groups.claim.clone(),
+            groups_prefix: m.groups.prefix.clone().unwrap_or_default(),
+            uid_claim: m.uid.claim.clone(),
+            ca_pem: if j.issuer.certificate_authority.is_empty() {
+                None
+            } else {
+                Some(j.issuer.certificate_authority.clone().into_bytes())
+            },
+            signing_algs,
+            required_claims,
         })
     }
 }
@@ -276,17 +317,16 @@ impl OidcAuthenticator {
         // go-oidc verifies issuer, audience (any of the token's), expiry and the
         // signature; it does not check `nbf` and applies no leeway.
         v.set_issuer(&[self.opts.issuer_url.as_str()]);
-        v.set_audience(&[self.opts.client_id.as_str()]);
+        v.set_audience(&self.opts.audiences);
         v.leeway = 0;
         v.validate_nbf = false;
         v.set_required_spec_claims(&["exp", "iss", "aud"]);
         jsonwebtoken::decode::<Value>(token, &key, &v)
             .map(|d| d.claims)
             .map_err(|e| match e.kind() {
-                jsonwebtoken::errors::ErrorKind::InvalidAudience => format!(
-                    "oidc: expected audience in {:?}",
-                    [self.opts.client_id.as_str()]
-                ),
+                jsonwebtoken::errors::ErrorKind::InvalidAudience => {
+                    format!("oidc: expected audience in {:?}", self.opts.audiences)
+                }
                 _ => format!("{e}"),
             })
     }
@@ -320,6 +360,25 @@ fn has_correct_issuer(iss: &str, token: &str) -> bool {
     untrusted_issuer(token).is_ok_and(|u| u == iss)
 }
 
+/// `claims.unmarshalClaim(name, &string)` (oidc.go:1188): "claim not present"
+/// for a missing claim, Go's json error for a wrong type.
+fn unmarshal_string(c: &Value, name: &str) -> Result<String, String> {
+    match c.get(name) {
+        None => Err("claim not present".into()),
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(Value::Number(_)) => {
+            Err("json: cannot unmarshal number into Go value of type string".into())
+        }
+        Some(Value::Bool(_)) => {
+            Err("json: cannot unmarshal bool into Go value of type string".into())
+        }
+        Some(Value::Array(_)) => {
+            Err("json: cannot unmarshal array into Go value of type string".into())
+        }
+        Some(_) => Err("json: cannot unmarshal object into Go value of type string".into()),
+    }
+}
+
 /// `stringOrArray.UnmarshalJSON` (oidc.go:1170): a claim may be one string or
 /// an array of strings.
 fn string_or_array(v: &Value) -> Option<Vec<String>> {
@@ -345,10 +404,8 @@ impl TokenAuthenticator for OidcAuthenticator {
 
         // getUsername (oidc.go:982-1028)
         let claim = &self.opts.username_claim;
-        let username = c[claim.as_str()]
-            .as_str()
-            .ok_or_else(|| format!("oidc: parse username claims {claim:?}: not a string"))?
-            .to_string();
+        let username = unmarshal_string(&c, claim)
+            .map_err(|e| format!("oidc: parse username claims {claim:?}: {e}"))?;
         if claim == "email" {
             // If email_verified is present it must be true.
             if let Some(ev) = c.get("email_verified") {
@@ -378,6 +435,14 @@ impl TokenAuthenticator for OidcAuthenticator {
             }
         }
 
+        // getUID (oidc.go:1070): claim mapping only; CEL is a later slice.
+        let uid = if self.opts.uid_claim.is_empty() {
+            String::new()
+        } else {
+            unmarshal_string(&c, &self.opts.uid_claim)
+                .map_err(|e| format!("oidc: parse uid claim {:?}: {e}", self.opts.uid_claim))?
+        };
+
         // required claims (oidc.go:915-933): only string values are supported
         for (claim, want) in &self.opts.required_claims {
             let Some(v) = c.get(claim) else {
@@ -398,10 +463,34 @@ impl TokenAuthenticator for OidcAuthenticator {
         Ok(Some(Response {
             user: UserInfo {
                 username,
-                uid: String::new(),
+                uid,
                 groups,
                 extra: Default::default(),
             },
         }))
+    }
+}
+
+/// `union.New` over token authenticators (union.go): each JWT authenticator
+/// short-circuits on a foreign issuer, so this tries them in order; the first
+/// success wins and errors are aggregated when none succeeds.
+pub struct UnionTokenAuthenticator(pub Vec<Arc<dyn TokenAuthenticator>>);
+
+#[async_trait]
+impl TokenAuthenticator for UnionTokenAuthenticator {
+    async fn authenticate_token(&self, token: &str) -> AuthResult {
+        let mut errs = vec![];
+        for a in &self.0 {
+            match a.authenticate_token(token).await {
+                Ok(Some(r)) => return Ok(Some(r)),
+                Ok(None) => {}
+                Err(e) => errs.push(e),
+            }
+        }
+        match errs.len() {
+            0 => Ok(None),
+            1 => Err(errs.remove(0)),
+            _ => Err(format!("[{}]", errs.join(", "))),
+        }
     }
 }

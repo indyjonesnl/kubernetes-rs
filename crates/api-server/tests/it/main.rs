@@ -25,6 +25,7 @@ mod apps_update_spec_validation_test;
 mod audit_review_request_object_test;
 mod auth_integration_test;
 mod authentication_config_test;
+mod authentication_config_validation_test;
 mod authorization_allow_reason_test;
 mod authorization_config_test;
 mod authorization_match_conditions_test;

@@ -4,7 +4,7 @@
 //! `types.go` (internal types), `v1/types.go` (wire tags; `v1alpha1` and `v1beta1` are
 //! field-for-field identical and `v1/defaults.go` has no authentication defaults) and from
 //! `pkg/kubeapiserver/options/authentication.go:888-917` (`loadAuthenticationConfig`,
-//! `loadAuthenticationConfigFromData`). Validation is a separate slice.
+//! `loadAuthenticationConfigFromData`) and `validation/validation.go:47` (`ValidateAuthenticationConfiguration`).
 
 use crate::authorization_config::{each_item, go_io_error, unknown_fields};
 
@@ -224,4 +224,292 @@ pub fn load_from_file(path: &str) -> Result<(AuthenticationConfiguration, String
     let data = std::fs::read(path).map_err(|e| format!("open {path}: {}", go_io_error(&e)))?;
     let config = load_from_data(&data)?;
     Ok((config, String::from_utf8_lossy(&data).into_owned()))
+}
+
+// ------------------------------------------------------------------ validation
+
+/// `field.Required`.
+fn required(path: &str, msg: &str) -> String {
+    if msg.is_empty() {
+        format!("{path}: Required value")
+    } else {
+        format!("{path}: Required value: {msg}")
+    }
+}
+
+/// `field.Invalid` for a string value.
+fn invalid(path: &str, value: &str, msg: &str) -> String {
+    format!("{path}: Invalid value: {value:?}: {msg}")
+}
+
+/// `field.Duplicate`.
+fn duplicate(path: &str, value: &str) -> String {
+    format!("{path}: Duplicate value: {value:?}")
+}
+
+/// `validateURL` (validation.go:158-184).
+fn validate_url(url: &str, path: &str) -> Vec<String> {
+    let mut errs = vec![];
+    let (scheme, rest) = match url.split_once("://") {
+        Some((s, r)) => (s, r),
+        None => {
+            // `url.Parse` accepts scheme-less strings; the scheme check reports it.
+            errs.push(invalid(path, url, "URL scheme must be https"));
+            return errs;
+        }
+    };
+    if scheme != "https" {
+        errs.push(invalid(path, url, "URL scheme must be https"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        errs.push(invalid(
+            path,
+            url,
+            "URL must not contain a username or password",
+        ));
+    }
+    let after_authority = &rest[authority.len()..];
+    let before_fragment = after_authority.split('#').next().unwrap_or("");
+    if let Some((_, q)) = before_fragment.split_once('?') {
+        if !q.is_empty() {
+            errs.push(invalid(path, url, "URL must not contain a query"));
+        }
+    }
+    if let Some((_, f)) = after_authority.split_once('#') {
+        if !f.is_empty() {
+            errs.push(invalid(path, url, "URL must not contain a fragment"));
+        }
+    }
+    errs
+}
+
+fn is_kubernetes_domain_prefix(key: &str) -> bool {
+    let prefix = key.split_once('/').map(|(d, _)| d).unwrap_or("");
+    prefix == "kubernetes.io"
+        || prefix.ends_with(".kubernetes.io")
+        || prefix == "k8s.io"
+        || prefix.ends_with(".k8s.io")
+}
+
+/// `validatePrefixClaimOrExpression` (validation.go:548-578) without
+/// compiling the expression.
+fn validate_prefixed(
+    m: &PrefixedClaimOrExpression,
+    path: &str,
+    claim_or_expression_required: bool,
+) -> Vec<String> {
+    let mut errs = vec![];
+    if !m.expression.is_empty() && !m.claim.is_empty() {
+        errs.push(invalid(path, "", "claim and expression can't both be set"));
+    } else if m.expression.is_empty() && m.claim.is_empty() && claim_or_expression_required {
+        errs.push(required(path, "claim or expression is required"));
+    } else if !m.expression.is_empty() {
+        if let Some(p) = &m.prefix {
+            errs.push(invalid(
+                &format!("{path}.prefix"),
+                p,
+                "may not be specified when expression is set",
+            ));
+        }
+    } else if !m.claim.is_empty() && m.prefix.is_none() {
+        errs.push(required(
+            &format!("{path}.prefix"),
+            "prefix is required when claim is set. It can be set to an empty string to disable prefixing",
+        ));
+    }
+    errs
+}
+
+/// `ValidateAuthenticationConfiguration` (validation.go:47-93) with the
+/// `StructuredAuthenticationConfiguration` gate on (GA in 1.35). CEL
+/// expressions are checked structurally (claim vs expression, duplicates,
+/// required fields) but not compiled, and `claimMappings.extra` is left to the
+/// CEL slice.
+pub fn validate_authentication_configuration(c: &AuthenticationConfiguration) -> Vec<String> {
+    let mut errs = vec![];
+    if c.jwt.len() > 64 {
+        errs.push(format!(
+            "jwt: Too many: {}: must have at most 64 items",
+            c.jwt.len()
+        ));
+        return errs;
+    }
+    let mut seen_issuers: Vec<&str> = vec![];
+    let mut seen_discovery: Vec<&str> = vec![];
+    for (i, a) in c.jwt.iter().enumerate() {
+        let p = format!("jwt[{i}]");
+        errs.extend(validate_jwt_authenticator(a, &p));
+        if seen_issuers.contains(&a.issuer.url.as_str()) {
+            errs.push(duplicate(&format!("{p}.issuer.url"), &a.issuer.url));
+        }
+        seen_issuers.push(&a.issuer.url);
+        if let Some(d) = a.issuer.discovery_url.as_deref().filter(|d| !d.is_empty()) {
+            if seen_discovery.contains(&d) {
+                errs.push(duplicate(&format!("{p}.issuer.discoveryURL"), d));
+            }
+            seen_discovery.push(d);
+        }
+    }
+    if let Some(a) = &c.anonymous {
+        if !a.enabled && !a.conditions.is_empty() {
+            errs.push(format!(
+                "anonymous.conditions: Invalid value: {:?}: enabled should be set to true when conditions are defined",
+                a.conditions.iter().map(|c| c.path.as_str()).collect::<Vec<_>>()
+            ));
+        }
+    }
+    errs
+}
+
+/// `validateJWTAuthenticator` (validation.go:99-116).
+fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
+    let mut errs = vec![];
+    // validateIssuer (:118)
+    let ip = format!("{p}.issuer");
+    let iss = &a.issuer;
+    if iss.url.is_empty() {
+        errs.push(required(&format!("{ip}.url"), ""));
+    } else {
+        errs.extend(validate_url(&iss.url, &format!("{ip}.url")));
+    }
+    if let Some(d) = iss.discovery_url.as_deref().filter(|d| !d.is_empty()) {
+        let dp = format!("{ip}.discoveryURL");
+        if !iss.url.is_empty() && iss.url.trim_end_matches('/') == d.trim_end_matches('/') {
+            errs.push(invalid(&dp, d, "discoveryURL must be different from URL"));
+        }
+        errs.extend(validate_url(d, &dp));
+    }
+    // validateAudiences (:186)
+    let ap = format!("{ip}.audiences");
+    if iss.audiences.is_empty() {
+        errs.push(required(&ap, &format!("at least one {ap} is required")));
+    } else {
+        let mut seen: Vec<&str> = vec![];
+        for (i, aud) in iss.audiences.iter().enumerate() {
+            if aud.is_empty() {
+                errs.push(required(&format!("{ap}[{i}]"), ""));
+            }
+            if seen.contains(&aud.as_str()) {
+                errs.push(duplicate(&format!("{ap}[{i}]"), aud));
+            }
+            seen.push(aud);
+        }
+        let pol = iss.audience_match_policy.as_str();
+        let pp = format!("{ip}.audienceMatchPolicy");
+        if iss.audiences.len() > 1 && pol != "MatchAny" {
+            errs.push(invalid(
+                &pp,
+                pol,
+                "audienceMatchPolicy must be MatchAny for multiple audiences",
+            ));
+        }
+        if iss.audiences.len() == 1 && !pol.is_empty() && pol != "MatchAny" {
+            errs.push(invalid(
+                &pp,
+                pol,
+                "audienceMatchPolicy must be empty or MatchAny for single audience",
+            ));
+        }
+    }
+    // validateEgressSelector (:234)
+    let es = iss.egress_selector_type.as_str();
+    if !es.is_empty() && es != "controlplane" && es != "cluster" {
+        errs.push(invalid(
+            &format!("{ip}.egressSelectorType"),
+            es,
+            "egress selector must be either controlplane or cluster",
+        ));
+    }
+
+    // validateClaimValidationRules (:259)
+    let mut seen_claims: Vec<&str> = vec![];
+    let mut seen_exprs: Vec<&str> = vec![];
+    for (i, r) in a.claim_validation_rules.iter().enumerate() {
+        let rp = format!("{p}.claimValidationRules[{i}]");
+        if !r.claim.is_empty() && !r.expression.is_empty() {
+            errs.push(invalid(
+                &rp,
+                &r.claim,
+                "claim and expression can't both be set",
+            ));
+        } else if r.claim.is_empty() && r.expression.is_empty() {
+            errs.push(required(&rp, "claim or expression is required"));
+        } else if !r.claim.is_empty() {
+            if !r.message.is_empty() {
+                errs.push(invalid(
+                    &format!("{rp}.message"),
+                    &r.message,
+                    "may not be specified when claim is set",
+                ));
+            }
+            if seen_claims.contains(&r.claim.as_str()) {
+                errs.push(duplicate(&format!("{rp}.claim"), &r.claim));
+            }
+            seen_claims.push(&r.claim);
+        } else {
+            if !r.required_value.is_empty() {
+                errs.push(invalid(
+                    &format!("{rp}.requiredValue"),
+                    &r.required_value,
+                    "may not be specified when expression is set",
+                ));
+            }
+            if seen_exprs.contains(&r.expression.as_str()) {
+                errs.push(duplicate(&format!("{rp}.expression"), &r.expression));
+                continue;
+            }
+            seen_exprs.push(&r.expression);
+        }
+    }
+
+    // validateClaimMappings (:319): username, groups, uid
+    let mp = format!("{p}.claimMappings");
+    errs.extend(validate_prefixed(
+        &a.claim_mappings.username,
+        &format!("{mp}.username"),
+        true,
+    ));
+    errs.extend(validate_prefixed(
+        &a.claim_mappings.groups,
+        &format!("{mp}.groups"),
+        false,
+    ));
+    let uid = &a.claim_mappings.uid;
+    if !uid.claim.is_empty() && !uid.expression.is_empty() {
+        errs.push(invalid(
+            &format!("{mp}.uid"),
+            "",
+            "claim and expression can't both be set",
+        ));
+    }
+    for (i, e) in a.claim_mappings.extra.iter().enumerate() {
+        let xp = format!("{mp}.extra[{i}]");
+        if e.key != e.key.to_lowercase() {
+            errs.push(invalid(&format!("{xp}.key"), &e.key, "must be lowercase"));
+        }
+        if is_kubernetes_domain_prefix(&e.key) {
+            errs.push(invalid(
+                &format!("{xp}.key"),
+                &e.key,
+                "k8s.io, kubernetes.io and their subdomains are reserved for Kubernetes use",
+            ));
+        }
+    }
+
+    // validateUserValidationRules (:580)
+    let mut seen: Vec<&str> = vec![];
+    for (i, r) in a.user_validation_rules.iter().enumerate() {
+        let rp = format!("{p}.userValidationRules[{i}]");
+        if r.expression.is_empty() {
+            errs.push(required(&format!("{rp}.expression"), ""));
+            continue;
+        }
+        if seen.contains(&r.expression.as_str()) {
+            errs.push(duplicate(&format!("{rp}.expression"), &r.expression));
+            continue;
+        }
+        seen.push(&r.expression);
+    }
+    errs
 }

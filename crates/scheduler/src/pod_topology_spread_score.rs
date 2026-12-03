@@ -521,6 +521,7 @@ pub fn pre_score(
     pods_by_node: &HashMap<&str, Vec<&Pod>>,
     args: &Args,
     default_selector: Option<&Selector>,
+    parallelizer: crate::parallelize::Parallelizer,
 ) -> Result<Option<PreScoreState>, String> {
     if all_nodes.is_empty() {
         // No need to score.
@@ -546,33 +547,62 @@ pub fn pre_score(
 
     let ns = pod_namespace(pod);
     let no_pods: Vec<&Pod> = Vec::new();
-    for node in all_nodes {
-        // All topologyKeys need to be present in `node`
-        if require_all_topologies && !node_labels_match_spread_constraints(node, &state.constraints)
-        {
-            continue;
-        }
-        let node_pods = pods_by_node
-            .get(node.metadata.name.as_str())
-            .unwrap_or(&no_pods);
-        for (i, c) in state.constraints.iter().enumerate() {
-            if !c.match_node_inclusion_policies(pod, node) {
-                continue;
+    // `processAllNode` (scoring.go:155-188) per node on the Parallelizer's
+    // workers (:190). Upstream adds into the shared counters atomically; here
+    // each node records its `(constraint, topology value, count)` and the sums
+    // are applied afterwards, which adds the same numbers.
+    let counts: Vec<std::sync::Mutex<Vec<(usize, String, i64)>>> =
+        all_nodes.iter().map(|_| Default::default()).collect();
+    {
+        let state = &state;
+        parallelizer.until(
+            all_nodes.len(),
+            crate::framework_runtime::names::POD_TOPOLOGY_SPREAD,
+            |n| {
+                let node = &all_nodes[n];
+                // All topologyKeys need to be present in `node`
+                if require_all_topologies
+                    && !node_labels_match_spread_constraints(node, &state.constraints)
+                {
+                    return;
+                }
+                let node_pods = pods_by_node
+                    .get(node.metadata.name.as_str())
+                    .unwrap_or(&no_pods);
+                let mut out = Vec::new();
+                for (i, c) in state.constraints.iter().enumerate() {
+                    if !c.match_node_inclusion_policies(pod, node) {
+                        continue;
+                    }
+                    let value = node
+                        .metadata
+                        .labels
+                        .as_ref()
+                        .and_then(|l| l.get(&c.topology_key))
+                        .cloned()
+                        .unwrap_or_default();
+                    // If current topology pair is not associated with any
+                    // candidate node, continue to avoid unnecessary calculation.
+                    // Per-node counts are also skipped, as they are done during
+                    // Score.
+                    if !state.topology_value_to_pod_counts[i].contains_key(&value) {
+                        continue;
+                    }
+                    out.push((
+                        i,
+                        value,
+                        count_pods_match_selector(node_pods, &c.selector, ns),
+                    ));
+                }
+                *counts[n].lock().unwrap_or_else(|e| e.into_inner()) = out;
+            },
+        );
+    }
+    for slot in counts {
+        for (i, value, count) in slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(tp_count) = state.topology_value_to_pod_counts[i].get_mut(&value) {
+                *tp_count += count;
             }
-            let value = node
-                .metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get(&c.topology_key))
-                .cloned()
-                .unwrap_or_default();
-            // If current topology pair is not associated with any candidate
-            // node, continue to avoid unnecessary calculation. Per-node counts
-            // are also skipped, as they are done during Score.
-            let Some(tp_count) = state.topology_value_to_pod_counts[i].get_mut(&value) else {
-                continue;
-            };
-            *tp_count += count_pods_match_selector(node_pods, &c.selector, ns);
         }
     }
     Ok(Some(state))

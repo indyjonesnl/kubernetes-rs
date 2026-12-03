@@ -2693,6 +2693,7 @@ impl PreScorePlugin for InterPodAffinityScore {
             all_pods,
             &namespaces,
             &self.args,
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(INTER_POD_AFFINITY_SCORE_STATE_KEY, s);
@@ -2778,6 +2779,7 @@ impl PreScorePlugin for PodTopologySpreadScore {
             &by_node,
             &self.args,
             default_selector.as_ref(),
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY, s);

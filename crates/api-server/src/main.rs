@@ -871,6 +871,31 @@ async fn main() -> Result<()> {
             "ImagePolicyWebhook",
         )
         .map_err(|e| anyhow::anyhow!("parsing {path}: {e}"))?;
+        // The webhook plugins' `kubeConfigFile` (webhook/config/kubeconfig.go
+        // `LoadConfig`) feeds the `AuthenticationInfoResolver`. Upstream gives
+        // each plugin its own; here one resolver serves both, the validating
+        // plugin's file winning.
+        for plugin in ["ValidatingAdmissionWebhook", "MutatingAdmissionWebhook"] {
+            let Some(cfg) = admission::config::plugin_configuration_for(
+                &yaml,
+                std::path::Path::new(path),
+                plugin,
+            )
+            .map_err(|e| anyhow::anyhow!("parsing {path}: {e}"))?
+            else {
+                continue;
+            };
+            let kubeconfig = kubernetes_rs_admission_webhook::auth_info::load_kubeconfig_path(&cfg)
+                .map_err(|e| anyhow::anyhow!("{plugin} configuration: {e}"))?;
+            let text = std::fs::read_to_string(&kubeconfig)
+                .with_context(|| format!("reading {plugin} kubeConfigFile {kubeconfig}"))?;
+            kubernetes_rs_admission_webhook::auth_info::set_auth_info_resolver(
+                kubernetes_rs_admission_webhook::auth_info::AuthInfoResolver::from_kubeconfig(
+                    &text,
+                )
+                .map_err(|e| anyhow::anyhow!("{kubeconfig}: {e}"))?,
+            );
+        }
     }
     admission::image_policy::install_from_config(image_policy_config.as_deref())?;
     // `eventratelimit.Register` builds the plugin when it is enabled, and

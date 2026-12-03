@@ -65,6 +65,21 @@ pub struct WebhookTarget {
 
 impl WebhookTarget {
     /// A `clientConfig.url`.
+    /// The `<host>:<port>` the credentials resolver is asked about: the
+    /// service's `<name>.<ns>.svc:<port>`, or the URL's host and port
+    /// (`ClientConfigFor(hostPort)`).
+    pub fn credentials_key(&self) -> String {
+        if let Some(s) = &self.service {
+            return s.host_port();
+        }
+        let rest = self
+            .url
+            .split_once("://")
+            .map_or(self.url.as_str(), |x| x.1);
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
+        authority.to_string()
+    }
+
     pub fn from_url(url: String) -> Self {
         Self {
             url,
@@ -88,6 +103,9 @@ pub struct WebhookHttpRequest<'a> {
     pub timeout: Duration,
     /// PEM of `clientConfig.caBundle`.
     pub ca_bundle: Option<&'a [u8]>,
+    /// The kubeconfig user's credentials for this webhook
+    /// (`AuthenticationInfoResolver`), anonymous by default.
+    pub credentials: &'a crate::auth_info::ClientCredentials,
 }
 
 #[derive(Debug)]
@@ -165,30 +183,41 @@ impl WebhookTransport for ReqwestTransport {
                 }
                 Dial::Default => {}
             }
+            if let Some(pem) = &req.credentials.client_identity_pem {
+                match reqwest::Identity::from_pem(pem) {
+                    Ok(id) => builder = builder.identity(id),
+                    Err(e) => {
+                        return Err(WebhookHttpError {
+                            message: format!("invalid webhook client certificate: {e}"),
+                            ..Default::default()
+                        })
+                    }
+                }
+            }
             let client = builder.build().map_err(|e| WebhookHttpError {
                 message: format!("Failed to create HTTP client: {e}"),
                 ..Default::default()
             })?;
-            let resp = client
+            let mut post = client
                 .post(&req.target.url)
-                .header("content-type", "application/json")
-                .body(req.body)
-                .send()
-                .await
-                .map_err(|e| {
-                    let mut causes = Vec::new();
-                    let mut source = std::error::Error::source(&e);
-                    while let Some(cause) = source {
-                        causes.push(cause.to_string());
-                        source = cause.source();
-                    }
-                    WebhookHttpError {
-                        message: e.to_string(),
-                        causes,
-                        timeout: e.is_timeout(),
-                        connect: e.is_connect(),
-                    }
-                })?;
+                .header("content-type", "application/json");
+            for (k, v) in req.credentials.request_headers() {
+                post = post.header(k, v);
+            }
+            let resp = post.body(req.body).send().await.map_err(|e| {
+                let mut causes = Vec::new();
+                let mut source = std::error::Error::source(&e);
+                while let Some(cause) = source {
+                    causes.push(cause.to_string());
+                    source = cause.source();
+                }
+                WebhookHttpError {
+                    message: e.to_string(),
+                    causes,
+                    timeout: e.is_timeout(),
+                    connect: e.is_connect(),
+                }
+            })?;
             let status = resp.status().as_u16();
             let body = resp.bytes().await.map_err(|e| WebhookHttpError {
                 message: format!("Failed to read webhook response body: {e}"),

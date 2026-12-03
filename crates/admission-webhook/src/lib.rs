@@ -4,6 +4,7 @@
 // and processing their responses.
 
 pub mod admission_metrics;
+pub mod auth_info;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod equivalent;
@@ -798,12 +799,16 @@ impl AdmissionWebhookClient {
             kubernetes_rs_common::Error::Internal(format!("failed to encode webhook request: {e}"))
         })?;
 
+        // `AuthenticationInfoResolver.ClientConfigFor(Service)`
+        // (util/webhook/client.go `HookClient` -> `hookClientConfig`).
+        let credentials = auth_info::credentials_for(&target.credentials_key());
         let response = transport::transport()
             .post_json(transport::WebhookHttpRequest {
                 target: &request_target,
                 body,
                 timeout,
                 ca_bundle,
+                credentials: &credentials,
             })
             .await
             .map_err(|e| {

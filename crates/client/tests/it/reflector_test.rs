@@ -421,3 +421,61 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
         &[("", "other")]
     )));
 }
+
+// `NewIndexerInformer`: the reflector's store keeps its indexes in step with
+// the list and with watch events.
+#[tokio::test]
+async fn reflector_store_maintains_indexers() {
+    use kubernetes_rs_client::index::IndexFunc;
+    use std::collections::HashMap;
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![
+            (
+                WatchEvent::Modified(Obj {
+                    name: "a".into(),
+                    v: 2,
+                }),
+                Some("3".into()),
+            ),
+            (
+                WatchEvent::Deleted(Obj {
+                    name: "b".into(),
+                    v: 1,
+                }),
+                Some("4".into()),
+            ),
+        ]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let by_v: IndexFunc<Obj> = Arc::new(|o: &Obj| vec![o.v.to_string()]);
+    let r = Reflector::with_indexers(lw, key, HashMap::from([("v".to_string(), by_v)]));
+    r.sync_once().await.unwrap();
+    let names = |v: &str| {
+        let mut n: Vec<_> = r
+            .store()
+            .by_index("v", v)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+        n.sort();
+        n
+    };
+    // a moved from v=1 to v=2; b was deleted.
+    assert_eq!(names("1"), Vec::<String>::new());
+    assert_eq!(names("2"), vec!["a".to_string()]);
+    assert!(r.store().by_index("nope", "1").is_err());
+}

@@ -190,3 +190,19 @@ async fn static_client_certificate_takes_precedence_over_exec() {
     );
     assert!(!marker.exists(), "the exec plugin must not run");
 }
+
+/// `roundTripper.RoundTrip` only skips the TOKEN for a request that carries
+/// its own `Authorization`; the plugin's certificate is still presented
+/// (`GetCertHolder` is independent, exec.go:312-345).
+#[tokio::test(flavor = "multi_thread")]
+async fn request_authorization_header_does_not_suppress_the_exec_certificate() {
+    let d = tempfile::tempdir().unwrap();
+    let id = client_identity();
+    let (port, seen) = server(vec![id.der.clone()]).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_extra_headers(vec![("Authorization".into(), "Bearer mine".into())])
+        .with_exec_authenticator(plugin(d.path(), &[&id]));
+    c.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+}

@@ -803,26 +803,26 @@ impl ApiClient {
             return Ok((request, None));
         };
         // `HasTokenAuth() || HasBasicAuth() || HasCertAuth()`: explicitly
-        // configured credentials win and the exec plugin is not installed
-        // (exec.go:312-321). A token or basic auth shows up as the request's
-        // Authorization header.
-        if self.static_cert_auth {
+        // configured credentials win and the exec transport is not installed
+        // at all (exec.go:312-321).
+        if self.static_cert_auth || self.token.is_some() || self.basic_auth.is_some() {
             return Ok((request, None));
         }
+        // `roundTripper.RoundTrip` (exec.go:346-366) leaves a request that
+        // already carries an `Authorization` header alone, but the TLS
+        // certificate callback is independent of it: the plugin still supplies
+        // the client certificate for the connection.
         let has_auth = request
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.headers().contains_key(reqwest::header::AUTHORIZATION))
             .unwrap_or(false);
-        if has_auth {
-            return Ok((request, None));
-        }
         let a = auth.clone();
         let creds = tokio::task::spawn_blocking(move || a.get_creds())
             .await
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?;
-        let request = if creds.token.is_empty() {
+        let request = if creds.token.is_empty() || has_auth {
             request
         } else {
             request.header(
@@ -843,7 +843,8 @@ impl ApiClient {
             }
             None => request,
         };
-        Ok((request, Some(creds)))
+        // No 401 refresh for a request that carried its own `Authorization`.
+        Ok((request, (!has_auth).then_some(creds)))
     }
 
     /// The client presenting `cert`. A changed certificate replaces the

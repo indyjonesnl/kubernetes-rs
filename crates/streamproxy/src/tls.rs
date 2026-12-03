@@ -196,6 +196,9 @@ fn read_identity_file(path: &std::path::Path, explicit: bool) -> Result<Option<V
     }
 }
 
+/// Raw PEM bytes of the identity: (certificate chain, private key).
+type IdentityPair = (Vec<u8>, Vec<u8>);
+
 /// Read both files of the identity. Both default (kubeadm) files absent is
 /// `Ok(None)` (no client identity); exactly one present is an error, as
 /// client-go's `loadTLSFiles` reads each configured path independently and
@@ -205,7 +208,7 @@ fn read_identity_pair(
     cert: &std::path::Path,
     key: &std::path::Path,
     explicit: bool,
-) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+) -> Result<Option<IdentityPair>, String> {
     let c = read_identity_file(cert, explicit)?;
     let k = read_identity_file(key, explicit)?;
     match (c, k) {
@@ -265,7 +268,7 @@ fn load_kubelet_client_identity() -> Result<
 
 /// The api-server's kubelet client identity (certificate chain then key, PEM),
 /// for a caller that builds its own TLS config. `Ok(None)` when the default
-/// files are absent; `Err` on a misconfigured explicit identity.
+/// files are absent; `Err` on a half-present, unreadable or invalid identity.
 pub fn kubelet_client_identity_pem() -> Result<Option<Vec<u8>>, String> {
     if DISABLED.get().is_some() {
         return Ok(None);
@@ -328,7 +331,7 @@ pub fn kubelet_tls_config(insecure_skip_tls_verify: bool) -> Result<rustls::Clie
             .with_custom_certificate_verifier(Arc::new(NoVerify)),
     };
 
-    // A misconfigured explicit identity (half-set env, unreadable or invalid
+    // A misconfigured identity (half-set env, half-present default, unreadable or invalid
     // files) is an error rather than silently proxying anonymously: the
     // kubelet would 401 every exec/logs call with no hint why. Callers map it
     // to a 500 with this message.

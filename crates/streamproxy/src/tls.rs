@@ -183,12 +183,12 @@ pub fn kubelet_client_paths() -> Result<KubeletClientPaths, String> {
     }
 }
 
-/// Read a file of the identity. Missing default-path files are `Ok(None)`;
-/// missing/unreadable explicit ones are errors.
+/// Read a file of the identity. A missing (`NotFound`) default-path file is
+/// `Ok(None)`; any other error, and any explicit-path failure, is an error.
 fn read_identity_file(path: &std::path::Path, explicit: bool) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
         Ok(b) => Ok(Some(b)),
-        Err(_) if !explicit => Ok(None),
+        Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!(
             "read kubelet client credential {}: {e}",
             path.display()
@@ -246,29 +246,20 @@ fn load_kubelet_client_identity() -> Result<
         .filter_map(Result::ok)
         .collect();
     if certs.is_empty() {
-        let msg = format!(
+        // Present but unusable is an error for default files too: upstream's
+        // cachingCertificateLoader returns the LoadX509KeyPair error from the
+        // handshake (transport.go:371-374), never an anonymous downgrade.
+        return Err(format!(
             "kubelet client cert {} contained no certificates",
             p.cert.display()
-        );
-        if p.explicit {
-            return Err(msg);
-        }
-        tracing::warn!("{msg}");
-        return Ok(None);
+        ));
     }
     match rustls_pemfile::private_key(&mut key_pem.as_slice()) {
         Ok(Some(k)) => Ok(Some((certs, k))),
-        _ => {
-            let msg = format!(
-                "kubelet client key {} contained no private key",
-                p.key.display()
-            );
-            if p.explicit {
-                return Err(msg);
-            }
-            tracing::warn!("{msg}");
-            Ok(None)
-        }
+        _ => Err(format!(
+            "kubelet client key {} contained no private key",
+            p.key.display()
+        )),
     }
 }
 
@@ -738,5 +729,16 @@ mod tests {
             read_identity_pair(&cert, &key, false).unwrap(),
             Some((b"C".to_vec(), b"K".to_vec()))
         );
+    }
+
+    #[test]
+    fn default_unreadable_file_is_not_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in place of the file: read fails with a non-NotFound error.
+        let cert = dir.path().join("c.crt");
+        let key = dir.path().join("c.key");
+        std::fs::create_dir(&cert).unwrap();
+        std::fs::create_dir(&key).unwrap();
+        assert!(read_identity_pair(&cert, &key, false).is_err());
     }
 }

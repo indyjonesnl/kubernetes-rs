@@ -13,6 +13,7 @@ use super::cert_authority::CertificateAuthority;
 use super::csr_approver_recognizers::{
     is_node_client_cert, is_self_node_client_cert, parse_csr as parse_approver_csr,
 };
+use super::csr_sar_approver::{evaluate, SarDecision, SubjectAccessReviewer};
 use super::csr_signer_verify::{csr_verification_func_for_signer_name, parse_csr};
 
 /// Workers draining this controller's queue: upstream runs the signers and the
@@ -39,6 +40,11 @@ pub struct CertificateSigningRequestController<S: Storage> {
     /// kube-controller-manager signer). When `None`, issuance is left to an
     /// external signer — the controller only validates + auto-approves.
     ca: Option<Arc<CertificateAuthority>>,
+    /// When set, approval follows the upstream `sarApprover`
+    /// (`pkg/controller/certificates/approver/sarapprove.go`): a recognized
+    /// kubelet CSR is approved only if a SubjectAccessReview allows the
+    /// requestor. When `None` the built-in `should_auto_approve` rule applies.
+    sar_reviewer: Option<Arc<dyn SubjectAccessReviewer>>,
 }
 
 impl<S: Storage + 'static> CertificateSigningRequestController<S> {
@@ -47,7 +53,15 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             storage,
             auto_approve_kubelet_certs: true,
             ca: None,
+            sar_reviewer: None,
         }
+    }
+
+    /// Approve through SubjectAccessReviews (`sarApprover.handle`) instead of
+    /// the built-in rule.
+    pub fn with_sar_reviewer(mut self, reviewer: Arc<dyn SubjectAccessReviewer>) -> Self {
+        self.sar_reviewer = Some(reviewer);
+        self
     }
 
     /// Attach a cluster certificate authority so approved CSRs are signed
@@ -245,9 +259,10 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         // Auto-approve if policy allows, then issue immediately when we are the
         // signer so a freshly auto-approved kubelet CSR gets its cert in one pass.
-        if self.should_auto_approve(csr)? {
+        let approval_message = self.approval_message(csr).await?;
+        if let Some(message) = approval_message {
             info!("Auto-approving CSR {}", csr_name);
-            self.approve_csr(csr).await?;
+            self.approve_csr(csr, &message).await?;
             if self.ca.is_some() {
                 let key = format!("/registry/certificatesigningrequests/{}", csr.metadata.name);
                 if let Ok(approved_csr) = self.storage.get::<CertificateSigningRequest>(&key).await
@@ -266,6 +281,40 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Ok(())
     }
 
+    /// The `Approved` condition message when this controller approves `csr`.
+    ///
+    /// With a SubjectAccessReview reviewer this is `sarApprover.handle`
+    /// (sarapprove.go:90-114): recognizers are tried in order and the first
+    /// allowed SAR wins; an unparsable request is an error, a recognized but
+    /// unauthorized one is left alone (`IgnorableError`). Without a reviewer
+    /// the built-in rule decides.
+    async fn approval_message(&self, csr: &CertificateSigningRequest) -> Result<Option<String>> {
+        let Some(reviewer) = &self.sar_reviewer else {
+            return Ok(self.should_auto_approve(csr)?.then(|| {
+                format!(
+                    "Auto-approved by CSR controller (signer: {})",
+                    csr.spec.signer_name
+                )
+            }));
+        };
+        let x509cr = crate::controllers::csr_approver_recognizers::parse_csr(&csr.spec.request)
+            .map_err(|e| anyhow::anyhow!("unable to parse csr {:?}: {e}", csr.metadata.name))?;
+        match evaluate(csr, &x509cr, reviewer.as_ref())
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?
+        {
+            SarDecision::Approve { message } => Ok(Some(message.to_string())),
+            SarDecision::NotRecognized => Ok(None),
+            SarDecision::Ignored { tried } => {
+                debug!(
+                    "recognized csr {:?} as {tried:?} but subject access review was not approved",
+                    csr.metadata.name
+                );
+                Ok(None)
+            }
+        }
+    }
+
     /// Check if CSR should be auto-approved.
     ///
     /// Port of the recognizer half of `sarApprover.handle`
@@ -275,10 +324,8 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
     /// upstream (it needs a human or an out-of-tree approver), and an
     /// unparseable request fails closed.
     ///
-    /// Deviation: upstream additionally requires a SubjectAccessReview for
-    /// `certificatesigningrequests/nodeclient` / `selfnodeclient`; there is no
-    /// authorizer in the controller-manager yet (tracked in the CSR approver
-    /// issue), so this gate is the recognizers alone.
+    /// Without a SubjectAccessReview reviewer (see `approval_message`) the
+    /// recognizers alone gate approval; there is no authorizer to consult.
     pub fn should_auto_approve(&self, csr: &CertificateSigningRequest) -> Result<bool> {
         if !self.auto_approve_kubelet_certs {
             return Ok(false);
@@ -290,7 +337,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
     }
 
     /// Approve a CSR
-    async fn approve_csr(&self, csr: &CertificateSigningRequest) -> Result<()> {
+    async fn approve_csr(&self, csr: &CertificateSigningRequest, message: &str) -> Result<()> {
         let mut updated_csr = csr.clone();
 
         // Add Approved condition
@@ -299,10 +346,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             type_: "Approved".to_string(),
             status: "True".to_string(),
             reason: Some("AutoApproved".to_string()),
-            message: Some(format!(
-                "Auto-approved by CSR controller (signer: {})",
-                csr.spec.signer_name
-            )),
+            message: Some(message.to_string()),
             last_update_time: Some(now.clone()),
             last_transition_time: Some(now),
         };

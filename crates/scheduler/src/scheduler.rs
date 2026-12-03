@@ -276,6 +276,10 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
+    /// `Scheduler.APIDispatcher` (scheduler.go:353-355): set only in API mode
+    /// when the `SchedulerAsyncAPICalls` gate is on (Beta, off by default in
+    /// 1.35). Started and closed by [`Scheduler::run`].
+    pub api_dispatcher: Option<Arc<crate::api_dispatcher::ApiDispatcher>>,
 }
 
 /// See [`Scheduler::before_preempt_pod`].
@@ -291,6 +295,7 @@ impl Scheduler<StorageBackend> {
         interval_secs: u64,
         profiles: crate::profile::Map,
     ) -> Self {
+        let client = Arc::clone(&api.client);
         Self {
             data: DataPlane::Api(api),
             recorder: None,
@@ -312,6 +317,16 @@ impl Scheduler<StorageBackend> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            // scheduler.go:353-355: `if feature.DefaultFeatureGate.Enabled(
+            // features.SchedulerAsyncAPICalls) { apiDispatcher =
+            // apidispatcher.New(client, options.parallelism,
+            // apicalls.Relevances) }`.
+            api_dispatcher: gate_enabled("SchedulerAsyncAPICalls").then(|| {
+                Arc::new(crate::api_dispatcher::ApiDispatcher::new(
+                    Arc::clone(&client),
+                    crate::api_calls::relevances(),
+                ))
+            }),
         }
     }
 }
@@ -354,6 +369,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            api_dispatcher: None,
         }
     }
 
@@ -972,6 +988,21 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 }
             }))
         };
+        // scheduler.go:542-556 `Run`: `if sched.APIDispatcher != nil {
+        // sched.APIDispatcher.Run(logger) }` and `defer
+        // sched.APIDispatcher.Close()` on return.
+        struct CloseDispatcher(Option<Arc<crate::api_dispatcher::ApiDispatcher>>);
+        impl Drop for CloseDispatcher {
+            fn drop(&mut self) {
+                if let Some(d) = &self.0 {
+                    d.close();
+                }
+            }
+        }
+        if let Some(d) = &self.api_dispatcher {
+            d.run();
+        }
+        let _close_dispatcher = CloseDispatcher(self.api_dispatcher.clone());
 
         let worker_queue = Arc::clone(&queue);
         let worker_self = Arc::clone(&self);

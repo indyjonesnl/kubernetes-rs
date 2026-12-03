@@ -12,6 +12,7 @@ pub mod diagnosis;
 pub mod dra_cel;
 pub mod dra_claim;
 pub mod dra_constraints;
+pub mod dra_counters;
 pub mod dra_pools;
 pub mod dra_taints;
 pub mod extender;

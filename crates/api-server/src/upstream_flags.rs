@@ -305,6 +305,10 @@ impl UpstreamCompatArgs {
     /// `WithCORS`'s set-up (`None` when `--cors-allowed-origins` is empty).
     /// An invalid pattern is upstream's fatal "Invalid CORS allowed origin".
     pub fn cors(&self) -> Result<Option<kubernetes_rs_middleware::cors::Cors>, String> {
+        // server_run_options.go Validate -> validateCorsAllowedOriginList.
+        kubernetes_rs_middleware::cors::validate_cors_allowed_origin_list(
+            &self.cors_allowed_origins,
+        )?;
         kubernetes_rs_middleware::cors::Cors::new(
             &self.cors_allowed_origins,
             None,
@@ -315,10 +319,13 @@ impl UpstreamCompatArgs {
     }
 
     /// `WithHSTS`'s header value (`None` when no directive is configured).
-    pub fn hsts(&self) -> Option<axum::http::HeaderValue> {
-        kubernetes_rs_middleware::hsts::hsts_header_value(
+    pub fn hsts(&self) -> Result<Option<axum::http::HeaderValue>, String> {
+        kubernetes_rs_middleware::hsts::validate_hsts_directives(
             &self.strict_transport_security_directives,
-        )
+        )?;
+        Ok(kubernetes_rs_middleware::hsts::hsts_header_value(
+            &self.strict_transport_security_directives,
+        ))
     }
 
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
@@ -494,15 +501,19 @@ mod tests {
             Args::try_parse_from(argv).unwrap().upstream
         };
         let a = parse(&[
-            "--cors-allowed-origins=^https://a\\.io$,b\\.io",
+            "--cors-allowed-origins=^https://a\\.io$,^b\\.io$",
             "--strict-transport-security-directives=max-age=1,includeSubDomains",
         ]);
         assert_eq!(a.cors_allowed_origins.len(), 2);
         assert!(a.cors().unwrap().is_some());
-        assert_eq!(a.hsts().unwrap(), "max-age=1; includeSubDomains");
+        assert_eq!(a.hsts().unwrap().unwrap(), "max-age=1; includeSubDomains");
         assert!(parse(&[]).cors().unwrap().is_none());
-        assert!(parse(&[]).hsts().is_none());
+        assert!(parse(&[]).hsts().unwrap().is_none());
+        assert!(parse(&["--strict-transport-security-directives=bogus"])
+            .hsts()
+            .is_err());
         assert!(parse(&["--cors-allowed-origins=(unclosed"]).cors().is_err());
+        assert!(parse(&["--cors-allowed-origins=a\\.io"]).cors().is_err());
     }
 
     #[test]

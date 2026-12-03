@@ -340,6 +340,7 @@ services:
     command:
       - "--hostname-override"
       - "node-1"
+      - "--fail-swap-on=false"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
 

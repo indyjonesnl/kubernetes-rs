@@ -79,6 +79,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     config: Option<String>,
 
+    /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
+    /// cmd/kubelet/app/options/options.go; default true via
+    /// SetDefaults_KubeletConfiguration). An explicit `--fail-swap-on` overrides `failSwapOn` in `--config`.
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    fail_swap_on: Option<bool>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     root_dir: Option<String>,
@@ -464,11 +470,11 @@ async fn main() -> Result<()> {
         .and_then(|c| c.effective_max_container_restart_period_gated());
 
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
-    // Defaults to true when unset (v1beta1/defaults.go SetDefaults_KubeletConfiguration),
-    // with or without a config file, as upstream.
-    let fail_swap_on = config_file
-        .as_ref()
-        .is_none_or(|c| c.effective_fail_swap_on());
+    // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
+    // deployments on swap hosts pass `--fail-swap-on=false` / `failSwapOn: false`.
+    // A command-line flag overrides the config file, as upstream
+    // (kubeletConfigFlagPrecedence, cmd/kubelet/app/server.go).
+    let fail_swap_on = config::resolve_fail_swap_on(args.fail_swap_on, config_file.as_ref());
     if fail_swap_on {
         let swap_on = kubernetes_rs_kubelet::swap_util::is_swap_on()
             .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;

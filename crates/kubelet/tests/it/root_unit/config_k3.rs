@@ -123,6 +123,33 @@ mod tests {
         assert!(!c.effective_fail_swap_on());
     }
 
+    #[test]
+    fn resolve_fail_swap_on_default_flag_and_file_precedence() {
+        use kubernetes_rs_kubelet::config::resolve_fail_swap_on;
+        // Upstream default is true with neither flag nor config.
+        assert!(resolve_fail_swap_on(None, None));
+        assert!(resolve_fail_swap_on(
+            None,
+            Some(&KubeletConfiguration::default())
+        ));
+        // --fail-swap-on=false disables it.
+        assert!(!resolve_fail_swap_on(Some(false), None));
+        // The flag wins over the config file (kubeletConfigFlagPrecedence).
+        let off = KubeletConfiguration {
+            fail_swap_on: Some(false),
+            ..Default::default()
+        };
+        let on = KubeletConfiguration {
+            fail_swap_on: Some(true),
+            ..Default::default()
+        };
+        assert!(resolve_fail_swap_on(Some(true), Some(&off)));
+        assert!(!resolve_fail_swap_on(Some(false), Some(&on)));
+        // No flag: the file value applies.
+        assert!(!resolve_fail_swap_on(None, Some(&off)));
+        assert!(resolve_fail_swap_on(None, Some(&on)));
+    }
+
     // ---- validation ----
 
     #[test]

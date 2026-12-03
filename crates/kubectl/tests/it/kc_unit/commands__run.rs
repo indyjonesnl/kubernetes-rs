@@ -276,4 +276,41 @@ mod run_generator {
             "Invalid argument syntax cpu, expected <resource>=<value>"
         );
     }
+
+    // Overrider.Apply: merge (default), json, strategic; empty is a no-op.
+    #[test]
+    fn run_overrides_merge_json_strategic() {
+        let pod = generate_pod(&base()).unwrap();
+        assert_eq!(apply_overrides(&pod, "", "").unwrap(), pod);
+        let m = apply_overrides(
+            &pod,
+            r#"{"apiVersion":"v1","spec":{"nodeName":"n1","restartPolicy":"Never"}}"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(m["spec"]["nodeName"], "n1");
+        assert_eq!(m["spec"]["restartPolicy"], "Never");
+        let j = apply_overrides(
+            &pod,
+            r#"[{"op":"replace","path":"/spec/containers/0/image","value":"busybox"}]"#,
+            "json",
+        )
+        .unwrap();
+        assert_eq!(j["spec"]["containers"][0]["image"], "busybox");
+        // strategic merges containers by name rather than replacing the list
+        let s = apply_overrides(
+            &pod,
+            r#"{"spec":{"containers":[{"name":"foo","imagePullPolicy":"Always"}]}}"#,
+            "strategic",
+        )
+        .unwrap();
+        assert_eq!(s["spec"]["containers"][0]["image"], "nginx");
+        assert_eq!(s["spec"]["containers"][0]["imagePullPolicy"], "Always");
+        assert_eq!(
+            apply_overrides(&pod, "{}", "bogus")
+                .unwrap_err()
+                .to_string(),
+            "invalid override type: bogus"
+        );
+    }
 }

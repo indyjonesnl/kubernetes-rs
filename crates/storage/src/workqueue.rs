@@ -69,6 +69,11 @@ pub struct WorkQueue {
     /// Signalled by `done()` when `processing` empties; awaited by
     /// `shut_down_with_drain`.
     drained: Arc<Notify>,
+    /// `stopCh` of `updateUnfinishedWorkLoop` (queue.go:175-179): signalled by
+    /// `shutdown`/`shut_down_with_drain`, which then wait for the task
+    /// (`wg.Wait()`, queue.go:307-319, :327-342).
+    metrics_stop: Arc<Notify>,
+    metrics_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 pub struct WorkQueueInner {
@@ -131,10 +136,14 @@ impl WorkQueue {
         if q.inner.try_lock().is_ok_and(|i| i.metrics.is_some()) {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let weak = Arc::downgrade(&q.inner);
-                handle.spawn(async move {
+                let stop = q.metrics_stop.clone();
+                let task = handle.spawn(async move {
                     let mut tick = tokio::time::interval(UNFINISHED_WORK_UPDATE_PERIOD);
                     loop {
-                        tick.tick().await;
+                        tokio::select! {
+                            _ = tick.tick() => {}
+                            _ = stop.notified() => break,
+                        }
                         let Some(inner) = weak.upgrade() else { break };
                         let mut inner = inner.lock().await;
                         if inner.shutdown {
@@ -145,6 +154,7 @@ impl WorkQueue {
                         }
                     }
                 });
+                *q.metrics_task.lock().unwrap() = Some(task);
             }
         }
         q
@@ -171,6 +181,8 @@ impl WorkQueue {
             notify: Arc::new(Notify::new()),
             config: Arc::new(config),
             drained: Arc::new(Notify::new()),
+            metrics_stop: Arc::new(Notify::new()),
+            metrics_task: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -357,11 +369,7 @@ impl WorkQueue {
             m.done(key);
         }
         inner.processing.remove(key);
-        if inner.processing.is_empty() {
-            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
-            // empty (queue.go:327-342); `Done` broadcasts it (:300-303).
-            self.drained.notify_waiters();
-        }
+        let processing_empty = inner.processing.is_empty();
         // The dequeue time is only needed for the re-queue decision below;
         // take it out so the map does not keep one entry per key ever
         // processed (client-go `Done`, queue.go:289-305, keeps no such
@@ -375,7 +383,12 @@ impl WorkQueue {
             let now = Instant::now();
             if let Some(dequeued_at) = last_dequeued {
                 let elapsed = now - dequeued_at;
-                if elapsed < MIN_REPROCESS_INTERVAL {
+                // The cooldown is ours, not client-go's (`Done` re-queues a dirty
+                // key at once, queue.go:289-299). Once the queue is shutting down a
+                // cooled-down key would never be handed out again (`get()` stops at
+                // an empty queue and nothing promotes `delayed`), so a re-added
+                // key would be lost and a drain could not tell: re-queue at once.
+                if elapsed < MIN_REPROCESS_INTERVAL && !inner.shutdown {
                     // Too soon — delay the re-queue
                     let remaining = MIN_REPROCESS_INTERVAL - elapsed;
                     if let Some(m) = inner.metrics.as_mut() {
@@ -385,13 +398,24 @@ impl WorkQueue {
                     inner.delayed.insert(key.to_string(), now + remaining);
                     drop(inner);
                     self.notify.notify_one();
+                    if processing_empty {
+                        self.drained.notify_waiters();
+                    }
                     return;
                 }
             }
             // Enough time has passed — immediate re-queue
             inner.queue.push_back(key.to_string());
             drop(inner);
+            // `Done` (queue.go:296-303): a dirty key is pushed and signals a
+            // worker; only otherwise does an empty `processing` wake a
+            // `ShutDownWithDrain`. The drain must wait for the re-queued key.
             self.notify.notify_one();
+        } else if processing_empty {
+            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
+            // empty (queue.go:327-342); `Done` signals it (:300-303).
+            drop(inner);
+            self.drained.notify_waiters();
         }
     }
 
@@ -432,6 +456,17 @@ impl WorkQueue {
         drop(inner);
         self.notify.notify_waiters();
         self.drained.notify_waiters();
+        self.stop_metrics_task().await;
+    }
+
+    /// Stop the unfinished-work loop and wait for it (`close(q.stopCh)` +
+    /// `q.wg.Wait()`).
+    async fn stop_metrics_task(&self) {
+        self.metrics_stop.notify_one();
+        let task = self.metrics_task.lock().unwrap().take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
     }
 
     /// `ShuttingDown` (queue.go:344).
@@ -450,6 +485,7 @@ impl WorkQueue {
             inner.shutdown = true;
         }
         self.notify.notify_waiters();
+        self.stop_metrics_task().await;
         loop {
             let drained = self.drained.notified();
             tokio::pin!(drained);

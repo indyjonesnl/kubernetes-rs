@@ -86,10 +86,18 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(q.shutting_down().await);
         q.done(&gotten).await;
+        // `Done` re-queues the dirty key and signals a worker, not the drain
+        // (queue.go:296-303): the drain is still waiting for the second run.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!h.is_finished(), "drain returned before the dirty key ran");
         let again = tokio::time::timeout(Duration::from_secs(5), q.get())
             .await
             .expect("dirty item was not handed out again")
             .expect("should not have been done");
+        assert!(
+            !h.is_finished(),
+            "drain returned while the key is processing"
+        );
         q.done(&again).await;
         let r = tokio::time::timeout(Duration::from_secs(5), q.get())
             .await
@@ -99,6 +107,59 @@ mod tests {
             .await
             .expect("drain never finished")
             .unwrap();
+    }
+
+    /// A key re-added while processing whose cooldown is still running when the
+    /// queue shuts down is not something a drain can wait for (nothing promotes
+    /// `delayed` after shutdown, as upstream's waitingLoop `Add` is ignored
+    /// once shut down): the drain finishes when `processing` empties.
+    #[tokio::test]
+    async fn shut_down_with_drain_ignores_a_cooling_down_key() {
+        let q = WorkQueue::new();
+        q.add("foo".into()).await;
+        let gotten = q.get().await.unwrap();
+        q.add("foo".into()).await;
+        q.done(&gotten).await; // within the cooldown: delayed
+        tokio::time::timeout(Duration::from_secs(5), q.shut_down_with_drain())
+            .await
+            .expect("drain hung on a cooling-down key");
+    }
+
+    /// Several drain callers are all released once processing empties.
+    #[tokio::test]
+    async fn shut_down_with_drain_releases_every_caller() {
+        let q = WorkQueue::new();
+        q.add("foo".into()).await;
+        let gotten = q.get().await.unwrap();
+        let hs: Vec<_> = (0..3)
+            .map(|_| {
+                let q = q.clone();
+                tokio::spawn(async move { q.shut_down_with_drain().await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(hs.iter().all(|h| !h.is_finished()));
+        q.done(&gotten).await;
+        for h in hs {
+            tokio::time::timeout(Duration::from_secs(5), h)
+                .await
+                .expect("a drain caller was not released")
+                .unwrap();
+        }
+    }
+
+    /// `ShutDown`/`ShutDownWithDrain` stop and wait for the unfinished-work
+    /// loop of a named queue (queue.go:307-319 `wg.Wait()`).
+    #[tokio::test]
+    async fn named_queue_shutdown_stops_the_metrics_loop() {
+        let q = WorkQueue::named("wq-shutdown-join");
+        tokio::time::timeout(Duration::from_secs(5), q.shutdown())
+            .await
+            .expect("shutdown did not return");
+        let q = WorkQueue::named("wq-drain-join");
+        tokio::time::timeout(Duration::from_secs(5), q.shut_down_with_drain())
+            .await
+            .expect("drain did not return");
     }
 
     /// A key that finished processing leaves no `last_dequeued` entry

@@ -155,6 +155,23 @@ mod tests {
         assert!(err.contains("must be a positive number"), "err: {err}");
     }
 
+    // validation.go:153-155 (RunOnce is deprecated; runonce.go was removed).
+    #[test]
+    fn validate_rejects_run_once() {
+        let c = KubeletConfiguration {
+            run_once: true,
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert_eq!(err, RUN_ONCE_DEPRECATED);
+        let parsed: KubeletConfiguration = serde_yaml::from_str(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nrunOnce: true\n",
+        )
+        .unwrap();
+        assert!(parsed.run_once);
+        assert!(!KubeletConfiguration::default().run_once);
+    }
+
     #[test]
     fn validate_rejects_serialize_with_max_parallel_above_one() {
         // serialize defaults to true when unset; explicit true with a

@@ -91,6 +91,11 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     volume_plugin_dir: Option<String>,
 
+    /// Deprecated and rejected: upstream removed runonce mode
+    /// (options.go:466, validation.go:153-155).
+    #[arg(long)]
+    runonce: bool,
+
     /// Log level (trace, debug, info, warn, error)
     #[arg(long)]
     log_level: Option<String>,
@@ -401,6 +406,12 @@ async fn main() -> Result<()> {
         kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
     ) {
         server::set_flagz_reader(kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches));
+    }
+
+    // `--runonce` sets KubeletConfiguration.RunOnce, which validation rejects
+    // (validation.go:153-155).
+    if args.runonce {
+        anyhow::bail!("{}", config::RUN_ONCE_DEPRECATED);
     }
 
     // Load configuration file if specified

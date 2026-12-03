@@ -493,6 +493,12 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_image_pulls: Option<i32>,
 
+    /// `runOnce` (v1beta1/types.go:497-501). Deprecated and rejected by
+    /// validation (validation.go:153-155): upstream removed `runonce.go`
+    /// ("remove runonce mode", ecf2b402be8), so the mode no longer exists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_once: bool,
+
     /// `failSwapOn` (v1beta1/types.go:645): fail to start if swap is enabled on
     /// the node. Defaults to true (v1beta1/defaults.go:254-255).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -974,6 +980,7 @@ impl Default for KubeletConfiguration {
             pod_pids_limit: None,
             serialize_image_pulls: None,
             max_parallel_image_pulls: None,
+            run_once: false,
             fail_swap_on: None,
             memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
@@ -1616,6 +1623,11 @@ impl KubeletConfiguration {
             errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
         }
 
+        // validation.go:153-155.
+        if self.run_once {
+            errs.push(RUN_ONCE_DEPRECATED.to_string());
+        }
+
         // validation.go:157-162 (registerWithTaints).
         for taint in self.register_with_taints.iter().flatten() {
             if let Err(e) = validate_register_with_taint(taint) {
@@ -1635,6 +1647,9 @@ impl KubeletConfiguration {
         errs
     }
 }
+
+/// validation.go:154, `runOnce` set via the file or `--runonce` (options.go:466).
+pub const RUN_ONCE_DEPRECATED: &str = "invalid configuration: runOnce (--runOnce) true, Runonce mode has been deprecated and should not be set";
 
 /// RuntimeConfig holds the resolved runtime configuration for the kubelet
 /// after merging CLI flags, config file, environment variables, and defaults

@@ -125,6 +125,17 @@ pub struct AuthInfo {
     pub impersonate_user_extra: BTreeMap<String, Vec<String>>,
     pub username: String,
     pub password: String,
+    /// Legacy `auth-provider` stanza (`AuthInfo.AuthProvider`). Only the name is
+    /// kept: no provider plugin is registered, so it is reported as an error.
+    #[serde(rename = "auth-provider")]
+    pub auth_provider: Option<AuthProviderConfig>,
+}
+
+/// `clientcmdapi.AuthProviderConfig` (only `Name` is needed here).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AuthProviderConfig {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -651,6 +662,12 @@ pub fn build_api_client(
 ) -> Result<kubernetes_rs_client::http::ApiClient, String> {
     let c = &r.cluster;
     let a = &r.auth_info;
+    // `rest.GetAuthProvider` (rest/plugin.go:79): client-go 1.35 registers no
+    // in-tree providers (gcp/azure/oidc were removed), so any `auth-provider`
+    // fails with this error.
+    if let Some(p) = &a.auth_provider {
+        return Err(format!("no Auth Provider found for name {:?}", p.name));
+    }
     let server = if c.server.is_empty() {
         "https://localhost:6443".to_string()
     } else {
@@ -701,4 +718,24 @@ pub fn loading_rules_for(flags: &ConfigFlags) -> LoadingRules {
         rules.explicit_path = p.to_string();
     }
     rules
+}
+
+#[cfg(test)]
+mod auth_provider_tests {
+    use super::*;
+
+    #[test]
+    fn auth_provider_yields_no_auth_provider_found() {
+        let a: AuthInfo = serde_yaml::from_str("auth-provider:\n  name: gcp\n").unwrap();
+        let r = ResolvedConfig {
+            cluster: Cluster::default(),
+            auth_info: a,
+            namespace: String::new(),
+            timeout: None,
+        };
+        let Err(e) = build_api_client(&r) else {
+            panic!("expected error");
+        };
+        assert_eq!(e, "no Auth Provider found for name \"gcp\"");
+    }
 }

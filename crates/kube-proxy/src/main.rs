@@ -131,6 +131,10 @@ struct Args {
     /// (options.go `--iptables-masquerade-bit`).
     #[arg(long, default_value_t = 14)]
     iptables_masquerade_bit: i32,
+    /// Which proxy mode to use (options.go `--proxy-mode`): blank or
+    /// `iptables`. `ipvs`/`nftables` are not implemented and are rejected.
+    #[arg(long, default_value = "")]
+    proxy_mode: String,
 
     /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
     /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
@@ -281,6 +285,9 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.conntrack_tcp_be_liberal = cfg.conntrack.tcp_be_liberal;
     args.conntrack_udp_timeout = Some(cfg.conntrack.udp_timeout);
     args.conntrack_udp_timeout_stream = Some(cfg.conntrack.udp_stream_timeout);
+    if args.proxy_mode.is_empty() {
+        args.proxy_mode = cfg.mode.clone();
+    }
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -321,6 +328,8 @@ async fn main() -> Result<()> {
             args.iptables_masquerade_bit
         );
     }
+    kubernetes_rs_kube_proxy::config::select_proxy_mode(&args.proxy_mode)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(path) = args.config.clone() {
         // options.go initWatcher/runLoop: exit with an error when the file changes.
         let watcher =

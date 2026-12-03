@@ -20,15 +20,6 @@ use hyper_util::client::legacy::connect::HttpConnector;
 /// verification of the (self-signed) kubelet serving certificate.
 pub type KubeletProxyConnector = hyper_rustls::HttpsConnector<HttpConnector>;
 
-/// Standard kubeadm location of the api-server's kubelet client credential.
-/// Upstream's `--kubelet-client-certificate` / `--kubelet-client-key`
-/// (`pkg/kubeapiserver/options/kubeletclient`, `pkg/kubelet/client/kubelet_client.go`).
-/// The kubelet authenticates incoming api-server requests (logs/exec/attach)
-/// via this x509 client cert; without it the request is anonymous and a
-/// vanilla kubelet (`--anonymous-auth=false`) rejects it with 401 (#1670).
-const KUBELET_CLIENT_CERT: &str = "/etc/kubernetes/pki/apiserver-kubelet-client.crt";
-const KUBELET_CLIENT_KEY: &str = "/etc/kubernetes/pki/apiserver-kubelet-client.key";
-
 /// Env override for the cert path (kubernetes-rs's `--kubelet-client-certificate`;
 /// k3s passes it in pkg/daemons/control/server.go).
 pub const KUBELET_CLIENT_CERT_ENV: &str = "KUBERNETES_RS_KUBELET_CLIENT_CERT";
@@ -118,22 +109,18 @@ pub fn kubelet_ca_roots() -> Result<Option<rustls::RootCertStore>, String> {
 pub struct KubeletClientPaths {
     pub cert: std::path::PathBuf,
     pub key: std::path::PathBuf,
-    /// True when set via the env vars: an unreadable file is then an error,
-    /// not "no identity" (an explicitly configured identity must not silently
-    /// degrade to anonymous).
-    pub explicit: bool,
 }
 
 /// In-process configuration (the `--kubelet-client-certificate/--kubelet-client-key`
 /// flag equivalent). Set once by `kubernetes-rs server`; race-free, unlike mutating the
 /// process environment from inside a running multi-threaded runtime. Takes
-/// precedence over the env vars and the kubeadm default.
+/// precedence over the env vars.
 static CONFIGURED: std::sync::OnceLock<KubeletClientPaths> = std::sync::OnceLock::new();
 
 /// Set when the flags name less than a certificate/key pair: client-go's
 /// `HasCertAuth()` is then false and the transport presents no client
-/// certificate. That is an explicit decision, so neither the env vars nor the
-/// kubeadm default files may substitute an identity the operator did not name.
+/// certificate. That is an explicit decision, so the env vars
+/// may not substitute an identity the operator did not name.
 static DISABLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
 /// Present no kubelet client certificate (see [`DISABLED`]).
@@ -142,94 +129,62 @@ pub fn disable_kubelet_client_identity() {
 }
 
 /// Configure the kubelet client identity in-process. May be called once; the
-/// paths are treated as explicit (unreadable files are errors).
+/// paths are configured (unreadable files are errors).
 pub fn set_kubelet_client_paths(
     cert: std::path::PathBuf,
     key: std::path::PathBuf,
 ) -> Result<(), String> {
     CONFIGURED
-        .set(KubeletClientPaths {
-            cert,
-            key,
-            explicit: true,
-        })
+        .set(KubeletClientPaths { cert, key })
         .map_err(|_| "kubelet client identity already configured".to_string())
 }
 
 /// Single resolver for the kubelet client identity paths. Both env vars set
-/// selects them; neither set selects the kubeadm default; exactly one set is
-/// a configuration error (like kube-apiserver's validation that the two
-/// flags go together).
-pub fn kubelet_client_paths() -> Result<KubeletClientPaths, String> {
+/// selects them; neither set is `None` (no client certificate): upstream's
+/// `KubeletClientConfig.TLSClientConfig.CertFile/KeyFile` default to empty
+/// (cmd/kube-apiserver/app/options/options.go `NewServerRunOptions`), kubeadm
+/// supplies the paths through the flags. Exactly one set is a configuration
+/// error (like kube-apiserver's validation that the two flags go together).
+pub fn kubelet_client_paths() -> Result<Option<KubeletClientPaths>, String> {
     if let Some(p) = CONFIGURED.get() {
-        return Ok(p.clone());
+        return Ok(Some(p.clone()));
     }
     let cert = std::env::var_os(KUBELET_CLIENT_CERT_ENV).filter(|v| !v.is_empty());
     let key = std::env::var_os(KUBELET_CLIENT_KEY_ENV).filter(|v| !v.is_empty());
     match (cert, key) {
-        (Some(c), Some(k)) => Ok(KubeletClientPaths {
+        (Some(c), Some(k)) => Ok(Some(KubeletClientPaths {
             cert: c.into(),
             key: k.into(),
-            explicit: true,
-        }),
-        (None, None) => Ok(KubeletClientPaths {
-            cert: KUBELET_CLIENT_CERT.into(),
-            key: KUBELET_CLIENT_KEY.into(),
-            explicit: false,
-        }),
+        })),
+        (None, None) => Ok(None),
         _ => Err(format!(
             "{KUBELET_CLIENT_CERT_ENV} and {KUBELET_CLIENT_KEY_ENV} must be set together"
         )),
     }
 }
 
-/// Read a file of the identity. A missing (`NotFound`) default-path file is
-/// `Ok(None)`; any other error, and any explicit-path failure, is an error.
-fn read_identity_file(path: &std::path::Path, explicit: bool) -> Result<Option<Vec<u8>>, String> {
-    match std::fs::read(path) {
-        Ok(b) => Ok(Some(b)),
-        Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!(
-            "read kubelet client credential {}: {e}",
-            path.display()
-        )),
-    }
+/// Read a file of the identity; an unreadable configured file is an error
+/// (client-go `loadTLSFiles`, transport.go:213-232).
+fn read_identity_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path)
+        .map_err(|e| format!("read kubelet client credential {}: {e}", path.display()))
 }
 
 /// Raw PEM bytes of the identity: (certificate chain, private key).
 type IdentityPair = (Vec<u8>, Vec<u8>);
 
-/// Read both files of the identity. Both default (kubeadm) files absent is
-/// `Ok(None)` (no client identity); exactly one present is an error, as
-/// client-go's `loadTLSFiles` reads each configured path independently and
-/// fails when either cannot be read (transport.go:213-232), so a broken
-/// certificate installation must not silently degrade to anonymous requests.
+/// Read both files of the configured identity; each is read independently and
+/// either failing is an error, as `loadTLSFiles` does.
 fn read_identity_pair(
     cert: &std::path::Path,
     key: &std::path::Path,
-    explicit: bool,
-) -> Result<Option<IdentityPair>, String> {
-    let c = read_identity_file(cert, explicit)?;
-    let k = read_identity_file(key, explicit)?;
-    match (c, k) {
-        (Some(c), Some(k)) => Ok(Some((c, k))),
-        (None, None) => Ok(None),
-        (Some(_), None) => Err(format!(
-            "kubelet client certificate {} exists but key {} is missing",
-            cert.display(),
-            key.display()
-        )),
-        (None, Some(_)) => Err(format!(
-            "kubelet client key {} exists but certificate {} is missing",
-            key.display(),
-            cert.display()
-        )),
-    }
+) -> Result<IdentityPair, String> {
+    Ok((read_identity_file(cert)?, read_identity_file(key)?))
 }
 
 /// Load the api-server's kubelet client identity (cert chain + key). `Ok(None)`
-/// when the default kubeadm files are absent (the connector then uses
-/// `.with_no_client_auth()`); `Err` for a half-set/unreadable/invalid explicit
+/// when no identity is configured (the connector then uses
+/// `.with_no_client_auth()`); `Err` for a half-set/unreadable/invalid
 /// configuration.
 fn load_kubelet_client_identity() -> Result<
     Option<(
@@ -241,15 +196,15 @@ fn load_kubelet_client_identity() -> Result<
     if DISABLED.get().is_some() {
         return Ok(None);
     }
-    let p = kubelet_client_paths()?;
-    let Some((cert_pem, key_pem)) = read_identity_pair(&p.cert, &p.key, p.explicit)? else {
+    let Some(p) = kubelet_client_paths()? else {
         return Ok(None);
     };
+    let (cert_pem, key_pem) = read_identity_pair(&p.cert, &p.key)?;
     let certs: Vec<_> = rustls_pemfile::certs(&mut cert_pem.as_slice())
         .filter_map(Result::ok)
         .collect();
     if certs.is_empty() {
-        // Present but unusable is an error for default files too: upstream's
+        // Present but unusable is an error, never anonymous: upstream's
         // cachingCertificateLoader returns the LoadX509KeyPair error from the
         // handshake (transport.go:371-374), never an anonymous downgrade.
         return Err(format!(
@@ -267,16 +222,16 @@ fn load_kubelet_client_identity() -> Result<
 }
 
 /// The api-server's kubelet client identity (certificate chain then key, PEM),
-/// for a caller that builds its own TLS config. `Ok(None)` when the default
-/// files are absent; `Err` on a half-present, unreadable or invalid identity.
+/// for a caller that builds its own TLS config. `Ok(None)` when no identity
+/// is configured; `Err` on an unreadable or invalid identity.
 pub fn kubelet_client_identity_pem() -> Result<Option<Vec<u8>>, String> {
     if DISABLED.get().is_some() {
         return Ok(None);
     }
-    let p = kubelet_client_paths()?;
-    let Some((mut pem, key)) = read_identity_pair(&p.cert, &p.key, p.explicit)? else {
+    let Some(p) = kubelet_client_paths()? else {
         return Ok(None);
     };
+    let (mut pem, key) = read_identity_pair(&p.cert, &p.key)?;
     pem.push(b'\n');
     pem.extend_from_slice(&key);
     Ok(Some(pem))
@@ -297,8 +252,9 @@ pub fn check_kubelet_transport_startup() -> Result<(), String> {
     if DISABLED.get().is_some() {
         return Ok(());
     }
-    let p = kubelet_client_paths()?;
-    read_identity_pair(&p.cert, &p.key, p.explicit)?;
+    if let Some(p) = kubelet_client_paths()? {
+        read_identity_pair(&p.cert, &p.key)?;
+    }
     Ok(())
 }
 
@@ -654,12 +610,12 @@ mod tests {
 
     #[test]
     #[serial]
-    fn unset_uses_kubeadm_default_path() {
+    fn unset_is_no_client_identity() {
+        // Upstream's empty CertFile/KeyFile default: no kubeadm path fallback.
         clear();
-        let p = kubelet_client_paths().unwrap();
-        assert_eq!(p.cert, std::path::Path::new(KUBELET_CLIENT_CERT));
-        assert_eq!(p.key, std::path::Path::new(KUBELET_CLIENT_KEY));
-        assert!(!p.explicit);
+        assert_eq!(kubelet_client_paths().unwrap(), None);
+        assert_eq!(kubelet_client_identity_pem().unwrap(), None);
+        assert!(load_kubelet_client_identity().unwrap().is_none());
     }
 
     #[test]
@@ -672,11 +628,8 @@ mod tests {
         std::fs::write(&key, "KEYPEM").unwrap();
         std::env::set_var(KUBELET_CLIENT_CERT_ENV, &cert);
         std::env::set_var(KUBELET_CLIENT_KEY_ENV, &key);
-        let p = kubelet_client_paths().unwrap();
-        assert_eq!(
-            (p.cert.clone(), p.key.clone(), p.explicit),
-            (cert, key, true)
-        );
+        let p = kubelet_client_paths().unwrap().unwrap();
+        assert_eq!((p.cert.clone(), p.key.clone()), (cert, key));
         assert_eq!(
             kubelet_client_identity_pem().unwrap().unwrap(),
             b"CERTPEM\nKEYPEM".to_vec()
@@ -708,40 +661,5 @@ mod tests {
         assert!(kubelet_client_identity_pem().is_err());
         assert!(load_kubelet_client_identity().is_err());
         clear();
-    }
-
-    #[test]
-    fn default_pair_half_present_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let cert = dir.path().join("c.crt");
-        let key = dir.path().join("c.key");
-        // Neither present: anonymous.
-        assert_eq!(read_identity_pair(&cert, &key, false).unwrap(), None);
-        // Certificate only.
-        std::fs::write(&cert, "C").unwrap();
-        let e = read_identity_pair(&cert, &key, false).unwrap_err();
-        assert!(e.contains("key") && e.contains("missing"), "{e}");
-        // Key only.
-        std::fs::remove_file(&cert).unwrap();
-        std::fs::write(&key, "K").unwrap();
-        let e = read_identity_pair(&cert, &key, false).unwrap_err();
-        assert!(e.contains("certificate") && e.contains("missing"), "{e}");
-        // Both present.
-        std::fs::write(&cert, "C").unwrap();
-        assert_eq!(
-            read_identity_pair(&cert, &key, false).unwrap(),
-            Some((b"C".to_vec(), b"K".to_vec()))
-        );
-    }
-
-    #[test]
-    fn default_unreadable_file_is_not_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        // A directory in place of the file: read fails with a non-NotFound error.
-        let cert = dir.path().join("c.crt");
-        let key = dir.path().join("c.key");
-        std::fs::create_dir(&cert).unwrap();
-        std::fs::create_dir(&key).unwrap();
-        assert!(read_identity_pair(&cert, &key, false).is_err());
     }
 }

@@ -377,11 +377,18 @@ pub mod k8s_float {
 /// a 422. This module accepts a string, an object, or null per value, mirroring
 /// `metav1.Time.UnmarshalJSON`'s leniency.
 pub mod k8s_time_map {
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, TimeZone, Utc};
     use serde::de::{MapAccess, Visitor};
     use serde::{self, ser::SerializeMap, Deserialize, Deserializer, Serializer};
     use std::collections::HashMap;
     use std::fmt;
+
+    /// The zero `metav1.Time` (Go's `time.Time{}`, 0001-01-01T00:00:00Z).
+    pub fn zero_time() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(1, 1, 1, 0, 0, 0)
+            .single()
+            .expect("0001-01-01 is representable")
+    }
 
     pub fn serialize<S>(
         map: &Option<HashMap<String, DateTime<Utc>>>,
@@ -394,7 +401,12 @@ pub mod k8s_time_map {
             Some(m) => {
                 let mut ser = serializer.serialize_map(Some(m.len()))?;
                 for (k, v) in m {
-                    ser.serialize_entry(k, &v.format("%Y-%m-%dT%H:%M:%SZ").to_string())?;
+                    // `metav1.Time.MarshalJSON`: a zero time is `null`.
+                    if *v == zero_time() {
+                        ser.serialize_entry(k, &Option::<String>::None)?;
+                    } else {
+                        ser.serialize_entry(k, &v.format("%Y-%m-%dT%H:%M:%SZ").to_string())?;
+                    }
                 }
                 ser.end()
             }
@@ -408,8 +420,9 @@ pub mod k8s_time_map {
     where
         D: Deserializer<'de>,
     {
-        /// Accepts a string (RFC3339), an object (zero `metav1.Time` -> now), or
-        /// null (zero time -> now), matching upstream leniency.
+        /// Accepts a string (RFC3339), an object or null; the last two are the
+        /// zero `metav1.Time` (`UnmarshalJSON` of `null`, and the empty object a
+        /// zero apply-configuration time serializes to) and stay zero.
         struct TimeValue(DateTime<Utc>);
 
         impl<'de> serde::Deserialize<'de> for TimeValue {
@@ -436,13 +449,13 @@ pub mod k8s_time_map {
                     where
                         E: serde::de::Error,
                     {
-                        Ok(Utc::now())
+                        Ok(zero_time())
                     }
                     fn visit_none<E>(self) -> Result<Self::Value, E>
                     where
                         E: serde::de::Error,
                     {
-                        Ok(Utc::now())
+                        Ok(zero_time())
                     }
                     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
                     where
@@ -453,7 +466,7 @@ pub mod k8s_time_map {
                             .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
                             .is_some()
                         {}
-                        Ok(Utc::now())
+                        Ok(zero_time())
                     }
                 }
                 d.deserialize_any(V).map(TimeValue)

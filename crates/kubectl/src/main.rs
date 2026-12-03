@@ -731,6 +731,10 @@ enum Commands {
         /// Label selector
         #[arg(short = 'l', long)]
         selector: Option<String>,
+
+        /// Output format. One of: (json, yaml, name).
+        #[arg(short = 'o', long = "output")]
+        output: Option<String>,
     },
 
     /// Show difference between current and applied configuration
@@ -1668,6 +1672,7 @@ async fn main() -> Result<()> {
             namespace,
             timeout,
             selector,
+            output,
         } => {
             commands::wait::execute(
                 &client,
@@ -1679,6 +1684,7 @@ async fn main() -> Result<()> {
                     all,
                     timeout: &timeout,
                     selector: selector.as_deref(),
+                    output: output.as_deref().unwrap_or(""),
                 },
             )
             .await?;

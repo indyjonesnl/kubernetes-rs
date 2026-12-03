@@ -193,6 +193,8 @@ pub struct WaitArgs<'a> {
     pub all: bool,
     pub timeout: &'a str,
     pub selector: Option<&'a str>,
+    /// `-o` (`PrintFlags`): empty is the default "condition met" name printer.
+    pub output: &'a str,
 }
 
 /// `ToOptions` timeout rules: `--timeout` is a `DurationVar` (Go
@@ -335,8 +337,12 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         // at the start and ends on its Deleted event; a same-name replacement
         // is a different UID. Polling emulates that by pinning the first UID.
         let mut seen_uid: Option<String> = None;
+        let mut last_obj: Option<Value> = None;
         loop {
             let got = fetch(client, t).await;
+            if let Ok(o) = &got {
+                last_obj = Some(o.clone());
+            }
             if matches!(cond, WaitFor::Delete) {
                 if let Ok(o) = &got {
                     let uid = o.pointer("/metadata/uid").and_then(Value::as_str);
@@ -380,7 +386,13 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
-        println!("{label} condition met");
+        match (&last_obj, args.output.is_empty()) {
+            (Some(o), false) => print!(
+                "{}",
+                super::create_common::print_obj_with_operation(o, args.output, "condition met")?
+            ),
+            _ => println!("{label} condition met"),
+        }
     }
     Ok(())
 }

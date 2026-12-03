@@ -158,7 +158,7 @@ impl<B: Backend> RhinoStorage<B> {
                             let rev = event.kv.mod_revision;
                             sizes.delete_key(&event.kv.key, rev);
                             let prev = event.prev_kv.as_ref().unwrap_or(&event.kv);
-                            let raw = String::from_utf8_lossy(&prev.value).to_string();
+                            let raw = crate::codec::decode_value(&prev.value).unwrap_or_default();
                             let prev_value = Self::inject_resource_version(&raw, rev);
                             forward_bus.publish(WatchEvent::Deleted(event.kv.key, prev_value));
                         }
@@ -213,7 +213,7 @@ impl<B: Backend> RhinoStorage<B> {
             let prev_value = prev_kv
                 .as_ref()
                 .map(|kv| {
-                    let raw = String::from_utf8_lossy(&kv.value).to_string();
+                    let raw = crate::codec::decode_value(&kv.value).unwrap_or_default();
                     // Stamp the DELETE's revision, not the object's last
                     // write (etcd3/watcher.go parseEvent stamps `e.rev`), so
                     // a watch snapshot can dedupe DELETED by rv (#2223).
@@ -257,8 +257,7 @@ impl<B: Backend> RhinoStorage<B> {
         for kv in kvs {
             self.sizes
                 .update_key(&kv.key, kv.value.len(), kv.mod_revision);
-            let json = String::from_utf8(kv.value)
-                .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+            let json = crate::codec::decode_value(&kv.value)?;
             // `DecodeListItem` (etcd3/decoder.go:78-84) times the item decode.
             let decoded = crate::latency::tracked_decode(|| {
                 let json_with_rv = Self::inject_resource_version(&json, kv.mod_revision);
@@ -304,9 +303,10 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
             }
             raw
         };
+        let stored = crate::codec::encode_value(&json);
 
         let mod_revision = retry_busy(RetryPolicy::default(), || {
-            self.backend.create(key, json.as_bytes(), lease)
+            self.backend.create(key, &stored, lease)
         })
         .await
         .map_err(|e| match e {
@@ -335,8 +335,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
         match kv {
             Some(kv) => {
                 self.sizes.update_key(key, kv.value.len(), kv.mod_revision);
-                let json = String::from_utf8(kv.value)
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = crate::codec::decode_value(&kv.value)?;
                 let json_with_rv = Self::inject_resource_version(&json, kv.mod_revision);
                 serde_json::from_str(&json_with_rv).map_err(Error::Serialization)
             }
@@ -357,6 +356,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
     {
         let lease = lease_seconds(ttl)?;
         let json = Self::serialize(value)?;
+        let stored = crate::codec::encode_value(&json);
 
         // Extract resourceVersion from the incoming resource for optimistic concurrency
         let incoming_resource: serde_json::Value =
@@ -372,7 +372,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
             let (rev, prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
                 self.backend
-                    .update(key, json.as_bytes(), expected_mod_revision, lease)
+                    .update(key, &stored, expected_mod_revision, lease)
             })
             .await
             .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
@@ -411,7 +411,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
             let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
                 self.backend
-                    .update(key, json.as_bytes(), existing_kv.mod_revision, lease)
+                    .update(key, &stored, existing_kv.mod_revision, lease)
             })
             .await
             .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
@@ -428,7 +428,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
                 let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
                     self.backend
-                        .update(key, json.as_bytes(), latest_kv.mod_revision, lease)
+                        .update(key, &stored, latest_kv.mod_revision, lease)
                 })
                 .await
                 .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
@@ -454,6 +454,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
     async fn update_raw(&self, key: &str, value: &serde_json::Value) -> Result<()> {
         let json = serde_json::to_string(value).map_err(Error::Serialization)?;
+        let stored = crate::codec::encode_value(&json);
 
         // Get current revision to perform update
         let (_rev, existing_kv) = self
@@ -466,7 +467,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
         let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
             self.backend
-                .update(key, json.as_bytes(), existing_kv.mod_revision, 0)
+                .update(key, &stored, existing_kv.mod_revision, 0)
         })
         .await
         .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
@@ -512,8 +513,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
         .map_err(|e| map_backend_error(key, "get", "get resource", &e))?;
         let mut current = kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
         for _ in 0..DELETE_PRECONDITION_ATTEMPTS {
-            let json = String::from_utf8(current.value.clone())
-                .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+            let json = crate::codec::decode_value(&current.value)?;
             let obj: serde_json::Value =
                 serde_json::from_str(&Self::inject_resource_version(&json, current.mod_revision))
                     .map_err(Error::Serialization)?;
@@ -607,12 +607,12 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
                         let raw_prev = event
                             .prev_kv
                             .as_ref()
-                            .map(|pk| String::from_utf8_lossy(&pk.value).to_string())
+                            .map(|pk| crate::codec::decode_value(&pk.value).unwrap_or_default())
                             .unwrap_or_default();
                         let prev_value = Self::inject_resource_version(&raw_prev, mod_revision);
                         yield Ok(WatchEvent::Deleted(key, prev_value));
                     } else {
-                        let raw_value = String::from_utf8_lossy(&event.kv.value).to_string();
+                        let raw_value = crate::codec::decode_value(&event.kv.value).unwrap_or_default();
                         let value = Self::inject_resource_version(&raw_value, mod_revision);
                         if event.create {
                             yield Ok(WatchEvent::Added(key, value));

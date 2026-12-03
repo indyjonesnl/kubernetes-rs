@@ -105,3 +105,40 @@ pub fn decode_from_storage(stored: &[u8]) -> Option<Vec<u8>> {
         Some(stored.to_vec())
     }
 }
+
+static STORAGE_MEDIA_TYPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Install the `--storage-media-type` the backends write with
+/// (`storagebackend.Config.Codec`, built once at start-up in upstream's
+/// `storage_factory.go`). Unset means [`StorageMediaType::Json`]. Reads never
+/// consult it: they sniff the stored bytes ([`decode_from_storage`]).
+pub fn set_storage_media_type(media_type: StorageMediaType) {
+    STORAGE_MEDIA_TYPE.store(
+        match media_type {
+            StorageMediaType::Json => 0,
+            StorageMediaType::Protobuf => 1,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The installed write media type.
+pub fn storage_media_type() -> StorageMediaType {
+    match STORAGE_MEDIA_TYPE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => StorageMediaType::Protobuf,
+        _ => StorageMediaType::Json,
+    }
+}
+
+/// The bytes a backend persists for a JSON-encoded object.
+pub fn encode_value(json: &str) -> Vec<u8> {
+    encode_for_storage(storage_media_type(), json.as_bytes())
+}
+
+/// The JSON text of a persisted value, whichever media type wrote it.
+pub fn decode_value(stored: &[u8]) -> crate::Result<String> {
+    let json = decode_from_storage(stored)
+        .ok_or_else(|| crate::Error::Storage("failed to decode stored protobuf value".into()))?;
+    String::from_utf8(json)
+        .map_err(|e| crate::Error::Storage(format!("Invalid UTF-8 in value: {e}")))
+}

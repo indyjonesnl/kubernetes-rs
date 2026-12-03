@@ -291,14 +291,14 @@ fn observe_webhook_patch_failure(
     name: &str,
     operation: &Operation,
     elapsed: Duration,
-    calling_webhook_error: bool,
+    calling_webhook_code: Option<i32>,
     ignore_client_call_failures: bool,
 ) {
     use admission_metrics::{
         observe_webhook, observe_webhook_rejection, WebhookRejectionErrorType, STEP_ADMIT,
     };
     let op = admission_metrics::operation_label(operation);
-    if calling_webhook_error {
+    if let Some(code) = calling_webhook_code {
         let rejected = !ignore_client_call_failures;
         if rejected {
             observe_webhook_rejection(
@@ -306,10 +306,10 @@ fn observe_webhook_patch_failure(
                 STEP_ADMIT,
                 op,
                 WebhookRejectionErrorType::CallingWebhookError,
-                503,
+                code,
             );
         }
-        observe_webhook(name, elapsed, rejected, operation, STEP_ADMIT, 503);
+        observe_webhook(name, elapsed, rejected, operation, STEP_ADMIT, code);
     } else {
         observe_webhook_internal_error(name, operation, STEP_ADMIT, elapsed);
     }
@@ -1904,7 +1904,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // internal error (mutating/dispatcher.go:327-358).
                     let patch_outcome: std::result::Result<
                         Vec<PatchOperation>,
-                        (kubernetes_rs_common::Error, bool),
+                        (kubernetes_rs_common::Error, Option<i32>),
                     > = (|| {
                         let Some(patch_base64) = &response.patch else {
                             return Ok(Vec::new());
@@ -1919,7 +1919,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                         "Failed to decode webhook patch: {}",
                                         e
                                     )),
-                                    true,
+                                    Some(503),
                                 )
                             })?;
 
@@ -1929,7 +1929,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed to parse webhook patch as UTF-8: {}",
                                     e
                                 )),
-                                true,
+                                Some(503),
                             )
                         })?;
 
@@ -1940,7 +1940,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                         "Failed to parse webhook patch as JSON: {}",
                                         e
                                     )),
-                                    true,
+                                    Some(503),
                                 )
                             })?;
 
@@ -1959,35 +1959,50 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                      which is not supported for this operation",
                                     webhook.name
                                 )),
-                                false,
+                                None,
                             ));
                         }
-                        check_patch_type(&webhook.name, response.patch_type.as_deref())
-                            .map_err(|e| (kubernetes_rs_common::Error::Internal(e), true))?;
+                        // `ToStatusErr(h.Name, result.Result)` (dispatcher.go:364):
+                        // the webhook's own code, at least 400, is what the metrics
+                        // report; the fail-closed request error is `NewInternalError`.
+                        let unsupported_code = response
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.code)
+                            .unwrap_or(0)
+                            .max(400);
+                        check_patch_type(&webhook.name, response.patch_type.as_deref()).map_err(
+                            |e| {
+                                (
+                                    kubernetes_rs_common::Error::Internal(e),
+                                    Some(unsupported_code),
+                                )
+                            },
+                        )?;
 
                         // Apply patches to object
                         if let Some(ref mut obj) = object {
                             for patch in &patches {
-                                apply_json_patch(obj, patch).map_err(|e| (e, false))?;
+                                apply_json_patch(obj, patch).map_err(|e| (e, None))?;
                             }
                         }
                         Ok(patches)
                     })();
                     let patches = match patch_outcome {
                         Ok(p) => p,
-                        Err((e, calling_webhook_error)) => {
+                        Err((e, calling_webhook_code)) => {
                             observe_webhook_patch_failure(
                                 &webhook.name,
                                 operation,
                                 started.elapsed(),
-                                calling_webhook_error,
+                                calling_webhook_code,
                                 ignore_client_call_failures,
                             );
                             // An undecodable patch is an `ErrCallingWebhook`
                             // (mutating/dispatcher.go:336-339), so Ignore fails
                             // open (:207-212); the reinvocation bookkeeping
                             // (:200-203) still runs.
-                            if calling_webhook_error && ignore_client_call_failures {
+                            if calling_webhook_code.is_some() && ignore_client_call_failures {
                                 warn!(
                                     "Failed calling webhook, failing open {}: {}",
                                     webhook.name, e
@@ -6722,17 +6737,29 @@ mod dispatcher_failure_policy_tests {
 
     /// A webhook server that allows and answers with `patch` (as sent).
     async fn serve_patch(patch: &'static str) -> String {
+        serve_patch_with(patch, "JSONPatch", None).await
+    }
+
+    async fn serve_patch_with(
+        patch: &'static str,
+        patch_type: &'static str,
+        code: Option<i32>,
+    ) -> String {
         use axum::{routing::post, Json, Router};
         let app = Router::new().route(
             "/admit",
             post(move |Json(review): Json<AdmissionReview>| async move {
                 let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                let status = code.map(|c| AdmissionStatus {
+                    code: Some(c),
+                    ..Default::default()
+                });
                 Json(AdmissionReview::new_response(AdmissionReviewResponse {
                     uid,
                     allowed: true,
-                    status: None::<AdmissionStatus>,
+                    status,
                     patch: Some(patch.to_string()),
-                    patch_type: Some("JSONPatch".into()),
+                    patch_type: Some(patch_type.into()),
                     audit_annotations: None,
                     warnings: None,
                 }))
@@ -6898,6 +6925,47 @@ mod dispatcher_failure_policy_tests {
             rejection("fp-m-patch-fail", "admit", "calling_webhook_error", "503"),
             1
         );
+    }
+
+    /// mutating/dispatcher.go:364: an unsupported patch type is an
+    /// `ErrCallingWebhook` whose status is `ToStatusErr(h.Name, result.Result)`:
+    /// the webhook's own code, at least 400 and 400 when none (not the 503 of an
+    /// undecodable patch). Fail closes the request; Ignore fails open.
+    #[tokio::test]
+    async fn mutating_unsupported_patch_type_reports_to_status_err_code() {
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            None,
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-fail", Some(&url), FailurePolicy::Fail).await;
+        assert!(r.is_err());
+        assert_eq!(
+            rejection("fp-m-pt-fail", "admit", "calling_webhook_error", "400"),
+            1
+        );
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            Some(422),
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-422", Some(&url), FailurePolicy::Fail).await;
+        assert!(r.is_err());
+        assert_eq!(
+            rejection("fp-m-pt-422", "admit", "calling_webhook_error", "422"),
+            1
+        );
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            None,
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-ign", Some(&url), FailurePolicy::Ignore).await;
+        assert!(r.is_ok(), "Ignore must fail open: {r:?}");
+        assert_eq!(fail_open("fp-m-pt-ign", "admit"), 1);
     }
 
     /// validating/dispatcher.go:263-266, mutating/dispatcher.go:262-265: an

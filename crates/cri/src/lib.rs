@@ -982,7 +982,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("cri.sock");
         let _ = std::fs::remove_file(&sock);
-        let server = crate::fake::FakeCri::new().serve(&sock);
+        let fake = crate::fake::FakeCri::new();
+        fake.unimplement_list_pod_sandbox_stats();
+        let server = fake.serve(&sock);
         let mut c = CriClient::connect(&sock).await.unwrap();
         fn rpc<T>(r: Result<T>) -> &'static str {
             match r {

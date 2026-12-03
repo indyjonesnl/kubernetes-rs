@@ -104,6 +104,9 @@ pub struct Cluster {
     pub certificate_authority: String,
     pub certificate_authority_data: String,
     pub disable_compression: bool,
+    /// `proxy-url` (clientcmd/api/v1 `Cluster.ProxyURL`). Not yet applied to
+    /// the HTTP client; reported to exec plugins via `ConfigToExecCluster`.
+    pub proxy_url: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -706,7 +709,7 @@ pub fn build_api_client(
         // `UpdateTransportConfig`.
         let cluster = exec
             .provide_cluster_info
-            .then(|| exec_cluster(c, ca_for_exec(c)))
+            .then(|| exec_cluster(c, &server))
             .transpose()?;
         let auth = kubernetes_rs_client::exec_auth::Authenticator::new(exec, cluster)?;
         client = client.with_exec_authenticator(std::sync::Arc::new(auth));
@@ -714,30 +717,30 @@ pub fn build_api_client(
     Ok(client)
 }
 
-/// `ConfigToExecCluster` (rest/exec.go:36): the cluster the plugin is told
-/// about (`KUBERNETES_EXEC_INFO`). The CA is the resolved data (inline or file).
+/// `ConfigToExecCluster` (rest/exec.go:31-61): the cluster the plugin is told
+/// about (`KUBERNETES_EXEC_INFO`). `server` is the effective `config.Host`
+/// (the one the HTTP client dials), the CA is the resolved data (inline or
+/// file) and a CA that cannot be loaded fails with upstream's message
+/// (`failed to load CA bundle for execProvider`), also under
+/// `insecure-skip-tls-verify`, since `dataFromSliceOrFile` runs regardless.
 fn exec_cluster(
     c: &Cluster,
-    ca: Option<Vec<u8>>,
+    server: &str,
 ) -> Result<kubernetes_rs_client::exec_auth::Cluster, String> {
-    Ok(kubernetes_rs_client::exec_auth::Cluster {
-        server: c.server.clone(),
-        tls_server_name: c.tls_server_name.clone(),
-        insecure_skip_tls_verify: c.insecure_skip_tls_verify,
-        certificate_authority_data: ca.unwrap_or_default(),
-        proxy_url: String::new(),
-        disable_compression: c.disable_compression,
-    })
-}
-
-fn ca_for_exec(c: &Cluster) -> Option<Vec<u8>> {
-    data_or_file(
+    let ca = data_or_file(
         &c.certificate_authority_data,
         &c.certificate_authority,
         "certificate-authority-data",
     )
-    .ok()
-    .flatten()
+    .map_err(|e| format!("failed to load CA bundle for execProvider: {e}"))?;
+    Ok(kubernetes_rs_client::exec_auth::Cluster {
+        server: server.to_string(),
+        tls_server_name: c.tls_server_name.clone(),
+        insecure_skip_tls_verify: c.insecure_skip_tls_verify,
+        certificate_authority_data: ca.unwrap_or_default(),
+        proxy_url: c.proxy_url.clone(),
+        disable_compression: c.disable_compression,
+    })
 }
 
 /// The exec half of `validateAuthInfo` (clientcmd/validation.go:308-335).
@@ -780,4 +783,47 @@ pub fn loading_rules_for(flags: &ConfigFlags) -> LoadingRules {
         rules.explicit_path = p.to_string();
     }
     rules
+}
+
+#[cfg(test)]
+mod exec_cluster_tests {
+    use super::*;
+
+    /// `ConfigToExecCluster` copies the effective `config.Host`, the TLS
+    /// settings and the proxy (rest/exec.go:52-60), not the raw kubeconfig
+    /// `server` field.
+    #[test]
+    fn exec_cluster_reports_effective_server_and_settings() {
+        let c = Cluster {
+            tls_server_name: "sni.example".into(),
+            insecure_skip_tls_verify: true,
+            certificate_authority_data: "Q0E=".into(),
+            disable_compression: true,
+            proxy_url: "http://proxy:3128".into(),
+            ..Cluster::default()
+        };
+        let got = exec_cluster(&c, "https://localhost:6443").unwrap();
+        assert_eq!(got.server, "https://localhost:6443");
+        assert_eq!(got.tls_server_name, "sni.example");
+        assert!(got.insecure_skip_tls_verify);
+        assert_eq!(got.certificate_authority_data, b"CA");
+        assert_eq!(got.proxy_url, "http://proxy:3128");
+        assert!(got.disable_compression);
+    }
+
+    /// An unreadable CA is an error even with `insecure-skip-tls-verify`
+    /// (`dataFromSliceOrFile` runs regardless, rest/exec.go:32-35).
+    #[test]
+    fn exec_cluster_ca_load_error_is_propagated() {
+        let c = Cluster {
+            insecure_skip_tls_verify: true,
+            certificate_authority: "/nonexistent/ca.pem".into(),
+            ..Cluster::default()
+        };
+        let e = exec_cluster(&c, "https://h").unwrap_err();
+        assert!(
+            e.contains("failed to load CA bundle for execProvider"),
+            "{e}"
+        );
+    }
 }

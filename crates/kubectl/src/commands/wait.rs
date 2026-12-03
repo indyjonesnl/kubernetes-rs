@@ -170,9 +170,31 @@ pub fn check_jsonpath(j: &JsonPath, obj: &Value, want: Option<&str>) -> Result<b
         }
         Value::String(s) => s.clone(),
         Value::Null => "<nil>".to_string(),
+        Value::Number(n) if n.is_f64() => go_format_float(n.as_f64().unwrap_or(0.0)),
         other => other.to_string(),
     };
     Ok(s.trim() == want.trim())
+}
+
+/// Go `fmt.Sprintf("%v", float64)`: shortest repr, `%e`-style exponent when
+/// the decimal exponent is < -4 or >= 21 (strconv 'g' with shortest precision).
+fn go_format_float(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let exp = v.abs().log10().floor() as i32;
+    if !(-4..21).contains(&exp) {
+        let e = format!("{v:e}"); // e.g. 1e21, 1.5e-7
+        if let Some((m, x)) = e.split_once('e') {
+            let (sign, digits) = match x.strip_prefix('-') {
+                Some(d) => ('-', d),
+                None => ('+', x),
+            };
+            return format!("{m}e{sign}{digits:0>2}");
+        }
+        return e;
+    }
+    format!("{v}")
 }
 
 /// One resolved wait target (`resource.Info`).
@@ -526,6 +548,17 @@ mod timeout_fold_tests {
         assert!(parse_duration("-").is_err());
         assert!(parse_duration("-0s").unwrap().is_zero());
         assert!(parse_duration("0s").unwrap().is_zero());
+    }
+
+    #[test]
+    fn go_float_formatting() {
+        assert_eq!(go_format_float(1.0), "1");
+        assert_eq!(go_format_float(1.5), "1.5");
+        assert_eq!(go_format_float(-2.0), "-2");
+        assert_eq!(go_format_float(1e21), "1e+21");
+        assert_eq!(go_format_float(1.5e-7), "1.5e-07");
+        assert_eq!(go_format_float(123456789.0), "123456789");
+        assert_eq!(go_format_float(0.0001), "0.0001");
     }
 
     #[test]

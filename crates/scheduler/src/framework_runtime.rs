@@ -633,6 +633,9 @@ pub const MAX_PERMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// MultiPoint expansion) and the score weights.
 #[derive(Debug, Clone, Default)]
 pub struct Framework {
+    /// `f.parallelizer` (framework.go `WithParallelism`): the workers Filter
+    /// and Score fan out over; `DefaultParallelism` (16) unless configured.
+    parallelizer: crate::parallelize::Parallelizer,
     /// `f.queueSortPlugins` / `f.preEnqueuePlugins` (framework.go:62-64).
     queue_sort_plugin_objects: QueueSortPluginObjects,
     pre_enqueue_plugin_objects: PreEnqueuePluginObjects,
@@ -832,6 +835,16 @@ impl std::fmt::Debug for PreFilterPluginObjects {
 }
 
 impl Framework {
+    /// `Framework.Parallelizer` (framework.go).
+    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
+        self.parallelizer
+    }
+
+    /// `WithParallelism`: how many workers Filter and Score use.
+    pub fn set_parallelism(&mut self, parallelism: usize) {
+        self.parallelizer = crate::parallelize::Parallelizer::new(parallelism);
+    }
+
     /// `metrics.FrameworkExtensionPointDuration.WithLabelValues(point,
     /// status.Code().String(), f.profileName).Observe(SinceInSeconds(start))`,
     /// the `defer` at the top of each `Run*Plugins` (framework.go:1234, 1416,
@@ -1345,7 +1358,7 @@ impl Framework {
             .iter()
             .filter(|pl| !state.skip_score_plugins().contains(pl.name()))
             .collect();
-        let parallelizer = crate::parallelize::Parallelizer::default();
+        let parallelizer = self.parallelizer;
         let cancelled = AtomicBool::new(false);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
         let fail = |pl: &str, status: &Status| {

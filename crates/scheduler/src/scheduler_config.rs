@@ -857,6 +857,9 @@ pub fn profiles_from_config_with_registry(
     )?;
     m.percentage_of_nodes_to_score = global.percentage_of_nodes_to_score;
     m.parallelism = global.parallelism;
+    // `frameworkruntime.WithParallelism(options.parallelism)` (scheduler.go
+    // `New`): every profile's framework fans out over the configured workers.
+    m.set_parallelism(global.parallelism.max(1) as usize);
     m.pod_initial_backoff_seconds = global.pod_initial_backoff_seconds;
     m.pod_max_backoff_seconds = global.pod_max_backoff_seconds;
     m.delay_cache_until_active = global.delay_cache_until_active;

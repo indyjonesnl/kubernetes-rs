@@ -21,6 +21,7 @@ pub mod extender;
 pub mod framework;
 pub mod framework_runtime;
 pub mod fwk;
+pub mod goroutines_limiter;
 pub mod healthz;
 pub mod in_tree;
 pub mod informer_startup;

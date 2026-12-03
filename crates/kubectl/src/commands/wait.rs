@@ -457,23 +457,52 @@ fn split_args(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     if args.is_empty() {
         anyhow::bail!("You must provide one or more resources by argument or filename.");
     }
-    if args[0].contains('/') {
-        Ok((args.to_vec(), Vec::new()))
-    } else {
-        // `SplitResourceArgument` (builder.go:1203): comma-separated types,
-        // de-duplicated in order.
+    // `SplitResourceArgument` (builder.go:1203): comma-separated types,
+    // de-duplicated in order.
+    let split_types = |arg: &str| -> Vec<String> {
         let mut types: Vec<String> = Vec::new();
-        for t in args[0].split(',') {
+        for t in arg.split(',') {
             if !types.iter().any(|x| x == t) {
                 types.push(t.to_string());
             }
         }
-        if types.len() > 1 && args.len() > 1 {
-            // `visitByName`: names address exactly one resource type.
-            anyhow::bail!("you must specify only one resource");
+        types
+    };
+    // `normalizeMultipleResourcesArgs` (builder.go:698): `a,b c d` -> `a/c a/d b/c b/d`.
+    let mut args = args.to_vec();
+    if args.len() >= 2 {
+        let types = split_types(&args[0]);
+        if types.len() > 1 {
+            let names = args[1..].to_vec();
+            args = types
+                .iter()
+                .flat_map(|t| names.iter().map(move |n| format!("{t}/{n}")))
+                .collect();
         }
-        Ok((types, args[1..].to_vec()))
     }
+    // `hasCombinedTypeArgs` (builder.go:674).
+    let slashes = args.iter().filter(|a| a.contains('/')).count();
+    if slashes > 0 && slashes != args.len() {
+        anyhow::bail!(
+            "there is no need to specify a resource type as a separate argument when passing arguments in resource/name form (e.g. 'kubectl get resource/<resource_name>' instead of 'kubectl get resource resource/<resource_name>'"
+        );
+    }
+    if slashes > 0 {
+        // `splitResourceTypeName` (builder.go:719).
+        for a in &args {
+            let seg: Vec<&str> = a.split('/').collect();
+            if seg.len() != 2 {
+                anyhow::bail!("arguments in resource/name form may not have more than one slash");
+            }
+            if seg[0].is_empty() || seg[1].is_empty() || split_types(seg[0]).len() != 1 {
+                anyhow::bail!(
+                    "arguments in resource/name form must have a single resource and name"
+                );
+            }
+        }
+        return Ok((args, Vec::new()));
+    }
+    Ok((split_types(&args[0]), args[1..].to_vec()))
 }
 
 fn want_type_names(types: &[String], names: &[String]) -> Vec<(String, Option<String>)> {
@@ -592,14 +621,23 @@ mod timeout_fold_tests {
     }
 
     #[test]
-    fn split_args_expands_comma_types() {
+    fn split_args_follows_resource_builder() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let (t, n) = split_args(&a(&["pods,services,pods"])).unwrap();
         assert_eq!(t, a(&["pods", "services"]));
         assert!(n.is_empty());
-        assert!(split_args(&a(&["pods,services", "x"])).is_err());
+        // normalizeMultipleResourcesArgs: cartesian product of types and names.
+        let (t, n) = split_args(&a(&["pods,services", "x", "y"])).unwrap();
+        assert_eq!(t, a(&["pods/x", "pods/y", "services/x", "services/y"]));
+        assert!(n.is_empty());
         let (t, n) = split_args(&a(&["pods", "x", "y"])).unwrap();
         assert_eq!((t, n), (a(&["pods"]), a(&["x", "y"])));
+        // hasCombinedTypeArgs / splitResourceTypeName errors.
+        assert!(split_args(&a(&["pods", "pods/x"])).is_err());
+        assert!(split_args(&a(&["pods/x/y"])).is_err());
+        assert!(split_args(&a(&["pods/"])).is_err());
+        assert!(split_args(&a(&["/x"])).is_err());
+        assert!(split_args(&a(&["pods,services/x"])).is_err());
     }
 
     #[test]

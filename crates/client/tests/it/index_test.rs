@@ -171,3 +171,26 @@ fn add_indexers_conflict_leaves_existing_unchanged() {
     names.sort();
     assert_eq!(names, vec!["label", "namespace"]);
 }
+
+/// thread_safe_store.go `Replace`: the swap and the index rebuild are one
+/// critical section; the diff reports old objects, repeats and removals.
+#[test]
+fn replace_with_diff_swaps_atomically_and_rebuilds_indexes() {
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x"]));
+    s.insert("a/gone", p("a", "gone", &["x"]));
+    let (changes, gone) = s.replace_with_diff(vec![
+        ("a/one".into(), p("a", "one", &["z"])),
+        ("b/new".into(), p("b", "new", &["x"])),
+        ("b/new".into(), p("b", "new", &["y"])),
+    ]);
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].1, Some(p("a", "one", &["x"])));
+    assert_eq!(changes[1].1, None);
+    assert_eq!(changes[2].1, Some(p("b", "new", &["x"])));
+    assert_eq!(gone, vec![("a/gone".to_string(), p("a", "gone", &["x"]))]);
+    assert_eq!(s.len(), 2);
+    assert!(s.index_keys("label", "x").unwrap().is_empty());
+    assert_eq!(s.index_keys("label", "z").unwrap(), vec!["a/one"]);
+    assert_eq!(s.index_keys("label", "y").unwrap(), vec!["b/new"]);
+}

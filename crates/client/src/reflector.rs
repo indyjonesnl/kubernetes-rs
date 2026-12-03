@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
 use crate::http::{ApiClient, GetError, KubernetesList};
+use crate::index::{IndexFunc, IndexedStore};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
 
@@ -98,32 +99,42 @@ fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
 
 /// Read view over the reflector's keyed store. `get` clones.
 pub struct Store<T> {
-    inner: Arc<RwLock<HashMap<String, T>>>,
+    inner: Arc<IndexedStore<T>>,
 }
 
 impl<T: Clone> Store<T> {
     pub fn get(&self, key: &str) -> Option<T> {
-        self.inner.read().unwrap().get(key).cloned()
+        self.inner.get(key)
     }
 
     pub fn len(&self) -> usize {
-        self.inner.read().unwrap().len()
+        self.inner.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.read().unwrap().is_empty()
+        self.inner.is_empty()
     }
 
     /// Snapshot of all items.
     pub fn items(&self) -> Vec<T> {
-        self.inner.read().unwrap().values().cloned().collect()
+        self.inner.items()
+    }
+
+    /// `ByIndex`: the objects whose `index_name` indexer yields `value`.
+    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+        self.inner.by_index(index_name, value)
+    }
+
+    /// `IndexKeys`.
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        self.inner.index_keys(index_name, value)
     }
 }
 
 pub struct Reflector<T, K: Fn(&T) -> String> {
     lw: Arc<dyn ListWatch<T>>,
     key_fn: K,
-    store: Arc<RwLock<HashMap<String, T>>>,
+    store: Arc<IndexedStore<T>>,
     tx: broadcast::Sender<StoreEvent<T>>,
     last_rv: RwLock<Option<String>>,
     /// Set once the initial list has populated the store
@@ -171,11 +182,20 @@ where
     K: Fn(&T) -> String,
 {
     pub fn new(lw: Arc<dyn ListWatch<T>>, key_fn: K) -> Self {
+        Self::with_indexers(lw, key_fn, HashMap::new())
+    }
+
+    /// A reflector whose store maintains `indexers` (`NewIndexerInformer`).
+    pub fn with_indexers(
+        lw: Arc<dyn ListWatch<T>>,
+        key_fn: K,
+        indexers: HashMap<String, IndexFunc<T>>,
+    ) -> Self {
         let (tx, _) = broadcast::channel(256);
         Self {
             lw,
             key_fn,
-            store: Arc::new(RwLock::new(HashMap::new())),
+            store: Arc::new(IndexedStore::new(indexers)),
             tx,
             last_rv: RwLock::new(None),
             synced: AtomicBool::new(false),
@@ -307,11 +327,8 @@ where
     /// emitted just after its store write may appear both in the snapshot and
     /// on the receiver; handle events idempotently, as informer handlers must.
     pub fn subscribe_with_replay(&self) -> (Vec<T>, broadcast::Receiver<StoreEvent<T>>) {
-        let guard = self.store.read().unwrap();
-        let rx = self.tx.subscribe();
-        let items = guard.values().cloned().collect();
-        drop(guard);
-        (items, rx)
+        self.store
+            .items_locked(|items| (items, self.tx.subscribe()))
     }
 
     /// `Reflector.list` (reflector.go:587-): list at `relistResourceVersion`
@@ -435,30 +452,24 @@ where
             .into_iter()
             .map(|item| self.apply_transform(item))
             .collect::<Result<Vec<_>>>()?;
-        let mut events = Vec::new();
-        {
-            let mut store = self.store.write().unwrap();
-            let mut seen = std::collections::HashSet::new();
-            for (key, item) in items {
-                seen.insert(key.clone());
-                events.push(match store.insert(key, item.clone()) {
-                    Some(old) => StoreEvent::Modified {
-                        old: Some(old),
-                        new: item,
-                    },
-                    None => StoreEvent::Added(item),
-                });
-            }
-            let mut gone: Vec<String> = store
-                .keys()
-                .filter(|k| !seen.contains(*k))
-                .cloned()
-                .collect();
-            gone.sort();
-            for key in gone {
-                let obj = store.remove(&key);
-                events.push(StoreEvent::DeletedFinalStateUnknown { key, obj });
-            }
+        // One write lock for the whole replacement (thread_safe_store.go
+        // `Replace`): readers never observe a partially applied list.
+        let (changes, gone) = self.store.replace_with_diff(items);
+        let mut events = Vec::with_capacity(changes.len() + gone.len());
+        for (item, old) in changes {
+            events.push(match old {
+                Some(old) => StoreEvent::Modified {
+                    old: Some(old),
+                    new: item,
+                },
+                None => StoreEvent::Added(item),
+            });
+        }
+        for (key, obj) in gone {
+            events.push(StoreEvent::DeletedFinalStateUnknown {
+                key,
+                obj: Some(obj),
+            });
         }
         if !self.synced.load(Ordering::SeqCst) && !self.announce_initial_list.load(Ordering::SeqCst)
         {
@@ -482,7 +493,7 @@ where
         match event {
             WatchEvent::Added(o) | WatchEvent::Modified(o) => {
                 let (key, obj) = self.apply_transform(o)?;
-                let old = self.store.write().unwrap().insert(key, obj.clone());
+                let old = self.store.insert(&key, obj.clone());
                 let _ = self.tx.send(match old {
                     Some(old) => StoreEvent::Modified {
                         old: Some(old),
@@ -493,7 +504,7 @@ where
             }
             WatchEvent::Deleted(o) => {
                 let (key, obj) = self.apply_transform(o)?;
-                let known = self.store.write().unwrap().remove(&key).is_some();
+                let known = self.store.remove(&key).is_some();
                 if known {
                     let _ = self.tx.send(StoreEvent::Deleted(obj));
                 }

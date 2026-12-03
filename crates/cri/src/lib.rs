@@ -388,7 +388,7 @@ impl CriClient {
         config: v1::PodSandboxConfig,
         runtime_handler: &str,
     ) -> Result<String> {
-        instrument_operation("run_podsandbox", async {
+        metrics::instrument_run_pod_sandbox(runtime_handler, async {
             let request = v1::RunPodSandboxRequest {
                 config: Some(config),
                 runtime_handler: runtime_handler.to_string(),

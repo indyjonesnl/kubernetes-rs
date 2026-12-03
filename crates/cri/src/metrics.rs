@@ -15,9 +15,13 @@
 //! Upstream does not special-case `codes.Unimplemented`: such a call is an
 //! error like any other.
 //!
-//! Not ported: the OpenTelemetry tracing wrappers, and the
-//! `RunPodSandboxDuration` / `RunPodSandboxErrors` per-runtime-handler metrics
-//! `RunPodSandbox` additionally records.
+//! `RunPodSandbox` additionally records the per-runtime-handler metrics
+//! `kubelet_run_podsandbox_duration_seconds{runtime_handler}` and
+//! `kubelet_run_podsandbox_errors_total{runtime_handler}`
+//! (`metrics.go:601-624`, observed in `instrumented_services.go:RunPodSandbox`),
+//! see [`instrument_run_pod_sandbox`].
+//!
+//! Not ported: the OpenTelemetry tracing wrappers.
 
 use std::future::Future;
 use std::sync::{LazyLock, Once};
@@ -68,6 +72,35 @@ pub static RUNTIME_OPERATIONS_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(||
     .expect("valid runtime operations errors counter")
 });
 
+const RUNTIME_HANDLER: &str = "runtime_handler";
+
+/// `RunPodSandboxDuration` (`metrics.go:601-613`): `metrics.DefBuckets`.
+pub static RUN_POD_SANDBOX_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "run_podsandbox_duration_seconds",
+            "[ALPHA] Duration in seconds of the run_podsandbox operations. Broken down by RuntimeClass.Handler.",
+        )
+        .namespace("kubelet")
+        .buckets(prometheus::DEFAULT_BUCKETS.to_vec()),
+        &[RUNTIME_HANDLER],
+    )
+    .expect("valid run podsandbox duration histogram")
+});
+
+/// `RunPodSandboxErrors` (`metrics.go:614-624`).
+pub static RUN_POD_SANDBOX_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "run_podsandbox_errors_total",
+            "[ALPHA] Cumulative number of the run_podsandbox operation errors by RuntimeClass.Handler.",
+        )
+        .namespace("kubelet"),
+        &[RUNTIME_HANDLER],
+    )
+    .expect("valid run podsandbox errors counter")
+});
+
 static REGISTER: Once = Once::new();
 
 /// `legacyregistry.MustRegister` of the three collectors
@@ -78,7 +111,10 @@ pub fn register(registry: &Registry) -> prometheus::Result<()> {
         result = registry
             .register(Box::new(RUNTIME_OPERATIONS.clone()))
             .and_then(|_| registry.register(Box::new(RUNTIME_OPERATIONS_DURATION.clone())))
-            .and_then(|_| registry.register(Box::new(RUNTIME_OPERATIONS_ERRORS.clone())));
+            .and_then(|_| registry.register(Box::new(RUNTIME_OPERATIONS_ERRORS.clone())))
+            // metrics.go:1264-1265: RunPodSandbox{Duration,Errors}.
+            .and_then(|_| registry.register(Box::new(RUN_POD_SANDBOX_DURATION.clone())))
+            .and_then(|_| registry.register(Box::new(RUN_POD_SANDBOX_ERRORS.clone())));
     });
     result
 }
@@ -112,6 +148,31 @@ pub async fn instrument_operation<T, E>(
     let out = call.await;
     record_error(operation, &out);
     record_operation(operation, start);
+    out
+}
+
+/// The `RunPodSandbox` body of `instrumentedRuntimeService`: the generic
+/// `run_podsandbox` operation metrics plus the per-handler duration and, on
+/// error, the per-handler error counter.
+///
+/// Deviation: upstream writes `defer ...Observe(metrics.SinceInSeconds(startTime))`,
+/// which evaluates the elapsed time when the `defer` statement runs (about 0s)
+/// rather than when the call returns. We observe the real elapsed time, which
+/// is what the metric's help text documents.
+pub async fn instrument_run_pod_sandbox<T, E>(
+    runtime_handler: &str,
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let start = Instant::now();
+    let out = instrument_operation("run_podsandbox", call).await;
+    RUN_POD_SANDBOX_DURATION
+        .with_label_values(&[runtime_handler])
+        .observe(start.elapsed().as_secs_f64());
+    if out.is_err() {
+        RUN_POD_SANDBOX_ERRORS
+            .with_label_values(&[runtime_handler])
+            .inc();
+    }
     out
 }
 
@@ -172,5 +233,32 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn run_pod_sandbox_records_per_handler_metrics() {
+        let ok: Result<(), ()> = instrument_run_pod_sandbox("h_ok", async { Ok(()) }).await;
+        assert!(ok.is_ok());
+        assert_eq!(
+            RUN_POD_SANDBOX_DURATION
+                .with_label_values(&["h_ok"])
+                .get_sample_count(),
+            1
+        );
+        assert_eq!(RUN_POD_SANDBOX_ERRORS.with_label_values(&["h_ok"]).get(), 0);
+
+        let err: Result<(), &str> =
+            instrument_run_pod_sandbox("h_err", async { Err("boom") }).await;
+        assert_eq!(err, Err("boom"));
+        assert_eq!(
+            RUN_POD_SANDBOX_DURATION
+                .with_label_values(&["h_err"])
+                .get_sample_count(),
+            1
+        );
+        assert_eq!(
+            RUN_POD_SANDBOX_ERRORS.with_label_values(&["h_err"]).get(),
+            1
+        );
     }
 }

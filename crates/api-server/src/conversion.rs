@@ -366,3 +366,89 @@ pub async fn convert_custom_resources<S: Storage>(
 pub fn extract_version(api_version: &str) -> &str {
     api_version.split('/').next_back().unwrap_or(api_version)
 }
+
+/// [`EquivalenceProvider`] over the served versions of CustomResourceDefinitions
+/// (`EquivalentResourcesFor` / `KindFor` / `ConvertToGVK` for CRs), installed
+/// for admission webhooks' `matchPolicy: Equivalent`
+/// (generic/webhook.go `ShouldCallHook`).
+pub struct CrdEquivalence<S: Storage> {
+    pub storage: Arc<S>,
+}
+
+impl<S: Storage + 'static> CrdEquivalence<S> {
+    async fn crds(&self) -> Vec<CustomResourceDefinition> {
+        self.storage
+            .list::<CustomResourceDefinition>("/registry/customresourcedefinitions/")
+            .await
+            .unwrap_or_default()
+    }
+}
+
+impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::EquivalenceProvider
+    for CrdEquivalence<S>
+{
+    fn equivalents<'a>(
+        &'a self,
+        r: &'a kubernetes_rs_common::admission::GroupVersionResource,
+    ) -> kubernetes_rs_admission_webhook::equivalent::EquivFuture<
+        'a,
+        Vec<(
+            kubernetes_rs_common::admission::GroupVersionResource,
+            kubernetes_rs_common::admission::GroupVersionKind,
+        )>,
+    > {
+        use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+        Box::pin(async move {
+            let Some(crd) = self
+                .crds()
+                .await
+                .into_iter()
+                .find(|c| c.spec.group == r.group && c.spec.names.plural == r.resource)
+            else {
+                return Vec::new();
+            };
+            crd.spec
+                .versions
+                .iter()
+                .filter(|v| v.served && v.name != r.version)
+                .map(|v| {
+                    (
+                        GroupVersionResource {
+                            group: r.group.clone(),
+                            version: v.name.clone(),
+                            resource: r.resource.clone(),
+                        },
+                        GroupVersionKind {
+                            group: r.group.clone(),
+                            version: v.name.clone(),
+                            kind: crd.spec.names.kind.clone(),
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn convert<'a>(
+        &'a self,
+        object: serde_json::Value,
+        to: &'a kubernetes_rs_common::admission::GroupVersionKind,
+    ) -> kubernetes_rs_admission_webhook::equivalent::EquivFuture<
+        'a,
+        std::result::Result<serde_json::Value, String>,
+    > {
+        Box::pin(async move {
+            let crd = self
+                .crds()
+                .await
+                .into_iter()
+                .find(|c| c.spec.group == to.group && c.spec.names.kind == to.kind)
+                .ok_or_else(|| format!("unable to convert to {}: unknown kind", to.kind))?;
+            let cr: CustomResource = serde_json::from_value(object).map_err(|e| e.to_string())?;
+            let out = convert_custom_resource(&crd, cr, &to.version, &self.storage)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        })
+    }
+}

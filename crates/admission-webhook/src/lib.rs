@@ -6,6 +6,7 @@
 pub mod admission_metrics;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
+pub mod equivalent;
 pub mod operation_options;
 pub mod rules_matcher;
 pub mod service_resolver;
@@ -1095,8 +1096,24 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             if let Some(webhooks) = &config.webhooks {
                 for webhook in webhooks {
                     // Check if this webhook applies to this request
+                    // `ShouldCallHook` (generic/webhook.go): exact match, else
+                    // matchPolicy Equivalent through the other served versions.
+                    let mut equivalent_match: Option<equivalent::EquivalentMatch> = None;
                     if !self.webhook_matches(&webhook.rules, operation, gvk, gvr, namespace) {
-                        continue;
+                        if let Some(provider) = equivalent::equivalence_provider() {
+                            equivalent_match = equivalent::match_equivalent(
+                                provider.as_ref(),
+                                &webhook.rules,
+                                webhook.match_policy.as_ref(),
+                                operation,
+                                gvr,
+                                namespace,
+                            )
+                            .await;
+                        }
+                        if equivalent_match.is_none() {
+                            continue;
+                        }
                     }
 
                     // Check namespaceSelector
@@ -1342,10 +1359,81 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         (gvr.clone(), None)
                     };
 
+                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
+                    // resource / objects are those of the matched (equivalent)
+                    // version; requestKind / requestResource stay the original.
+                    let (kind, resource, object, old_object) = match equivalent_match {
+                        None => (
+                            gvk.clone(),
+                            wire_gvr.clone(),
+                            object.clone(),
+                            old_object.clone(),
+                        ),
+                        Some(eq) => {
+                            let eq_resource = eq
+                                .gvr
+                                .resource
+                                .split_once('/')
+                                .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string());
+                            let converted = match equivalent::equivalence_provider() {
+                                Some(p) => {
+                                    let mut out = Vec::new();
+                                    let mut err = None;
+                                    for o in [object.as_ref(), old_object.as_ref()] {
+                                        match o {
+                                            None => out.push(None),
+                                            Some(v) => match p.convert(v.clone(), &eq.gvk).await {
+                                                Ok(c) => out.push(Some(c)),
+                                                Err(e) => {
+                                                    err = Some(e);
+                                                    break;
+                                                }
+                                            },
+                                        }
+                                    }
+                                    err.map_or(Ok(out), Err)
+                                }
+                                None => Err("no equivalence provider".to_string()),
+                            };
+                            match converted {
+                                Ok(mut c) => {
+                                    let old = c.pop().flatten();
+                                    let new = c.pop().flatten();
+                                    (
+                                        eq.gvk,
+                                        GroupVersionResource {
+                                            group: eq.gvr.group,
+                                            version: eq.gvr.version,
+                                            resource: eq_resource,
+                                        },
+                                        new,
+                                        old,
+                                    )
+                                }
+                                Err(e) => {
+                                    // `ErrCallingWebhook` "could not create
+                                    // admission objects": failurePolicy applies.
+                                    if matches!(webhook.failure_policy, Some(FailurePolicy::Ignore))
+                                    {
+                                        warn!(
+                                            "Failed calling webhook, failing open {}: could not create admission objects: {e}",
+                                            webhook.name
+                                        );
+                                        continue;
+                                    }
+                                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                                        "failed calling webhook \"{}\": could not create admission objects: {e}",
+                                        webhook.name
+                                    )));
+                                }
+                            }
+                        }
+                    };
+
                     let request = AdmissionReviewRequest {
                         uid: uuid::Uuid::new_v4().to_string(),
-                        kind: gvk.clone(),
-                        resource: wire_gvr.clone(),
+                        kind,
+                        resource,
                         sub_resource: sub_resource.clone(),
                         request_kind: Some(gvk.clone()),
                         request_resource: Some(wire_gvr),
@@ -1354,8 +1442,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         namespace: namespace.map(|s| s.to_string()),
                         operation: operation.clone(),
                         user_info: user_info.clone(),
-                        object: object.clone(),
-                        old_object: old_object.clone(),
+                        object,
+                        old_object,
                         dry_run: if dry_run { Some(true) } else { None },
                         options: operation_options::current(),
                     };

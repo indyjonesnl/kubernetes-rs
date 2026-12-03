@@ -372,7 +372,7 @@ impl EtcdStorage {
     /// the key from the one it held, which is how a TTL is removed.
     async fn put_op(&self, key: &str, json: &str, ttl: u64) -> Result<TxnOp> {
         if ttl == 0 {
-            return Ok(TxnOp::put(key, json, None));
+            return Ok(TxnOp::put(key, crate::codec::encode_value(json), None));
         }
         let ttl = i64::try_from(ttl)
             .map_err(|_| Error::Storage(format!("TTL {ttl}s overflows an etcd lease")))?;
@@ -393,7 +393,7 @@ impl EtcdStorage {
         };
         Ok(TxnOp::put(
             key,
-            json,
+            crate::codec::encode_value(json),
             Some(PutOptions::new().with_lease(lease)),
         ))
     }
@@ -513,9 +513,7 @@ impl EtcdStorage {
                     .key_str()
                     .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
 
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key_str, json.len(), mod_revision);
 
@@ -656,9 +654,7 @@ impl Storage for EtcdStorage {
                 .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
 
             if let Some(kv) = resp.kvs().first() {
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
 
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key, json.len(), mod_revision);
@@ -835,9 +831,7 @@ impl Storage for EtcdStorage {
                     .first()
                     .ok_or_else(|| Error::NotFound(key.to_string()))?;
                 let expected = kv.mod_revision();
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
                 let obj: serde_json::Value =
                     serde_json::from_str(&Self::inject_resource_version(json, expected))
                         .map_err(Error::Serialization)?;
@@ -977,7 +971,7 @@ impl Storage for EtcdStorage {
                             etcd_client::EventType::Put => {
                                 let raw_value = event
                                     .kv()
-                                    .map(|kv| String::from_utf8_lossy(kv.value()).to_string())
+                                    .map(|kv| crate::codec::decode_value(kv.value()).unwrap_or_default())
                                     .unwrap_or_default();
                                 let mod_revision = event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let value = Self::inject_resource_version(&raw_value, mod_revision);
@@ -1009,7 +1003,7 @@ impl Storage for EtcdStorage {
                                 // minimal JSON object with just metadata so watchers
                                 // can still deliver the DELETE event.
                                 let prev_value = if let Some(prev_kv) = event.prev_kv() {
-                                    let raw = String::from_utf8_lossy(prev_kv.value()).to_string();
+                                    let raw = crate::codec::decode_value(prev_kv.value()).unwrap_or_default();
                                     Self::inject_resource_version(&raw, mod_revision)
                                 } else {
                                     // Extract name from key: /registry/{type}/{ns}/{name}
@@ -1078,9 +1072,8 @@ impl Storage for EtcdStorage {
                             etcd_client::EventType::Put => {
                                 let raw_value = event
                                     .kv()
-                                    .and_then(|kv| kv.value_str().ok())
-                                    .unwrap_or("")
-                                    .to_string();
+                                    .and_then(|kv| crate::codec::decode_value(kv.value()).ok())
+                                    .unwrap_or_default();
 
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
@@ -1102,9 +1095,8 @@ impl Storage for EtcdStorage {
                             etcd_client::EventType::Delete => {
                                 let raw_prev = event
                                     .prev_kv()
-                                    .and_then(|kv| kv.value_str().ok())
-                                    .unwrap_or("")
-                                    .to_string();
+                                    .and_then(|kv| crate::codec::decode_value(kv.value()).ok())
+                                    .unwrap_or_default();
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =

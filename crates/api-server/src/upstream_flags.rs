@@ -116,12 +116,30 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub runtime_config: Vec<String>,
 
+    /// `--storage-media-type` (options/etcd.go `StorageMediaType`): the media
+    /// type objects are persisted with, `application/json` or
+    /// `application/vnd.kubernetes.protobuf`. Applied by
+    /// [`UpstreamCompatArgs::apply_storage_media_type`].
+    #[arg(long, default_value = kubernetes_rs_storage::codec::MEDIA_TYPE_JSON)]
+    pub storage_media_type: String,
+
     /// `--cloud-provider` (options.go). Accepted, ignored.
     #[arg(long)]
     pub cloud_provider: Option<String>,
 }
 
 impl UpstreamCompatArgs {
+    /// Validate `--storage-media-type` (`StorageSerializationOptions.Validate`
+    /// in options/etcd.go rejects unknown types) and install it as the media
+    /// type the storage backends write with.
+    pub fn apply_storage_media_type(&self) -> Result<()> {
+        let media_type =
+            kubernetes_rs_storage::codec::StorageMediaType::parse(&self.storage_media_type)
+                .map_err(|e| anyhow::anyhow!("--storage-media-type: {e}"))?;
+        kubernetes_rs_storage::codec::set_storage_media_type(media_type);
+        Ok(())
+    }
+
     /// Startup errors for flags that must not be silently ignored.
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
@@ -520,6 +538,15 @@ mod tests {
         .unwrap();
         let e = a.upstream.validate().unwrap_err().to_string();
         assert!(e.contains("encryption at rest is not implemented"), "{e}");
+    }
+
+    #[test]
+    fn storage_media_type_flag() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.storage_media_type, "application/json");
+        let a = Args::try_parse_from(["kube-apiserver", "--storage-media-type=application/yaml"])
+            .unwrap();
+        assert!(a.upstream.apply_storage_media_type().is_err());
     }
 
     #[test]

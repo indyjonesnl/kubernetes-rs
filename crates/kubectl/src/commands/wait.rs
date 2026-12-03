@@ -375,15 +375,11 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             )
         };
         let mut first = true;
-        // `IsConditionMet`/`IsDeleted` compute `time.Now().Add(o.Timeout)`
-        // per object (condition.go, delete.go): the timeout is per target.
-        // `create` is the exception: RunWait polls the whole finder under one
-        // timeout, so that deadline is shared across all targets.
-        let deadline = if matches!(cond, WaitFor::Create) {
-            overall_deadline
-        } else {
-            Instant::now() + timeout
-        };
+        // `RunWait` creates ONE `ContextWithOptionalTimeout(o.Timeout)` that
+        // bounds every condition func (the per-object `endTime` in
+        // condition.go/delete.go is always later than it): one overall
+        // deadline for all targets.
+        let deadline = overall_deadline;
         // The watch in `IsDeleted` (delete.go) is on the object that existed
         // at the start and ends on its Deleted event; a same-name replacement
         // is a different UID. Polling emulates that by pinning the first UID.

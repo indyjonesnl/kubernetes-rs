@@ -976,6 +976,7 @@ async fn main() -> Result<()> {
             .initialize()
             .await
             .map_err(|e| anyhow::anyhow!("initializing API Priority and Fairness: {e}"))?;
+        kubernetes_rs_api_server::flow_control_debug::set_apf_debug(engine.clone());
         let apf = Arc::new(flow_control_filter::ApfFilter::new(
             engine.clone(),
             flow_control_filter::DEFAULT_REQUEST_TIMEOUT / 4,

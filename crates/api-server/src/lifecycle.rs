@@ -22,13 +22,17 @@ use crate::flow_control_filter::is_long_running;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
-use kubernetes_rs_middleware::lifecycle::{LifecycleSignal, LifecycleSignals};
+use kubernetes_rs_middleware::lifecycle::{
+    http_server_shutdown_timeout, LifecycleSignal, LifecycleSignals, ShutdownHooks,
+    ShutdownSequence,
+};
 use kubernetes_rs_middleware::secure_serving::server_filters::{
     with_retry_after, with_wait_group, with_watch_termination_during_shutdown, LongRunningCheck,
     RequestInfoFn, RequestInfoView, RetryAfterState, SafeWaitGroup, ServerShutdownSignal,
     WaitGroupState, WatchTerminationState,
 };
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 /// `lifecycleSignals` plus the two request wait groups of `Config`.
 pub struct ApiServerLifecycle {
@@ -110,6 +114,98 @@ impl ApiServerLifecycle {
             long_running: long_running_fn(),
             wg: self.non_long_running_requests.clone(),
         }
+    }
+}
+
+/// The shutdown-related `Config` fields consumed by `RunWithContext`.
+#[derive(Clone, Debug)]
+pub struct ShutdownConfig {
+    /// `ShutdownDelayDuration`.
+    pub delay_duration: Duration,
+    /// `ShutdownSendRetryAfter`.
+    pub send_retry_after: bool,
+    /// `ShutdownWatchTerminationGracePeriod`.
+    pub watch_termination_grace_period: Duration,
+    /// `ShutdownTimeout` (= `RequestTimeout`, config.go:823).
+    pub timeout: Duration,
+}
+
+impl ShutdownConfig {
+    /// From the `--shutdown-*` flags (nanosecond Go durations; negative values
+    /// are rejected by validation, and clamp to zero here).
+    pub fn from_flags(
+        delay_ns: i64,
+        send_retry_after: bool,
+        watch_grace_ns: i64,
+        timeout: Duration,
+    ) -> Self {
+        let d = |ns: i64| Duration::from_nanos(u64::try_from(ns).unwrap_or(0));
+        Self {
+            delay_duration: d(delay_ns),
+            send_retry_after,
+            watch_termination_grace_period: d(watch_grace_ns),
+            timeout,
+        }
+    }
+
+    /// The timeout handed to the HTTP server's graceful shutdown
+    /// (genericapiserver.go:582-590).
+    pub fn http_server_shutdown_timeout(&self) -> Duration {
+        http_server_shutdown_timeout(self.send_retry_after, self.timeout)
+    }
+}
+
+impl ApiServerLifecycle {
+    /// The `[graceful-termination]` goroutines of `RunWithContext`
+    /// (genericapiserver.go:525-700), run once `stop` is signaled; resolves
+    /// when `InFlightRequestsDrained` is signaled.
+    ///
+    /// Returns the `stopHTTPServer` signal (to stop the HTTP server on) and
+    /// the future of the sequence. `listener_stopped` must be signaled by the
+    /// caller once the HTTP server stopped listening.
+    ///
+    /// There are no pre-shutdown hooks in this server, so
+    /// `PreShutdownHooksStopped` is signaled as soon as `stop` is.
+    ///
+    /// DEVIATION: the active-watch drain waits for `WatchRequestWaitGroup`
+    /// for at most the grace period, without upstream's rate-limited wait
+    /// and its before/after counts in the log.
+    pub fn graceful_termination(
+        &self,
+        cfg: &ShutdownConfig,
+        stop: LifecycleSignal,
+        listener_stopped: LifecycleSignal,
+    ) -> (
+        LifecycleSignal,
+        impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let seq = ShutdownSequence::new(
+            self.signals.clone(),
+            cfg.delay_duration,
+            cfg.send_retry_after,
+        );
+        let stop_http = seq.stop_http_server.clone();
+        let requests = self.non_long_running_requests.clone();
+        let watches = self.watch_requests.clone();
+        let grace = cfg.watch_termination_grace_period;
+        let hooks = ShutdownHooks::<()> {
+            run_pre_shutdown_hooks: Box::pin(async { Ok(()) }),
+            non_long_running_requests_drained: Box::pin(async move { requests.wait().await }),
+            active_watches_drained: Box::pin(async move {
+                if grace.is_zero() {
+                    tracing::debug!(
+                        "[graceful-termination] not going to wait for active watch request(s) to drain"
+                    );
+                    return;
+                }
+                let _ = tokio::time::timeout(grace, watches.wait()).await;
+            }),
+            listener_stopped: Box::pin(async move { listener_stopped.signaled().await }),
+        };
+        let fut = async move {
+            let _ = seq.run(stop, hooks).await;
+        };
+        (stop_http, fut)
     }
 }
 
@@ -212,5 +308,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// `RunWithContext` ordering with the real wait groups: after the stop
+    /// signal the delay elapses, the HTTP server is told to stop at
+    /// `NotAcceptingNewRequest`, and `InFlightRequestsDrained` waits for the
+    /// in-flight request; afterwards the wait group refuses new requests.
+    #[tokio::test]
+    async fn graceful_termination_drains_in_flight_requests() {
+        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let cfg = ShutdownConfig::from_flags(10_000_000, false, 0, Duration::from_secs(60));
+        assert_eq!(cfg.http_server_shutdown_timeout(), Duration::from_secs(60));
+        let stop = LifecycleSignal::new("stop");
+        let listener = LifecycleSignal::new("listener");
+        let (stop_http, run) = l.graceful_termination(&cfg, stop.clone(), listener.clone());
+        let task = tokio::spawn(run);
+
+        // An in-flight request, held open.
+        let guard_resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        stop.signal();
+        stop_http.signaled().await;
+        assert!(l.signals.shutdown_initiated.is_signaled());
+        assert!(l.signals.after_shutdown_delay_duration.is_signaled());
+        assert!(l.signals.not_accepting_new_request.is_signaled());
+        assert!(!l.signals.in_flight_requests_drained.is_signaled());
+
+        drop(guard_resp);
+        listener.signal();
+        task.await.unwrap();
+        assert!(l.signals.in_flight_requests_drained.is_signaled());
+        assert!(l.signals.http_server_stopped_listening.is_signaled());
+        let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// `ShutdownSendRetryAfter` keeps the listener until drained and uses a 2s timeout.
+    #[test]
+    fn send_retry_after_uses_two_second_http_timeout() {
+        let cfg = ShutdownConfig::from_flags(0, true, 0, Duration::from_secs(60));
+        assert_eq!(cfg.http_server_shutdown_timeout(), Duration::from_secs(2));
     }
 }

@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version};
 use crate::http::{ApiClient, GetError, KubernetesList};
+use crate::index::{IndexFunc, IndexedStore};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
 
@@ -68,33 +69,46 @@ pub enum StoreEvent<T> {
 }
 
 /// Read view over the reflector's keyed store. `get` clones.
+///
+/// Backed by an [`IndexedStore`] (`threadSafeMap`): register indexers with
+/// [`Reflector::with_indexers`] and query them with [`Store::by_index`].
 pub struct Store<T> {
-    inner: Arc<RwLock<HashMap<String, T>>>,
+    inner: Arc<IndexedStore<T>>,
 }
 
 impl<T: Clone> Store<T> {
     pub fn get(&self, key: &str) -> Option<T> {
-        self.inner.read().unwrap().get(key).cloned()
+        self.inner.get(key)
     }
 
     pub fn len(&self) -> usize {
-        self.inner.read().unwrap().len()
+        self.inner.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.inner.read().unwrap().is_empty()
+        self.inner.is_empty()
     }
 
     /// Snapshot of all items.
     pub fn items(&self) -> Vec<T> {
-        self.inner.read().unwrap().values().cloned().collect()
+        self.inner.items()
+    }
+
+    /// `ByIndex`: the objects whose `index_name` indexer yields `value`.
+    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+        self.inner.by_index(index_name, value)
+    }
+
+    /// `IndexKeys`.
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        self.inner.index_keys(index_name, value)
     }
 }
 
 pub struct Reflector<T, K: Fn(&T) -> String> {
     lw: Arc<dyn ListWatch<T>>,
     key_fn: K,
-    store: Arc<RwLock<HashMap<String, T>>>,
+    store: Arc<IndexedStore<T>>,
     tx: broadcast::Sender<StoreEvent<T>>,
     last_rv: RwLock<Option<String>>,
     /// Set once the initial list has populated the store
@@ -115,11 +129,20 @@ where
     K: Fn(&T) -> String,
 {
     pub fn new(lw: Arc<dyn ListWatch<T>>, key_fn: K) -> Self {
+        Self::with_indexers(lw, key_fn, HashMap::new())
+    }
+
+    /// A reflector whose store maintains `indexers` (`NewIndexerInformer`).
+    pub fn with_indexers(
+        lw: Arc<dyn ListWatch<T>>,
+        key_fn: K,
+        indexers: HashMap<String, IndexFunc<T>>,
+    ) -> Self {
         let (tx, _) = broadcast::channel(256);
         Self {
             lw,
             key_fn,
-            store: Arc::new(RwLock::new(HashMap::new())),
+            store: Arc::new(IndexedStore::new(indexers)),
             tx,
             last_rv: RwLock::new(None),
             synced: AtomicBool::new(false),
@@ -225,12 +248,11 @@ where
     pub async fn sync_once(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
-            let mut store = self.store.write().unwrap();
-            store.clear();
-            for item in items {
-                store.insert((self.key_fn)(&item), item);
-            }
-            drop(store);
+            let fresh: HashMap<String, T> = items
+                .into_iter()
+                .map(|item| ((self.key_fn)(&item), item))
+                .collect();
+            self.store.replace(fresh);
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);
@@ -242,21 +264,15 @@ where
             let (event, obj_rv) = item.context("reflector watch event")?;
             match event {
                 WatchEvent::Added(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
+                    self.store.insert(&(self.key_fn)(&obj), obj.clone());
                     let _ = self.tx.send(StoreEvent::Added(obj));
                 }
                 WatchEvent::Modified(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
+                    self.store.insert(&(self.key_fn)(&obj), obj.clone());
                     let _ = self.tx.send(StoreEvent::Modified(obj));
                 }
                 WatchEvent::Deleted(obj) => {
-                    self.store.write().unwrap().remove(&(self.key_fn)(&obj));
+                    self.store.remove(&(self.key_fn)(&obj));
                     let _ = self.tx.send(StoreEvent::Deleted(obj));
                 }
                 // Bookmark: rv progress only — no store change, no emit.

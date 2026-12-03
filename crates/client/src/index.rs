@@ -87,10 +87,17 @@ impl<T: Clone> IndexedStore<T> {
     }
 
     /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
-    pub fn insert(&self, key: &str, obj: T) {
+    /// Returns the object previously held under `key`.
+    pub fn insert(&self, key: &str, obj: T) -> Option<T> {
         let mut g = self.inner.write().unwrap();
         let old = g.items.insert(key.to_string(), obj.clone());
         g.update_indices(old.as_ref(), Some(&obj), key);
+        old
+    }
+
+    /// `List`: a snapshot of all items.
+    pub fn items(&self) -> Vec<T> {
+        self.inner.read().unwrap().items.values().cloned().collect()
     }
 
     /// `Delete`.

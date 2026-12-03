@@ -85,3 +85,49 @@ fn build_event_with_details_sets_action_and_reporting_identity() {
     );
     assert!(plain.get("action").is_none());
 }
+
+#[tokio::test]
+async fn correlator_spam_filter_drops_events_after_the_burst() {
+    use kubernetes_rs_client::events::ClientEventRecorder;
+    use kubernetes_rs_client::http::ApiClient;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Count POSTs the fake server receives; every reply is 201.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = counter.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let c = c.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                let _ = s.read(&mut buf).await;
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s
+                    .write_all(b"HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                    .await;
+            });
+        }
+    });
+    let client =
+        Arc::new(ApiClient::new(&format!("http://127.0.0.1:{port}"), false, None).unwrap());
+    let rec = ClientEventRecorder::new(client, "default-scheduler");
+    // Upstream spam filter: burst 25 per (source, object, type) (events_cache.go defaultSpamBurst).
+    for i in 0..40 {
+        rec.event(
+            "ns",
+            &format!("R{i}"),
+            "m",
+            "Normal",
+            ("Pod", "ns", "web", "uid-1"),
+        )
+        .await;
+    }
+    assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 25);
+}

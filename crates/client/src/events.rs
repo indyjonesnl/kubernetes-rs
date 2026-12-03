@@ -22,8 +22,12 @@
 //! `FailedScheduling`) logged a WARN every loop and the Event's `count` stayed
 //! pinned at 1 instead of aggregating.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use kubernetes_rs_common::event_correlator::{
+    CorrelatorEvent, CorrelatorEventSource, CorrelatorEventType, CorrelatorObjectReference,
+    EventCorrelator, RealClock,
+};
 use serde_json::{json, Value};
 
 use crate::api_status::{is_already_exists, is_conflict};
@@ -126,6 +130,10 @@ pub struct ClientEventRecorder {
     client: Arc<ApiClient>,
     /// `source.component` / `reportingComponent` — e.g. `default-scheduler`.
     component: String,
+    /// `EventCorrelator` shared by every clone of this recorder
+    /// (`recorderImpl` owns one `eventCorrelator` per `EventBroadcaster`,
+    /// tools/record/event.go `StartRecordingToSink`).
+    correlator: Arc<Mutex<EventCorrelator<RealClock>>>,
 }
 
 impl ClientEventRecorder {
@@ -133,7 +141,67 @@ impl ClientEventRecorder {
         Self {
             client,
             component: component.into(),
+            correlator: Arc::new(Mutex::new(EventCorrelator::new(RealClock))),
         }
+    }
+
+    /// `recordToSink` (tools/record/event.go): run the event through the
+    /// correlator before it is sent. Returns `None` when the spam filter drops
+    /// it (`result.Skip`), else the message to record — the aggregate message
+    /// (`(combined from similar events): ...`) once `maxEvents` distinct
+    /// messages for one reason were seen in the interval.
+    ///
+    /// Deviation: the correlator's count-patch output (`eventLogger`) is not
+    /// used. Recurrences are folded by the stable event name and the
+    /// `AlreadyExists` path below, which this recorder has always relied on.
+    fn correlate(
+        &self,
+        namespace: &str,
+        reason: &str,
+        message: &str,
+        event_type: &str,
+        involved: Involved<'_>,
+    ) -> Option<String> {
+        let (kind, obj_ns, name, uid) = involved;
+        let now = chrono::Utc::now();
+        let ev = CorrelatorEvent {
+            name: event_name(name, reason, uid),
+            namespace: namespace.to_string(),
+            resource_version: String::new(),
+            reason: reason.to_string(),
+            message: message.to_string(),
+            involved_object: CorrelatorObjectReference {
+                kind: kind.to_string(),
+                namespace: obj_ns.to_string(),
+                name: name.to_string(),
+                field_path: String::new(),
+                uid: uid.to_string(),
+                api_version: "v1".to_string(),
+            },
+            source: CorrelatorEventSource {
+                component: self.component.clone(),
+                host: String::new(),
+            },
+            event_type: if event_type == "Warning" {
+                CorrelatorEventType::Warning
+            } else {
+                CorrelatorEventType::Normal
+            },
+            reporting_controller: self.component.clone(),
+            reporting_instance: String::new(),
+            count: 1,
+            first_timestamp: now,
+            last_timestamp: now,
+        };
+        let result = self
+            .correlator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .event_correlate(&ev);
+        if result.skip {
+            return None;
+        }
+        result.event.map(|e| e.message)
     }
 
     /// Emit an event about `involved`. Best-effort: a POST failure is logged at
@@ -165,6 +233,10 @@ impl ClientEventRecorder {
         action: Option<&str>,
         reporting_instance: Option<&str>,
     ) {
+        let Some(message) = self.correlate(namespace, reason, message, event_type, involved) else {
+            return;
+        };
+        let message = message.as_str();
         let body = build_event_with_details(
             namespace,
             reason,

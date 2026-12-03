@@ -17,6 +17,7 @@ mod cel_ext_runtime;
 mod cel_list_type;
 mod cel_lists;
 mod cel_mutation_types;
+mod cel_net;
 mod cel_openapi_resolver;
 mod cel_output_types;
 mod cel_policy_types;

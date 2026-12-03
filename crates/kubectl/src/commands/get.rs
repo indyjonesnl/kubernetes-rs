@@ -660,7 +660,14 @@ async fn execute_with_mapping(
         }
         let mut items = list_value(client, mapping, namespace, all_namespaces, query).await?;
 
-        if items.is_empty() {
+        // A non-human-readable printer gets a `v1.List` even with zero items
+        // (`printGeneric`, cmd/get/get.go:739-757), so custom-columns still
+        // prints its header for an empty collection.
+        let custom_columns = matches!(
+            format,
+            OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+        );
+        if items.is_empty() && !custom_columns {
             // Under `get all` an empty kind is skipped silently.
             if is_all {
                 return Ok(false);

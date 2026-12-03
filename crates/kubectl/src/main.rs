@@ -83,6 +83,12 @@ enum Commands {
         /// If present, list the resource type for the requested object(s).
         #[arg(long)]
         show_kind: bool,
+
+        /// Return large lists in chunks rather than listing all resources at
+        /// once. Pass 0 to disable. This flag is beta and may change in the
+        /// future.
+        #[arg(long, default_value_t = 500)]
+        chunk_size: i64,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1170,6 +1176,7 @@ async fn main() -> Result<()> {
             sort_by,
             label_columns,
             show_kind,
+            chunk_size,
         } => {
             let ns = if all_namespaces {
                 None
@@ -1192,6 +1199,7 @@ async fn main() -> Result<()> {
                 &commands::get::GetPrintExtras {
                     label_columns,
                     show_kind,
+                    chunk_size,
                 },
             )
             .await?;

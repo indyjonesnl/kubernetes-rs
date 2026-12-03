@@ -14,6 +14,31 @@ mod tests {
     use kubernetes_rs_kubectl::ops::*;
 
     #[test]
+    fn with_continue_appends_token_only_when_present() {
+        assert_eq!(
+            with_continue("/api/v1/pods?limit=5", ""),
+            "/api/v1/pods?limit=5"
+        );
+        assert_eq!(
+            with_continue("/api/v1/pods?limit=5", "abc"),
+            "/api/v1/pods?limit=5&continue=abc"
+        );
+        assert_eq!(
+            with_continue("/api/v1/pods", "abc"),
+            "/api/v1/pods?continue=abc"
+        );
+    }
+
+    #[test]
+    fn list_continue_reads_metadata() {
+        assert_eq!(
+            list_continue(&serde_json::json!({"metadata":{"continue":"t"}})),
+            "t"
+        );
+        assert_eq!(list_continue(&serde_json::json!({"metadata":{}})), "");
+    }
+
+    #[test]
     fn label_selector_query_none_and_empty_are_blank() {
         assert_eq!(label_selector_query(None), "");
         assert_eq!(label_selector_query(Some("")), "");

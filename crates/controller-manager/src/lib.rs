@@ -1,6 +1,7 @@
 // Library interface for controller-manager
 pub mod cloud_provider;
 pub mod controllers;
+pub mod flags_csr_signing;
 pub use controllers::*;
 
 use controllers::{

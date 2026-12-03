@@ -70,6 +70,8 @@ pub struct KubeProxyConfig {
     pub pod_bridge_interface: String,
     /// `--pod-interface-name-prefix` (DetectLocal.InterfaceNamePrefix).
     pub pod_interface_name_prefix: String,
+    /// `--masquerade-all` (`Linux.MasqueradeAll`).
+    pub masquerade_all: bool,
 }
 
 impl Default for KubeProxyConfig {
@@ -89,6 +91,7 @@ impl Default for KubeProxyConfig {
             detect_local_cluster_cidrs: Vec::new(),
             pod_bridge_interface: String::new(),
             pod_interface_name_prefix: String::new(),
+            masquerade_all: false,
         }
     }
 }
@@ -248,7 +251,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             config.localhost_nodeports,
         )?
         .with_local_detector(local_detector_v4)
-        .with_masquerade_bit(config.masquerade_bit),
+        .with_masquerade_bit(config.masquerade_bit)
+        .with_masquerade_all(config.masquerade_all),
     ));
 
     // The proxier's syncRunner equivalent: one queue the watch loop and the

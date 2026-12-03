@@ -84,6 +84,8 @@ pub struct RenderInput<'a> {
     pub node_ip: Option<IpAddr>,
     pub topology_labels: &'a BTreeMap<String, String>,
     pub local_detector: &'a DetectLocal,
+    /// `proxier.masqueradeAll` (`--masquerade-all`).
+    pub masquerade_all: bool,
     /// Whether xt_recent exists; without it session affinity is not rendered
     /// (the restore would fail on the unknown match).
     pub recent_available: bool,
@@ -364,15 +366,23 @@ pub fn render_service_rules(
             );
         }
 
-        // Set up internal traffic handling.
-        if has_internal_endpoints && input.local_detector.is_implemented() {
-            // Masquerade off-cluster traffic to a service VIP (proxier.go
-            // :1137-1148, the `localDetector.IsImplemented()` arm).
-            let _ = writeln!(
-                r.nat_rules,
-                "-A {internal_traffic_chain} -m comment --comment \"{spn} cluster IP\" -m {protocol} -p {protocol} -d {cluster_ip} --dport {dport} {} -j {MARK_MASQ_CHAIN}",
-                input.local_detector.if_not_local().join(" ")
-            );
+        // Set up internal traffic handling (proxier.go:1131-1155).
+        if has_internal_endpoints {
+            if input.masquerade_all {
+                // `--masquerade-all`: mark every packet to the cluster IP for SNAT.
+                let _ = writeln!(
+                    r.nat_rules,
+                    "-A {internal_traffic_chain} -m comment --comment \"{spn} cluster IP\" -m {protocol} -p {protocol} -d {cluster_ip} --dport {dport} -j {MARK_MASQ_CHAIN}"
+                );
+            } else if input.local_detector.is_implemented() {
+                // Masquerade off-cluster traffic to a service VIP (the
+                // `localDetector.IsImplemented()` arm).
+                let _ = writeln!(
+                    r.nat_rules,
+                    "-A {internal_traffic_chain} -m comment --comment \"{spn} cluster IP\" -m {protocol} -p {protocol} -d {cluster_ip} --dport {dport} {} -j {MARK_MASQ_CHAIN}",
+                    input.local_detector.if_not_local().join(" ")
+                );
+            }
         }
 
         // Set up external traffic handling.

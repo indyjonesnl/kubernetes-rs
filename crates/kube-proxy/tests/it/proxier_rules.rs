@@ -69,6 +69,7 @@ mod service_rules {
             node_ip: node_ip.map(|s| s.parse().unwrap()),
             topology_labels: &labels,
             local_detector: &det,
+            masquerade_all: false,
             recent_available: true,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);
@@ -348,6 +349,7 @@ mod service_rules {
             node_ip: None,
             topology_labels: &labels,
             local_detector: &det,
+            masquerade_all: false,
             recent_available: true,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);

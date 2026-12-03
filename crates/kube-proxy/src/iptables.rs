@@ -447,6 +447,9 @@ pub struct IptablesManager {
     local_detector: crate::localdetector::DetectLocal,
     /// `masqueradeMark` (proxier.go:263-265): `1 << --iptables-masquerade-bit`.
     masquerade_mark: String,
+    /// `--masquerade-all`: SNAT all traffic sent via Service cluster IPs
+    /// (`proxier.masqueradeAll`).
+    masquerade_all: bool,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
     /// `proxier.nodeIP`: this node's IP of the manager's family (used to allow
@@ -539,6 +542,16 @@ impl IptablesManager {
         self.masquerade_mark = format!("{:#x}", 1u32 << bit);
     }
 
+    /// `--masquerade-all` (iptables/proxier.go:163 `masqueradeAll`).
+    pub fn with_masquerade_all(mut self, masquerade_all: bool) -> Self {
+        self.masquerade_all = masquerade_all;
+        self
+    }
+
+    pub fn set_masquerade_all(&mut self, masquerade_all: bool) {
+        self.masquerade_all = masquerade_all;
+    }
+
     pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
         self.local_detector = detector;
     }
@@ -601,6 +614,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
+            masquerade_all: false,
             recent_available,
             node_ip: None,
             bridge_iface: None,
@@ -677,6 +691,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
+            masquerade_all: false,
             recent_available,
             node_ip: None,
             bridge_iface,
@@ -2493,6 +2508,7 @@ impl IptablesManager {
             node_ip: self.node_ip,
             topology_labels,
             local_detector: &self.local_detector,
+            masquerade_all: self.masquerade_all,
             recent_available: self.recent_available,
         };
         let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);

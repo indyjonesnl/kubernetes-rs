@@ -564,6 +564,21 @@ mod timeout_fold_tests {
     }
 
     #[test]
+    fn jsonpath_nested_value_needs_no_comparison() {
+        let o = serde_json::json!({"status":{"ingress":[{"ip":"1.2.3.4"}],"obj":{"a":1}}});
+        let list = new_jsonpath_parser("{.status.ingress}").unwrap();
+        let obj = new_jsonpath_parser("{.status.obj}").unwrap();
+        let missing = new_jsonpath_parser("{.status.nope}").unwrap();
+        // json.go: matchAnyValue returns before stringifying the result.
+        assert!(check_jsonpath(&list, &o, None).unwrap());
+        assert!(check_jsonpath(&obj, &o, None).unwrap());
+        assert!(!check_jsonpath(&missing, &o, None).unwrap());
+        // With an expected value a nested result is an error.
+        assert!(check_jsonpath(&list, &o, Some("x")).is_err());
+        assert!(check_jsonpath(&obj, &o, Some("x")).is_err());
+    }
+
+    #[test]
     fn go_float_formatting() {
         assert_eq!(go_format_float(1.0), "1");
         assert_eq!(go_format_float(1.5), "1.5");

@@ -264,7 +264,7 @@ mod backend {
         handle: TransformerHandle,
     }
 
-    impl<B> TransformingBackend<B> {
+    impl<B: Backend> TransformingBackend<B> {
         pub fn new(inner: B, handle: TransformerHandle) -> Self {
             Self { inner, handle }
         }
@@ -278,6 +278,23 @@ mod backend {
                 .map_err(|e| BackendError::Internal(format!("failed to decode {}: {e}", kv.key)))?;
             kv.value = out;
             Ok(())
+        }
+
+        /// Whether the value stored at `key` is `stale` per
+        /// `TransformFromStorage` (written by a non-primary provider/key).
+        /// Upstream `GuaranteedUpdate` (`etcd3/store.go`) rewrites a stale
+        /// object even when the update is otherwise a no-op, which is how
+        /// `kubectl get secrets -A -o json | kubectl replace -f -` re-encrypts
+        /// after a key rotation.
+        pub async fn is_stale(&self, key: &str) -> bool {
+            match self.inner.get(key, "", 0, 0, false).await {
+                Ok((_, Some(kv))) if !kv.value.is_empty() => self
+                    .handle
+                    .from_storage(&kv.key, &kv.value)
+                    .map(|(_, stale)| stale)
+                    .unwrap_or(false),
+                _ => false,
+            }
         }
 
         fn decode_opt(handle: &TransformerHandle, kv: &mut Option<KeyValue>) -> Result<()> {

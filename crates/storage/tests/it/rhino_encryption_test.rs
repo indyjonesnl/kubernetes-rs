@@ -233,3 +233,64 @@ async fn a_watch_ends_when_an_event_cannot_be_decoded() {
         Some(Ok(ev)) => panic!("an undecodable event was delivered: {ev:?}"),
     }
 }
+
+/// aes-gcm provider with `keys` in config order (first = primary, upstream
+/// `GetTransformerOverrides`; non-first matches report `stale`).
+fn secrets_keys(keys: &[(&str, u8)]) -> TransformerHandle {
+    let inner = keys
+        .iter()
+        .map(|(name, byte)| PrefixTransformer {
+            prefix: format!("{name}:").into_bytes(),
+            transformer: aes::new_gcm_transformer(&aes::new_cipher(&[*byte; 32]).unwrap()).unwrap(),
+        })
+        .collect();
+    let keyed = new_prefix_transformers(Some(TransformError::new("no matching key")), inner);
+    let chain: Arc<dyn Transformer> = Arc::from(new_prefix_transformers(
+        Some(TransformError::new("no matching prefix found")),
+        vec![PrefixTransformer {
+            prefix: b"k8s:enc:aesgcm:v1:".to_vec(),
+            transformer: keyed,
+        }],
+    ));
+    let mut overrides = HashMap::new();
+    overrides.insert((String::new(), "secrets".to_string()), chain);
+    TransformerHandle::new(Arc::new(StaticTransformers::new(overrides)))
+}
+
+/// Upstream `GuaranteedUpdate` (`etcd3/store.go`): `if !origState.stale &&
+/// bytes.Equal(data, origState.data) { return }` -- a stale object is rewritten
+/// even by a no-op update, so `kubectl replace` re-encrypts it under the new
+/// primary key after a rotation.
+#[tokio::test]
+async fn noop_update_rewrites_a_stale_object_under_the_primary_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    assert!(raw_value(&db, skey)
+        .await
+        .starts_with(b"k8s:enc:aesgcm:v1:key1:"));
+    drop(st);
+
+    // Rotation: key2 becomes primary, key1 is kept for reading.
+    let handle = secrets_keys(&[("key2", 9), ("key1", 7)]);
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, handle).await.unwrap(),
+    );
+    let got: Value = st.get(skey).await.unwrap();
+    // Identical content: previously short-circuited, leaving key1 ciphertext.
+    st.update::<Value>(skey, &got).await.unwrap();
+    assert!(
+        raw_value(&db, skey)
+            .await
+            .starts_with(b"k8s:enc:aesgcm:v1:key2:"),
+        "stale object was not rewritten"
+    );
+    // Now current: a second identical update is a true no-op.
+    let before = raw_value(&db, skey).await;
+    st.update::<Value>(skey, &got).await.unwrap();
+    assert_eq!(raw_value(&db, skey).await, before);
+}

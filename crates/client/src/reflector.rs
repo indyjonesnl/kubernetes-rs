@@ -81,6 +81,21 @@ impl<T: Clone> Store<T> {
         self.inner.get(key)
     }
 
+    /// `GetByKey` without cloning the object (the store holds `Arc<T>`).
+    pub fn get_arc(&self, key: &str) -> Option<Arc<T>> {
+        self.inner.get_arc(key)
+    }
+
+    /// `List` without cloning the objects.
+    pub fn items_arc(&self) -> Vec<Arc<T>> {
+        self.inner.items_arc()
+    }
+
+    /// `ByIndex` without cloning the objects.
+    pub fn by_index_arc(&self, index_name: &str, value: &str) -> Result<Vec<Arc<T>>, String> {
+        self.inner.by_index_arc(index_name, value)
+    }
+
     pub fn len(&self) -> usize {
         self.inner.len()
     }

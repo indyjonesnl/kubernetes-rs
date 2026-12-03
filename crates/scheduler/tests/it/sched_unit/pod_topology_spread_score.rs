@@ -137,7 +137,16 @@ mod tests {
         let all: Vec<Node> = nodes.iter().chain(failed.iter()).cloned().collect();
         let by_node = pods_by_node(existing);
         let filtered: Vec<&Node> = nodes.iter().collect();
-        let state = pre_score(pod, &filtered, &all, &by_node, args, default_sel).unwrap();
+        let state = pre_score(
+            pod,
+            &filtered,
+            &all,
+            &by_node,
+            args,
+            default_sel,
+            Default::default(),
+        )
+        .unwrap();
         let mut scores = Vec::new();
         if let Some(st) = &state {
             let mut v: Vec<i64> = nodes
@@ -211,6 +220,65 @@ mod tests {
         );
         let nodes = vec![node("node-a", lbl(&[("planet", "mars")]), None)];
         assert!(run(&p, &[], &nodes, &[], &args, Some(&sel)).state.is_none());
+    }
+
+    /// `PreScore` fans the per-node counting out over the Parallelizer
+    /// (scoring.go:190); the counts equal the single-worker result.
+    #[test]
+    fn pre_score_parallel_matches_sequential() {
+        use kubernetes_rs_scheduler::parallelize::Parallelizer;
+        let zones = ["z1", "z2", "z3"];
+        let nodes: Vec<Node> = (0..40)
+            .map(|i| {
+                let mut l = lbl(&[("zone", zones[i % 3])]);
+                l["kubernetes.io/hostname"] = json!(format!("n{i}"));
+                node(&format!("n{i}"), l, None)
+            })
+            .collect();
+        let pods: Vec<Pod> = (0..120)
+            .map(|i| existing(&format!("e{i}"), &format!("n{}", i % 40), &["foo"]))
+            .collect();
+        let p = incoming(
+            lbl(&[("foo", "")]),
+            vec![
+                constraint(1, "zone", ANY, Some(selector_of(&["foo"])), json!({})),
+                constraint(
+                    1,
+                    "kubernetes.io/hostname",
+                    ANY,
+                    Some(selector_of(&["foo"])),
+                    json!({}),
+                ),
+            ],
+            json!({}),
+        );
+        let by_node = pods_by_node(&pods);
+        let filtered: Vec<&Node> = nodes.iter().collect();
+        let args = list_args();
+        let one = pre_score(
+            &p,
+            &filtered,
+            &nodes,
+            &by_node,
+            &args,
+            None,
+            Parallelizer::new(1),
+        )
+        .unwrap()
+        .unwrap();
+        let many = pre_score(
+            &p,
+            &filtered,
+            &nodes,
+            &by_node,
+            &args,
+            None,
+            Parallelizer::new(16),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(counts(&one), counts(&many));
+        assert_eq!(counts(&many)[0].iter().map(|c| c.1).sum::<i64>(), 120);
     }
 
     fn counts(state: &PreScoreState) -> Vec<Vec<(String, i64)>> {

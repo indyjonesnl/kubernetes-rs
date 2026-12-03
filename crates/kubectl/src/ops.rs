@@ -160,13 +160,43 @@ pub async fn list_value(
     all_namespaces: bool,
     query: &str,
 ) -> Result<Vec<Value>> {
-    let path = format!("{}{}", list_path(m, namespace, all_namespaces), query);
-    let list: Value = client.get::<Value>(&path).await.map_err(map_get_error)?;
-    Ok(list
-        .get("items")
-        .and_then(|i| i.as_array())
-        .cloned()
-        .unwrap_or_default())
+    let base = format!("{}{}", list_path(m, namespace, all_namespaces), query);
+    let mut items: Vec<Value> = Vec::new();
+    let mut cont = String::new();
+    loop {
+        let path = with_continue(&base, &cont);
+        let list: Value = client.get::<Value>(&path).await.map_err(map_get_error)?;
+        if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
+            items.extend(i.iter().cloned());
+        }
+        cont = list_continue(&list);
+        if cont.is_empty() {
+            return Ok(items);
+        }
+    }
+}
+
+/// `metadata.continue` of a list or Table response (empty when exhausted).
+pub fn list_continue(list: &Value) -> String {
+    list.pointer("/metadata/continue")
+        .and_then(|c| c.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// `path` with `continue=<token>` appended. A no-op for an empty token, so an
+/// unchunked request (no `limit`) is one GET: the server only returns a
+/// continue token when a limit was sent (`RequestChunksOf`,
+/// cli-runtime/pkg/resource/builder.go).
+pub fn with_continue(path: &str, token: &str) -> String {
+    if token.is_empty() {
+        return path.to_string();
+    }
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!(
+        "{path}{sep}continue={}",
+        crate::commands::get::urlencoding::encode(token)
+    )
 }
 
 /// GET a resource collection asking the server for a `meta.k8s.io` Table
@@ -180,11 +210,33 @@ pub async fn list_table(
     all_namespaces: bool,
     query: &str,
 ) -> Result<Value> {
-    let path = format!("{}{}", list_path(m, namespace, all_namespaces), query);
-    client
-        .get_with_accept(&path, crate::printers::table::TABLE_ACCEPT)
-        .await
-        .map_err(map_get_error)
+    let base = format!("{}{}", list_path(m, namespace, all_namespaces), query);
+    let mut merged: Option<Value> = None;
+    let mut cont = String::new();
+    loop {
+        let path = with_continue(&base, &cont);
+        let page: Value = client
+            .get_with_accept(&path, crate::printers::table::TABLE_ACCEPT)
+            .await
+            .map_err(map_get_error)?;
+        cont = list_continue(&page);
+        match merged.as_mut() {
+            None => merged = Some(page),
+            Some(acc) => {
+                // Later pages only contribute rows (or items for a plain list).
+                for key in ["rows", "items"] {
+                    if let Some(extra) = page.get(key).and_then(|r| r.as_array()).cloned() {
+                        if let Some(dst) = acc.get_mut(key).and_then(|r| r.as_array_mut()) {
+                            dst.extend(extra);
+                        }
+                    }
+                }
+            }
+        }
+        if cont.is_empty() {
+            return Ok(merged.unwrap_or(Value::Null));
+        }
+    }
 }
 
 /// DELETE a single resource by name.

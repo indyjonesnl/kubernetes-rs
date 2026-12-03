@@ -217,3 +217,51 @@ impl super::linux::DbusInhibiter for DBusCon {
         override_inhibit_delay(inhibit_delay_max)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // Port of the file contents written by `OverrideInhibitDelay`
+    // (inhibit_linux.go:179-200); upstream has no unit test for it because
+    // the directory is a package constant, so this pins the format.
+    #[test]
+    fn override_inhibit_delay_writes_logind_dropin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("logind.conf.d");
+        override_inhibit_delay_in(&dir, Duration::from_secs(90)).unwrap();
+        let path = dir.join(KUBELET_LOGIND_CONF);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Kubelet logind override\n[Login]\nInhibitDelayMaxSec=90\n"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
+    fn override_inhibit_delay_overwrites_and_rounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        override_inhibit_delay_in(tmp.path(), Duration::from_secs(30)).unwrap();
+        // `%.0f` rounds to the nearest second.
+        override_inhibit_delay_in(tmp.path(), Duration::from_millis(1600)).unwrap();
+        let got = std::fs::read_to_string(tmp.path().join(KUBELET_LOGIND_CONF)).unwrap();
+        assert!(got.contains("InhibitDelayMaxSec=2\n"), "{got}");
+        assert!(!got.contains("=30"));
+    }
+
+    #[test]
+    fn release_inhibit_lock_closes_fd_and_errors_on_bad_fd() {
+        use std::os::fd::IntoRawFd;
+        let f = std::fs::File::open("/dev/null").unwrap();
+        let fd = f.into_raw_fd() as u32;
+        release_inhibit_lock(InhibitLock(fd)).unwrap();
+        // Already closed: close(2) now fails with EBADF.
+        let err = release_inhibit_lock(InhibitLock(fd)).unwrap_err();
+        assert!(
+            err.contains("unable to close systemd inhibitor lock"),
+            "{err}"
+        );
+    }
+}

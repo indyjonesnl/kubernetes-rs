@@ -258,6 +258,14 @@ enum Commands {
         #[arg(long, default_value = "")]
         serviceaccount: String,
 
+        /// An inline JSON override for the generated object
+        #[arg(long, default_value = "")]
+        overrides: String,
+
+        /// The method used to override the generated object: json, merge, or strategic.
+        #[arg(long, default_value = "merge")]
+        override_type: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -1337,6 +1345,8 @@ async fn main() -> Result<()> {
             requests,
             limits,
             serviceaccount,
+            overrides,
+            override_type,
             extra_args,
         } => {
             commands::run::execute(
@@ -1355,6 +1365,8 @@ async fn main() -> Result<()> {
                     requests,
                     limits,
                     serviceaccount,
+                    overrides,
+                    override_type,
                     command,
                     args: extra_args,
                     ..Default::default()

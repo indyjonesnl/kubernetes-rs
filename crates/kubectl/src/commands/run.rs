@@ -28,6 +28,29 @@ pub struct RunPodParams {
     /// `--command`: use the extra args as `command` instead of `args`.
     pub command: bool,
     pub args: Vec<String>,
+    /// `--overrides`: inline JSON applied to the generated Pod.
+    pub overrides: String,
+    /// `--override-type`: `json`, `merge` (default) or `strategic`.
+    pub override_type: String,
+}
+
+/// `Overrider.Apply` (`staging/src/k8s.io/kubectl/pkg/cmd/util/override_options.go`
+/// with `JSONPatch`/`Merge`/`StrategicMerge` in `cmd/util/helpers.go:572-627`).
+/// An empty fragment returns the object unchanged; an empty type is `merge`.
+pub fn apply_overrides(obj: &Value, overrides: &str, override_type: &str) -> Result<Value> {
+    use kubernetes_rs_common::patch::{apply_patch, PatchType};
+    if overrides.is_empty() {
+        return Ok(obj.clone());
+    }
+    let patch_type = match override_type {
+        "" | "merge" => PatchType::JsonMergePatch,
+        "json" => PatchType::JsonPatch,
+        "strategic" => PatchType::StrategicMergePatch,
+        other => anyhow::bail!("invalid override type: {}", other),
+    };
+    let patch: Value = serde_json::from_str(overrides)
+        .map_err(|e| anyhow::anyhow!("invalid override fragment: {}", e))?;
+    apply_patch(obj, &patch, patch_type).map_err(|e| anyhow::anyhow!("{}", e))
 }
 
 /// `getRestartPolicy` (`pkg/cmd/run/run.go:515`).
@@ -218,6 +241,8 @@ pub async fn execute(
     params.restart = restart;
     let name = params.name.clone();
     let mut pod = generate_pod(&params)?;
+    // createGeneratedObject: the overrider runs right after Generate.
+    pod = apply_overrides(&pod, &params.overrides, &params.override_type)?;
     pod["metadata"]["namespace"] = json!(namespace);
 
     // Handle dry-run

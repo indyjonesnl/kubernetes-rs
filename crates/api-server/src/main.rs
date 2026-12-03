@@ -655,6 +655,19 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
+    // `--tracing-config-file` stops startup.
+    if let Some(f) = args
+        .upstream
+        .tracing_config_file
+        .as_deref()
+        .filter(|f| !f.is_empty())
+    {
+        // Span export (tracing.NewProvider) is not implemented; the file is
+        // validated only.
+        kubernetes_rs_api_server::tracing_config::load_tracing_config(f)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).

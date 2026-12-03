@@ -139,6 +139,62 @@ fn serve_aggregated_discovery(
     })
 }
 
+/// Whether the plain (non-aggregated) discovery documents should be written as
+/// YAML: the first acceptable clause, highest q first, is `application/yaml`
+/// (`NegotiateOutputMediaType` over the YAML-capable serializers,
+/// apimachinery/pkg/runtime/serializer/negotiation/negotiate.go; JSON is the
+/// default and wins `*/*`).
+fn wants_yaml(headers: &HeaderMap) -> bool {
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let mut clauses: Vec<(f32, &str)> = accept
+        .split(',')
+        .map(|c| {
+            let mut it = c.split(';');
+            let media = it.next().unwrap_or("").trim();
+            let q = it
+                .filter_map(|p| p.trim().strip_prefix("q="))
+                .find_map(|q| q.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            (q, media)
+        })
+        .filter(|(q, _)| *q > 0.0)
+        .collect();
+    // Stable: equal q keeps the client's order.
+    clauses.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_, media) in clauses {
+        match media {
+            "application/yaml" => return true,
+            "application/json" | "application/*" | "*/*" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `WriteObjectNegotiated` for the plain discovery documents: JSON by default,
+/// YAML when asked for.
+fn plain_discovery_response<T: Serialize>(headers: &HeaderMap, obj: &T) -> Response {
+    let (content_type, body) = if wants_yaml(headers) {
+        (
+            "application/yaml",
+            serde_yaml::to_string(obj).unwrap_or_default().into_bytes(),
+        )
+    } else {
+        (
+            "application/json",
+            serde_json::to_vec(obj).unwrap_or_default(),
+        )
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, body.len().to_string())
+        .body(Body::from(body))
+        .unwrap()
+}
+
 /// GET /api
 /// Returns the list of API versions available at /api/v1
 pub async fn get_core_api(headers: HeaderMap) -> Response {
@@ -182,13 +238,7 @@ pub async fn get_core_api(headers: HeaderMap) -> Response {
         }],
     };
 
-    let json_bytes = serde_json::to_vec(&api_versions).unwrap_or_default();
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::CONTENT_LENGTH, json_bytes.len().to_string())
-        .body(Body::from(json_bytes))
-        .unwrap()
+    plain_discovery_response(&headers, &api_versions)
 }
 
 /// List groups registered via APIService objects from storage.
@@ -957,7 +1007,7 @@ pub async fn get_api_groups(
         groups,
     };
 
-    (StatusCode::OK, Json(api_group_list)).into_response()
+    plain_discovery_response(&headers, &api_group_list)
 }
 
 /// One `APIGroup` per group name (`/apis` lists each group once): a CRD group
@@ -2536,12 +2586,12 @@ pub async fn get_api_group(
 
 /// GET /version
 /// Returns the version information for the server
-pub async fn get_version() -> (StatusCode, Json<VersionInfo>) {
+pub async fn get_version(headers: HeaderMap) -> Response {
     // `routes.Version{Version: c.EffectiveVersion.Info()}`
     // (apiserver/pkg/server/config.go:1129).
     let version_info = kubernetes_rs_common::compatibility::current_effective_version().info();
 
-    (StatusCode::OK, Json(version_info))
+    plain_discovery_response(&headers, &version_info)
 }
 
 /// APIResourceList is the list of APIResources available at a particular group/version
@@ -5550,6 +5600,45 @@ pub async fn get_apiregistration_v1_resources() -> (StatusCode, Json<APIResource
 }
 
 #[cfg(test)]
+mod yaml_negotiation_tests {
+    use super::*;
+
+    fn h(accept: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::ACCEPT, accept.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn yaml_only_when_it_is_the_preferred_acceptable_type() {
+        assert!(wants_yaml(&h("application/yaml")));
+        assert!(wants_yaml(&h("application/json;q=0.5, application/yaml")));
+        assert!(!wants_yaml(&h("application/json, application/yaml")));
+        assert!(!wants_yaml(&h("*/*")));
+        assert!(!wants_yaml(&HeaderMap::new()));
+        assert!(!wants_yaml(&h("application/yaml;q=0")));
+    }
+
+    #[tokio::test]
+    async fn version_is_served_as_yaml_on_request() {
+        let resp = get_version(h("application/yaml")).await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/yaml"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("gitVersion:"));
+        let resp = get_version(HeaderMap::new()).await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+    }
+}
+
+#[cfg(test)]
 mod listed_paths_tests {
     use super::*;
 
@@ -5672,9 +5761,12 @@ mod tests {
     /// /version carries the emulation + min-compatibility fields.
     #[tokio::test]
     async fn version_endpoint_carries_emulation_fields() {
-        let (status, Json(info)) = get_version().await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::to_value(info).unwrap();
+        let resp = get_version(HeaderMap::new()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["major"], "1");
         assert_eq!(v["minor"], "35");
         assert_eq!(v["emulationMajor"], "1");

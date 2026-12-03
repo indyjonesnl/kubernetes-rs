@@ -675,6 +675,7 @@ async fn async_main() -> Result<()> {
         // The all-in-one binary hands the api-server's signing key to the
         // controller-manager, as kube-controller-manager's
         // `--service-account-private-key-file` (service_accounts.go:47-77).
+        sar_reviewer: None,
         service_account_private_key_file: args
             .service_account
             .service_account_signing_key_file

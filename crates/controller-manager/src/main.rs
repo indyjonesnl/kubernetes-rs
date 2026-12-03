@@ -916,6 +916,7 @@ fn api_mode_config(
         // -> `spawn_controllers`), so `--service-account-private-key-file`
         // must reach it here; `main` already loaded it once to fail fast
         // (`newServiceAccountTokenController`, service_accounts.go:55-58).
+        sar_reviewer: None,
         service_account_private_key_file: args
             .service_account_private_key_file
             .as_deref()

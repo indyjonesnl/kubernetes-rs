@@ -75,6 +75,12 @@ pub fn default_projected_service_account_tokens(
     }
 }
 
+/// `SetDefaults_TokenRequestSpec` (`pkg/apis/authentication/v1/defaults.go:28`):
+/// `expirationSeconds` is one hour when unset.
+pub fn default_token_request_spec(obj: &mut crate::resources::authentication::TokenRequestSpec) {
+    obj.expiration_seconds.get_or_insert(60 * 60);
+}
+
 /// Default every missing container request from the matching limit, across
 /// `spec.containers` and `spec.initContainers`.
 ///

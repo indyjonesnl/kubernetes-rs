@@ -125,6 +125,10 @@ pub async fn create_token_request(
     );
     let sa: kubernetes_rs_common::resources::ServiceAccount = state.storage.get(&sa_key).await?;
 
+    // SetDefaults_TokenRequestSpec (authentication/v1/defaults.go:28): runs at
+    // decode upstream, so the echoed spec carries `expirationSeconds: 3600`.
+    kubernetes_rs_common::defaults::default_token_request_spec(&mut token_request.spec);
+
     // Calculate expiration time
     let expiration_seconds = token_request.spec.expiration_seconds.unwrap_or(3600);
 

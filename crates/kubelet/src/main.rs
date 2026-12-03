@@ -206,6 +206,16 @@ struct Args {
     #[arg(long)]
     tls_private_key_file: Option<String>,
 
+    /// `--tls-cipher-suites` (options.go:411): comma-separated TLS 1.2 cipher
+    /// suite names for the kubelet server; overrides `tlsCipherSuites`.
+    #[arg(long, value_delimiter = ',')]
+    tls_cipher_suites: Option<Vec<String>>,
+
+    /// `--tls-min-version` (options.go:417): `VersionTLS12` or `VersionTLS13`;
+    /// overrides `tlsMinVersion`.
+    #[arg(long)]
+    tls_min_version: Option<String>,
+
     /// `--client-ca-file` (options.go:389): PEM bundle for x509 client
     /// certificate authentication.
     #[arg(long)]
@@ -924,6 +934,24 @@ async fn main() -> Result<()> {
         (!authn_config.client_ca_file.is_empty()).then(|| authn_config.client_ca_file.clone());
     let tls_cert_file = args.tls_cert_file.clone();
     let tls_private_key_file = args.tls_private_key_file.clone();
+    // Flags override the config file (`kubeletFlags` applied over
+    // `KubeletConfiguration`).
+    let tls_cipher_suites = args
+        .tls_cipher_suites
+        .clone()
+        .or_else(|| {
+            config_file
+                .as_ref()
+                .and_then(|c| c.tls_cipher_suites.clone())
+        })
+        .unwrap_or_default();
+    let tls_min_version = args
+        .tls_min_version
+        .clone()
+        .or_else(|| config_file.as_ref().and_then(|c| c.tls_min_version.clone()))
+        .unwrap_or_default();
+    // server.go InitializeTLS: parse (and fail startup) before serving.
+    let tls_policy = serving_tls::tls_policy(&tls_cipher_suites, &tls_min_version)?;
     tokio::spawn(async move {
         let _keep_auth_stop = _auth_stop_tx;
         let app = server::build_server_router(
@@ -962,10 +990,11 @@ async fn main() -> Result<()> {
             (None, None) => None,
             _ => panic!("--tls-cert-file and --tls-private-key-file must be set together"),
         };
-        let tls = serving_tls::kubelet_serving_tls_with_options(
+        let tls = serving_tls::kubelet_serving_tls_with_policy(
             &tls_node_name,
             client_ca_file.as_deref(),
             tls_files,
+            Some(&tls_policy),
         )
         .expect("build kubelet serving TLS config");
         axum_server::bind_rustls(addr, tls.clone())

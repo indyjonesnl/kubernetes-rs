@@ -20,7 +20,8 @@ use crate::validation::metav1::{
 };
 use crate::validation::pod_spec_extra::validate_node_name;
 use crate::validation::service::{
-    is_valid_ip, is_valid_ip_for_legacy_field, parse_ip_sloppy, validate_endpoint_ip,
+    is_valid_ip, is_valid_ip_for_legacy_field_with, parse_ip_sloppy,
+    strict_ip_cidr_validation_enabled, validate_endpoint_ip,
 };
 
 /// `netutils.IsIPv4String`: `net.IP.To4() != nil`, true for IPv4-mapped IPv6.
@@ -147,6 +148,12 @@ fn validate_port<'a>(
 
 /// Validate an `EndpointSlice`. Mirrors the core of upstream `ValidateEndpointSlice`.
 pub fn validate_endpoint_slice(slice: &EndpointSlice) -> ErrorList {
+    validate_endpoint_slice_strict(slice, strict_ip_cidr_validation_enabled())
+}
+
+/// [`validate_endpoint_slice`] with an explicit `StrictIPCIDRValidation`
+/// (the upstream tests set the gate per case, validation_test.go:709).
+pub fn validate_endpoint_slice_strict(slice: &EndpointSlice, strict_ip: bool) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
     // validateAddressType (validation.go:203-213): Required when empty,
@@ -219,7 +226,7 @@ pub fn validate_endpoint_slice(slice: &EndpointSlice) -> ErrorList {
             let p = addr_path.index(j);
             match slice.address_type.as_str() {
                 "IPv4" => {
-                    let ip_errs = is_valid_ip_for_legacy_field(&p, addr, &[]);
+                    let ip_errs = is_valid_ip_for_legacy_field_with(&p, addr, strict_ip, &[]);
                     if !ip_errs.is_empty() {
                         errs.extend(ip_errs);
                     } else {

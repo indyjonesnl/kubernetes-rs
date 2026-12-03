@@ -10,6 +10,7 @@ pub mod cpuset;
 pub mod credentialprovider;
 pub mod credentialprovider_plugin;
 pub mod cri_runtime;
+pub mod devicemanager;
 pub mod downward_api;
 pub mod events;
 pub mod eviction;

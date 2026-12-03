@@ -63,7 +63,13 @@ pub trait ListWatch<T>: Send + Sync {
 #[derive(Clone, Debug)]
 pub enum StoreEvent<T> {
     Added(T),
-    Modified(T),
+    /// `OnUpdate(oldObj, newObj)` (controller.go `ResourceEventHandlerFuncs`):
+    /// `old` is the object the store held before this event, `None` when the
+    /// store had no entry for the key (e.g. a Modified for an unseen object).
+    Modified {
+        old: Option<T>,
+        new: T,
+    },
     Deleted(T),
 }
 
@@ -249,11 +255,12 @@ where
                     let _ = self.tx.send(StoreEvent::Added(obj));
                 }
                 WatchEvent::Modified(obj) => {
-                    self.store
+                    let old = self
+                        .store
                         .write()
                         .unwrap()
                         .insert((self.key_fn)(&obj), obj.clone());
-                    let _ = self.tx.send(StoreEvent::Modified(obj));
+                    let _ = self.tx.send(StoreEvent::Modified { old, new: obj });
                 }
                 WatchEvent::Deleted(obj) => {
                     self.store.write().unwrap().remove(&(self.key_fn)(&obj));

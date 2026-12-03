@@ -185,10 +185,14 @@ async fn watch_events_mutate_store_and_emit() {
     r.sync_once().await.unwrap();
     assert!(r.store().get("b").is_none()); // added, modified, then deleted
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Added(_)));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Modified(_)
-    ));
+    // `OnUpdate(old, new)`: the Modified event carries the previous object.
+    match events.try_recv().unwrap() {
+        StoreEvent::Modified { old, new } => {
+            assert_eq!(old.map(|o| o.v), Some(1));
+            assert_eq!(new.v, 2);
+        }
+        other => panic!("expected Modified, got {other:?}"),
+    }
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Deleted(_)));
 }
 

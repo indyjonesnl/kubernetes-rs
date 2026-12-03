@@ -233,7 +233,9 @@ fn spawn_api_feed<T: Watched>(
             match sub.recv().await {
                 // The reflector's initial list does not emit, so a modify of a
                 // key never seen is surfaced as the add the informer reported.
-                Ok(StoreEvent::Added(o) | StoreEvent::Modified(o)) => handler.on_upsert(o),
+                Ok(StoreEvent::Added(o) | StoreEvent::Modified { new: o, .. }) => {
+                    handler.on_upsert(o)
+                }
                 Ok(StoreEvent::Deleted(o)) => handler.on_delete(o),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     handler.resync(reflector.store().items());

@@ -189,7 +189,7 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
     /// no `AddFunc`.
     pub fn on_config_map_event(event: &StoreEvent<Value>) -> Enqueue {
         let cm = match event {
-            StoreEvent::Modified(cm) | StoreEvent::Deleted(cm) => cm,
+            StoreEvent::Modified { new: cm, .. } | StoreEvent::Deleted(cm) => cm,
             StoreEvent::Added(_) => return Enqueue::Ignore,
         };
         if !is_root_ca_config_map(cm) {
@@ -205,10 +205,10 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
     pub fn on_namespace_event(event: &StoreEvent<Namespace>) -> Enqueue {
         match event {
             StoreEvent::Added(ns) => Enqueue::Namespace(ns.metadata.name.clone()),
-            StoreEvent::Modified(ns) if is_active(ns) => {
+            StoreEvent::Modified { new: ns, .. } if is_active(ns) => {
                 Enqueue::Namespace(ns.metadata.name.clone())
             }
-            StoreEvent::Modified(_) | StoreEvent::Deleted(_) => Enqueue::Ignore,
+            StoreEvent::Modified { .. } | StoreEvent::Deleted(_) => Enqueue::Ignore,
         }
     }
 

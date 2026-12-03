@@ -1877,6 +1877,16 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
+                                // dispatcher.go:200-203 runs before the
+                                // fail-open `continue`: an IfNeeded webhook is
+                                // reinvocable although its call failed.
+                                if matches!(
+                                    webhook.reinvocation_policy,
+                                    Some(ReinvocationPolicy::IfNeeded)
+                                ) {
+                                    reinvoke_ctx
+                                        .add_reinvocable_webhook_to_previously_invoked(webhook_uid);
+                                }
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(

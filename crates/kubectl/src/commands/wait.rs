@@ -271,6 +271,15 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
     let overall_deadline = deadline;
     let mapper = RestMapper::from_server(client).await?;
     let (want_type, names) = split_args(args.resources)?;
+    // `LabelSelectorParam` after `SelectAllParam` (builder.go:498-500).
+    if let (true, Some(sel)) = (args.all, args.selector) {
+        if !sel.trim().is_empty() {
+            anyhow::bail!(
+                "found non-empty label selector \"{}\" with previously set 'all' parameter. ",
+                sel.trim()
+            );
+        }
+    }
 
     let is_delete = matches!(cond, WaitFor::Delete);
     let mut targets: Vec<Target> = Vec::new();
@@ -338,7 +347,11 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             if Instant::now() >= deadline {
                 anyhow::bail!("timed out waiting for the condition");
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            // The context deadline bounds the poll; never sleep past it.
+            tokio::time::sleep(
+                POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
             continue 'discover;
         }
         break;
@@ -422,7 +435,10 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             if Instant::now() >= deadline {
                 return Err(timed_out());
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::time::sleep(
+                POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
         }
         match (&last_obj, args.output.is_empty()) {
             (Some(o), false) => print!(

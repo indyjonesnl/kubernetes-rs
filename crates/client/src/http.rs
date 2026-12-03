@@ -557,6 +557,60 @@ impl ApiClient {
         client_key_pem: Option<Vec<u8>>,
         token: Option<String>,
     ) -> Result<Self> {
+        Self::with_tls_server_name(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            None,
+        )
+    }
+
+    /// [`Self::with_tls`] with a `tls-server-name` override
+    /// (`rest.TLSClientConfig.ServerName`, rest/config.go; kubeconfig
+    /// `cluster.tls-server-name`). client-go sets `tls.Config.ServerName`,
+    /// which is both the SNI and the name the server certificate is verified
+    /// against. reqwest cannot set that independently of the URL host, so the
+    /// request URL's host becomes `server_name`, DNS for that name is pinned to
+    /// the original host's address (`ClientBuilder::resolve`), and the original
+    /// authority is sent as the `Host` header (HTTP/1.1; HTTP/2 uses the
+    /// URL's authority). An empty `server_name` is "unset", as upstream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_tls_server_name(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        tls_server_name: Option<&str>,
+    ) -> Result<Self> {
+        let mut pinned: Option<(String, std::net::SocketAddr)> = None;
+        let mut host_header: Option<String> = None;
+        let mut base_url = base_url.to_string();
+        if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
+            let mut url = reqwest::Url::parse(&base_url)
+                .with_context(|| format!("parsing server URL {base_url:?}"))?;
+            if url.host_str() != Some(name) {
+                let addr = url
+                    .socket_addrs(|| Some(443))
+                    .with_context(|| format!("resolving {base_url:?} for tls-server-name"))?
+                    .into_iter()
+                    .next()
+                    .with_context(|| format!("no address for {base_url:?}"))?;
+                host_header = Some(match url.port() {
+                    Some(p) => format!("{}:{p}", url.host_str().unwrap_or_default()),
+                    None => url.host_str().unwrap_or_default().to_string(),
+                });
+                url.set_host(Some(name))
+                    .with_context(|| format!("invalid tls-server-name {name:?}"))?;
+                pinned = Some((name.to_string(), addr));
+                base_url = url.as_str().trim_end_matches('/').to_string();
+            }
+        }
+        let base_url = base_url.as_str();
         // Resolve the optional client identity up front so a cert/key mismatch
         // fails fast (and only once, not per build_client call). A client cert
         // and its key must be supplied together.
@@ -604,6 +658,9 @@ impl ApiClient {
             if let Some(t) = total_timeout {
                 builder = builder.timeout(t);
             }
+            if let Some((name, addr)) = &pinned {
+                builder = builder.resolve(name, *addr);
+            }
             builder.build().context("Failed to build HTTP client")
         };
 
@@ -620,7 +677,9 @@ impl ApiClient {
             default_user_agent: None,
             user_agent: None,
             basic_auth: None,
-            extra_headers: Vec::new(),
+            extra_headers: host_header
+                .map(|h| vec![("Host".to_string(), h)])
+                .unwrap_or_default(),
             exec_auth: None,
         })
     }
@@ -731,7 +790,7 @@ impl ApiClient {
     /// (`Impersonate-User`, `Impersonate-Uid`, `Impersonate-Group`,
     /// `Impersonate-Extra-*`). Repeated names are all sent.
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
-        self.extra_headers = headers;
+        self.extra_headers.extend(headers);
         self
     }
 

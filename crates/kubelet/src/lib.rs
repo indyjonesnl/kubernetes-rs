@@ -40,6 +40,7 @@ pub mod pod_dirs;
 pub mod pod_phase;
 pub mod pod_status;
 pub mod podcertificate;
+pub mod podresources;
 pub mod poll;
 pub mod preemption;
 pub mod qos_policy;

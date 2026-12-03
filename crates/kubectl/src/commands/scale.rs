@@ -2,7 +2,9 @@
 //! `kubectl/pkg/scale/scale.go` (`genericScaler.Scale` / `ScaleSimple`).
 
 use crate::discovery::{ResourceMapping, RestMapper};
-use crate::ops::{label_selector_query, list_value, resource_label, value_name, value_namespace};
+use crate::ops::{
+    build_path, label_selector_query, list_value, resource_label, value_name, value_namespace,
+};
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::api_status::is_conflict;
 use kubernetes_rs_client::http::{ApiClient, GetError};
@@ -152,7 +154,7 @@ async fn scale_one(
                 break;
             }
             if start.elapsed() >= a.timeout {
-                bail!("timed out waiting for the condition");
+                bail!("timed out waiting for {name:?} to be synced");
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -218,7 +220,17 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
         _ => "",
     };
     for (m, ns, name) in &targets {
-        if a.dry_run.as_deref() != Some("client") {
+        if a.dry_run.as_deref() == Some("client") {
+            // `DryRunClient`: the builder already resolved the object
+            // (scale.go:240-245), so a missing target is an error.
+            client
+                .get::<Value>(&build_path(m, Some(ns), Some(name)))
+                .await
+                .map_err(|e| match e {
+                    GetError::NotFound(s) => anyhow::Error::from(s),
+                    GetError::Other(e) => e,
+                })?;
+        } else {
             scale_one(client, a, m, ns, name).await?;
         }
         println!("{} scaled{suffix}", resource_label(m, name));

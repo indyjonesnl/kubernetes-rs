@@ -1525,7 +1525,16 @@ async fn main() -> Result<()> {
                 all,
                 selector,
                 timeout: commands::exec::parse_go_duration(&timeout)?,
-                dry_run: dry_run.filter(|d| d != "none"),
+                // `cmdutil.GetDryRunStrategy`: an invalid value is an error,
+                // never a real scale; true/unchanged mean client.
+                dry_run: match dry_run {
+                    None => None,
+                    Some(d) => match commands::drain::DryRunStrategy::parse(&d)? {
+                        commands::drain::DryRunStrategy::None => None,
+                        commands::drain::DryRunStrategy::Client => Some("client".to_string()),
+                        commands::drain::DryRunStrategy::Server => Some("server".to_string()),
+                    },
+                },
             };
             commands::scale::execute(&client, &a).await?;
         }

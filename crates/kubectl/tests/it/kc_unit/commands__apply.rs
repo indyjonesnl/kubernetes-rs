@@ -920,4 +920,37 @@ mod tests {
             "annotation must not self-reference"
         );
     }
+
+    #[test]
+    fn plan_set_last_applied_follows_upstream() {
+        use serde_json::json;
+        let file = json!({"kind": "ConfigMap", "metadata": {"name": "c"}, "data": {"a": "1"}});
+        let ann = serde_json::to_string(&file).unwrap();
+        let live_with =
+            json!({"metadata": {"name": "c", "annotations": {LAST_APPLIED_ANNOTATION: ann}}});
+        let live_without = json!({"metadata": {"name": "c"}});
+        // same config: no change
+        assert_eq!(
+            plan_set_last_applied(&live_with, &file, false, "c").unwrap(),
+            SetLastAppliedPlan::NoChange
+        );
+        // missing annotation without --create-annotation
+        assert_eq!(
+            plan_set_last_applied(&live_without, &file, false, "c").unwrap_err().to_string(),
+            "no last-applied-configuration annotation found on resource: c, to create the annotation, run the command with --create-annotation"
+        );
+        // missing annotation with --create-annotation: patch
+        let SetLastAppliedPlan::Patch(p) =
+            plan_set_last_applied(&live_without, &file, true, "c").unwrap()
+        else {
+            panic!("expected patch")
+        };
+        assert_eq!(p["metadata"]["annotations"][LAST_APPLIED_ANNOTATION], ann);
+        // changed config: patch
+        let changed = json!({"kind": "ConfigMap", "metadata": {"name": "c"}, "data": {"a": "2"}});
+        assert!(matches!(
+            plan_set_last_applied(&live_with, &changed, false, "c").unwrap(),
+            SetLastAppliedPlan::Patch(_)
+        ));
+    }
 }

@@ -17,9 +17,15 @@
 //! one minute exec timeout) and `plugins.go` (the process-wide provider
 //! registry and `externalCredentialProviderKeyring`).
 //!
-//! Not ported yet: service account tokens (`serviceAccountProvider`, the
-//! service-account part of the cache and singleflight keys) and the plugin
-//! duration/error and config-hash metrics (`metrics.go`).
+//! Service account support ported as pure functions: `cacheKeyBuilder`,
+//! `generateServiceAccountCacheKey`, `generateCacheKey`,
+//! `generateSingleFlightKey`, `getHashIfNotEmpty` and the annotation
+//! collection of `serviceAccountProvider.getServiceAccountData`.
+//!
+//! Not ported yet: the `TokenRequest` call (`getServiceAccountToken`), wiring
+//! these keys into `PluginProvider` (`perPodPluginProvider`,
+//! `pluginProvider.provide`) and the plugin duration/error and config-hash
+//! metrics (`metrics.go`).
 
 use crate::credentialprovider::{AuthConfig, DockerConfig};
 use anyhow::{anyhow, Result};
@@ -914,4 +920,169 @@ impl ExternalCredentialProviderKeyring {
         }
         keyring.lookup(image)
     }
+}
+
+// ---- plugin.go: service account cache keys --------------------------------
+
+/// `cacheKeyParams`.
+#[derive(Debug, Clone, Default)]
+pub struct CacheKeyParams {
+    pub namespace: String,
+    pub service_account_name: String,
+    pub service_account_uid: String,
+    pub sa_annotations: BTreeMap<String, String>,
+    pub pod_name: String,
+    pub pod_uid: String,
+    pub sa_token_hash: String,
+    /// `kubeletconfig.ServiceAccountTokenCacheType` ("ServiceAccount", "Token"
+    /// or empty).
+    pub cache_type: String,
+}
+
+/// `cacheKeyBuilder`: a `cryptobyte.Builder` that only ever appends uint16
+/// length-prefixed strings and uint32 counts, so the key is unambiguous. The
+/// result is bytes, not text: Go builds a `string` from arbitrary bytes.
+#[derive(Debug, Default)]
+pub struct CacheKeyBuilder {
+    buf: Vec<u8>,
+    /// `cryptobyte` records the first error and `Bytes()` returns it.
+    err: Option<String>,
+}
+
+impl CacheKeyBuilder {
+    /// `newCacheKeyBuilder`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn add_prefixed(&mut self, value: &str) {
+        let Ok(len) = u16::try_from(value.len()) else {
+            self.err
+                .get_or_insert_with(|| "pending child length 65536 exceeds prefix".to_string());
+            return;
+        };
+        self.buf.extend_from_slice(&len.to_be_bytes());
+        self.buf.extend_from_slice(value.as_bytes());
+    }
+
+    /// `addString`.
+    pub fn add_string(mut self, value: &str) -> Self {
+        self.add_prefixed(value);
+        self
+    }
+
+    /// `addAnnotations`: count, then key/value pairs sorted by key
+    /// (`sets.StringKeySet(...).List()`; a `BTreeMap` iterates sorted).
+    pub fn add_annotations(mut self, annotations: &BTreeMap<String, String>) -> Self {
+        self.buf
+            .extend_from_slice(&(annotations.len() as u32).to_be_bytes());
+        for (k, v) in annotations {
+            self.add_prefixed(k);
+            self.add_prefixed(v);
+        }
+        self
+    }
+
+    /// `build`.
+    pub fn build(self) -> Result<Vec<u8>, String> {
+        match self.err {
+            Some(e) => Err(e),
+            None => Ok(self.buf),
+        }
+    }
+}
+
+/// `generateServiceAccountCacheKey`.
+pub fn generate_service_account_cache_key(params: &CacheKeyParams) -> Result<Vec<u8>, String> {
+    let mut builder = CacheKeyBuilder::new()
+        .add_string(&params.namespace)
+        .add_string(&params.service_account_name)
+        .add_string(&params.service_account_uid)
+        .add_annotations(&params.sa_annotations);
+    if params.cache_type == "Token" {
+        builder = builder
+            .add_string("token")
+            .add_string(&params.sa_token_hash);
+    }
+    builder.build()
+}
+
+/// `generateCacheKey`.
+pub fn generate_cache_key(
+    base_key: &[u8],
+    service_account_cache_key: &[u8],
+) -> Result<Vec<u8>, String> {
+    // The inputs are already bytes; `addString` only length-prefixes them.
+    let mut out = Vec::with_capacity(base_key.len() + service_account_cache_key.len() + 4);
+    for part in [base_key, service_account_cache_key] {
+        let len = u16::try_from(part.len())
+            .map_err(|_| format!("pending child length {} exceeds prefix", part.len()))?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(part);
+    }
+    Ok(out)
+}
+
+/// `generateSingleFlightKey`.
+pub fn generate_single_flight_key(
+    image: &str,
+    sa_token_hash: &str,
+    sa_annotations: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
+    CacheKeyBuilder::new()
+        .add_string(image)
+        .add_string(sa_token_hash)
+        .add_annotations(sa_annotations)
+        .build()
+}
+
+/// `getHashIfNotEmpty`: `sha256:<hex>` of the data, or empty for empty data.
+pub fn get_hash_if_not_empty(data: &str) -> String {
+    if data.is_empty() {
+        return String::new();
+    }
+    format!("sha256:{:x}", Sha256::digest(data.as_bytes()))
+}
+
+/// `requiredAnnotationNotFoundError`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredAnnotationNotFound(pub String);
+
+impl std::fmt::Display for RequiredAnnotationNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "required annotation {} not found", self.0)
+    }
+}
+
+impl std::error::Error for RequiredAnnotationNotFound {}
+
+/// `isRequiredAnnotationNotFoundError`.
+pub fn is_required_annotation_not_found_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<RequiredAnnotationNotFound>().is_some()
+}
+
+/// The annotation half of `serviceAccountProvider.getServiceAccountData`: every
+/// required key must be present on the service account (else
+/// [`RequiredAnnotationNotFound`], and the plugin is not invoked); optional keys
+/// are copied when present.
+pub fn collect_service_account_annotations(
+    sa_annotations: &BTreeMap<String, String>,
+    required_keys: &[String],
+    optional_keys: &[String],
+) -> Result<BTreeMap<String, String>, RequiredAnnotationNotFound> {
+    let mut out = BTreeMap::new();
+    for k in required_keys {
+        match sa_annotations.get(k) {
+            Some(v) => {
+                out.insert(k.clone(), v.clone());
+            }
+            None => return Err(RequiredAnnotationNotFound(k.clone())),
+        }
+    }
+    for k in optional_keys {
+        if let Some(v) = sa_annotations.get(k) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(out)
 }

@@ -26,6 +26,9 @@ fn parse_csv(data: &str) -> Result<Vec<Vec<String>>, String> {
     let mut field = String::new();
     let mut in_quotes = false;
     let mut field_started = false;
+    // Just closed a quoted field: only `,`, a line end or EOF may follow
+    // (`encoding/csv` readRecord: `extraneous or missing " in quoted-field`).
+    let mut after_quote = false;
     let mut chars = data.chars().peekable();
     let mut line = 1usize;
     while let Some(c) = chars.next() {
@@ -35,7 +38,12 @@ fn parse_csv(data: &str) -> Result<Vec<Vec<String>>, String> {
                     chars.next();
                     field.push('"');
                 }
-                '"' => in_quotes = false,
+                '"' => {
+                    in_quotes = false;
+                    after_quote = true;
+                }
+                // `\r\n` inside a quoted field is normalised to `\n`.
+                '\r' if chars.peek() == Some(&'\n') => {}
                 '\n' => {
                     line += 1;
                     field.push('\n');
@@ -43,6 +51,15 @@ fn parse_csv(data: &str) -> Result<Vec<Vec<String>>, String> {
                 _ => field.push(c),
             }
             continue;
+        }
+        if after_quote {
+            after_quote = false;
+            let ok = c == ',' || c == '\n' || (c == '\r' && chars.peek() == Some(&'\n'));
+            if !ok {
+                return Err(format!(
+                    "parse error on line {line}: extraneous or missing \" in quoted-field"
+                ));
+            }
         }
         match c {
             '"' if field.is_empty() && !field_started => {
@@ -174,6 +191,28 @@ mod tests {
             "token file 'f' must have at least 3 columns (token, user name, user uid), found 2"
         );
         assert!(TokenFileAuthenticator::from_csv("token4\n", "f").is_err());
+    }
+
+    /// `encoding/csv`: a closing quote must be followed by `,`, a line end or
+    /// EOF; anything else is `extraneous or missing " in quoted-field`.
+    #[test]
+    fn characters_after_closing_quote_are_rejected() {
+        let e = TokenFileAuthenticator::from_csv("\"token\"x,user,uid\n", "f").unwrap_err();
+        assert!(e.contains("extraneous or missing"), "{e}");
+        assert!(TokenFileAuthenticator::from_csv("\"token\",user,uid", "f").is_ok());
+        assert!(TokenFileAuthenticator::from_csv("\"token\",user,\"uid\"\r\n", "f").is_ok());
+    }
+
+    /// `encoding/csv` normalises `\r\n` to `\n` inside quoted fields.
+    #[test]
+    fn crlf_in_quoted_field_is_normalised() {
+        let a = TokenFileAuthenticator::from_csv("tok,user,uid,\"g1\r\ng2\"\r\n", "f").unwrap();
+        assert_eq!(
+            user(&a, "tok").unwrap().2,
+            vec!["g1\ng2".to_string()],
+            "{:?}",
+            user(&a, "tok")
+        );
     }
 
     #[test]

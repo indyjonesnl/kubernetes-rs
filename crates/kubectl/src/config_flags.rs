@@ -213,9 +213,9 @@ pub fn load_from_file(path: &Path) -> std::io::Result<Config> {
         resolve(&mut n.user.client_key);
         resolve(&mut n.user.token_file);
         // ResolveLocalPaths (loader.go:610): an exec command containing a path
-        // separator is relative to the kubeconfig's directory.
+        // separator (`filepath.Separator`) is relative to the kubeconfig directory.
         if let Some(e) = n.user.exec.as_mut() {
-            if e.command.contains('/') {
+            if e.command.contains(std::path::MAIN_SEPARATOR) {
                 resolve(&mut e.command);
             }
             // `SetDefaults_ExecConfig` (clientcmd/api/v1/defaults.go:27-37):

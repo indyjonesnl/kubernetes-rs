@@ -1,3 +1,4 @@
+pub mod canary;
 pub mod config;
 pub mod conntrack;
 pub mod conntrack_sysctl;
@@ -215,6 +216,22 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         )?
         .with_local_detector(local_detector_v4),
     ));
+
+    let _canary_guard = {
+        let force = kube_proxy.lock().await.force_sync_handle();
+        let ops = Arc::new(iptables::IptablesManager::new(
+            config.cluster_cidr.clone(),
+            config.nodeport_range.clone(),
+        ));
+        // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
+        // forceSyncProxyRules, syncPeriod). The reload is picked up by the
+        // periodic resync; the flag defeats the unchanged-state shortcut.
+        canary::spawn_monitor(
+            ops,
+            move || force.store(true, std::sync::atomic::Ordering::SeqCst),
+            std::time::Duration::from_secs(config.sync_interval.max(1)),
+        )
+    };
 
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the

@@ -47,6 +47,7 @@ async fn failed_sync_is_not_cached() {
         iptables: IptablesManager::for_testing(false), // skips initialization/sysctls
         node_name: "n".into(),
         last_sync_hash: 0,
+        force_sync: Default::default(),
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,

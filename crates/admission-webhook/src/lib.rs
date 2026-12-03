@@ -245,11 +245,42 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// transport, timeout, decode or verification failure is not a `StatusError`
 /// to client-go, so the dispatcher builds `NewServiceUnavailable` (503)
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
+/// `CreateAdmissionObjects` (request/admissionreview.go:134-152): the first of
+/// the webhook's `admissionReviewVersions` that is a known version (`v1`,
+/// `v1beta1`) is the version the review is sent and decoded in.
+fn select_review_version(versions: &[String]) -> std::result::Result<&'static str, String> {
+    for v in versions {
+        match v.as_str() {
+            "v1" => return Ok("v1"),
+            "v1beta1" => return Ok("v1beta1"),
+            _ => {}
+        }
+    }
+    Err("could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)".to_string())
+}
+
+/// The review of `request` in the negotiated version, or the
+/// `ErrCallingWebhook` (400, `NewBadRequest("error creating admission
+/// objects")`) of validating/dispatcher.go:258-261.
+fn versioned_review(
+    versions: &[String],
+    request: &AdmissionReviewRequest,
+) -> std::result::Result<AdmissionReview, String> {
+    let version = select_review_version(versions)?;
+    let mut review = AdmissionReview::new_request(request.clone());
+    review.api_version = format!("admission.k8s.io/{version}");
+    Ok(review)
+}
+
 /// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
 /// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
 /// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
-fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
-    if api_version == "admission.k8s.io/v1" && kind == "AdmissionReview" {
+fn response_gvk_mismatch(
+    expected_api_version: &str,
+    api_version: &str,
+    kind: &str,
+) -> Option<String> {
+    if api_version == expected_api_version && kind == "AdmissionReview" {
         return None;
     }
     // `schema.FromAPIVersionAndKind` ignores an apiVersion that
@@ -260,7 +291,7 @@ fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
         _ => ("", ""),
     };
     Some(format!(
-        "expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got {group}/{version}, Kind={kind}"
+        "expected webhook response of {expected_api_version}, Kind=AdmissionReview, got {group}/{version}, Kind={kind}"
     ))
 }
 
@@ -886,9 +917,11 @@ impl AdmissionWebhookClient {
 
         // request/admissionreview.go:46-62 `VerifyAdmissionResponse`: the
         // response must be an admission.k8s.io/v1 AdmissionReview.
-        if let Some(got) =
-            response_gvk_mismatch(&review_response.api_version, &review_response.kind)
-        {
+        if let Some(got) = response_gvk_mismatch(
+            &review.api_version,
+            &review_response.api_version,
+            &review_response.kind,
+        ) {
             return Err(kubernetes_rs_common::Error::Network(got).into());
         }
 
@@ -1108,6 +1141,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             /// the `idx` of :112): a hook failing open on its REST client
             /// still holds its slot.
             index: usize,
+            review_versions: Vec<String>,
         }
 
         let mut invocations = Vec::new();
@@ -1533,6 +1567,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         failure_policy,
                         request,
                         index: relevant_hooks,
+                        review_versions: webhook.admission_review_versions.clone(),
                     });
                     relevant_hooks += 1;
                 }
@@ -1562,7 +1597,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 inv.failure_policy.clone(),
                 inv.index,
             ));
-            let review = AdmissionReview::new_request(inv.request.clone());
+            let review = versioned_review(&inv.review_versions, &inv.request);
             // K8s caBundle is []byte in Go, which JSON-serializes as base64.
             // Try base64 decode first; if that fails, use raw bytes (might already be PEM).
             let ca_data = inv.ca_bundle.as_ref().map(|s| {
@@ -1585,8 +1620,26 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let client = AdmissionWebhookClient::new();
                 let ca_ref = ca_data.as_deref();
                 let t = std::time::Instant::now();
-                let call =
-                    client.call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation);
+                let call = async {
+                    match &review {
+                        Ok(review) => {
+                            client
+                                .call_webhook_cancellable(
+                                    &url,
+                                    review,
+                                    timeout,
+                                    ca_ref,
+                                    cancellation,
+                                )
+                                .await
+                        }
+                        Err(msg) => Err(CallFailure {
+                            error: kubernetes_rs_common::Error::BadRequest(msg.clone()),
+                            code: 400,
+                            canceled: false,
+                        }),
+                    }
+                };
                 // `wd.ValidatingWebhookTracker.Track(do)`
                 // (validating/dispatcher.go:298-301): only the call, not the
                 // `VerifyAdmissionResponse` that follows it (:303).
@@ -2166,7 +2219,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         AdmissionWebhookClient::resolve_webhook_target(raw_url, &self.storage)
                             .await;
                     let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
-                    let review = AdmissionReview::new_request(request.clone());
+                    let review = versioned_review(&webhook.admission_review_versions, &request);
                     // K8s caBundle is []byte → JSON base64. Decode to get PEM.
                     let ca_decoded = webhook.client_config.ca_bundle.as_ref().map(|s| {
                         use base64::Engine;
@@ -2178,18 +2231,27 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `wd.MutatingWebhookTracker.Track(do)`
                     // (mutating/dispatcher.go:298-301).
                     let started = std::time::Instant::now();
-                    let request_uid = review
-                        .request
-                        .as_ref()
-                        .map(|r| r.uid.clone())
-                        .unwrap_or_default();
-                    let call = self.client.call_webhook_cancellable(
-                        &resolved_url,
-                        &review,
-                        timeout,
-                        ca_bundle,
-                        current_request_cancellation(),
-                    );
+                    let request_uid = request.uid.clone();
+                    let call = async {
+                        match &review {
+                            Ok(review) => {
+                                self.client
+                                    .call_webhook_cancellable(
+                                        &resolved_url,
+                                        review,
+                                        timeout,
+                                        ca_bundle,
+                                        current_request_cancellation(),
+                                    )
+                                    .await
+                            }
+                            Err(msg) => Err(CallFailure {
+                                error: kubernetes_rs_common::Error::BadRequest(msg.clone()),
+                                code: 400,
+                                canceled: false,
+                            }),
+                        }
+                    };
                     // Only the call is tracked; `VerifyAdmissionResponse` runs
                     // after `Track` returns (mutating/dispatcher.go:298-314).
                     let call_result = match latency_trackers_from_context() {
@@ -8624,19 +8686,38 @@ mod verify_response_tests {
     fn verifies_uid_and_patch_fields() {
         let v = |m, r: AdmissionReviewResponse| verify_admission_response("w", "u1", m, &r);
         assert_eq!(
-            response_gvk_mismatch("admission.k8s.io/v1", "AdmissionReview"),
+            response_gvk_mismatch(
+                "admission.k8s.io/v1",
+                "admission.k8s.io/v1",
+                "AdmissionReview"
+            ),
             None
         );
         assert_eq!(
-            response_gvk_mismatch("admission.k8s.io/v1beta1", "AdmissionReview").as_deref(),
+            response_gvk_mismatch(
+                "admission.k8s.io/v1beta1",
+                "admission.k8s.io/v1beta1",
+                "AdmissionReview"
+            ),
+            None
+        );
+        assert_eq!(
+            select_review_version(&["v2".into(), "v1beta1".into(), "v1".into()]),
+            Ok("v1beta1")
+        );
+        assert!(select_review_version(&["v2".into()])
+            .unwrap_err()
+            .contains("does not accept known AdmissionReview versions (v1, v1beta1)"));
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1", "admission.k8s.io/v1beta1", "AdmissionReview").as_deref(),
             Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got admission.k8s.io/v1beta1, Kind=AdmissionReview")
         );
         assert_eq!(
-            response_gvk_mismatch("admission.k8s.io/v1/extra", "AdmissionReview").as_deref(),
+            response_gvk_mismatch("admission.k8s.io/v1", "admission.k8s.io/v1/extra", "AdmissionReview").as_deref(),
             Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=AdmissionReview")
         );
         assert_eq!(
-            response_gvk_mismatch("", "").as_deref(),
+            response_gvk_mismatch("admission.k8s.io/v1", "", "").as_deref(),
             Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=")
         );
         assert!(v(true, resp("u1", None, None)).is_ok());

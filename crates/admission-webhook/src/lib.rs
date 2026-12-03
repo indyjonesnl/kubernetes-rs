@@ -127,7 +127,13 @@ fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
     if api_version == "admission.k8s.io/v1" && kind == "AdmissionReview" {
         return None;
     }
-    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    // `schema.FromAPIVersionAndKind` ignores an apiVersion that
+    // `ParseGroupVersion` rejects (more than one `/`): an empty group/version.
+    let (group, version) = match api_version.matches('/').count() {
+        0 => ("", api_version),
+        1 => api_version.split_once('/').unwrap_or_default(),
+        _ => ("", ""),
+    };
     Some(format!(
         "expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got {group}/{version}, Kind={kind}"
     ))
@@ -1273,22 +1279,16 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let client = AdmissionWebhookClient::new();
                 let ca_ref = ca_data.as_deref();
                 let t = std::time::Instant::now();
-                let call = async {
-                    verify_call_result(
-                        &webhook_name,
-                        &uid,
-                        false,
-                        client
-                            .call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation)
-                            .await,
-                    )
-                };
+                let call =
+                    client.call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation);
                 // `wd.ValidatingWebhookTracker.Track(do)`
-                // (validating/dispatcher.go:298-301).
+                // (validating/dispatcher.go:298-301): only the call, not the
+                // `VerifyAdmissionResponse` that follows it (:303).
                 let result = match &trackers {
                     Some(wd) => wd.validating_webhook.track(call).await,
                     None => call.await,
                 };
+                let result = verify_call_result(&webhook_name, &uid, false, result);
                 // The metrics are observed in the per-webhook goroutine
                 // (validating/dispatcher.go:174-209), so every webhook of the
                 // request is counted, not only those before the first denial.
@@ -1819,26 +1819,21 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         .as_ref()
                         .map(|r| r.uid.clone())
                         .unwrap_or_default();
-                    let call = async {
-                        verify_call_result(
-                            &webhook.name,
-                            &request_uid,
-                            true,
-                            self.client
-                                .call_webhook_cancellable(
-                                    &resolved_url,
-                                    &review,
-                                    timeout,
-                                    ca_bundle,
-                                    current_request_cancellation(),
-                                )
-                                .await,
-                        )
-                    };
+                    let call = self.client.call_webhook_cancellable(
+                        &resolved_url,
+                        &review,
+                        timeout,
+                        ca_bundle,
+                        current_request_cancellation(),
+                    );
+                    // Only the call is tracked; `VerifyAdmissionResponse` runs
+                    // after `Track` returns (mutating/dispatcher.go:298-314).
                     let call_result = match latency_trackers_from_context() {
                         Some(wd) => wd.mutating_webhook.track(call).await,
                         None => call.await,
                     };
+                    let call_result =
+                        verify_call_result(&webhook.name, &request_uid, true, call_result);
                     let ignore_client_call_failures =
                         matches!(webhook.failure_policy, Some(FailurePolicy::Ignore));
                     // dispatcher.go:169-191: a failed or denied call is
@@ -7144,6 +7139,10 @@ mod verify_response_tests {
         assert_eq!(
             response_gvk_mismatch("admission.k8s.io/v1beta1", "AdmissionReview").as_deref(),
             Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got admission.k8s.io/v1beta1, Kind=AdmissionReview")
+        );
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1/extra", "AdmissionReview").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=AdmissionReview")
         );
         assert_eq!(
             response_gvk_mismatch("", "").as_deref(),

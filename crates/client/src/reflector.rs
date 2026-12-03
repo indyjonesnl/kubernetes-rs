@@ -90,6 +90,28 @@ fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
         })
 }
 
+/// A handler registration from [`Reflector::subscribe_tracked`].
+pub struct TrackedSubscription<T> {
+    /// The store contents at registration time, to be handled as adds.
+    pub items: Vec<T>,
+    /// Store mutations from registration on.
+    pub rx: broadcast::Receiver<StoreEvent<T>>,
+    tracker: Arc<crate::synctrack::SingleFileTracker>,
+}
+
+impl<T> TrackedSubscription<T> {
+    /// One replayed item has been handled (`SingleFileTracker.Finished`).
+    pub fn processed(&self) {
+        self.tracker.finished();
+    }
+
+    /// `ResourceEventHandlerRegistration.HasSynced`: the reflector has listed
+    /// and every replayed item was marked [`processed`](Self::processed).
+    pub fn has_synced(&self) -> bool {
+        self.tracker.has_synced()
+    }
+}
+
 /// Read view over the reflector's keyed store. `get` clones.
 pub struct Store<T> {
     inner: Arc<RwLock<HashMap<String, T>>>,
@@ -306,6 +328,30 @@ where
         let items = guard.values().cloned().collect();
         drop(guard);
         (items, rx)
+    }
+
+    /// [`Reflector::subscribe_with_replay`] plus per-handler `HasSynced`
+    /// tracking (`sharedIndexInformer.AddEventHandlerWithOptions` returning a
+    /// `ResourceEventHandlerRegistration`, shared_informer.go:645-724, whose
+    /// `HasSynced` is a `synctrack.SingleFileTracker`).
+    ///
+    /// Every replayed item is `start`ed on the tracker; the consumer calls
+    /// [`TrackedSubscription::processed`] once per item it has handled, so the
+    /// registration reports synced only after the initial state was
+    /// *processed*, not merely listed.
+    pub fn subscribe_tracked(self: &Arc<Self>) -> TrackedSubscription<T>
+    where
+        K: Send + Sync + 'static,
+    {
+        let (items, rx) = self.subscribe_with_replay();
+        let upstream = Arc::clone(self);
+        let tracker = Arc::new(crate::synctrack::SingleFileTracker::new(move || {
+            upstream.has_synced()
+        }));
+        for _ in &items {
+            tracker.start();
+        }
+        TrackedSubscription { items, rx, tracker }
     }
 
     /// `Reflector.list` (reflector.go:587-): list at `relistResourceVersion`

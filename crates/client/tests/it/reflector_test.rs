@@ -1158,3 +1158,44 @@ async fn subscribe_with_replay_returns_store_snapshot_then_live_events() {
     // The already-applied watch event is not replayed on the receiver.
     assert!(rx.try_recv().is_err());
 }
+
+// ResourceEventHandlerRegistration.HasSynced (shared_informer.go:645-724):
+// synced only once the replayed initial items were processed.
+#[tokio::test]
+async fn tracked_subscription_syncs_after_replayed_items_are_processed() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    // Registered before the list: nothing to replay, but not synced either
+    // (the reflector itself has not listed).
+    let early = r.subscribe_tracked();
+    assert!(early.items.is_empty());
+    assert!(!early.has_synced());
+
+    r.sync_once().await.unwrap();
+    assert!(early.has_synced());
+
+    // Registered after: two items to replay; synced only once both processed.
+    let late = r.subscribe_tracked();
+    assert_eq!(late.items.len(), 2);
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(late.has_synced());
+}

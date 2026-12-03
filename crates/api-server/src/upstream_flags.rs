@@ -54,6 +54,16 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--cors-allowed-origins` (`options/server_run_options.go`/`serving.go`,
+    /// server_run_options.go): regexps of allowed `Origin` values.
+    #[arg(long, value_delimiter = ',')]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// `--strict-transport-security-directives`: `Strict-Transport-Security`
+    /// directives, e.g. `max-age=31536000,includeSubDomains`.
+    #[arg(long, value_delimiter = ',')]
+    pub strict_transport_security_directives: Vec<String>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -435,6 +445,18 @@ mod tests {
         .unwrap();
         let e = a.upstream.validate().unwrap_err().to_string();
         assert!(e.contains("encryption at rest is not implemented"), "{e}");
+    }
+
+    #[test]
+    fn cors_and_hsts_flags_parse_as_lists() {
+        let a = Args::try_parse_from([
+            "kube-apiserver",
+            "--cors-allowed-origins=https://a\\.test,https://b\\.test",
+            "--strict-transport-security-directives=max-age=31536000,includeSubDomains",
+        ])
+        .unwrap();
+        assert_eq!(a.upstream.cors_allowed_origins.len(), 2);
+        assert_eq!(a.upstream.strict_transport_security_directives.len(), 2);
     }
 
     #[test]

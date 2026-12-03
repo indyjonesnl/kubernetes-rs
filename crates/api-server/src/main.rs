@@ -1026,6 +1026,12 @@ async fn main() -> Result<()> {
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
+    let filters = router::ServerFilters::new(
+        &args.upstream.cors_allowed_origins,
+        &args.upstream.strict_transport_security_directives,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
+    let app = router::with_server_filters(app, &filters);
 
     // Start server (with or without TLS)
     if args.tls {

@@ -995,6 +995,58 @@ macro_rules! filter_latency_started {
 /// inside the filter, observing `apiserver_request_filter_duration_seconds`.
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
+/// The `--cors-allowed-origins` and `--strict-transport-security-directives`
+/// filters (`server/config.go:1059` `WithCORS`, `:1079` `WithHSTS`).
+#[derive(Default, Clone)]
+pub struct ServerFilters {
+    pub cors: Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+    pub hsts: Option<Arc<axum::http::HeaderValue>>,
+}
+
+impl ServerFilters {
+    /// Builds the filters from the flag values. `WithCORS(handler,
+    /// c.CorsAllowedOriginList, nil, nil, nil, "true")` (config.go:1059): the
+    /// default methods, headers and exposed headers, credentials `"true"`.
+    /// An invalid origin pattern is upstream's `klog.Fatalf`, returned as `Err`.
+    pub fn new(
+        cors_allowed_origins: &[String],
+        hsts_directives: &[String],
+    ) -> Result<Self, String> {
+        let cors = kubernetes_rs_middleware::cors::Cors::new(
+            cors_allowed_origins,
+            None,
+            None,
+            None,
+            "true",
+        )?
+        .map(Arc::new);
+        let hsts = kubernetes_rs_middleware::hsts::hsts_header_value(hsts_directives).map(Arc::new);
+        Ok(Self { cors, hsts })
+    }
+}
+
+/// Wraps `app` in the CORS and HSTS filters when configured. CORS is outermost
+/// so a preflight `OPTIONS` is answered before authentication
+/// (config.go:1059 wraps `WithAuthentication`).
+pub fn with_server_filters(app: Router, filters: &ServerFilters) -> Router {
+    let mut app = app;
+    if let Some(hsts) = filters.hsts.clone() {
+        app = app.layer(axum_middleware::from_fn(
+            move |req: axum::extract::Request, next: axum_middleware::Next| {
+                let hsts = hsts.clone();
+                async move { kubernetes_rs_middleware::hsts::with_hsts(Some(hsts), req, next).await }
+            },
+        ));
+    }
+    if let Some(cors) = filters.cors.clone() {
+        app = app.layer(axum_middleware::from_fn_with_state(
+            cors,
+            kubernetes_rs_middleware::cors::with_cors,
+        ));
+    }
+    app
+}
+
 pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.

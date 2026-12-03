@@ -457,6 +457,7 @@ mod conformance_storage_pv_status;
 mod conformance_storage_storageclass;
 mod conformance_storage_volumeattachment;
 mod connect_mutating_admission_test;
+mod cors_hsts_wiring_test;
 mod custom_external_metrics_selectors_test;
 mod custom_metrics_list_shape_test;
 mod custom_metrics_restmapper_test;

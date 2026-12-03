@@ -292,4 +292,37 @@ mod tests {
         assert_eq!(split_port("a:b"), ("a".to_string(), "b".to_string()));
         assert_eq!(split_port("a"), ("a".to_string(), "a".to_string()));
     }
+
+    #[test]
+    fn selector_for_object_follows_selectors_for_object() {
+        use serde_json::json;
+        let svc = json!({"spec": {"selector": {"b": "2", "a": "1"}}});
+        assert_eq!(selector_for_object(&svc, "services").unwrap(), "a=1,b=2");
+        let dep = json!({"spec": {"selector": {
+            "matchLabels": {"app": "x"},
+            "matchExpressions": [{"key": "tier", "operator": "In", "values": ["a", "b"]}, {"key": "env", "operator": "DoesNotExist"}]
+        }}});
+        assert_eq!(
+            selector_for_object(&dep, "deployments").unwrap(),
+            "!env,app=x,tier in (a,b)"
+        );
+        assert!(selector_for_object(&json!({"spec": {}}), "services").is_err());
+    }
+
+    #[test]
+    fn active_pod_rank_prefers_assigned_running_ready() {
+        use kubernetes_rs_common::resources::Pod;
+        let pod = |node: Option<&str>, phase: &str, ready: bool| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "p"},
+                "spec": {"containers": [], "nodeName": node},
+                "status": {"phase": phase, "conditions": [{"type": "Ready", "status": if ready {"True"} else {"False"}}]}
+            }))
+            .unwrap()
+        };
+        let best = pod(Some("n"), "Running", true);
+        assert!(active_pod_rank(&best) > active_pod_rank(&pod(Some("n"), "Running", false)));
+        assert!(active_pod_rank(&best) > active_pod_rank(&pod(Some("n"), "Pending", true)));
+        assert!(active_pod_rank(&best) > active_pod_rank(&pod(None, "Running", true)));
+    }
 }

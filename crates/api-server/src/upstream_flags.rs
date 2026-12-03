@@ -61,11 +61,13 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub allow_privileged: Option<bool>,
 
-    /// `--kubelet-client-certificate` (options.go:143). Accepted, ignored.
+    /// `--kubelet-client-certificate` (options.go:143). Enforced by
+    /// [`kubernetes_rs_streamproxy::set_kubelet_client_paths`] — applied at
+    /// startup by [`UpstreamCompatArgs::apply_kubelet_client_paths`].
     #[arg(long)]
     pub kubelet_client_certificate: Option<String>,
 
-    /// `--kubelet-client-key` (options.go). Accepted, ignored.
+    /// `--kubelet-client-key` (options.go:146). Enforced, see above.
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
 
@@ -119,6 +121,22 @@ pub struct UpstreamCompatArgs {
     /// `--cloud-provider` (options.go). Accepted, ignored.
     #[arg(long)]
     pub cloud_provider: Option<String>,
+}
+
+/// The decision the kubelet client flags amount to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KubeletClientFlags {
+    /// Neither flag: use the env/default resolution.
+    Unset,
+    /// Both flags: the explicit identity.
+    Pair(std::path::PathBuf, std::path::PathBuf),
+    /// Exactly one flag: no client certificate authentication. The supplied
+    /// file is still read when the transport is built (see
+    /// [`UpstreamCompatArgs::apply_kubelet_client_paths`]).
+    NoCertAuth {
+        cert: Option<std::path::PathBuf>,
+        key: Option<std::path::PathBuf>,
+    },
 }
 
 impl UpstreamCompatArgs {
@@ -208,6 +226,66 @@ impl UpstreamCompatArgs {
         self.anonymous_auth.unwrap_or(true)
     }
 
+    /// What the `--kubelet-client-certificate` / `--kubelet-client-key` flags
+    /// ask for (options.go:143-146, `KubeletClientConfig.TLSClientConfig`
+    /// CertFile/KeyFile, kubelet_client.go:118-119). An empty string is unset
+    /// (upstream's default).
+    pub fn kubelet_client_flags(&self) -> KubeletClientFlags {
+        let cert = self
+            .kubelet_client_certificate
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let key = self.kubelet_client_key.as_deref().filter(|s| !s.is_empty());
+        match (cert, key) {
+            (None, None) => KubeletClientFlags::Unset,
+            (Some(c), Some(k)) => KubeletClientFlags::Pair(c.into(), k.into()),
+            // client-go `HasCertAuth()` needs both the certificate and the key.
+            _ => KubeletClientFlags::NoCertAuth {
+                cert: cert.map(Into::into),
+                key: key.map(Into::into),
+            },
+        }
+    }
+
+    /// Apply [`Self::kubelet_client_flags`]: a pair becomes the explicit
+    /// in-process identity (unreadable files then fail the server, like
+    /// upstream's `NewNodeConnectionInfoGetter` -> `transport.New`); less than
+    /// a pair is no certificate authentication, and stays so (the env vars and
+    /// kubeadm default files must not substitute an identity the operator did
+    /// not name); neither flag leaves the env/default resolution in place.
+    ///
+    /// Returns `Ok(true)` when an explicit identity was configured.
+    pub fn apply_kubelet_client_paths(&self) -> Result<bool, String> {
+        match self.kubelet_client_flags() {
+            KubeletClientFlags::Pair(c, k) => {
+                kubernetes_rs_streamproxy::set_kubelet_client_paths(c, k)?;
+                Ok(true)
+            }
+            KubeletClientFlags::NoCertAuth { cert, key } => {
+                // `NewNodeConnectionInfoGetter` builds two transports
+                // (kubelet_client.go:161-168); `makeTransport` sets
+                // `TLS.Insecure = true` for the insecure one (:92-95) and
+                // `transportConfig()` does so whenever there is no CA
+                // (:114-127). `TLSConfigFor` (transport/transport.go:78-86) then
+                // always runs `loadTLSFiles`, which reads CertFile and KeyFile
+                // independently (:213-232): an unreadable file fails startup
+                // even though the half pair authenticates nobody.
+                for (what, path) in [
+                    ("--kubelet-client-certificate", cert),
+                    ("--kubelet-client-key", key),
+                ] {
+                    if let Some(path) = path {
+                        std::fs::read(&path)
+                            .map_err(|e| format!("{what} {}: {e}", path.display()))?;
+                    }
+                }
+                kubernetes_rs_streamproxy::disable_kubelet_client_identity();
+                Ok(false)
+            }
+            KubeletClientFlags::Unset => Ok(false),
+        }
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is
@@ -229,11 +307,6 @@ impl UpstreamCompatArgs {
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
         let given = [
-            (
-                self.kubelet_client_certificate.is_some(),
-                "--kubelet-client-certificate",
-            ),
-            (self.kubelet_client_key.is_some(), "--kubelet-client-key"),
             (self.profiling == Some(true), "--profiling"),
             (
                 self.contention_profiling == Some(true),
@@ -415,14 +488,92 @@ mod tests {
             "0.0.0.0:6443"
         );
         // Accepted-but-inert flags are reported, never silent.
-        // Enforced now, so no longer reported as ignored: --allow-privileged and
-        // the etcd TLS flags.
+        // Enforced now, so no longer reported as ignored: --allow-privileged,
+        // --kubelet-client-certificate, --kubelet-client-key. The kubeadm argv
+        // gives none of the remaining inert flags, so nothing is reported.
+        assert_eq!(a.upstream.ignored_flags().len(), 0);
         let ignored = a.upstream.ignored_flags().join("\n");
-        assert_eq!(a.upstream.ignored_flags().len(), 2);
-        assert!(!ignored.contains("--allow-privileged"));
         assert!(!ignored.contains("--etcd-cafile"));
         assert!(!ignored.contains("--etcd-certfile"));
         assert!(!ignored.contains("--etcd-keyfile"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--allow-privileged"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-certificate"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
+    }
+
+    #[test]
+    fn kubelet_client_paths_wiring() {
+        use KubeletClientFlags::*;
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        // Unset (or empty strings, upstream's default): env/default resolution.
+        assert_eq!(parse(&[]).kubelet_client_flags(), Unset);
+        assert_eq!(
+            parse(&["--kubelet-client-certificate=", "--kubelet-client-key="])
+                .kubelet_client_flags(),
+            Unset
+        );
+        assert_eq!(
+            parse(&[
+                "--kubelet-client-certificate=/c.crt",
+                "--kubelet-client-key=/c.key"
+            ])
+            .kubelet_client_flags(),
+            Pair("/c.crt".into(), "/c.key".into())
+        );
+        // Less than a pair is no cert auth (`HasCertAuth()` needs both), and
+        // must not fall back to the env vars / default files.
+        assert_eq!(
+            parse(&["--kubelet-client-certificate=/x.crt"]).kubelet_client_flags(),
+            NoCertAuth {
+                cert: Some("/x.crt".into()),
+                key: None
+            }
+        );
+        assert_eq!(
+            parse(&["--kubelet-client-key=/x.key"]).kubelet_client_flags(),
+            NoCertAuth {
+                cert: None,
+                key: Some("/x.key".into())
+            }
+        );
+        // Upstream's loadTLSFiles reads each supplied file even though a half
+        // pair authenticates nobody (Insecure is always set on one of the two
+        // transports): unreadable fails, with or without a CA.
+        for extra in [None, Some("--kubelet-certificate-authority=/ca.crt")] {
+            let mut v = vec!["--kubelet-client-certificate=/nonexistent/x.crt"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-certificate"), "{e}");
+            let mut v = vec!["--kubelet-client-key=/nonexistent/x.key"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-key"), "{e}");
+        }
+        // The applying side effects configure process-wide state in
+        // `kubernetes-rs-streamproxy`, so they are not run in this shared test
+        // binary; streamproxy's own tests cover them.
+        // Neither flag is reported as ignored.
+        let a = parse(&["--kubelet-client-key=/x.key"]);
+        assert!(!a
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
     }
 
     #[test]

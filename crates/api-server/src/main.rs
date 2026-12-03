@@ -699,6 +699,20 @@ async fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("--kubelet-certificate-authority: {e}"))?;
     }
 
+    // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    // the kubelet client identity the proxy transport presents to the kubelet.
+    // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
+    // whether or not the flags are set, and fails on an unreadable or invalid
+    // CA or unreadable credential file (`transport.New` error), but not on a
+    // readable malformed pair, which fails per connection (the cert loader is
+    // deferred). So apply the flags, then run the startup half of the transport
+    // build (flags, env, default files; absent default files stay optional).
+    args.upstream
+        .apply_kubelet_client_paths()
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
+    kubernetes_rs_streamproxy::check_kubelet_transport_startup()
+        .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
+
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
     );

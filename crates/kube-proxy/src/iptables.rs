@@ -445,6 +445,8 @@ pub struct IptablesManager {
     /// `proxier.localDetector` (iptables/proxier.go:167): matches traffic from
     /// local pods; the no-op detector until [`Self::with_local_detector`].
     local_detector: crate::localdetector::DetectLocal,
+    /// `masqueradeMark` (proxier.go:263-265): `1 << --iptables-masquerade-bit`.
+    masquerade_mark: String,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
     /// `proxier.nodeIP`: this node's IP of the manager's family (used to allow
@@ -520,6 +522,19 @@ impl IptablesManager {
         self.node_ip = ip;
     }
 
+    /// `--iptables-masquerade-bit` (proxier.go:263-264):
+    /// `masqueradeValue := 1 << uint(masqueradeBit)`, rendered as hex.
+    /// Upstream formats `%#08x`; iptables treats `0x4000` and `0x004000`
+    /// identically, and the unpadded form keeps the default rules unchanged.
+    pub fn with_masquerade_bit(mut self, bit: u32) -> Self {
+        self.set_masquerade_bit(bit);
+        self
+    }
+
+    pub fn set_masquerade_bit(&mut self, bit: u32) {
+        self.masquerade_mark = format!("{:#x}", 1u32 << bit);
+    }
+
     pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
         self.local_detector = detector;
     }
@@ -581,6 +596,7 @@ impl IptablesManager {
             nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
+            masquerade_mark: MASQUERADE_MARK.to_string(),
             recent_available,
             node_ip: None,
             bridge_iface: None,
@@ -656,6 +672,7 @@ impl IptablesManager {
             nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
+            masquerade_mark: MASQUERADE_MARK.to_string(),
             recent_available,
             node_ip: None,
             bridge_iface,
@@ -2637,15 +2654,15 @@ impl IptablesManager {
         // kubeMarkMasqChain rule block.
         rules.push_str(&format!(
             "-A {} -j MARK --or-mark {}\n",
-            MARK_MASQ_CHAIN, MASQUERADE_MARK
+            MARK_MASQ_CHAIN, self.masquerade_mark
         ));
         rules.push_str(&format!(
             "-A {} -m mark ! --mark {}/{} -j RETURN\n",
-            POSTROUTING_CHAIN, MASQUERADE_MARK, MASQUERADE_MARK
+            POSTROUTING_CHAIN, self.masquerade_mark, self.masquerade_mark
         ));
         rules.push_str(&format!(
             "-A {} -j MARK --xor-mark {}\n",
-            POSTROUTING_CHAIN, MASQUERADE_MARK
+            POSTROUTING_CHAIN, self.masquerade_mark
         ));
         rules.push_str(&format!(
             "-A {} -m comment --comment \"kubernetes hostPort traffic requiring SNAT\" -j MASQUERADE\n",

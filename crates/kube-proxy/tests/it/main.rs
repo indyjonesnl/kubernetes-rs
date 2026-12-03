@@ -25,6 +25,7 @@ mod kubeproxy_config;
 mod linebuffer_test;
 mod local_detector_wiring;
 mod localdetector;
+mod masquerade_bit;
 mod metrics_encoding;
 mod node_net_cni_routes;
 mod nodeport_addresses_test;

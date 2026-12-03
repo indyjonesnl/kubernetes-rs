@@ -681,6 +681,7 @@ mod tests {
             dry_run: Some("server".to_string()),
             server_side: true,
             force: true,
+            force_conflicts: false,
             recursive: true,
             field_manager: "custom-manager".to_string(),
             output: Some("json".to_string()),

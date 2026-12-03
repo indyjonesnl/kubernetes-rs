@@ -209,15 +209,20 @@ impl ObjectMeta {
 }
 
 /// TypeMeta describes the type of the object
+///
+/// Both fields are `omitempty` upstream (`staging/src/k8s.io/apimachinery/pkg/
+/// apis/meta/v1/types.go` `TypeMeta`: `json:"kind,omitempty"`,
+/// `json:"apiVersion,omitempty"`), e.g. a StatefulSet's embedded
+/// `volumeClaimTemplates[]` carry no `kind`/`apiVersion` unless set.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeMeta {
     /// Kind is the object's type
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
 
     /// APIVersion defines the versioned schema of the object
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_version: String,
 }
 

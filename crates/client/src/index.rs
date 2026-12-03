@@ -112,10 +112,29 @@ impl<T: Clone> IndexedStore<T> {
     }
 
     /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
-    pub fn insert(&self, key: &str, obj: T) {
+    /// Returns the object previously held under `key`.
+    pub fn insert(&self, key: &str, obj: T) -> Option<T> {
         let mut g = self.write();
         let old = g.items.insert(key.to_string(), obj.clone());
         g.update_indices(old.as_ref(), Some(&obj), key);
+        old
+    }
+
+    /// `List`: a snapshot of all items.
+    pub fn items(&self) -> Vec<T> {
+        self.read().items.values().cloned().collect()
+    }
+
+    /// `ListKeys`: every key currently held.
+    pub fn keys(&self) -> Vec<String> {
+        self.read().items.keys().cloned().collect()
+    }
+
+    /// Run `f` over a snapshot of all items while the store read lock is
+    /// held, so no write can fall between the snapshot and `f`.
+    pub fn items_locked<R>(&self, f: impl FnOnce(Vec<T>) -> R) -> R {
+        let g = self.read();
+        f(g.items.values().cloned().collect())
     }
 
     /// `Delete`.

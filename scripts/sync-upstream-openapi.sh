@@ -5,7 +5,7 @@
 # Upstream publishes the generated OpenAPI documents under
 # api/openapi-spec/ (kube-openapi `pkg/builder` output of
 # zz_generated.openapi.go). We vendor, per group-version, only the
-# `components.schemas` map of the v3 document of every group-version the
+# `components.schemas` and `paths` maps of the v3 document of every group-version the
 # server publishes, plus the v2 definitions of those group-versions with their
 # transitive `$ref` closure.
 set -euo pipefail
@@ -53,6 +53,10 @@ for gv in GVS:
     name = gv.replace("apis__", "", 1) if gv.startswith("apis__") else gv
     with open(f"{out}/{name}.schemas.json", "w") as f:
         json.dump(doc["components"]["schemas"], f, sort_keys=True, separators=(",", ":"))
+    # kube-openapi's builder output also lists every operation (verbs,
+    # subresources, x-kubernetes-action, parameters) under `paths`.
+    with open(f"{out}/{name}.paths.json", "w") as f:
+        json.dump(doc["paths"], f, sort_keys=True, separators=(",", ":"))
     parts = gv.split("__")
     served.add(("" if parts[0] == "api" else parts[1], parts[-1]))
 # v3 group-level documents (`api`, `apis`, `apis/<group>`): each is the

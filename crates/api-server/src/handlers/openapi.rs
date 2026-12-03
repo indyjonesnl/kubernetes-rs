@@ -641,6 +641,12 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
         rewrite_definition_refs_to_components(&mut spec_json);
     }
 
+    // The vendored upstream `paths` replace the hand-written ones: every verb,
+    // subresource and `x-kubernetes-action` of the group version, as
+    // kube-openapi's builder publishes them.
+    if let Some(paths) = upstream_v3_paths(&requested_group, &requested_version) {
+        spec_json["paths"] = paths;
+    }
     retain_group_version_paths(&mut spec_json, gv_path);
     Some(spec_json)
 }
@@ -790,6 +796,91 @@ pub(crate) fn upstream_v3_schemas(
     let leaked: &'static _ = Box::leak(Box::new(parsed));
     cache.insert(key, leaked);
     Some(leaked)
+}
+
+/// Upstream's generated `paths` (every operation: verbs, subresources,
+/// `x-kubernetes-action`, parameters) of a group-version, vendored from
+/// release-1.35 `api/openapi-spec/v3` by `scripts/sync-upstream-openapi.sh`
+/// (kube-openapi `pkg/builder` output). Parsed per request, not cached, to keep
+/// the resident footprint flat.
+fn upstream_v3_paths(group: &str, version: &str) -> Option<serde_json::Value> {
+    let src: &'static str = match (group, version) {
+        ("admissionregistration.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1.paths.json")
+        }
+        ("admissionregistration.k8s.io", "v1beta1") => include_str!(
+            "../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1beta1.paths.json"
+        ),
+        ("", "v1") => include_str!("../../openapi/upstream/v1.35/api__v1.paths.json"),
+        ("apiextensions.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/apiextensions.k8s.io__v1.paths.json")
+        }
+        ("apiregistration.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/apiregistration.k8s.io__v1.paths.json")
+        }
+        ("apps", "v1") => include_str!("../../openapi/upstream/v1.35/apps__v1.paths.json"),
+        ("authentication.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/authentication.k8s.io__v1.paths.json")
+        }
+        ("authorization.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/authorization.k8s.io__v1.paths.json")
+        }
+        ("autoscaling", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/autoscaling__v1.paths.json")
+        }
+        ("autoscaling", "v2") => {
+            include_str!("../../openapi/upstream/v1.35/autoscaling__v2.paths.json")
+        }
+        ("batch", "v1") => include_str!("../../openapi/upstream/v1.35/batch__v1.paths.json"),
+        ("certificates.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1.paths.json")
+        }
+        ("certificates.k8s.io", "v1alpha1") => {
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1alpha1.paths.json")
+        }
+        ("certificates.k8s.io", "v1beta1") => {
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1beta1.paths.json")
+        }
+        ("coordination.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/coordination.k8s.io__v1.paths.json")
+        }
+        ("discovery.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/discovery.k8s.io__v1.paths.json")
+        }
+        ("events.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/events.k8s.io__v1.paths.json")
+        }
+        ("flowcontrol.apiserver.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.paths.json")
+        }
+        ("networking.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
+        }
+        ("node.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/node.k8s.io__v1.paths.json")
+        }
+        ("policy", "v1") => include_str!("../../openapi/upstream/v1.35/policy__v1.paths.json"),
+        ("rbac.authorization.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/rbac.authorization.k8s.io__v1.paths.json")
+        }
+        ("resource.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1.paths.json")
+        }
+        ("resource.k8s.io", "v1alpha3") => {
+            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1alpha3.paths.json")
+        }
+        ("scheduling.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/scheduling.k8s.io__v1.paths.json")
+        }
+        ("storage.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/storage.k8s.io__v1.paths.json")
+        }
+        ("storagemigration.k8s.io", "v1beta1") => {
+            include_str!("../../openapi/upstream/v1.35/storagemigration.k8s.io__v1beta1.paths.json")
+        }
+        _ => return None,
+    };
+    serde_json::from_str(src).ok()
 }
 
 /// Remove the hand-written stub schemas (`generate_openapi_spec`, keyed by the
@@ -1789,5 +1880,21 @@ mod gv_path_tests {
         retain_group_version_paths(&mut doc, "api/v1");
         let keys: Vec<&String> = doc["paths"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["/api/v1/pods"]);
+    }
+
+    /// The built-in documents carry upstream's operations: subresources and
+    /// `x-kubernetes-action` (kube-openapi `pkg/builder`).
+    #[test]
+    fn v3_built_in_document_has_vendored_operations() {
+        let doc = build_local_document("apis/apps/v1", &[]).expect("apps/v1 document");
+        let paths = doc["paths"].as_object().unwrap();
+        let scale = &paths["/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale"];
+        assert_eq!(scale["get"]["x-kubernetes-action"], "get");
+        assert_eq!(scale["patch"]["x-kubernetes-action"], "patch");
+        let list = &paths["/apis/apps/v1/namespaces/{namespace}/deployments"];
+        assert_eq!(list["delete"]["x-kubernetes-action"], "deletecollection");
+        assert!(paths.keys().all(|p| p.starts_with("/apis/apps/v1/")));
+        let core = build_local_document("api/v1", &[]).expect("api/v1 document");
+        assert!(core["paths"]["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
     }
 }

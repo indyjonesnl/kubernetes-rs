@@ -339,9 +339,11 @@ mod tests {
             &mut opts,
         )
         .unwrap_err();
+        // rest/delete.go BeforeDelete names the resource by Kind (gvk.Kind),
+        // not the plural resource.
         assert_eq!(
             err.to_string(),
-            "Conflict: Operation cannot be fulfilled on configmaps \"a\": the UID in the precondition (stale) does not match the UID in record (real). The object might have been deleted and then recreated"
+            "Conflict: Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (stale) does not match the UID in record (real). The object might have been deleted and then recreated"
         );
     }
 

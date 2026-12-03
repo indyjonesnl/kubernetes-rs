@@ -418,11 +418,7 @@ pub fn with_group_kind<T: Object>(err: Error, group: &str, obj: &T) -> Error {
     let Error::Invalid(errs) = err else {
         return err;
     };
-    let kind = serde_json::to_value(obj)
-        .ok()
-        .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(str::to_string)))
-        .filter(|k| !k.is_empty());
-    match kind {
+    match object_kind(obj) {
         Some(kind) => Error::new_invalid(group, &kind, &obj.metadata().name, errs),
         None => Error::Invalid(errs),
     }
@@ -431,6 +427,16 @@ pub fn with_group_kind<T: Object>(err: Error, group: &str, obj: &T) -> Error {
 // ---------------------------------------------------------------------------
 // BeforeCreate / BeforeUpdate
 // ---------------------------------------------------------------------------
+
+/// The object's own `kind`, which upstream's `objectMetaAndKind`
+/// (rest/meta.go) reads from `typer.ObjectKinds(obj)`; `None` for an object
+/// that serializes without one.
+fn object_kind<T: Object>(obj: &T) -> Option<String> {
+    serde_json::to_value(obj)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(str::to_string)))
+        .filter(|k| !k.is_empty())
+}
 
 /// `BeforeCreate` (rest/create.go:95-140).
 ///
@@ -691,9 +697,19 @@ pub fn before_delete<T: Object>(
     // when the deletion is actually written.
     if let Some(p) = &options.preconditions {
         let meta = obj.metadata();
+        // `errors.NewConflict(schema.GroupResource{Group: gvk.Group, Resource:
+        // gvk.Kind}, ...)` (rest/delete.go:88-93): the resource slot carries
+        // the object's Kind here, not the plural resource name.
+        let conflict_resource = match object_kind(obj) {
+            Some(kind) => GroupResource {
+                group: qualified_resource.group.clone(),
+                resource: kind,
+            },
+            None => qualified_resource.clone(),
+        };
         let conflict = |reason: String| {
             Error::Conflict(format!(
-                "Operation cannot be fulfilled on {qualified_resource} \"{}\": {reason}",
+                "Operation cannot be fulfilled on {conflict_resource} \"{}\": {reason}",
                 meta.name
             ))
         };

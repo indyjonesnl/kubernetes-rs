@@ -1,0 +1,302 @@
+//! Port of `CompilationResult.DeviceMatches`, `getAttributeValue` and
+//! `parseQualifiedName` from
+//! `staging/src/k8s.io/dynamic-resource-allocation/cel/compile.go:225-292,
+//! :383-395`: evaluating a DRA `CELDeviceSelector` expression against one
+//! device.
+//!
+//! Slice 3a of #4928. The `device` variable carries `driver`,
+//! `allowMultipleAllocations`, and `attributes[domain][id]` for int, bool and
+//! string attributes; looking up a domain that has no attribute yields an
+//! empty map (`newStringInterfaceMapWithDefault`, compile.go:262-285).
+//!
+//! Not yet: `version` attributes (`apiservercel.Semver`, the `semver()`
+//! library) and `capacity` (`apiservercel.Quantity`, the `quantity()`
+//! library) need those CEL libraries at runtime, which the `cel` crate lacks.
+//! A device carrying either returns an explicit error instead of a wrong
+//! answer; compile-time checking lives in `kubernetes_rs_common::cel_dra`.
+//!
+//! Deviation (Rust `cel` crate): it has no `ext.Bindings`, so
+//! `cel.bind(v, init, body)` (enabled by compile.go:174-186) is rewritten to
+//! the equivalent `[init].map(v, body)[0]` before parsing. It also has no
+//! map-with-default, so every string
+//! literal of the expression gets an empty `attributes` entry unless the
+//! device has attributes in that domain. That covers `device.attributes["d"]`
+//! and `cel.bind(x, device.attributes["d"], ..)`; a domain built at runtime
+//! from a non-literal still errors with "no such key".
+
+use cel::{Context, Program, Value};
+use kubernetes_rs_common::resources::dra::DeviceAttribute;
+use std::collections::{BTreeMap, HashSet};
+
+/// `cel.Device` (cel/compile.go): the input of `DeviceMatches`.
+pub struct Device<'a> {
+    pub driver: &'a str,
+    pub attributes: &'a BTreeMap<String, DeviceAttribute>,
+    pub allow_multiple_allocations: Option<bool>,
+    /// Whether the device has capacities; not evaluable yet, see module docs.
+    pub has_capacity: bool,
+}
+
+/// `CompilationResult`: a parsed selector expression.
+pub struct CompilationResult {
+    program: Program,
+    literals: HashSet<String>,
+}
+
+/// `parseQualifiedName` (compile.go:383-390): split into domain and id,
+/// using the default domain if the name does not contain one.
+pub fn parse_qualified_name<'a>(name: &'a str, default_domain: &'a str) -> (&'a str, &'a str) {
+    match name.find('/') {
+        None => (default_domain, name),
+        Some(sep) => (&name[..sep], &name[sep + 1..]),
+    }
+}
+
+/// `getAttributeValue` (compile.go:225-243) as a JSON value.
+fn get_attribute_value(attr: &DeviceAttribute) -> Result<serde_json::Value, String> {
+    if let Some(v) = attr.int_value {
+        Ok(v.into())
+    } else if let Some(v) = attr.bool_value {
+        Ok(v.into())
+    } else if let Some(v) = &attr.string_value {
+        Ok(v.clone().into())
+    } else if attr.version_value.is_some() {
+        Err("version attributes need the semver() CEL library, which is not ported yet".into())
+    } else {
+        Err("unsupported attribute value".into())
+    }
+}
+
+/// The string literals of the expression, used to give unknown domains an
+/// empty map (see the module deviation note).
+fn string_literals(expression: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut chars = expression.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' || c == '\'' {
+            let mut s = String::new();
+            let mut escaped = false;
+            for d in chars.by_ref() {
+                if escaped {
+                    s.push(d);
+                    escaped = false;
+                } else if d == '\\' {
+                    escaped = true;
+                } else if d == c {
+                    break;
+                } else {
+                    s.push(d);
+                }
+            }
+            out.insert(s);
+        }
+    }
+    out
+}
+
+/// Rewrite every `cel.bind(v, init, body)` to `[init].map(v, body)[0]`
+/// (`ext.Bindings`, compile.go:174-186): `bind` is `let`, and a one-element
+/// `map` binds the variable the same way. Arguments are split at top-level
+/// commas, ignoring string literals.
+fn rewrite_bind(expr: &str) -> String {
+    const NEEDLE: &str = "cel.bind(";
+    let Some(start) = expr.find(NEEDLE) else {
+        return expr.to_owned();
+    };
+    let args_start = start + NEEDLE.len();
+    let bytes = expr.as_bytes();
+    let (mut depth, mut quote, mut i) = (1usize, None::<u8>, args_start);
+    let mut commas = Vec::new();
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == b'\\' {
+                    i += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b',' if depth == 1 => commas.push(i),
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    if depth != 0 || commas.len() != 2 {
+        // Malformed: leave it for the parser to reject.
+        return expr.to_owned();
+    }
+    let var = expr[args_start..commas[0]].trim();
+    let init = rewrite_bind(&expr[commas[0] + 1..commas[1]]);
+    let body = rewrite_bind(&expr[commas[1] + 1..i]);
+    let rest = rewrite_bind(&expr[i + 1..]);
+    format!(
+        "{}[{}].map({}, {})[0]{}",
+        &expr[..start],
+        init.trim(),
+        var,
+        body.trim(),
+        rest
+    )
+}
+
+impl CompilationResult {
+    /// Parse `expression`.
+    pub fn compile(expression: &str) -> Result<Self, String> {
+        let program = Program::compile(&rewrite_bind(expression)).map_err(|e| e.to_string())?;
+        Ok(Self {
+            program,
+            literals: string_literals(expression),
+        })
+    }
+
+    /// `DeviceMatches` (compile.go:245-292). An error means the selector is
+    /// invalid for this device: the caller aborts instead of trying other
+    /// nodes (allocator.go `Allocate` doc).
+    pub fn device_matches(&self, input: &Device<'_>) -> Result<bool, String> {
+        if input.has_capacity {
+            return Err(
+                "device capacity needs the quantity() CEL library, which is not ported yet".into(),
+            );
+        }
+        let mut attributes: BTreeMap<String, serde_json::Map<String, serde_json::Value>> =
+            BTreeMap::new();
+        for (name, attr) in input.attributes {
+            let value = get_attribute_value(attr).map_err(|e| format!("attribute {name}: {e}"))?;
+            let (domain, id) = parse_qualified_name(name, input.driver);
+            attributes
+                .entry(domain.to_owned())
+                .or_default()
+                .insert(id.to_owned(), value);
+        }
+        // `newStringInterfaceMapWithDefault`: unknown domains are empty maps.
+        for lit in &self.literals {
+            attributes.entry(lit.clone()).or_default();
+        }
+        let device = serde_json::json!({
+            "driver": input.driver,
+            "allowMultipleAllocations": input.allow_multiple_allocations.unwrap_or(false),
+            "attributes": attributes,
+            "capacity": {},
+        });
+        let mut ctx = Context::default();
+        ctx.add_variable("device", device)
+            .map_err(|e| e.to_string())?;
+        match self.program.execute(&ctx) {
+            Ok(Value::Bool(b)) => Ok(b),
+            Ok(other) => Err(format!(
+                "CEL result of type {:?} could not be converted to bool",
+                other.type_of()
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attr(v: serde_json::Value) -> DeviceAttribute {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn eval(expr: &str, attrs: &[(&str, serde_json::Value)]) -> Result<bool, String> {
+        let attributes: BTreeMap<String, DeviceAttribute> = attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), attr(v.clone())))
+            .collect();
+        CompilationResult::compile(expr)?.device_matches(&Device {
+            driver: "dra.example.com",
+            attributes: &attributes,
+            allow_multiple_allocations: None,
+            has_capacity: false,
+        })
+    }
+
+    #[test]
+    fn qualified_names_default_to_the_driver() {
+        assert_eq!(parse_qualified_name("model", "d.io"), ("d.io", "model"));
+        assert_eq!(
+            parse_qualified_name("a.io/model", "d.io"),
+            ("a.io", "model")
+        );
+    }
+
+    #[test]
+    fn driver_and_typed_attributes() {
+        let a = [
+            ("model", serde_json::json!({"string": "gpu-a"})),
+            ("count", serde_json::json!({"int": 4})),
+            ("other.io/fast", serde_json::json!({"bool": true})),
+        ];
+        assert_eq!(eval(r#"device.driver == "dra.example.com""#, &a), Ok(true));
+        // Unqualified names live in the driver's domain.
+        assert_eq!(
+            eval(
+                r#"device.attributes["dra.example.com"].model == "gpu-a""#,
+                &a
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            eval(r#"device.attributes["dra.example.com"].count >= 8"#, &a),
+            Ok(false)
+        );
+        assert_eq!(eval(r#"device.attributes["other.io"].fast"#, &a), Ok(true));
+        assert_eq!(eval("device.allowMultipleAllocations", &a), Ok(false));
+    }
+
+    #[test]
+    fn unknown_domain_is_an_empty_map() {
+        // `"missing" in device.attributes["nope.io"]` does not error.
+        assert_eq!(
+            eval(r#""x" in device.attributes["nope.io"]"#, &[]),
+            Ok(false)
+        );
+        // A missing id inside an existing domain is an error, as upstream.
+        let a = [("model", serde_json::json!({"string": "m"}))];
+        assert!(eval(r#"device.attributes["dra.example.com"].nope == "x""#, &a).is_err());
+    }
+
+    #[test]
+    fn non_bool_result_and_unsupported_values_are_errors() {
+        assert!(eval("1 + 1", &[]).is_err());
+        let v = [("v", serde_json::json!({"version": "1.2.3"}))];
+        assert!(eval("true", &v).unwrap_err().contains("attribute v"));
+    }
+
+    #[test]
+    fn cel_bind_over_a_domain() {
+        let a = [("model", serde_json::json!({"string": "m"}))];
+        assert_eq!(
+            eval(
+                r#"cel.bind(dra, device.attributes["dra.example.com"], dra.model == "m")"#,
+                &a
+            ),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn nested_binds_and_commas_in_strings() {
+        let a = [("model", serde_json::json!({"string": "a,b)"}))];
+        assert_eq!(
+            eval(
+                r#"cel.bind(d, device.attributes["dra.example.com"], cel.bind(m, d.model, m == "a,b)"))"#,
+                &a
+            ),
+            Ok(true)
+        );
+    }
+}

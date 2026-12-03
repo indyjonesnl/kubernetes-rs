@@ -227,17 +227,27 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             Some(args.namespace)
         };
         match name {
-            Some(n) => targets.push(Target {
-                mapping: m.clone(),
-                namespace: args.namespace.to_string(),
-                name: n,
-            }),
+            Some(n) => {
+                // `Builder.resourceTuples` (cli-runtime resource/builder.go
+                // :1028-1038): a namespaced resource named under `-A` has no
+                // namespace to be retrieved from.
+                if m.namespaced && args.all_namespaces {
+                    anyhow::bail!("a resource cannot be retrieved by name across all namespaces");
+                }
+                targets.push(Target {
+                    mapping: m.clone(),
+                    namespace: args.namespace.to_string(),
+                    name: n,
+                });
+            }
             None => {
                 if !args.all && args.selector.is_none() {
                     anyhow::bail!("resource(s) were provided, but no name was specified");
                 }
-                // `create` polls the finder until something shows up.
+                // `create` polls the finder until something shows up for THIS
+                // resource type.
                 loop {
+                    let before = targets.len();
                     let q = label_selector_query(args.selector);
                     let items = list_value(client, m, ns, args.all_namespaces, &q).await?;
                     for it in &items {
@@ -250,7 +260,7 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
                             });
                         }
                     }
-                    if !targets.is_empty() || !matches!(cond, WaitFor::Create) {
+                    if targets.len() > before || !matches!(cond, WaitFor::Create) {
                         break;
                     }
                     if Instant::now() >= deadline {

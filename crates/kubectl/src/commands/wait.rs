@@ -4,7 +4,7 @@ use crate::ops::{
 };
 use crate::printers::custom_columns::relaxed_json_path_expression;
 use crate::printers::jsonpath::JsonPath;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -195,21 +195,18 @@ pub struct WaitArgs<'a> {
     pub selector: Option<&'a str>,
 }
 
-/// `ToOptions` timeout rules: negative means one week; zero checks once.
-fn effective_timeout(timeout: &str) -> Result<Duration> {
-    // flag.DurationVar parses first; only a successfully parsed negative
-    // duration becomes a week (`ToOptions`), and `-0s` is zero.
-    if let Some(rest) = timeout.trim().strip_prefix('-') {
-        if rest.is_empty() {
-            anyhow::bail!("Invalid duration format");
-        }
-        let d = parse_duration(rest)?;
-        if d.is_zero() {
-            return Ok(d);
-        }
+/// `ToOptions` timeout rules: `--timeout` is a `DurationVar` (Go
+/// `time.ParseDuration`); negative means one week, zero checks once.
+pub fn parse_duration(timeout: &str) -> Result<Duration> {
+    if timeout.is_empty() {
+        return Ok(Duration::from_secs(30)); // flag default
+    }
+    let ns = kubernetes_rs_common::go_duration::parse_go_duration(timeout)
+        .map_err(anyhow::Error::msg)?;
+    if ns < 0 {
         return Ok(Duration::from_secs(168 * 3600));
     }
-    parse_duration(timeout)
+    Ok(Duration::from_nanos(ns as u64))
 }
 
 /// `strings.EqualFold`: Unicode simple case folding, per character.
@@ -244,7 +241,7 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         anyhow::bail!("--for must be specified");
     }
     let cond = parse_for(args.for_condition)?;
-    let timeout = effective_timeout(args.timeout)?;
+    let timeout = parse_duration(args.timeout)?;
     let deadline = Instant::now() + timeout;
     let mapper = RestMapper::from_server(client).await?;
     let (want_type, names) = split_args(args.resources)?;
@@ -262,6 +259,16 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         };
         match name {
             Some(n) => {
+                // `visitBySelector` (builder.go:906-912): names and
+                // selectors/--all are exclusive.
+                if args.selector.is_some() {
+                    anyhow::bail!("name cannot be provided when a selector is specified");
+                }
+                if args.all {
+                    anyhow::bail!(
+                        "selectors and the all flag cannot be used when passing resource/name arguments"
+                    );
+                }
                 // `Builder.resourceTuples` (cli-runtime resource/builder.go
                 // :1028-1038): a namespaced resource named under `-A` has no
                 // namespace to be retrieved from.
@@ -463,29 +470,6 @@ pub fn check_condition(
     Ok(false)
 }
 
-pub fn parse_duration(duration: &str) -> Result<Duration> {
-    let duration = duration.trim();
-    if duration.is_empty() {
-        return Ok(Duration::from_secs(30)); // default
-    }
-
-    // Parse "30s", "5m", "1h", etc.
-    if let Some(s) = duration.strip_suffix('s') {
-        let secs: u64 = s.parse().context("Invalid seconds")?;
-        Ok(Duration::from_secs(secs))
-    } else if let Some(m) = duration.strip_suffix('m') {
-        let mins: u64 = m.parse().context("Invalid minutes")?;
-        Ok(Duration::from_secs(mins * 60))
-    } else if let Some(h) = duration.strip_suffix('h') {
-        let hours: u64 = h.parse().context("Invalid hours")?;
-        Ok(Duration::from_secs(hours * 3600))
-    } else {
-        // Try parsing as raw seconds
-        let secs: u64 = duration.parse().context("Invalid duration format")?;
-        Ok(Duration::from_secs(secs))
-    }
-}
-
 #[cfg(test)]
 mod timeout_fold_tests {
     use super::*;
@@ -493,13 +477,16 @@ mod timeout_fold_tests {
     #[test]
     fn negative_timeout_parses_first() {
         assert_eq!(
-            effective_timeout("-5s").unwrap(),
+            parse_duration("-5s").unwrap(),
             Duration::from_secs(168 * 3600)
         );
-        assert!(effective_timeout("-abc").is_err());
-        assert!(effective_timeout("-").is_err());
-        assert!(effective_timeout("-0s").unwrap().is_zero());
-        assert!(effective_timeout("0s").unwrap().is_zero());
+        assert!(parse_duration("-abc").is_err());
+        assert_eq!(parse_duration("1h30m").unwrap(), Duration::from_secs(5400));
+        assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_duration("1.5s").unwrap(), Duration::from_millis(1500));
+        assert!(parse_duration("-").is_err());
+        assert!(parse_duration("-0s").unwrap().is_zero());
+        assert!(parse_duration("0s").unwrap().is_zero());
     }
 
     #[test]

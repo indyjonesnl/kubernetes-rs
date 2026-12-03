@@ -59,8 +59,8 @@ mod tests {
 
     #[test]
     fn test_parse_duration_raw_number() {
-        let d = parse_duration("60").unwrap();
-        assert_eq!(d, Duration::from_secs(60));
+        // Go time.ParseDuration: a bare number has no unit (missing unit).
+        assert!(parse_duration("60").is_err());
     }
 
     #[test]

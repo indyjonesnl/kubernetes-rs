@@ -333,6 +333,9 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             )
         };
         let mut first = true;
+        // `IsConditionMet`/`IsDeleted` compute `time.Now().Add(o.Timeout)`
+        // per object (condition.go, delete.go): the timeout is per target.
+        let deadline = Instant::now() + timeout;
         // The watch in `IsDeleted` (delete.go) is on the object that existed
         // at the start and ends on its Deleted event; a same-name replacement
         // is a different UID. Polling emulates that by pinning the first UID.

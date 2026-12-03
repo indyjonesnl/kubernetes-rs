@@ -171,6 +171,20 @@ mod tests {
         }
     }
 
+    // logs.go:348-349: a negative --since is rejected, not turned into "all logs".
+    #[test]
+    fn negative_since_is_rejected() {
+        let mut a = args(&["pod"]);
+        a.since = Some("-5m".into());
+        assert_eq!(
+            validate(&mut a).unwrap_err().to_string(),
+            "--since must be greater than 0"
+        );
+        let mut a = args(&["pod"]);
+        a.since = Some("5m".into());
+        validate(&mut a).unwrap();
+    }
+
     // logs_test.go TestValidateLogFlags / Complete arg handling.
     #[test]
     fn validate_follows_upstream_rules() {

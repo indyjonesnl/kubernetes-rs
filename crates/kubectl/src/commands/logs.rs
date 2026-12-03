@@ -74,6 +74,13 @@ pub fn validate(a: &mut LogsArgs) -> Result<()> {
     {
         bail!("at most one of `sinceTime` or `sinceSeconds` may be specified");
     }
+    // `Validate` (logs.go:348-349): a negative `--since` is an error, not "all logs".
+    if a.since
+        .as_deref()
+        .is_some_and(|s| s.trim_start().starts_with('-'))
+    {
+        bail!("--since must be greater than 0");
+    }
     if a.all_containers && a.container.as_deref().is_some_and(|c| !c.is_empty()) {
         bail!(
             "--all-containers=true should not be specified with container name {}",
@@ -423,12 +430,13 @@ async fn consume(
         GetError::Other(e) => e,
     })?;
     let prefix = prefix_for(a, r);
-    let emit = |bytes: &[u8]| {
+    // `DefaultConsumeRequest` returns the `out.Write` error (logs.go:485-487).
+    let emit = |bytes: &[u8]| -> std::io::Result<()> {
         let mut line = prefix.as_bytes().to_vec();
         line.extend_from_slice(bytes);
         let mut so = std::io::stdout().lock();
-        let _ = so.write_all(&line);
-        let _ = so.flush();
+        so.write_all(&line)?;
+        so.flush()
     };
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
@@ -437,12 +445,12 @@ async fn consume(
         while let Some(i) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=i).collect();
             let _g = out.lock().await;
-            emit(&line);
+            emit(&line)?;
         }
     }
     if !buf.is_empty() {
         let _g = out.lock().await;
-        emit(&buf);
+        emit(&buf)?;
     }
     Ok(())
 }
@@ -453,7 +461,7 @@ pub async fn execute(client: &ApiClient, a: &mut LogsArgs) -> Result<()> {
     let mut err = std::io::stderr();
     let requests = resolve_requests(client, a, &mut err).await?;
 
-    if a.follow && requests.len() > a.max_log_requests {
+    if a.follow && requests.len() > 1 && requests.len() > a.max_log_requests {
         bail!(
             "you are attempting to follow {} log streams, but maximum allowed concurrency is {}, use --max-log-requests to increase the limit",
             requests.len(),

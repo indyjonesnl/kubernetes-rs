@@ -152,16 +152,17 @@ pub struct AWSElasticBlockStoreVolumeSource {
 pub struct HostPathVolumeSource {
     #[serde(default)]
     pub path: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "empty_string_as_none"
-    )]
+    // No `empty_string_as_none`: `""` is `HostPathUnset`, a real value that
+    // `SetDefaults_HostPathVolumeSource` (defaults.go:408) stores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<HostPathType>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum HostPathType {
+    /// `HostPathUnset` (`""`): no checks before mounting.
+    #[serde(rename = "")]
+    Unset,
     DirectoryOrCreate,
     Directory,
     FileOrCreate,

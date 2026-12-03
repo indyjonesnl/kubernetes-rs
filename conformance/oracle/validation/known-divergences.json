@@ -7325,7 +7325,7 @@
      },
      {
       "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n",
+      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -7333,7 +7333,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\", spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\", spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7382,7 +7382,7 @@
      },
      {
       "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": null\n  },\n  \"Glusterfs\": null,\n",
+      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": \"\"\n  },\n  \"Glusterfs\": null,\n",
       "reason": "FieldValueForbidden"
      },
      {
@@ -7395,7 +7395,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.hostPath.path: Invalid value: \"/a/../b\": must not contain '..', spec.volumeMode: Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": null\n  },\n  \"Glusterfs\": null,\n, spec.volumeMode: Invalid value: \"Some(Unknown(\\\"Bogus\\\"))\": field is immutable]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.hostPath.path: Invalid value: \"/a/../b\": must not contain '..', spec.volumeMode: Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": \"\"\n  },\n  \"Glusterfs\": null,\n, spec.volumeMode: Invalid value: \"Some(Unknown(\\\"Bogus\\\"))\": field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7423,7 +7423,7 @@
      },
      {
       "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -23,5 +20,16 @@\n  \"ScaleIO\": null,\n  \"Local\": null,\n  \"StorageOS\": null,\n- \"CSI\": null\n+ \"CSI\": {\n+  \"Driver\": \"\",\n+  \"VolumeHandle\": \"\",\n+  \"ReadOnly\": false,\n+  \"FSType\": \"\",\n+  \"VolumeAttributes\": null,\n+  \"ControllerPublishSecretRef\": null,\n+  \"NodeStageSecretRef\": null,\n+  \"NodePublishSecretRef\": null,\n+  \"ControllerExpandSecretRef\": null,\n+  \"NodeExpandSecretRef\": null\n+ }\n }\n",
+      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -23,5 +20,16 @@\n  \"ScaleIO\": null,\n  \"Local\": null,\n  \"StorageOS\": null,\n- \"CSI\": null\n+ \"CSI\": {\n+  \"Driver\": \"\",\n+  \"VolumeHandle\": \"\",\n+  \"ReadOnly\": false,\n+  \"FSType\": \"\",\n+  \"VolumeAttributes\": null,\n+  \"ControllerPublishSecretRef\": null,\n+  \"NodeStageSecretRef\": null,\n+  \"NodePublishSecretRef\": null,\n+  \"ControllerExpandSecretRef\": null,\n+  \"NodeExpandSecretRef\": null\n+ }\n }\n",
       "reason": "FieldValueForbidden"
      },
      {
@@ -7436,7 +7436,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.csi.driver: Required value, spec.csi.volumeHandle: Required value, spec.volumeMode: Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -23,5 +20,16 @@\n  \"ScaleIO\": null,\n  \"Local\": null,\n  \"StorageOS\": null,\n- \"CSI\": null\n+ \"CSI\": {\n+  \"Driver\": \"\",\n+  \"VolumeHandle\": \"\",\n+  \"ReadOnly\": false,\n+  \"FSType\": \"\",\n+  \"VolumeAttributes\": null,\n+  \"ControllerPublishSecretRef\": null,\n+  \"NodeStageSecretRef\": null,\n+  \"NodePublishSecretRef\": null,\n+  \"ControllerExpandSecretRef\": null,\n+  \"NodeExpandSecretRef\": null\n+ }\n }\n, spec.volumeMode: Invalid value: \"Some(Unknown(\\\"Bogus\\\"))\": field is immutable]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.csi.driver: Required value, spec.csi.volumeHandle: Required value, spec.volumeMode: Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -23,5 +20,16 @@\n  \"ScaleIO\": null,\n  \"Local\": null,\n  \"StorageOS\": null,\n- \"CSI\": null\n+ \"CSI\": {\n+  \"Driver\": \"\",\n+  \"VolumeHandle\": \"\",\n+  \"ReadOnly\": false,\n+  \"FSType\": \"\",\n+  \"VolumeAttributes\": null,\n+  \"ControllerPublishSecretRef\": null,\n+  \"NodeStageSecretRef\": null,\n+  \"NodePublishSecretRef\": null,\n+  \"ControllerExpandSecretRef\": null,\n+  \"NodeExpandSecretRef\": null\n+ }\n }\n, spec.volumeMode: Invalid value: \"Some(Unknown(\\\"Bogus\\\"))\": field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7459,7 +7459,7 @@
      },
      {
       "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n",
+      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -7467,7 +7467,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentVolumeReclaimPolicy: Unsupported value: \"Keep\": supported values: \"Delete\", \"Recycle\", \"Retain\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentVolumeReclaimPolicy: Unsupported value: \"Keep\": supported values: \"Delete\", \"Recycle\", \"Retain\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7490,7 +7490,7 @@
      },
      {
       "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": null\n  },\n  \"Glusterfs\": null,\n",
+      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": \"\"\n  },\n  \"Glusterfs\": null,\n",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -7498,7 +7498,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.hostPath.path: Invalid value: \"/a/../b\": must not contain '..', spec.storageClassName: Invalid value: \"Bad_SC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": null\n  },\n  \"Glusterfs\": null,\n]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.hostPath.path: Invalid value: \"/a/../b\": must not contain '..', spec.storageClassName: Invalid value: \"Bad_SC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -2,7 +2,7 @@\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n  \"HostPath\": {\n-  \"Path\": \"/x\",\n+  \"Path\": \"/a/../b\",\n   \"Type\": \"\"\n  },\n  \"Glusterfs\": null,\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7684,27 +7684,6 @@
    },
    "kind": "Status",
    "message": "PersistentVolume \"x\" is invalid: [metadata.ownerReferences.apiVersion: Invalid value: \"\": version must not be empty, metadata.ownerReferences.kind: Invalid value: \"\": must not be empty, metadata.ownerReferences.name: Invalid value: \"\": must not be empty, metadata.ownerReferences.uid: Invalid value: \"\": must not be empty]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/update/source-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.persistentvolumesource",
-      "message": "Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,12 +1,13 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n+ \"HostPath\": null,\n+ \"Glusterfs\": null,\n+ \"NFS\": {\n+  \"Server\": \"s\",\n+  \"Path\": \"/p\",\n+  \"ReadOnly\": false\n  },\n- \"Glusterfs\": null,\n- \"NFS\": null,\n  \"RBD\": null,\n  \"Quobyte\": null,\n  \"ISCSI\": null,\n",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,12 +1,13 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": null\n+ \"HostPath\": null,\n+ \"Glusterfs\": null,\n+ \"NFS\": {\n+  \"Server\": \"s\",\n+  \"Path\": \"/p\",\n+  \"ReadOnly\": false\n  },\n- \"Glusterfs\": null,\n- \"NFS\": null,\n  \"RBD\": null,\n  \"Quobyte\": null,\n  \"ISCSI\": null,\n",
    "reason": "Invalid",
    "status": "Failure"
   }

@@ -291,6 +291,7 @@ async fn noop_update_rewrites_a_stale_object_under_the_primary_key() {
     );
     // Now current: a second identical update is a true no-op.
     let before = raw_value(&db, skey).await;
+    let got: Value = st.get(skey).await.unwrap();
     st.update::<Value>(skey, &got).await.unwrap();
     assert_eq!(raw_value(&db, skey).await, before);
 }

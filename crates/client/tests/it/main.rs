@@ -8,6 +8,7 @@
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
 mod config_test;
+mod dynamic_test;
 mod events_test;
 mod exec_credential;
 mod exec_credential_cache;

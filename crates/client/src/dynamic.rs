@@ -1,0 +1,344 @@
+//! Dynamic (unstructured) client: CRUD on any group/version/resource.
+//!
+//! Port of `staging/src/k8s.io/client-go/dynamic/simple.go`
+//! (`dynamicClient`, `dynamicResourceClient`, `makeURLSegments`,
+//! `validateNamespaceWithOptionalName`) over [`ApiClient`]. Objects are
+//! `serde_json::Value` (`unstructured.Unstructured`).
+//!
+//! Ported: Get, List, Create, Update, UpdateStatus, Delete, DeleteCollection,
+//! Watch, Patch, Apply and ApplyStatus.
+//!
+//! Deviations, stated plainly:
+//! - `metav1.*Options` are not typed. Get/List/Create/Update/Patch/Watch take raw
+//!   query pairs, encoded and sorted like `url.Values.Encode`
+//!   (`SpecificallyVersionedParams`); `DeleteOptions` is a JSON value sent as the
+//!   request body (`Body(&opts)`); `ApplyOptions` is a struct converted with
+//!   `ToPatchOptions`.
+//! - No `ConfigFor`/`New`/`NewForConfig*`: a [`DynamicClient`] wraps an
+//!   already-built [`ApiClient`] (`NewForConfigAndClient`). The CBOR content
+//!   types behind `ClientsAllowCBOR`/`ClientsPreferCBOR` are not implemented.
+//! - Results are `serde_json::Value`, not `unstructured.Unstructured`/
+//!   `UnstructuredList`.
+
+use anyhow::{anyhow, Result};
+use futures::Stream;
+use serde_json::Value;
+
+use crate::http::{ApiClient, GetError};
+use crate::watch::WatchEvent;
+
+/// `schema.GroupVersionResource`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupVersionResource {
+    pub group: String,
+    pub version: String,
+    pub resource: String,
+}
+
+impl GroupVersionResource {
+    pub fn new(group: &str, version: &str, resource: &str) -> Self {
+        Self {
+            group: group.to_string(),
+            version: version.to_string(),
+            resource: resource.to_string(),
+        }
+    }
+}
+
+/// `dynamic.Interface` / `dynamicClient`.
+#[derive(Clone)]
+pub struct DynamicClient {
+    client: std::sync::Arc<ApiClient>,
+}
+
+impl DynamicClient {
+    /// `NewForConfig` / `NewForConfigAndClient`: wraps a configured client.
+    pub fn new(client: ApiClient) -> Self {
+        Self {
+            client: std::sync::Arc::new(client),
+        }
+    }
+
+    /// `Resource(gvr)`.
+    pub fn resource(&self, gvr: GroupVersionResource) -> ResourceClient {
+        ResourceClient {
+            client: self.client.clone(),
+            resource: gvr,
+            namespace: String::new(),
+        }
+    }
+}
+
+/// `dynamicResourceClient`.
+#[derive(Clone)]
+pub struct ResourceClient {
+    client: std::sync::Arc<ApiClient>,
+    resource: GroupVersionResource,
+    namespace: String,
+}
+
+/// `path.IsValidPathSegmentName` (apimachinery/pkg/api/validation/path/name.go):
+/// `.` and `..` are illegal names, `/` and `%` illegal content.
+pub fn is_valid_path_segment_name(name: &str) -> Vec<String> {
+    for illegal in [".", ".."] {
+        if name == illegal {
+            return vec![format!("may not be '{illegal}'")];
+        }
+    }
+    ["/", "%"]
+        .into_iter()
+        .filter(|c| name.contains(c))
+        .map(|c| format!("may not contain '{c}'"))
+        .collect()
+}
+
+/// `validateNamespaceWithOptionalName`.
+fn validate(namespace: &str, name: Option<&str>) -> Result<()> {
+    let msgs = is_valid_path_segment_name(namespace);
+    if !msgs.is_empty() {
+        return Err(anyhow!("invalid namespace {namespace:?}: {msgs:?}"));
+    }
+    if let Some(n) = name {
+        let msgs = is_valid_path_segment_name(n);
+        if !msgs.is_empty() {
+            return Err(anyhow!("invalid resource name {n:?}: {msgs:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// `?` + `url.Values.Encode`: keys sorted, keys and values percent-encoded.
+fn query(opts: &[(&str, &str)]) -> String {
+    if opts.is_empty() {
+        return String::new();
+    }
+    let mut sorted = opts.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut u = reqwest::Url::parse("http://x/").expect("static url");
+    u.query_pairs_mut().extend_pairs(sorted);
+    format!("?{}", u.query().unwrap_or_default())
+}
+
+/// `metav1.ApplyOptions` (types.go:~680-700).
+#[derive(Debug, Clone, Default)]
+pub struct ApplyOptions {
+    pub dry_run: Vec<String>,
+    pub force: bool,
+    pub field_manager: String,
+}
+
+impl ApplyOptions {
+    /// `ToPatchOptions` (types.go:700-702) as query pairs: `force` is always
+    /// sent (it is a pointer to `o.Force`), `fieldManager` and `dryRun` only
+    /// when set.
+    fn to_patch_query(&self) -> Vec<(&str, &str)> {
+        let mut q: Vec<(&str, &str)> = self
+            .dry_run
+            .iter()
+            .map(|d| ("dryRun", d.as_str()))
+            .collect();
+        if !self.field_manager.is_empty() {
+            q.push(("fieldManager", &self.field_manager));
+        }
+        q.push(("force", if self.force { "true" } else { "false" }));
+        q
+    }
+}
+
+fn get_err(e: GetError) -> anyhow::Error {
+    match e {
+        GetError::NotFound(s) => s.into(),
+        GetError::Other(e) => e,
+    }
+}
+
+impl ResourceClient {
+    /// `Namespace(ns)`: an empty namespace addresses cluster scope.
+    pub fn namespace(&self, ns: &str) -> ResourceClient {
+        let mut c = self.clone();
+        c.namespace = ns.to_string();
+        c
+    }
+
+    /// `makeURLSegments`, joined into an absolute path.
+    pub fn url_path(&self, name: &str, subresources: &[&str]) -> String {
+        let mut segs: Vec<&str> = Vec::new();
+        if self.resource.group.is_empty() {
+            segs.push("api");
+        } else {
+            segs.extend(["apis", self.resource.group.as_str()]);
+        }
+        segs.push(&self.resource.version);
+        if !self.namespace.is_empty() {
+            segs.extend(["namespaces", self.namespace.as_str()]);
+        }
+        segs.push(&self.resource.resource);
+        if !name.is_empty() {
+            segs.push(name);
+        }
+        segs.extend(subresources.iter().copied());
+        format!("/{}", segs.join("/"))
+    }
+
+    fn name_of(obj: &Value) -> Result<String> {
+        let n = obj
+            .pointer("/metadata/name")
+            .and_then(|n| n.as_str())
+            .unwrap_or_default();
+        if n.is_empty() {
+            return Err(anyhow!("name is required"));
+        }
+        Ok(n.to_string())
+    }
+
+    /// `Get`.
+    pub async fn get(&self, name: &str, opts: &[(&str, &str)], sub: &[&str]) -> Result<Value> {
+        if name.is_empty() {
+            return Err(anyhow!("name is required"));
+        }
+        validate(&self.namespace, Some(name))?;
+        let path = format!("{}{}", self.url_path(name, sub), query(opts));
+        self.client.get::<Value>(&path).await.map_err(get_err)
+    }
+
+    /// `List`.
+    pub async fn list(&self, opts: &[(&str, &str)]) -> Result<Value> {
+        validate(&self.namespace, None)?;
+        let path = format!("{}{}", self.url_path("", &[]), query(opts));
+        self.client.get::<Value>(&path).await.map_err(get_err)
+    }
+
+    /// `Create`. A name is only required when a subresource is addressed.
+    pub async fn create(&self, obj: &Value, opts: &[(&str, &str)], sub: &[&str]) -> Result<Value> {
+        let name = if sub.is_empty() {
+            String::new()
+        } else {
+            Self::name_of(obj)?
+        };
+        validate(
+            &self.namespace,
+            Some(&name).filter(|n| !n.is_empty()).map(|n| n.as_str()),
+        )?;
+        let path = format!("{}{}", self.url_path(&name, sub), query(opts));
+        self.client.post(&path, obj).await
+    }
+
+    /// `Update`.
+    pub async fn update(&self, obj: &Value, opts: &[(&str, &str)], sub: &[&str]) -> Result<Value> {
+        let name = Self::name_of(obj)?;
+        validate(&self.namespace, Some(&name))?;
+        let path = format!("{}{}", self.url_path(&name, sub), query(opts));
+        self.client.put(&path, obj).await
+    }
+
+    /// `UpdateStatus`.
+    pub async fn update_status(&self, obj: &Value, opts: &[(&str, &str)]) -> Result<Value> {
+        self.update(obj, opts, &["status"]).await
+    }
+
+    /// `Delete`: `delete_options` (`metav1.DeleteOptions`, `{}` for the zero
+    /// value) is the request body (`Body(&opts)`). A 404 is an error here, as
+    /// `result.Error()` returns it.
+    pub async fn delete(&self, name: &str, delete_options: &Value, sub: &[&str]) -> Result<()> {
+        if name.is_empty() {
+            return Err(anyhow!("name is required"));
+        }
+        validate(&self.namespace, Some(name))?;
+        self.client
+            .delete_checked(&self.url_path(name, sub), delete_options)
+            .await
+            .map(|_| ())
+    }
+
+    /// `DeleteCollection`: `delete_options` is the body, `list_opts` the
+    /// `metav1.ListOptions` query.
+    pub async fn delete_collection(
+        &self,
+        delete_options: &Value,
+        list_opts: &[(&str, &str)],
+    ) -> Result<()> {
+        validate(&self.namespace, None)?;
+        let path = format!("{}{}", self.url_path("", &[]), query(list_opts));
+        self.client
+            .delete_checked(&path, delete_options)
+            .await
+            .map(|_| ())
+    }
+
+    /// `Watch`: `opts.Watch = true`, then a GET on the collection path. Events
+    /// come from [`crate::watch::watch_stream`]; an error from establishing the
+    /// watch keeps its typed status.
+    pub async fn watch(
+        &self,
+        opts: &[(&str, &str)],
+    ) -> Result<impl Stream<Item = Result<WatchEvent<Value>>>> {
+        validate(&self.namespace, None)?;
+        let opts: Vec<(&str, &str)> = opts
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != "watch")
+            .collect();
+        let path = format!("{}{}", self.url_path("", &[]), query(&opts));
+        crate::watch::watch_stream::<Value>(&self.client, &path, None).await
+    }
+
+    /// `Patch` with the given `Content-Type` (`types.PatchType`).
+    pub async fn patch(
+        &self,
+        name: &str,
+        patch_type: &str,
+        data: &Value,
+        opts: &[(&str, &str)],
+        sub: &[&str],
+    ) -> Result<Value> {
+        if name.is_empty() {
+            return Err(anyhow!("name is required"));
+        }
+        validate(&self.namespace, Some(name))?;
+        let path = format!("{}{}", self.url_path(name, sub), query(opts));
+        self.client.patch(&path, data, patch_type).await
+    }
+
+    /// `Apply`: server-side apply of `obj` (`apply.NewRequest`: a PATCH of the
+    /// JSON-encoded object with `Content-Type: application/apply-patch+yaml`,
+    /// `ApplyYAMLPatchType`).
+    pub async fn apply(
+        &self,
+        name: &str,
+        obj: &Value,
+        opts: &ApplyOptions,
+        sub: &[&str],
+    ) -> Result<Value> {
+        if name.is_empty() {
+            return Err(anyhow!("name is required"));
+        }
+        validate(&self.namespace, Some(name))?;
+        if obj
+            .pointer("/metadata/managedFields")
+            .and_then(|m| m.as_array())
+            .is_some_and(|m| !m.is_empty())
+        {
+            return Err(anyhow!(
+                "cannot apply an object with managed fields already set.\n\t\tUse the client-go/applyconfigurations \"UnstructructuredExtractor\" to obtain the unstructured ApplyConfiguration for the given field manager that you can use/modify here to apply"
+            ));
+        }
+        let path = format!(
+            "{}{}",
+            self.url_path(name, sub),
+            query(&opts.to_patch_query())
+        );
+        self.client
+            .patch(&path, obj, "application/apply-patch+yaml")
+            .await
+    }
+
+    /// `ApplyStatus`.
+    pub async fn apply_status(
+        &self,
+        name: &str,
+        obj: &Value,
+        opts: &ApplyOptions,
+    ) -> Result<Value> {
+        self.apply(name, obj, opts, &["status"]).await
+    }
+}

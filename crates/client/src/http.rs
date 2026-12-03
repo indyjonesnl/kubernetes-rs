@@ -1383,6 +1383,30 @@ impl ApiClient {
         query_params: &[(String, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<(StatusCode, Option<serde_json::Value>)> {
+        self.delete_inner(path, query_params, body, false).await
+    }
+
+    /// `DELETE` with a JSON body that, like client-go's `Request.Do(ctx).Error()`,
+    /// turns every non-2xx response into a typed `StatusError`, a 404 included
+    /// (`delete_with_options*` return `Ok` for a 404, as kubectl needs). Returns
+    /// the decoded response body (the deleted object, or a `Status`).
+    pub async fn delete_checked(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        self.delete_inner(path, &[], Some(body), true)
+            .await
+            .map(|(_, v)| v)
+    }
+
+    async fn delete_inner(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+        not_found_is_error: bool,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
         let mut url = format!("{}{}", self.base_url, path);
 
         if !query_params.is_empty() {
@@ -1411,7 +1435,7 @@ impl ApiClient {
 
         let status = response.status();
 
-        if !status.is_success() && status != StatusCode::NOT_FOUND {
+        if !status.is_success() && (not_found_is_error || status != StatusCode::NOT_FOUND) {
             let retry_after = error_meta(&response);
             let body = error_body(response).await;
             return Err(format_status_error(

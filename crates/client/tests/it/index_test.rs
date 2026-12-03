@@ -85,3 +85,22 @@ fn replace_rebuilds_indices_and_add_indexers_indexes_existing_items() {
         .unwrap_err()
         .contains("indexer conflict"));
 }
+
+/// The store hands out shared pointers: two reads are the same allocation,
+/// and replacing an object leaves earlier readers' `Arc` untouched
+/// (client-go stores pointers; objects are immutable once stored).
+#[test]
+fn store_values_are_shared_arcs() {
+    use kubernetes_rs_client::index::IndexedStore;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let s: IndexedStore<String> = IndexedStore::new(HashMap::new());
+    s.insert("a", "one".to_string());
+    let x = s.get_arc("a").unwrap();
+    let y = s.get_arc("a").unwrap();
+    assert!(Arc::ptr_eq(&x, &y));
+    assert!(Arc::ptr_eq(&x, &s.items_arc()[0]));
+    s.insert("a", "two".to_string());
+    assert_eq!(*x, "one");
+    assert_eq!(*s.get_arc("a").unwrap(), "two");
+}

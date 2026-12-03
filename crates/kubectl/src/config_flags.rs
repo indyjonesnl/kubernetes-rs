@@ -130,6 +130,11 @@ pub struct AuthInfo {
     pub password: String,
     /// `AuthInfo.Exec`: the client.authentication.k8s.io credential plugin.
     pub exec: Option<kubernetes_rs_client::exec_auth::ExecConfig>,
+    /// `AuthInfo.AuthProvider`: the legacy provider block. Not supported, but
+    /// `validateAuthInfo` rejects it together with `exec`, so it is kept to
+    /// detect that (clientcmd/validation.go:309-311).
+    #[serde(rename = "auth-provider")]
+    pub auth_provider: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -212,6 +217,18 @@ pub fn load_from_file(path: &Path) -> std::io::Result<Config> {
         if let Some(e) = n.user.exec.as_mut() {
             if e.command.contains('/') {
                 resolve(&mut e.command);
+            }
+            // `SetDefaults_ExecConfig` (clientcmd/api/v1/defaults.go:27-37):
+            // v1beta1/v1alpha1 default interactiveMode to IfAvailable; other
+            // versions must declare it (validateAuthInfo then rejects "").
+            if e.interactive_mode.is_empty()
+                && matches!(
+                    e.api_version.as_str(),
+                    "client.authentication.k8s.io/v1beta1"
+                        | "client.authentication.k8s.io/v1alpha1"
+                )
+            {
+                e.interactive_mode = "IfAvailable".into();
             }
         }
         c.auth_infos.insert(n.name, n.user);
@@ -749,6 +766,9 @@ fn validate_exec(a: &AuthInfo) -> Result<(), String> {
         return Ok(());
     };
     let mut errs: Vec<String> = Vec::new();
+    if a.auth_provider.is_some() {
+        errs.push("authProvider cannot be provided in combination with an exec plugin".into());
+    }
     if e.command.is_empty() {
         errs.push("command must be specified to use exec authentication plugin".into());
     }
@@ -823,6 +843,71 @@ mod exec_cluster_tests {
         let e = exec_cluster(&c, "https://h").unwrap_err();
         assert!(
             e.contains("failed to load CA bundle for execProvider"),
+            "{e}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod exec_defaults_tests {
+    use super::*;
+
+    fn load(yaml: &str) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kubeconfig");
+        std::fs::write(&p, yaml).unwrap();
+        load_from_file(&p).unwrap()
+    }
+
+    fn user(api: &str, mode: &str, extra: &str) -> String {
+        format!(
+            "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n{extra}    exec:\n      apiVersion: {api}\n      command: plugin\n{mode}"
+        )
+    }
+
+    /// `SetDefaults_ExecConfig`: v1beta1 without interactiveMode is
+    /// IfAvailable and valid; v1 without it is rejected.
+    #[test]
+    fn interactive_mode_defaults_for_v1beta1_only() {
+        let c = load(&user("client.authentication.k8s.io/v1beta1", "", ""));
+        let a = &c.auth_infos["u"];
+        assert_eq!(a.exec.as_ref().unwrap().interactive_mode, "IfAvailable");
+        assert!(validate_exec(a).is_ok());
+
+        let c = load(&user("client.authentication.k8s.io/v1", "", ""));
+        let e = validate_exec(&c.auth_infos["u"]).unwrap_err();
+        assert!(e.contains("interactiveMode must be specified"), "{e}");
+
+        let c = load(&user(
+            "client.authentication.k8s.io/v1",
+            "      interactiveMode: Never\n",
+            "",
+        ));
+        assert!(validate_exec(&c.auth_infos["u"]).is_ok());
+
+        // An explicit value is never overwritten by the default.
+        let c = load(&user(
+            "client.authentication.k8s.io/v1beta1",
+            "      interactiveMode: Never\n",
+            "",
+        ));
+        assert_eq!(
+            c.auth_infos["u"].exec.as_ref().unwrap().interactive_mode,
+            "Never"
+        );
+    }
+
+    /// `validateAuthInfo` rejects auth-provider combined with exec.
+    #[test]
+    fn auth_provider_with_exec_is_rejected() {
+        let c = load(&user(
+            "client.authentication.k8s.io/v1",
+            "      interactiveMode: Never\n",
+            "    auth-provider:\n      name: gcp\n",
+        ));
+        let e = validate_exec(&c.auth_infos["u"]).unwrap_err();
+        assert!(
+            e.contains("authProvider cannot be provided in combination with an exec plugin"),
             "{e}"
         );
     }

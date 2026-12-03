@@ -888,6 +888,121 @@ impl Storage for EtcdStorage {
         .await
     }
 
+    /// Native paginated list: one ranged read with `limit`, not a full-prefix
+    /// read sliced in memory. Ports `etcd3/store.go` `GetList` for the
+    /// limit/continue case:
+    ///
+    /// * the continue token carries the last key returned and the revision of
+    ///   the first page (`withRev`, taken from the read's own response header
+    ///   `getResp.Header.Revision`); the next page starts at
+    ///   `lastKey + "\x00"` (`continueKey`) and reads at that revision;
+    /// * `hasMore` is `getResp.More`: only then is a continue token issued;
+    /// * a pinned read below the compaction point is the resumable 410
+    ///   (`handleCompactedErrorForPaging`, etcd3/errors.go);
+    /// * the continue key must lie within the prefix's range
+    ///   (`ValidateListOptions` / `PrepareKey`: "continue key is not in
+    ///   range").
+    async fn list_paginated<T>(
+        &self,
+        prefix: &str,
+        limit: usize,
+        continue_token: Option<&str>,
+    ) -> Result<(Vec<T>, Option<String>)>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        if limit == 0 {
+            return Ok((self.list(prefix).await?, None));
+        }
+        crate::metrics::timed("list", prefix, async {
+            let decoded = match continue_token {
+                Some(t) => Some(crate::decode_default_token(t)?),
+                None => None,
+            };
+            let mut start: Vec<u8> = prefix.as_bytes().to_vec();
+            let mut pinned: Option<i64> = None;
+            if let Some(d) = &decoded {
+                if !d.start_key.starts_with(prefix) {
+                    return Err(Error::InvalidResource(
+                        "continue key is not in range".to_string(),
+                    ));
+                }
+                start = d.start_key.as_bytes().to_vec();
+                start.push(0);
+                pinned = d.compacted_at.filter(|rv| *rv > 0);
+                if let Some(rv) = pinned {
+                    if self.is_revision_compacted(rv).await.unwrap_or(false) {
+                        return Err(crate::compacted_continue_error(&d.start_key, rv));
+                    }
+                }
+            }
+
+            let mut options = GetOptions::new()
+                .with_range(prefix_range_end(prefix.as_bytes()))
+                .with_limit(limit as i64);
+            if let Some(rv) = pinned {
+                options = options.with_revision(rv);
+            }
+            let mut client = kv_client(&self.client);
+            let resp = match crate::latency::tracked(client.get(start, Some(options))).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = Error::Storage(format!("Failed to list resources: {}", e));
+                    if let (Some(rv), Some(d)) = (pinned, &decoded) {
+                        if crate::is_compaction_error(&err) {
+                            return Err(crate::compacted_continue_error(&d.start_key, rv));
+                        }
+                    }
+                    return Err(err);
+                }
+            };
+            // The first page establishes the pin from its own response header.
+            let page_rv = pinned
+                .or_else(|| resp.header().map(|h| h.revision()))
+                .unwrap_or(0);
+
+            let kvs = resp.kvs();
+            let mut out = Vec::with_capacity(kvs.len());
+            let mut num_evald = 0usize;
+            for kv in kvs {
+                let key_str = kv
+                    .key_str()
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
+                let json = kv
+                    .value_str()
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let mod_revision = kv.mod_revision();
+                self.sizes.update_key(key_str, json.len(), mod_revision);
+                let decoded_item = crate::latency::tracked_decode(|| {
+                    serde_json::from_str::<T>(&Self::inject_resource_version(json, mod_revision))
+                });
+                match decoded_item {
+                    Ok(v) => {
+                        out.push(v);
+                        num_evald += 1;
+                    }
+                    Err(e) => {
+                        crate::metrics::record_decode_error_for_key(key_str);
+                        error!("Failed to deserialize value at {}: {}", key_str, e);
+                    }
+                }
+            }
+            crate::metrics::record_list_for_key(prefix, kvs.len(), num_evald, out.len());
+
+            let next = match (resp.more(), kvs.last()) {
+                (true, Some(last)) => {
+                    let last_key = last
+                        .key_str()
+                        .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
+                    Some(crate::encode_default_token(last_key, page_rv))
+                }
+                _ => None,
+            };
+            Ok((out, next))
+        })
+        .await
+    }
+
     /// `storage/etcd3/stats.go` `resourceSizeEstimator.Stats`: a keys-only
     /// read of the prefix for the count, the average size from the per-key
     /// cache. Walks the range in pages like `list_inner`.

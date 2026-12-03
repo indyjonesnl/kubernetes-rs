@@ -48,6 +48,12 @@ pub struct WorkQueueConfig {
     pub base_delay: Duration,
     /// Maximum backoff duration. Default: 5 minutes.
     pub max_delay: Duration,
+    /// kubernetes-rs-only (client-go's queue has none): a key re-dirtied
+    /// within this long of being dequeued is re-queued after the remainder, to
+    /// damp self-write feedback loops. Default
+    /// [`DEFAULT_MIN_REPROCESS_INTERVAL`]; [`Duration::ZERO`] gives
+    /// client-go's `Done` (queue.go:289-305): re-queue immediately.
+    pub min_reprocess_interval: Duration,
 }
 
 impl Default for WorkQueueConfig {
@@ -56,6 +62,7 @@ impl Default for WorkQueueConfig {
             // Match K8s client-go defaults: 5ms base, 1000s max
             base_delay: Duration::from_millis(5),
             max_delay: Duration::from_secs(1000),
+            min_reprocess_interval: DEFAULT_MIN_REPROCESS_INTERVAL,
         }
     }
 }
@@ -95,7 +102,7 @@ pub struct WorkQueueInner {
 /// when a controller writes back to its own watched resource (e.g. status
 /// updates). Set to 200ms — fast enough for test convergence, long enough
 /// to coalesce self-triggered events (status write -> watch -> re-enqueue).
-const MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
+pub const DEFAULT_MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
 
 impl Default for WorkQueue {
     fn default() -> Self {
@@ -355,9 +362,9 @@ impl WorkQueue {
             let now = Instant::now();
             if let Some(dequeued_at) = last_dequeued {
                 let elapsed = now - dequeued_at;
-                if elapsed < MIN_REPROCESS_INTERVAL {
+                if elapsed < self.config.min_reprocess_interval {
                     // Too soon — delay the re-queue
-                    let remaining = MIN_REPROCESS_INTERVAL - elapsed;
+                    let remaining = self.config.min_reprocess_interval - elapsed;
                     if let Some(m) = inner.metrics.as_mut() {
                         m.defer();
                     }

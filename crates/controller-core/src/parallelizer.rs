@@ -19,7 +19,9 @@ pub struct Options {
 /// `ParallelizeUntil(ctx, workers, pieces, doWorkPiece, opts...)`.
 ///
 /// Blocks until every worker has finished. A panic in `do_work_piece`
-/// propagates to the caller after the other workers are joined.
+/// propagates to the caller after the other workers are joined, as upstream's
+/// `defer utilruntime.HandleCrashWithContext(ctx)` re-panics (`ReallyCrash`
+/// defaults to true, util/runtime/runtime.go).
 pub fn parallelize_until<F>(
     stop: Option<&AtomicBool>,
     workers: usize,
@@ -44,7 +46,7 @@ pub fn parallelize_until<F>(
         let start = chunk * chunk_size;
         let end = (start + chunk_size).min(pieces);
         for p in start..end {
-            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
                 return;
             }
             do_work_piece(p);

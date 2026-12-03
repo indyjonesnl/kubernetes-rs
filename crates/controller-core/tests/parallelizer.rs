@@ -57,3 +57,23 @@ fn stop_flag_halts_work() {
     );
     assert_eq!(done.load(Ordering::SeqCst), 10);
 }
+
+/// With no workers nothing runs (`min(workers, chunks)` goroutines, :60-67).
+#[test]
+fn zero_workers_runs_nothing() {
+    parallelize_until(None, 0, 10, |_| panic!("must not run"), Options::default());
+}
+
+/// A stop flag that is already set runs no piece (the per-piece
+/// `select { case <-stop: ... }` check, :72-77).
+#[test]
+fn pre_cancelled_runs_nothing() {
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    parallelize_until(
+        Some(&stop),
+        4,
+        100,
+        |_| panic!("must not run"),
+        Options { chunk_size: 7 },
+    );
+}

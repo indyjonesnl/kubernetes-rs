@@ -1,5 +1,6 @@
 // Library interface for controller-manager
 pub mod cloud_provider;
+pub mod controller_selector;
 pub mod controllers;
 pub use controllers::*;
 

@@ -5,7 +5,7 @@
 
 use kubernetes_rs_common::resources::endpointslice::EndpointSlice;
 use kubernetes_rs_common::validation::endpointslice::{
-    validate_endpoint_slice, MAX_ENDPOINTS, MAX_PORTS,
+    validate_endpoint_slice, validate_endpoint_slice_strict, MAX_ENDPOINTS, MAX_PORTS,
 };
 use kubernetes_rs_common::validation::field::{Error, ErrorType};
 use serde_json::json;
@@ -242,6 +242,36 @@ fn bad_ip_and_mismatched_family() {
 fn legacy_ipv4_leading_zeros_accepted() {
     let errs = addr_slice("IPv4", json!(["012.034.056.078"]));
     assert!(errs.is_empty(), "got: {errs:?}");
+}
+
+// `StrictIPCIDRValidation` (pkg/features/kube_features.go:1844, alpha, default
+// off): the upstream test sets the gate per case (validation_test.go:709).
+// "legacy-ip-with-strict-validation" (:446) is one error, with the gate on.
+#[test]
+fn strict_ip_validation_gate() {
+    let slice = |addrs: serde_json::Value| {
+        es(json!({
+            "addressType": "IPv4",
+            "ports": [{"name": "http", "protocol": "TCP"}],
+            "endpoints": [{"addresses": addrs, "hostname": "valid-123"}]
+        }))
+    };
+    let legacy = slice(json!(["012.034.056.078"]));
+    assert!(validate_endpoint_slice_strict(&legacy, false).is_empty());
+    let errs = validate_endpoint_slice_strict(&legacy, true);
+    assert_eq!(errs.len(), 1, "got: {errs:?}");
+    assert!(has(&errs, "endpoints[0].addresses[0]", ErrorType::Invalid));
+    assert!(errs[0].detail.contains("leading 0s"), "{errs:?}");
+
+    // IPv4-mapped IPv6 passes the legacy check only without the gate.
+    let mapped = slice(json!(["::ffff:10.1.2.3"]));
+    assert!(validate_endpoint_slice_strict(&mapped, false).is_empty());
+    assert_eq!(validate_endpoint_slice_strict(&mapped, true).len(), 1);
+
+    // Default gate is off: the entry point matches the non-strict result.
+    assert!(validate_endpoint_slice(&legacy).is_empty());
+    // Strict canonical addresses stay valid.
+    assert!(validate_endpoint_slice_strict(&slice(json!(["10.1.2.3"])), true).is_empty());
 }
 
 // IPv6 goes through the strict `IsValidIP`: canonical form only.

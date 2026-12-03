@@ -95,51 +95,75 @@ fn is_ipv6_string(value: &str) -> bool {
     matches!(parse_ip_sloppy(value), Some(IpAddr::V6(_)))
 }
 
-/// `IsValidIPForLegacyField` (validation.go:9556-9558, apimachinery
-/// util/validation/ip.go:81-87) with `StrictIPCIDRValidation` off: a
-/// value already valid in the old object passes as-is.
-pub fn is_valid_ip_for_legacy_field(fld: &Path, value: &str, valid_old: &[String]) -> ErrorList {
-    if valid_old.iter().any(|v| v == value) || parse_ip_sloppy(value).is_some() {
+/// `utilfeature.DefaultFeatureGate.Enabled(features.StrictIPCIDRValidation)`
+/// (pkg/features/kube_features.go:1844: alpha since 1.33, default off).
+pub fn strict_ip_cidr_validation_enabled() -> bool {
+    crate::feature_gates::gate_enabled("StrictIPCIDRValidation").unwrap_or(false)
+}
+
+/// `parseIP` (apimachinery util/validation/ip.go:30-52). With
+/// `strict_validation`, an address `netip.ParseAddr` rejects (leading 0s) or
+/// that is IPv4-mapped IPv6 is also an error, though the parsed IP is still
+/// returned.
+fn parse_ip(fld: &Path, value: &str, strict_validation: bool) -> (Option<IpAddr>, ErrorList) {
+    let Some(ip) = parse_ip_sloppy(value) else {
+        return (
+            None,
+            vec![Error::invalid(
+                fld,
+                value,
+                "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
+            )],
+        );
+    };
+    let mut errs = Vec::new();
+    if strict_validation {
+        if value.parse::<IpAddr>().is_err() {
+            errs.push(Error::invalid(fld, value, "must not have leading 0s"));
+        }
+        if let IpAddr::V6(v6) = ip {
+            if v6.to_ipv4_mapped().is_some() {
+                errs.push(Error::invalid(
+                    fld,
+                    value,
+                    "must not be an IPv4-mapped IPv6 address",
+                ));
+            }
+        }
+    }
+    (Some(ip), errs)
+}
+
+/// `IsValidIPForLegacyField` (apimachinery util/validation/ip.go:81-87) with
+/// an explicit `strictValidation`: a value already valid in the old object
+/// passes as-is.
+pub fn is_valid_ip_for_legacy_field_with(
+    fld: &Path,
+    value: &str,
+    strict_validation: bool,
+    valid_old: &[String],
+) -> ErrorList {
+    if valid_old.iter().any(|v| v == value) {
         return Vec::new();
     }
-    vec![Error::invalid(
-        fld,
-        value,
-        "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
-    )
-    .with_origin("format=ip-sloppy")]
+    let (_, errs) = parse_ip(fld, value, strict_validation);
+    errs.into_iter()
+        .map(|e| e.with_origin("format=ip-sloppy"))
+        .collect()
+}
+
+/// `IsValidIPForLegacyField` (validation.go:9556-9558): strictness follows
+/// the `StrictIPCIDRValidation` gate.
+pub fn is_valid_ip_for_legacy_field(fld: &Path, value: &str, valid_old: &[String]) -> ErrorList {
+    is_valid_ip_for_legacy_field_with(fld, value, strict_ip_cidr_validation_enabled(), valid_old)
 }
 
 /// `IsValidIP` (apimachinery util/validation/ip.go:91-101): the strict check
-/// for new fields (`parseIP` with `strictValidation`): no leading 0s, no
-/// IPv4-mapped IPv6 address, and the value must be in canonical form.
+/// for new fields (`parseIP` with `strictValidation`), and the value must be
+/// in canonical form.
 pub fn is_valid_ip(fld: &Path, value: &str) -> ErrorList {
-    let mut errs = Vec::new();
-    let Some(ip) = parse_ip_sloppy(value) else {
-        errs.push(Error::invalid(
-            fld,
-            value,
-            "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
-        ));
-        return errs
-            .into_iter()
-            .map(|e| e.with_origin("format=ip-strict"))
-            .collect();
-    };
-    // netip.ParseAddr rejects what ParseIPSloppy accepted only for leading 0s.
-    if value.parse::<IpAddr>().is_err() {
-        errs.push(Error::invalid(fld, value, "must not have leading 0s"));
-    }
-    if let IpAddr::V6(v6) = ip {
-        if v6.to_ipv4_mapped().is_some() {
-            errs.push(Error::invalid(
-                fld,
-                value,
-                "must not be an IPv4-mapped IPv6 address",
-            ));
-        }
-    }
-    if errs.is_empty() {
+    let (ip, mut errs) = parse_ip(fld, value, true);
+    if let (Some(ip), true) = (ip, errs.is_empty()) {
         let canonical = super::ipaddress::go_ip_string(ip);
         if value != canonical {
             errs.push(Error::invalid(

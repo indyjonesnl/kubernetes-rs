@@ -1000,7 +1000,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 tokio::select! {
                     ev = pod_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(p) | StoreEvent::Modified(p)) => {
+                            Ok(StoreEvent::Added(p) | StoreEvent::Modified { new: p, .. }) => {
                                 self.on_pod_event(&queue, &mut seen, p);
                             }
                             Ok(StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. }) => {
@@ -1013,7 +1013,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                     ev = node_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(n) | StoreEvent::Modified(n)) => {
+                            Ok(StoreEvent::Added(n) | StoreEvent::Modified { new: n, .. }) => {
                                 self.on_node_event(&queue, &mut seen, n);
                             }
                             Ok(StoreEvent::Deleted(n) | StoreEvent::DeletedFinalStateUnknown { obj: Some(n), .. }) => {

@@ -185,10 +185,14 @@ async fn watch_events_mutate_store_and_emit() {
     r.sync_once().await.unwrap();
     assert!(r.store().get("b").is_none()); // added, modified, then deleted
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Added(_)));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Modified(_)
-    ));
+    // `OnUpdate(old, new)`: the Modified event carries the previous object.
+    match events.try_recv().unwrap() {
+        StoreEvent::Modified { old, new } => {
+            assert_eq!(old.map(|o| o.v), Some(1));
+            assert_eq!(new.v, 2);
+        }
+        other => panic!("expected Modified, got {other:?}"),
+    }
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Deleted(_)));
 }
 
@@ -498,7 +502,7 @@ async fn transform_applies_to_watch_modified() {
     r.sync_once().await.unwrap();
     assert_eq!(r.store().get("a").unwrap().v, 102);
     match rx.recv().await.unwrap() {
-        StoreEvent::Modified(o) => assert_eq!(o.v, 102),
+        StoreEvent::Modified { new: o, .. } => assert_eq!(o.v, 102),
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -653,7 +657,9 @@ async fn list_emits_add_update_and_final_state_unknown_deletes() {
     assert!(ev.try_recv().is_err());
     r.reset_for_relist();
     let _ = r.sync_once().await; // empty watch = VeryShortWatchError
-    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Modified(o) if o.name == "a" && o.v == 2));
+    assert!(
+        matches!(ev.try_recv().unwrap(), StoreEvent::Modified { new: o, .. } if o.name == "a" && o.v == 2)
+    );
     assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "c"));
     match ev.try_recv().unwrap() {
         StoreEvent::DeletedFinalStateUnknown { key, obj } => {
@@ -986,11 +992,11 @@ async fn relist_emits_added_modified_and_deleted_for_the_diff() {
 
     assert!(matches!(
         events.try_recv().unwrap(),
-        StoreEvent::Modified(o) if o.name == "a"
+        StoreEvent::Modified { new: o, .. } if o.name == "a"
     ));
     assert!(matches!(
         events.try_recv().unwrap(),
-        StoreEvent::Modified(o) if o.name == "b"
+        StoreEvent::Modified { new: o, .. } if o.name == "b"
     ));
     assert!(matches!(
         events.try_recv().unwrap(),
@@ -1041,7 +1047,7 @@ async fn relist_with_no_changes_emits_only_modified_events() {
     let mut names = vec![];
     while let Ok(ev) = events.try_recv() {
         match ev {
-            StoreEvent::Modified(o) => names.push(o.name.clone()),
+            StoreEvent::Modified { new: o, .. } => names.push(o.name.clone()),
             _ => panic!("unexpected event variant"),
         }
     }

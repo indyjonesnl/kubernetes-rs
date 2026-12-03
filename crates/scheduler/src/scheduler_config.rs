@@ -812,7 +812,7 @@ pub fn volume_binding_args_from_config(
     doc: &str,
     storage_capacity_scoring: bool,
 ) -> Result<VolumeBindingArgs, String> {
-    let (resolved, _) = resolve_profiles(
+    let (resolved, _, _) = resolve_profiles(
         doc,
         storage_capacity_scoring,
         &crate::framework_runtime::Registry::in_tree(),
@@ -846,12 +846,16 @@ pub fn profiles_from_config_with_registry(
     storage_capacity_scoring: bool,
     registry: &crate::framework_runtime::Registry,
 ) -> Result<crate::profile::Map, String> {
-    let (resolved, global_percentage) = resolve_profiles(doc, storage_capacity_scoring, registry)?;
+    let (resolved, global_percentage, parallelism) =
+        resolve_profiles(doc, storage_capacity_scoring, registry)?;
     let mut m = crate::profile::Map::new_map_with_registry(
         resolved.into_iter().map(|(p, _)| p).collect(),
         registry,
     )?;
     m.percentage_of_nodes_to_score = global_percentage;
+    // `frameworkruntime.WithParallelism(options.parallelism)` (scheduler.go
+    // `New`): every profile's framework fans out over the configured workers.
+    m.set_parallelism(parallelism);
     Ok(m)
 }
 
@@ -860,11 +864,19 @@ pub fn profiles_from_config_with_registry(
 /// `VolumeBindingArgs`, plus the global `percentageOfNodesToScore`
 /// (v1/defaults.go:127-129 defaults a nil value to
 /// `DefaultPercentageOfNodesToScore` = 0).
+/// The profiles with their `VolumeBindingArgs`, the global
+/// `percentageOfNodesToScore` and `parallelism`.
+type ResolvedProfiles = (
+    Vec<(crate::profile::Profile, VolumeBindingArgs)>,
+    i32,
+    usize,
+);
+
 fn resolve_profiles(
     doc: &str,
     storage_capacity_scoring: bool,
     registry: &crate::framework_runtime::Registry,
-) -> Result<(Vec<(crate::profile::Profile, VolumeBindingArgs)>, i32), String> {
+) -> Result<ResolvedProfiles, String> {
     let mut cfg: KubeSchedulerConfiguration =
         serde_yaml::from_str(doc).map_err(|e| format!("invalid scheduler config: {e}"))?;
     let (mut errs, init_errs) = validate_profiles(&cfg)?;
@@ -1007,7 +1019,13 @@ fn resolve_profiles(
         errs = init_errs;
     }
     if errs.is_empty() {
-        Ok((resolved, cfg.percentage_of_nodes_to_score.unwrap_or(0)))
+        // v1/defaults.go:108-110: nil parallelism defaults to 16 (validated > 0).
+        let parallelism = cfg.parallelism.unwrap_or(16).max(1) as usize;
+        Ok((
+            resolved,
+            cfg.percentage_of_nodes_to_score.unwrap_or(0),
+            parallelism,
+        ))
     } else {
         Err(errs
             .iter()

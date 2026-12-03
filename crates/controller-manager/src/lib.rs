@@ -188,6 +188,11 @@ pub struct ControllerManagerConfig {
     /// Secrets with (cmd/kube-controller-manager/app/service_accounts.go:45-80).
     /// RSA or ECDSA. `None` keeps the kubernetes-rs-only `SA_SIGNING_KEY_PATH` lookup.
     pub service_account_private_key_file: Option<std::path::PathBuf>,
+    /// SubjectAccessReview client for the CSR approver
+    /// (`AuthorizationV1().SubjectAccessReviews()`, sarapprove.go:40-47).
+    /// `run_with_api` fills it from its api client when `None`; without one
+    /// the controller keeps its built-in approval rule.
+    pub sar_reviewer: Option<Arc<dyn controllers::csr_sar_approver::SubjectAccessReviewer>>,
 }
 
 /// Run the controller-manager against a storage backend directly (all-in-one
@@ -210,6 +215,15 @@ pub async fn run_with_api(
     client: Arc<ApiClient>,
     config: ControllerManagerConfig,
 ) -> anyhow::Result<()> {
+    let mut config = config;
+    if config.sar_reviewer.is_none() {
+        config.sar_reviewer = Some(Arc::new(
+            controllers::csr_sar_approver::ApiSubjectAccessReviewer::new(controller_client(
+                &client,
+                "CertificateSigningRequest",
+            )),
+        ));
+    }
     let base = ApiStorage::new(Arc::clone(&client));
     run_controllers(
         move |name| Arc::new(base.with_client(controller_client(&client, name))),
@@ -597,8 +611,12 @@ where
 
     let s = storage_for("CertificateSigningRequest");
     let csr_ca = controllers::cert_authority::load_cluster_ca_from_env();
+    let csr_sar = config.sar_reviewer.clone();
     handles.push(tokio::spawn(async move {
         let mut controller = CertificateSigningRequestController::new(s);
+        if let Some(r) = csr_sar {
+            controller = controller.with_sar_reviewer(r);
+        }
         if let Some(ca) = csr_ca {
             controller = controller.with_certificate_authority(ca);
         }

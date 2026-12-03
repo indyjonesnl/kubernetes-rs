@@ -1,6 +1,7 @@
 //! DynamicResources PreFilter/Filter through the plugin object
 //! (`dynamicresources.go:402-`, `:631-`).
 use async_trait::async_trait;
+use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Node, Pod, ResourceClaim, ResourceSlice};
 use kubernetes_rs_scheduler::fwk::{
     Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin,
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 struct Dra {
     claims: Vec<ResourceClaim>,
     slices: Vec<ResourceSlice>,
+    classes: Vec<DeviceClass>,
 }
 
 #[async_trait]
@@ -26,6 +28,32 @@ impl Handle for Dra {
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Ok(self.slices.clone())
     }
+    async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
+        Ok(self.claims.clone())
+    }
+    async fn device_class(&self, name: &str) -> Result<Option<DeviceClass>, String> {
+        Ok(self
+            .classes
+            .iter()
+            .find(|c| c.metadata.name == name)
+            .cloned())
+    }
+}
+
+fn gpu_class() -> DeviceClass {
+    serde_json::from_value(json!({
+        "metadata": {"name": "gpu"},
+        "spec": {"selectors": [{"cel": {"expression": "device.driver == 'd'"}}]}
+    }))
+    .unwrap()
+}
+
+fn requesting_claim(name: &str) -> ResourceClaim {
+    serde_json::from_value(json!({
+        "metadata": {"name": name, "namespace": "default"},
+        "spec": {"devices": {"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]}}
+    }))
+    .unwrap()
 }
 
 fn pod(claim: Option<&str>) -> Pod {
@@ -97,14 +125,52 @@ async fn missing_claim_is_unresolvable() {
 }
 
 #[tokio::test]
-async fn unallocated_claim_rejects_every_node() {
+async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_device() {
     let h = Dra {
-        claims: vec![claim("c", json!({}))],
-        ..Default::default()
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+    };
+    let (code, _) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
+    assert_eq!(code, Code::Success);
+    // The slice is local to node "n": another node cannot satisfy the claim.
+    let (code, reasons) = filter(&h, &pod(Some("c")), &node("other", "a")).await;
+    assert_eq!(code, Code::Unschedulable);
+    assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+#[tokio::test]
+async fn a_device_already_allocated_to_another_claim_is_not_reused() {
+    let taken = claim(
+        "taken",
+        json!({"allocation": {"devices": {"results": [
+            {"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}
+        ]}}}),
+    );
+    let h = Dra {
+        claims: vec![requesting_claim("c"), taken],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
     };
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
     assert_eq!(code, Code::Unschedulable);
     assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+#[tokio::test]
+async fn missing_device_class_is_unschedulable_in_prefilter() {
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        ..Default::default()
+    };
+    let (_, s) = DynamicResources
+        .pre_filter(&mut CycleState::new(), &pod(Some("c")), &[], &[], &h)
+        .await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(
+        s.reasons(),
+        vec!["request r: device class gpu does not exist"]
+    );
 }
 
 #[tokio::test]
@@ -117,6 +183,7 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
     let h = Dra {
         claims: vec![claim("c", status)],
         slices: vec![slice("n1")],
+        ..Default::default()
     };
     let p = pod(Some("c"));
     assert_eq!(filter(&h, &p, &node("n1", "a")).await.0, Code::Success);

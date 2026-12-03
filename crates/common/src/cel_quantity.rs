@@ -145,30 +145,6 @@ pub fn register(ctx: &mut Context<'_, '_>) {
     });
     add_function(
         ctx,
-        "isGreaterThan",
-        |This(this): This<Value>, other: Value| -> R {
-            let (a, b) = pair("isGreaterThan", &this, &other)?;
-            Ok(Value::Bool(cmp(&a, &b) == 1))
-        },
-    );
-    add_function(
-        ctx,
-        "isLessThan",
-        |This(this): This<Value>, other: Value| -> R {
-            let (a, b) = pair("isLessThan", &this, &other)?;
-            Ok(Value::Bool(cmp(&a, &b) == -1))
-        },
-    );
-    add_function(
-        ctx,
-        "compareTo",
-        |This(this): This<Value>, other: Value| -> R {
-            let (a, b) = pair("compareTo", &this, &other)?;
-            Ok(Value::Int(cmp(&a, &b)))
-        },
-    );
-    add_function(
-        ctx,
         "add",
         |This(this): This<Value>, Arguments(args): Arguments| -> R {
             match args.as_slice() {
@@ -189,9 +165,11 @@ pub fn register(ctx: &mut Context<'_, '_>) {
     );
 }
 
-fn pair(name: &str, a: &Value, b: &Value) -> Result<(Quantity, Quantity), ExecutionError> {
-    match (as_quantity(a), as_quantity(b)) {
-        (Some(a), Some(b)) => Ok((a, b)),
-        _ => Err(no_such_overload(name)),
-    }
+/// The numeric order of two quantity values (`Quantity.Cmp`), or `None` when
+/// either is not a `kubernetes.Quantity`. The `isGreaterThan`, `isLessThan` and
+/// `compareTo` receiver functions are registered by `cel_semver::register`,
+/// which dispatches between this library and `kubernetes.Semver` (cel 0.15
+/// keeps one function per name).
+pub(crate) fn compare(a: &Value, b: &Value) -> Option<i64> {
+    Some(cmp(&as_quantity(a)?, &as_quantity(b)?))
 }

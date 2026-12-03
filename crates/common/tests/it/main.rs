@@ -22,6 +22,7 @@ mod cel_policy_types;
 mod cel_quantity;
 mod cel_schema_types;
 mod cel_schema_values;
+mod cel_semver;
 mod cel_struct_literals_test;
 mod cel_typed_env;
 mod common_unit;

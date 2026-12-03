@@ -3,6 +3,7 @@
 
 pub mod api_status;
 pub mod config;
+pub mod dynamic;
 pub mod events;
 pub mod exec_auth;
 pub mod http;

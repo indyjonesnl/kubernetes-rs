@@ -125,6 +125,19 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// (the `PatchType` switch of `callAttrMutatingHook`, mutating/dispatcher.go:
 /// 352-365, runs later: see [`check_patch_type`]). A failed check is an `ErrCallingWebhook`
 /// (`failed calling webhook "<name>": ...`), so the failure policy applies.
+/// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
+/// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
+/// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
+fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
+    if api_version == "admission.k8s.io/v1" && kind == "AdmissionReview" {
+        return None;
+    }
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    Some(format!(
+        "expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got {group}/{version}, Kind={kind}"
+    ))
+}
+
 fn verify_admission_response(
     webhook_name: &str,
     request_uid: &str,
@@ -709,12 +722,12 @@ impl AdmissionWebhookClient {
                 let api_version = value
                     .get("apiVersion")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("admission.k8s.io/v1")
+                    .unwrap_or("")
                     .to_string();
                 let kind = value
                     .get("kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("AdmissionReview")
+                    .unwrap_or("")
                     .to_string();
                 let response_val = value.get("response");
                 let resp = response_val
@@ -734,6 +747,14 @@ impl AdmissionWebhookClient {
                 }
             }
         };
+
+        // request/admissionreview.go:46-62 `VerifyAdmissionResponse`: the
+        // response must be an admission.k8s.io/v1 AdmissionReview.
+        if let Some(got) =
+            response_gvk_mismatch(&review_response.api_version, &review_response.kind)
+        {
+            return Err(kubernetes_rs_common::Error::Network(got).into());
+        }
 
         review_response.response.ok_or_else(|| {
             kubernetes_rs_common::Error::Network(
@@ -7065,6 +7086,18 @@ mod verify_response_tests {
     #[test]
     fn verifies_uid_and_patch_fields() {
         let v = |m, r: AdmissionReviewResponse| verify_admission_response("w", "u1", m, &r);
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1", "AdmissionReview"),
+            None
+        );
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1beta1", "AdmissionReview").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got admission.k8s.io/v1beta1, Kind=AdmissionReview")
+        );
+        assert_eq!(
+            response_gvk_mismatch("", "").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=")
+        );
         assert!(v(true, resp("u1", None, None)).is_ok());
         assert!(v(true, resp("u1", Some("e30="), Some("JSONPatch"))).is_ok());
         assert!(v(false, resp("u1", None, None)).is_ok());

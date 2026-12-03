@@ -247,6 +247,9 @@ pub struct AdmissionFailureOutcome<'a> {
     /// `Err` is the `preemption: error finding a set of pods to preempt` error.
     pub error: Option<String>,
     pub to_preempt: Vec<&'a Pod>,
+    /// Label of `metrics.Preemptions` (preemption.go:122-126): the name of the
+    /// first insufficient resource, or `""` when there is none.
+    pub preemption_signal: String,
 }
 
 /// `CriticalPodAdmissionHandler.HandleAdmissionFailure` (preemption.go:61-84)
@@ -261,6 +264,7 @@ pub fn handle_admission_failure<'a>(
             reasons: failure_reasons,
             error: None,
             to_preempt: vec![],
+            preemption_signal: String::new(),
         };
     }
     // An InsufficientResourceError is not a reason to reject a critical pod;
@@ -281,13 +285,19 @@ pub fn handle_admission_failure<'a>(
             reasons: non_resource,
             error: None,
             to_preempt: vec![],
+            preemption_signal: String::new(),
         };
     }
+    let preemption_signal = resource
+        .first()
+        .map(|r| r.resource_name.clone())
+        .unwrap_or_default();
     match get_pods_to_preempt(admit_pod, active_pods, &AdmissionRequirementList(resource)) {
         Ok(to_preempt) => AdmissionFailureOutcome {
             reasons: vec![],
             error: None,
             to_preempt,
+            preemption_signal,
         },
         Err(e) => AdmissionFailureOutcome {
             reasons: vec![],
@@ -295,6 +305,7 @@ pub fn handle_admission_failure<'a>(
                 "preemption: error finding a set of pods to preempt: {e}"
             )),
             to_preempt: vec![],
+            preemption_signal,
         },
     }
 }
@@ -472,5 +483,62 @@ mod tests {
             handle_admission_failure(&cluster_critical, &pods, vec![ins("pods"), other.clone()]);
         assert_eq!(o.reasons, vec![other]);
         assert!(o.to_preempt.is_empty());
+    }
+
+    /// `metrics.Preemptions` label (preemption.go:122-126): the first
+    /// insufficient resource.
+    #[test]
+    fn preemption_signal_is_first_insufficient_resource() {
+        let cc = pod("cc", 100, 100, false, Some(2_000_000_000));
+        let pods = [pod("victim", 100, 100, false, None)];
+        let ins = |n: &str| {
+            PredicateFailure::InsufficientResource(InsufficientResourceError {
+                resource_name: n.into(),
+                requested: 1,
+                used: 1,
+                capacity: 1,
+            })
+        };
+        let o = handle_admission_failure(&cc, &pods, vec![ins("memory"), ins("cpu")]);
+        assert_eq!(o.preemption_signal, "memory");
+        let o = handle_admission_failure(&cc, &pods, vec![]);
+        assert_eq!(o.preemption_signal, "");
+    }
+
+    /// The `killPodFunc` status mutator (preemption.go:108-120).
+    #[test]
+    fn preempted_status_mutator_fails_pod() {
+        let p = pod("victim", 100, 100, false, None);
+        let mut status = PodStatus::default();
+        preempted_status_mutator(&p)(&mut status);
+        assert_eq!(status.phase, Some(Phase::Failed));
+        assert_eq!(status.reason.as_deref(), Some("Preempting"));
+        assert_eq!(
+            status.message.as_deref(),
+            Some("Preempted in order to admit critical pod")
+        );
+        let c = status
+            .conditions
+            .iter()
+            .flatten()
+            .find(|c| c.condition_type == "DisruptionTarget")
+            .expect("DisruptionTarget condition");
+        assert_eq!(c.status, "True");
+        assert_eq!(c.reason.as_deref(), Some("TerminationByKubelet"));
+    }
+
+    /// `metrics.Preemptions` is `kubelet_preemptions{preemption_signal}`.
+    #[test]
+    fn preemptions_metric_exposed() {
+        crate::server_metrics::register();
+        crate::server_metrics::PREEMPTIONS
+            .with_label_values(&["memory"])
+            .inc();
+        let families = prometheus::default_registry().gather();
+        let f = families
+            .iter()
+            .find(|f| f.name() == "kubelet_preemptions")
+            .expect("kubelet_preemptions registered");
+        assert_eq!(f.get_metric()[0].get_label()[0].name(), "preemption_signal");
     }
 }

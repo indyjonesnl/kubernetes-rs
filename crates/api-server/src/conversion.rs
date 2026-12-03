@@ -187,6 +187,10 @@ impl ConversionWebhookClient {
                     body,
                     timeout: Duration::from_secs(30),
                     ca_bundle: ca_data.as_deref(),
+                    // converter/webhook: the same `AuthenticationInfoResolver`.
+                    credentials: &kubernetes_rs_admission_webhook::auth_info::credentials_for(
+                        &target.credentials_key(),
+                    ),
                 },
             )
             .await

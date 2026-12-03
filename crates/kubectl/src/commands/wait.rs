@@ -271,14 +271,13 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
     let overall_deadline = deadline;
     let mapper = RestMapper::from_server(client).await?;
     let (want_type, names) = split_args(args.resources)?;
-    // `LabelSelectorParam` after `SelectAllParam` (builder.go:498-500).
-    if let (true, Some(sel)) = (args.all, args.selector) {
-        if !sel.trim().is_empty() {
-            anyhow::bail!(
-                "found non-empty label selector \"{}\" with previously set 'all' parameter. ",
-                sel.trim()
-            );
-        }
+    // `LabelSelectorParam` trims and ignores an empty selector (builder.go:494-497).
+    let selector = args.selector.map(str::trim).filter(|s| !s.is_empty());
+    // ... and errors after `SelectAllParam` (builder.go:498-500).
+    if let (true, Some(sel)) = (args.all, selector) {
+        anyhow::bail!(
+            "found non-empty label selector \"{sel}\" with previously set 'all' parameter. "
+        );
     }
 
     let is_delete = matches!(cond, WaitFor::Delete);
@@ -301,7 +300,7 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
                 Some(n) => {
                     // `visitBySelector` (builder.go:906-912): names and
                     // selectors/--all are exclusive.
-                    if args.selector.is_some() {
+                    if selector.is_some() {
                         anyhow::bail!("name cannot be provided when a selector is specified");
                     }
                     if args.all {
@@ -324,11 +323,11 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
                     });
                 }
                 None => {
-                    if !args.all && args.selector.is_none() {
+                    if !args.all && selector.is_none() {
                         anyhow::bail!("resource(s) were provided, but no name was specified");
                     }
                     polled_collection = true;
-                    let q = label_selector_query(args.selector);
+                    let q = label_selector_query(selector);
                     let items = list_value(client, m, ns, args.all_namespaces, &q).await?;
                     for it in &items {
                         if let Some(n) = value_name(it) {

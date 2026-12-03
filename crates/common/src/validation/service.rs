@@ -110,6 +110,50 @@ pub fn is_valid_ip_for_legacy_field(fld: &Path, value: &str, valid_old: &[String
     .with_origin("format=ip-sloppy")]
 }
 
+/// `IsValidIP` (apimachinery util/validation/ip.go:91-101): the strict check
+/// for new fields (`parseIP` with `strictValidation`): no leading 0s, no
+/// IPv4-mapped IPv6 address, and the value must be in canonical form.
+pub fn is_valid_ip(fld: &Path, value: &str) -> ErrorList {
+    let mut errs = Vec::new();
+    let Some(ip) = parse_ip_sloppy(value) else {
+        errs.push(Error::invalid(
+            fld,
+            value,
+            "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
+        ));
+        return errs
+            .into_iter()
+            .map(|e| e.with_origin("format=ip-strict"))
+            .collect();
+    };
+    // netip.ParseAddr rejects what ParseIPSloppy accepted only for leading 0s.
+    if value.parse::<IpAddr>().is_err() {
+        errs.push(Error::invalid(fld, value, "must not have leading 0s"));
+    }
+    if let IpAddr::V6(v6) = ip {
+        if v6.to_ipv4_mapped().is_some() {
+            errs.push(Error::invalid(
+                fld,
+                value,
+                "must not be an IPv4-mapped IPv6 address",
+            ));
+        }
+    }
+    if errs.is_empty() {
+        let canonical = super::ipaddress::go_ip_string(ip);
+        if value != canonical {
+            errs.push(Error::invalid(
+                fld,
+                value,
+                format!("must be in canonical form ({canonical:?})"),
+            ));
+        }
+    }
+    errs.into_iter()
+        .map(|e| e.with_origin("format=ip-strict"))
+        .collect()
+}
+
 /// `IsValidCIDRForLegacyField` (validation.go:9563-9565, ip.go:184-191).
 pub fn is_valid_cidr_for_legacy_field(fld: &Path, value: &str, valid_old: &[String]) -> ErrorList {
     if valid_old.iter().any(|v| v == value) || parse_cidr_sloppy(value).is_some() {
@@ -123,7 +167,7 @@ pub fn is_valid_cidr_for_legacy_field(fld: &Path, value: &str, valid_old: &[Stri
 }
 
 /// `ValidateEndpointIP` (validation.go:8314-8334).
-fn validate_endpoint_ip(ip_address: &str, fld: &Path) -> ErrorList {
+pub(crate) fn validate_endpoint_ip(ip_address: &str, fld: &Path) -> ErrorList {
     let mut errs = Vec::new();
     let Some(ip) = parse_ip_sloppy(ip_address) else {
         errs.push(

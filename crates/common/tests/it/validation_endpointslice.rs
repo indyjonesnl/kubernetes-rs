@@ -69,8 +69,10 @@ fn ipv6_address_in_ipv4_slice_rejected() {
         "endpoints": [{"addresses": ["2001:db8::1"]}],
         "ports": []
     })));
+    // Upstream reports the family mismatch on the un-indexed `addresses` path
+    // (validation.go:122).
     assert!(
-        has(&errs, "endpoints[0].addresses[0]", ErrorType::Invalid),
+        has(&errs, "endpoints[0].addresses", ErrorType::Invalid),
         "got: {errs:?}"
     );
 }
@@ -179,6 +181,98 @@ fn empty_address_type_is_required() {
         "got: {errs:?}"
     );
     assert_eq!(errs.len(), 1, "got: {errs:?}");
+}
+
+fn addr_slice(address_type: &str, addrs: serde_json::Value) -> Vec<Error> {
+    validate_endpoint_slice(&es(json!({
+        "addressType": address_type,
+        "ports": [{"name": "http", "protocol": "TCP"}],
+        "endpoints": [{"addresses": addrs, "hostname": "valid-123"}]
+    })))
+}
+
+// TestValidateEndpointSlice address cases (validation_test.go:75 "good-fqdns",
+// :243 "legacy-ip-with-legacy-validation", :431 "bad-ip", :446-:490 "bad-ipv4",
+// "bad-ipv6", :491 "bad-fqdns"); validation.go:112-135.
+#[test]
+fn good_fqdns() {
+    let errs = addr_slice(
+        "FQDN",
+        json!([
+            "foo.example.com",
+            "example.com",
+            "example.com.",
+            "hyphens-are-good.example.com"
+        ]),
+    );
+    assert!(errs.is_empty(), "got: {errs:?}");
+}
+
+#[test]
+fn bad_fqdns() {
+    let errs = addr_slice(
+        "FQDN",
+        json!([
+            "foo.*",
+            "FOO.example.com",
+            "underscores_are_bad.example.com",
+            "*.example.com"
+        ]),
+    );
+    assert_eq!(errs.len(), 4, "got: {errs:?}");
+    // A single-label name is not a fully qualified domain name.
+    assert_eq!(addr_slice("FQDN", json!(["localhost"])).len(), 1);
+}
+
+#[test]
+fn bad_ip_and_mismatched_family() {
+    assert_eq!(addr_slice("IPv4", json!(["123.456.789.012"])).len(), 1);
+    // bad-ipv4: invalid IP, plus a valid IPv6 address in an IPv4 slice.
+    let errs = addr_slice("IPv4", json!(["123.456.789.012", "2001:4860:4860::8888"]));
+    assert_eq!(errs.len(), 2, "got: {errs:?}");
+    assert!(has(&errs, "endpoints[0].addresses", ErrorType::Invalid));
+    // bad-ipv6
+    let errs = addr_slice("IPv6", json!(["123.456.789.012", "2001:4860:4860:defg"]));
+    assert_eq!(errs.len(), 2, "got: {errs:?}");
+}
+
+// StrictIPCIDRValidation is off by default in 1.35: leading 0s are accepted
+// for IPv4 ("legacy-ip-with-legacy-validation").
+#[test]
+fn legacy_ipv4_leading_zeros_accepted() {
+    let errs = addr_slice("IPv4", json!(["012.034.056.078"]));
+    assert!(errs.is_empty(), "got: {errs:?}");
+}
+
+// IPv6 goes through the strict `IsValidIP`: canonical form only.
+#[test]
+fn ipv6_must_be_canonical() {
+    let errs = addr_slice("IPv6", json!(["2001:4860:4860:0:0:0:0:8888"]));
+    assert_eq!(errs.len(), 1, "got: {errs:?}");
+    assert!(has(&errs, "endpoints[0].addresses[0]", ErrorType::Invalid));
+    assert!(addr_slice("IPv6", json!(["2001:4860:4860::8888"])).is_empty());
+}
+
+// `ValidateEndpointIP` (core validation.go:8314): unspecified, loopback and
+// link-local addresses are rejected.
+#[test]
+fn endpoint_ip_restrictions() {
+    for (ty, ip) in [
+        ("IPv4", "0.0.0.0"),
+        ("IPv4", "127.0.0.1"),
+        ("IPv4", "169.254.1.1"),
+        ("IPv4", "224.0.0.5"),
+        ("IPv6", "::"),
+        ("IPv6", "::1"),
+        ("IPv6", "fe80::1"),
+        ("IPv6", "ff02::1"),
+    ] {
+        let errs = addr_slice(ty, json!([ip]));
+        assert!(
+            has(&errs, "endpoints[0].addresses[0]", ErrorType::Invalid),
+            "{ip}: {errs:?}"
+        );
+    }
 }
 
 // TestValidateEndpointSlice (discovery/validation/validation_test.go:34-): nodeName,

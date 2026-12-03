@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 
+use crate::ratelimiter::{
+    BucketRateLimiter, ItemExponentialFailureRateLimiter, MaxOfRateLimiter, RateLimiter,
+};
 use crate::workqueue_metrics::{QueueMetrics, UNFINISHED_WORK_UPDATE_PERIOD};
 use crate::WatchEvent;
 
@@ -67,6 +70,9 @@ pub struct WorkQueue {
     pub inner: Arc<Mutex<WorkQueueInner>>,
     pub notify: Arc<Notify>,
     pub config: Arc<WorkQueueConfig>,
+    /// Per-item back-off plus overall bucket, `DefaultTypedControllerRateLimiter`
+    /// (default_rate_limiters.go:44-52) with the config's exponential bounds.
+    limiter: Arc<dyn RateLimiter<String>>,
 }
 
 pub struct WorkQueueInner {
@@ -76,8 +82,6 @@ pub struct WorkQueueInner {
     pub dirty: HashSet<String>,
     /// Keys currently being processed by a worker.
     pub processing: HashSet<String>,
-    /// Number of consecutive failures per key.
-    pub failures: HashMap<String, u32>,
     /// Keys delayed until a deadline (waiting for backoff).
     pub delayed: HashMap<String, Instant>,
     /// Min-heap over `delayed` deadlines (`waitForPriorityQueue`,
@@ -162,7 +166,6 @@ impl WorkQueue {
                 queue: VecDeque::new(),
                 dirty: HashSet::new(),
                 processing: HashSet::new(),
-                failures: HashMap::new(),
                 delayed: HashMap::new(),
                 delayed_heap: BinaryHeap::new(),
                 last_dequeued: HashMap::new(),
@@ -170,6 +173,13 @@ impl WorkQueue {
                 metrics,
             })),
             notify: Arc::new(Notify::new()),
+            limiter: Arc::new(MaxOfRateLimiter::new(vec![
+                Box::new(ItemExponentialFailureRateLimiter::<String>::new(
+                    config.base_delay,
+                    config.max_delay,
+                )),
+                Box::new(BucketRateLimiter::new(10.0, 100)),
+            ])),
             config: Arc::new(config),
         }
     }
@@ -400,30 +410,24 @@ impl WorkQueue {
         }
     }
 
-    /// Re-queue a key with exponential backoff. Called when reconciliation
-    /// fails. Increments the failure counter and delays the re-queue.
+    /// `AddRateLimited`: re-queue a key after `limiter.When(key)`, the max of
+    /// its exponential back-off and the overall bucket. Called when
+    /// reconciliation fails.
     pub async fn requeue_rate_limited(&self, key: String) {
-        let delay = {
-            let mut inner = self.inner.lock().await;
-            let failures = inner.failures.entry(key.clone()).or_insert(0);
-            *failures += 1;
-            backoff_duration(*failures, self.config.base_delay, self.config.max_delay)
-        };
+        let delay = self.limiter.when(&key);
         self.add_after(key, delay).await;
     }
 
     /// `NumRequeues`: how many times the key has been rate-limit requeued
     /// since the last `forget`.
     pub async fn num_requeues(&self, key: &str) -> u32 {
-        let inner = self.inner.lock().await;
-        inner.failures.get(key).copied().unwrap_or(0)
+        self.limiter.num_requeues(&key.to_string()) as u32
     }
 
-    /// Clear the failure counter for a key. Called after successful
+    /// `Forget`: clear the failure counter for a key. Called after successful
     /// reconciliation.
     pub async fn forget(&self, key: &str) {
-        let mut inner = self.inner.lock().await;
-        inner.failures.remove(key);
+        self.limiter.forget(&key.to_string());
     }
 
     /// Signal shutdown. After this, `get()` returns `None` once the

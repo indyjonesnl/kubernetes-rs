@@ -114,15 +114,15 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
     }
 }
 
-/// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
-/// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
-/// tonic channel enforces it client-side and the runtime sees it too.
 /// gRPC max receive message size, 16 MiB. Port of `maxMsgSize` in
 /// staging/src/k8s.io/cri-client/pkg/utils.go:25-27, applied as
 /// `grpc.MaxCallRecvMsgSize(maxMsgSize)` in remote_runtime.go:98 and
 /// remote_image.go:66 (tonic's default decode limit is 4 MiB).
 pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
 
+/// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
+/// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
+/// tonic channel enforces it client-side and the runtime sees it too.
 pub fn with_deadline<T>(msg: T, deadline: Option<Duration>) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
     if let Some(d) = deadline {

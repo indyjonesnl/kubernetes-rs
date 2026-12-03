@@ -2598,7 +2598,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         return None;
                     }
                 };
-                match crate::score::total_scores(&ran, n) {
+                match crate::score::total_scores(&ran, n, fw.parallelizer()) {
                     Ok(t) => t,
                     Err(e) => {
                         warn!("applying score defaultWeights on Score plugins: {}", e);

@@ -31,14 +31,23 @@ fn pod(name: &str) -> Pod {
     .unwrap()
 }
 
+/// The tests that read an absolute sample count from the process-wide
+/// metrics use their own profile and plugin names, so pods queued by the other
+/// tests of this binary (which run concurrently) cannot change the series.
+fn own_pod(name: &str, profile: &str) -> Pod {
+    let mut p = pod(name);
+    p.spec.as_mut().unwrap().scheduler_name = Some(profile.to_string());
+    p
+}
+
 fn less() -> LessFn {
     Arc::new(|a: &QueuedPodInfo, b: &QueuedPodInfo| a.timestamp < b.timestamp)
 }
 
-struct Allow;
+struct Allow(&'static str);
 impl PreEnqueuePlugin for Allow {
     fn name(&self) -> &str {
-        "preEnqueuePlugin"
+        self.0
     }
     fn pre_enqueue(&self, _pod: &Pod) -> Status {
         Status::success()
@@ -58,9 +67,25 @@ fn queue(
     percent: i32,
     hint_map: QueueingHintMapPerProfile,
 ) -> Arc<PriorityQueue> {
+    queue_for(
+        rec,
+        percent,
+        hint_map,
+        kubernetes_rs_scheduler::profile::DEFAULT_SCHEDULER_NAME,
+        "preEnqueuePlugin",
+    )
+}
+
+fn queue_for(
+    rec: &SharedMetricRecorder,
+    percent: i32,
+    hint_map: QueueingHintMapPerProfile,
+    profile: &str,
+    plugin: &'static str,
+) -> Arc<PriorityQueue> {
     let pre_enqueue: PreEnqueuePluginMap = HashMap::from([(
-        kubernetes_rs_scheduler::profile::DEFAULT_SCHEDULER_NAME.to_string(),
-        vec![Arc::new(Allow) as Arc<dyn PreEnqueuePlugin>],
+        profile.to_string(),
+        vec![Arc::new(Allow(plugin)) as Arc<dyn PreEnqueuePlugin>],
     )]);
     PriorityQueue::new(
         less(),
@@ -74,45 +99,59 @@ fn queue(
     )
 }
 
-fn plugin_count() -> u64 {
+fn plugin_count(plugin: &str) -> u64 {
     metrics()
         .plugin_execution_duration
-        .with_label_values(&["preEnqueuePlugin", "PreEnqueue", "Success"])
+        .with_label_values(&[plugin, "PreEnqueue", "Success"])
         .get_sample_count()
 }
 
 #[test]
 fn scheduler_metrics_queue_plugin_sample_percent_zero_records_nothing() {
     let rec = recorder();
-    let q = queue(&rec, 0, HashMap::new());
-    q.add(pod("p"));
+    let q = queue_for(
+        &rec,
+        0,
+        HashMap::new(),
+        "queue-metrics-zero",
+        "queueMetricsZero",
+    );
+    q.add(own_pod("p", "queue-metrics-zero"));
     rec.lock().unwrap().flush_metrics();
-    assert_eq!(plugin_count(), 0);
+    assert_eq!(plugin_count("queueMetricsZero"), 0);
 }
 
 #[test]
 fn scheduler_metrics_queue_plugin_sample_percent_hundred_records() {
     let rec = recorder();
-    let q = queue(&rec, 100, HashMap::new());
-    q.add(pod("p"));
+    let q = queue_for(
+        &rec,
+        100,
+        HashMap::new(),
+        "queue-metrics-hundred",
+        "queueMetricsHundred",
+    );
+    q.add(own_pod("p", "queue-metrics-hundred"));
     rec.lock().unwrap().flush_metrics();
-    assert_eq!(plugin_count(), 1);
+    assert_eq!(plugin_count("queueMetricsHundred"), 1);
 }
 
 #[test]
 fn scheduler_metrics_queue_extension_point_duration_is_always_recorded() {
     let rec = recorder();
-    let q = queue(&rec, 0, HashMap::new());
-    q.add(pod("p"));
+    let q = queue_for(
+        &rec,
+        0,
+        HashMap::new(),
+        "queue-metrics-ext",
+        "queueMetricsExt",
+    );
+    q.add(own_pod("p", "queue-metrics-ext"));
     // The status label is always Success: upstream's deferred closure reads an
     // outer `s` that is shadowed inside the function and stays nil.
     let h = metrics()
         .framework_extension_point_duration
-        .with_label_values(&[
-            "PreEnqueue",
-            "Success",
-            kubernetes_rs_scheduler::profile::DEFAULT_SCHEDULER_NAME,
-        ]);
+        .with_label_values(&["PreEnqueue", "Success", "queue-metrics-ext"]);
     assert_eq!(h.get_sample_count(), 1);
 }
 

@@ -391,3 +391,17 @@ mod feature_gates_flag_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod init_only_flag_tests {
+    use super::*;
+
+    /// options.go:129 `--init-only` defaults to false and is a plain bool flag.
+    #[test]
+    fn init_only_flag_parses() {
+        let off = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
+        assert!(!off.init_only);
+        let on = Args::try_parse_from(["kube-proxy", "--node-name", "n", "--init-only"]).unwrap();
+        assert!(on.init_only);
+    }
+}

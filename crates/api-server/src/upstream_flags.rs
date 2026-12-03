@@ -464,8 +464,9 @@ mod tests {
         );
         // Accepted-but-inert flags are reported, never silent.
         // Enforced now, so no longer reported as ignored: --allow-privileged,
-        // --kubelet-client-certificate, --kubelet-client-key.
-        assert_eq!(a.upstream.ignored_flags().len(), 3);
+        // --kubelet-client-certificate, --kubelet-client-key. The kubeadm argv
+        // gives none of the remaining inert flags, so nothing is reported.
+        assert_eq!(a.upstream.ignored_flags().len(), 0);
         let ignored = a.upstream.ignored_flags().join("\n");
         assert!(!ignored.contains("--etcd-cafile"));
         assert!(!ignored.contains("--etcd-certfile"));

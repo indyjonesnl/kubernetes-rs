@@ -23,4 +23,5 @@ mod rhino;
 mod size_estimator;
 mod storage_metrics;
 mod workqueue;
+mod workqueue_delay_heap;
 mod workqueue_metrics;

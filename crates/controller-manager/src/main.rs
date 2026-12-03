@@ -552,8 +552,8 @@ struct Args {
     contention_profiling: Option<bool>,
 
     /// Upstream `--controllers` (`controller-manager/options/generic.go:65`).
-    /// Accepted for argv compatibility; the controller set is not selectable
-    /// yet, so it is ignored with a WARN.
+    /// Selects which controllers run; aliases are resolved and `*`/`-name`
+    /// follow `IsControllerEnabled`. Empty means `*`.
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
@@ -648,7 +648,6 @@ impl Args {
                 self.contention_profiling == Some(true),
                 "--contention-profiling",
             ),
-            (!self.controllers.is_empty(), "--controllers"),
             (
                 self.use_service_account_credentials.is_some(),
                 "--use-service-account-credentials",
@@ -985,6 +984,15 @@ async fn main() -> Result<()> {
 
     kubernetes_rs_common::tracing::init_basic_tracing("controller-manager", &args.log_level)?;
 
+    // `Validate` (options/generic.go:114-122): unknown controller names fail startup.
+    let controllers_errs =
+        kubernetes_rs_controller_core::known_controllers::validate_controllers_flag(
+            &args.controllers,
+        );
+    if !controllers_errs.is_empty() {
+        anyhow::bail!("invalid --controllers: {}", controllers_errs.join("; "));
+    }
+
     for flag in args.ignored_upstream_flags() {
         warn!("{flag} is accepted for upstream argv compatibility and ignored (not implemented)");
     }
@@ -1114,22 +1122,52 @@ async fn main() -> Result<()> {
         None
     };
 
+    // --controllers selection (IsControllerEnabled, controllermanager.go).
+    let controller_selector =
+        kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
+            &args.controllers,
+        );
+
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
-            let elector_clone = $elector.clone();
-            tokio::spawn(async move {
-                // Wait until we're the leader (if leader election is enabled)
-                if let Some(ref elector) = elector_clone {
-                    loop {
-                        while !elector.is_leader() {
-                            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                        }
-                        info!("{} starting (leader acquired)", $name);
+            if !controller_selector.is_enabled($name) {
+                info!("{} is disabled by --controllers", $name);
+            } else {
+                let elector_clone = $elector.clone();
+                tokio::spawn(async move {
+                    // Wait until we're the leader (if leader election is enabled)
+                    if let Some(ref elector) = elector_clone {
+                        loop {
+                            while !elector.is_leader() {
+                                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                            }
+                            info!("{} starting (leader acquired)", $name);
 
-                        // Run controller under crash supervision: a panic inside
-                        // tokio::spawn is otherwise swallowed and the controller
-                        // silently stops reconciling forever (#1775).
+                            // Run controller under crash supervision: a panic inside
+                            // tokio::spawn is otherwise swallowed and the controller
+                            // silently stops reconciling forever (#1775).
+                            kubernetes_rs_controller_manager::supervise_controller(
+                                $name,
+                                None,
+                                std::time::Duration::from_secs(1),
+                                || $fut,
+                            )
+                            .await;
+
+                            // Check if we're still the leader
+                            if !elector.is_leader() {
+                                warn!("{} stopped (lost leadership)", $name);
+                                continue;
+                            }
+                            break;
+                        }
+                    } else {
+                        // No leader election, run directly — still supervised, so a
+                        // panicking controller is logged and restarted rather than
+                        // disappearing (#1775: a futures Unfold panic killed the
+                        // ResourceQuota controller and froze every quota's
+                        // status.used until the process was restarted).
                         kubernetes_rs_controller_manager::supervise_controller(
                             $name,
                             None,
@@ -1137,29 +1175,9 @@ async fn main() -> Result<()> {
                             || $fut,
                         )
                         .await;
-
-                        // Check if we're still the leader
-                        if !elector.is_leader() {
-                            warn!("{} stopped (lost leadership)", $name);
-                            continue;
-                        }
-                        break;
                     }
-                } else {
-                    // No leader election, run directly — still supervised, so a
-                    // panicking controller is logged and restarted rather than
-                    // disappearing (#1775: a futures Unfold panic killed the
-                    // ResourceQuota controller and froze every quota's
-                    // status.used until the process was restarted).
-                    kubernetes_rs_controller_manager::supervise_controller(
-                        $name,
-                        None,
-                        std::time::Duration::from_secs(1),
-                        || $fut,
-                    )
-                    .await;
-                }
-            })
+                });
+            }
         }};
     }
 
@@ -2470,7 +2488,6 @@ mod upstream_argv_tests {
         assert_eq!(
             args.ignored_upstream_flags(),
             vec![
-                "--controllers",
                 "--use-service-account-credentials",
                 "--root-ca-file",
                 "--cluster-signing-cert-file",

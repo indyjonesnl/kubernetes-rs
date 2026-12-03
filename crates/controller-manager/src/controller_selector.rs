@@ -1,0 +1,146 @@
+//! `--controllers` selection for the controllers this binary spawns.
+//!
+//! Upstream starts a controller only when
+//! `IsControllerEnabled(name, disabledByDefault, c.ComponentConfig.Generic.Controllers)`
+//! (`cmd/kube-controller-manager/app/controllermanager.go:441-450`,
+//! `staging/src/k8s.io/controller-manager/app/helper.go`), with aliases already
+//! replaced by canonical names (`generic.go` `ApplyTo`) and a default of `*`.
+//!
+//! Our controllers are spawned under display names; [`upstream_name`] maps
+//! each one onto the upstream controller it implements. A spawn with no
+//! upstream counterpart (our additions) is not subject to `--controllers`.
+
+use kubernetes_rs_controller_core::controller_selection::is_controller_enabled;
+use kubernetes_rs_controller_core::known_controllers::{
+    disabled_by_default, resolve_controller_aliases,
+};
+use std::collections::HashSet;
+
+/// Spawn display name -> upstream controller name
+/// (`cmd/kube-controller-manager/names/controller_names.go`). The three
+/// controllers that are off by default upstream (bootstrap signer, token
+/// cleaner, SELinux warning) keep their own enabling flags and are not
+/// listed; the combined CSR controller is not listed either since it covers
+/// the signing, approving and cleaner controllers at once.
+pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
+    ("Deployment controller", "deployment-controller"),
+    (
+        "ReplicationController controller",
+        "replicationcontroller-controller",
+    ),
+    ("ReplicaSet controller", "replicaset-controller"),
+    ("StatefulSet controller", "statefulset-controller"),
+    ("DaemonSet controller", "daemonset-controller"),
+    ("Job controller", "job-controller"),
+    ("CronJob controller", "cronjob-controller"),
+    (
+        "PV/PVC Binder controller",
+        "persistentvolume-binder-controller",
+    ),
+    (
+        "PVC protection controller",
+        "persistentvolumeclaim-protection-controller",
+    ),
+    (
+        "PV protection controller",
+        "persistentvolume-protection-controller",
+    ),
+    (
+        "VAC protection controller",
+        "volumeattributesclass-protection-controller",
+    ),
+    ("Ephemeral volume controller", "ephemeral-volume-controller"),
+    (
+        "AttachDetach controller",
+        "persistentvolume-attach-detach-controller",
+    ),
+    (
+        "Volume Expansion controller",
+        "persistentvolume-expander-controller",
+    ),
+    ("Endpoints controller", "endpoints-controller"),
+    ("EndpointSlice controller", "endpointslice-controller"),
+    ("ResourceQuota controller", "resourcequota-controller"),
+    ("Garbage Collector", "garbage-collector-controller"),
+    ("HPA controller", "horizontal-pod-autoscaler-controller"),
+    ("TTL controller", "ttl-controller"),
+    (
+        "TTL after finished controller",
+        "ttl-after-finished-controller",
+    ),
+    ("PodDisruptionBudget controller", "disruption-controller"),
+    ("PodGC controller", "pod-garbage-collector-controller"),
+    (
+        "DeviceTaintEviction controller",
+        "device-taint-eviction-controller",
+    ),
+    (
+        "Storage version migrator",
+        "storage-version-migrator-controller",
+    ),
+    ("ResourceClaim controller", "resourceclaim-controller"),
+    (
+        "CSR cleaner controller",
+        "certificatesigningrequest-cleaner-controller",
+    ),
+    (
+        "ClusterTrustBundle publisher",
+        "kube-apiserver-serving-clustertrustbundle-publisher-controller",
+    ),
+    ("Namespace controller", "namespace-controller"),
+    (
+        "Root CA cert publisher",
+        "root-ca-certificate-publisher-controller",
+    ),
+    ("TaintEviction controller", "taint-eviction-controller"),
+    (
+        "ClusterRoleAggregator controller",
+        "clusterrole-aggregation-controller",
+    ),
+    ("ServiceAccount controller", "serviceaccount-controller"),
+    ("Node controller", "node-lifecycle-controller"),
+    ("Node IPAM controller", "node-ipam-controller"),
+    ("ServiceCIDR controller", "service-cidr-controller"),
+    (
+        "StorageVersionGC controller",
+        "storageversion-garbage-collector-controller",
+    ),
+];
+
+/// The upstream controller a spawn display name implements, if any.
+pub fn upstream_name(display: &str) -> Option<&'static str> {
+    UPSTREAM_NAMES
+        .iter()
+        .find(|(d, _)| *d == display)
+        .map(|(_, n)| *n)
+}
+
+/// The effective `--controllers` list.
+pub struct ControllerSelector {
+    controllers: Vec<String>,
+    disabled_by_default: HashSet<&'static str>,
+}
+
+impl ControllerSelector {
+    /// `controllers` as given on the command line; empty means the upstream
+    /// default `*`. Aliases are replaced by canonical names.
+    pub fn new(controllers: &[String]) -> Self {
+        let controllers = if controllers.is_empty() {
+            vec!["*".to_string()]
+        } else {
+            resolve_controller_aliases(controllers)
+        };
+        Self {
+            controllers,
+            disabled_by_default: disabled_by_default(),
+        }
+    }
+
+    /// Whether the controller spawned as `display` should run.
+    pub fn is_enabled(&self, display: &str) -> bool {
+        match upstream_name(display) {
+            Some(name) => is_controller_enabled(name, &self.disabled_by_default, &self.controllers),
+            None => true,
+        }
+    }
+}

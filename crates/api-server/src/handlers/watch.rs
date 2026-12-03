@@ -1024,7 +1024,12 @@ where
 
         // Apply timeout if specified
         if let Some(timeout_dur) = timeout_duration {
-            match timeout(timeout_dur, watch_future).await {
+            match timeout(
+                timeout_dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await
+            {
                 Ok(_) => {
                     debug!("Watch stream completed normally");
                 }
@@ -1054,7 +1059,7 @@ where
             }
         } else {
             // No timeout, run forever
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -1593,7 +1598,12 @@ where
 
         // Apply timeout if specified
         if let Some(timeout_dur) = timeout_duration {
-            match timeout(timeout_dur, watch_future).await {
+            match timeout(
+                timeout_dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await
+            {
                 Ok(_) => {
                     debug!("Watch stream completed normally");
                 }
@@ -1623,7 +1633,7 @@ where
             }
         } else {
             // No timeout, run forever
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -3367,9 +3377,13 @@ pub async fn watch_cluster_scoped_json(
         };
 
         if let Some(dur) = timeout_duration {
-            let _ = timeout(dur, watch_future).await;
+            let _ = timeout(
+                dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await;
         } else {
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -3612,9 +3626,13 @@ pub async fn watch_namespaced_json(
         };
 
         if let Some(dur) = timeout_duration {
-            let _ = timeout(dur, watch_future).await;
+            let _ = timeout(
+                dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await;
         } else {
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 

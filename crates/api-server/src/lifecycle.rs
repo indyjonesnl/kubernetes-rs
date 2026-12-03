@@ -209,6 +209,31 @@ impl ApiServerLifecycle {
     }
 }
 
+/// Run `fut` until `signal` fires; `None` when the signal ended it.
+pub async fn until_signaled<F: std::future::Future>(
+    signal: LifecycleSignal,
+    fut: F,
+) -> Option<F::Output> {
+    tokio::select! {
+        _ = signal.signaled() => None,
+        out = fut => Some(out),
+    }
+}
+
+/// The `case <-s.ServerShuttingDownCh: return` of `WatchServer.HandleHTTP`
+/// (endpoints/handlers/watch.go:278-288, the channel is
+/// `ServerShutdownSignalFrom(ctx).ShuttingDown()` set up at watch.go:155-158):
+/// once the server stops accepting requests (`NotAcceptingNewRequest`) every
+/// active watch ends immediately, without a final bookmark. The
+/// `WithWatchTerminationDuringShutdown` filter keeps the watch wait group
+/// counted until the response body is dropped.
+///
+/// DEVIATION: the process-wide signal is read directly instead of through the
+/// request context's `ServerShutdownSignalExt` (they are the same signal).
+pub async fn until_server_shutting_down<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    until_signaled(lifecycle().signals.shutting_down().clone(), fut).await
+}
+
 /// `WithRetryAfter`.
 pub async fn retry_after_middleware(req: Request, next: Next) -> Response {
     with_retry_after(lifecycle().retry_after_state(), req, next).await
@@ -347,5 +372,19 @@ mod tests {
     fn send_retry_after_uses_two_second_http_timeout() {
         let cfg = ShutdownConfig::from_flags(0, true, 0, Duration::from_secs(60));
         assert_eq!(cfg.http_server_shutdown_timeout(), Duration::from_secs(2));
+    }
+
+    /// A watch loop is ended by the shutting-down signal, and runs to its end otherwise.
+    #[tokio::test]
+    async fn watch_loop_ends_when_the_server_is_shutting_down() {
+        let signal = LifecycleSignal::new("ShuttingDown");
+        assert_eq!(until_signaled(signal.clone(), async { 7 }).await, Some(7));
+        let s2 = signal.clone();
+        let ended =
+            tokio::spawn(async move { until_signaled(s2, std::future::pending::<()>()).await });
+        tokio::task::yield_now().await;
+        assert!(!ended.is_finished());
+        signal.signal();
+        assert_eq!(ended.await.unwrap(), None);
     }
 }

@@ -2,6 +2,7 @@
 pub mod cloud_provider;
 pub mod controllers;
 pub mod healthz;
+pub mod flags_endpoint;
 pub use controllers::*;
 
 use controllers::{

@@ -39,3 +39,4 @@ mod controllers__hpa_pod_grouping;
 mod controllers__hpa_replica_calculator;
 mod controllers__sa_token_source;
 mod controllers__stateful_set_utils;
+mod flags_endpoint;

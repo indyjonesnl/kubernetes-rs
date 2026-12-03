@@ -343,7 +343,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
 
     /// `extendersBinding` (schedule_one.go): the first interested binder
     /// extender binds the pod. `None` when no extender is a binder interested
-    /// in the pod (upstream's `bound == false`).
+    /// in the pod (upstream's `bound == false`). An ignorable extender that
+    /// fails is skipped (schedule_one.go:1001-1004).
     pub async fn extenders_binding(
         &self,
         pod: &Pod,
@@ -360,7 +361,19 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     .with_kind("Node"),
             );
             binding.metadata.uid = pod.metadata.uid.clone();
-            return Some(extender.bind(&binding).await);
+            match extender.bind(&binding).await {
+                // `err != nil && extender.IsIgnorable()`: skip this extender
+                // and look for another binder (schedule_one.go:1001-1004).
+                Err(e) if extender.is_ignorable() => {
+                    tracing::info!(
+                        extender = %extender.name(),
+                        error = %e,
+                        "Skipping extender in bind as it returned error and has ignorable flag set"
+                    );
+                    continue;
+                }
+                result => return Some(result),
+            }
         }
         None
     }

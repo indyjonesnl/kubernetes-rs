@@ -225,3 +225,39 @@ async fn extender_binding_first_interested_binder_binds() {
         .unwrap_err();
     assert!(err.to_string().contains("nope"));
 }
+
+/// `err != nil && extender.IsIgnorable()` skips the extender and the loop
+/// continues (schedule_one.go:1001-1004): a failing ignorable binder is not
+/// bound, and a later binder still binds; a failing non-ignorable one stops.
+#[tokio::test]
+async fn extender_binding_skips_ignorable_binder_errors() {
+    let bad = serve(vec![("bind", 200, r#"{"error":"nope"}"#.into())]).await;
+    let good = serve(vec![("bind", 200, r#"{"error":""}"#.into())]).await;
+
+    let mut ignorable = cfg(&bad);
+    ignorable.bind_verb = "bind".into();
+    ignorable.ignorable = true;
+    // Only the ignorable binder, failing: nothing claimed the binding.
+    let s = scheduler(vec![ignorable.clone()]);
+    assert!(s.extenders_binding(&pod(), "n1").await.is_none());
+
+    // Ignorable failure followed by a healthy binder: the second binds.
+    let mut second = cfg(&good);
+    second.bind_verb = "bind".into();
+    let s = scheduler(vec![ignorable, second]);
+    assert!(s.extenders_binding(&pod(), "n1").await.unwrap().is_ok());
+
+    // A non-ignorable failure is returned, not skipped.
+    let mut hard = cfg(&bad);
+    hard.bind_verb = "bind".into();
+    let mut later = cfg(&good);
+    later.bind_verb = "bind".into();
+    let s = scheduler(vec![hard, later]);
+    assert!(s
+        .extenders_binding(&pod(), "n1")
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string()
+        .contains("nope"));
+}

@@ -1590,7 +1590,16 @@ impl Storage for StorageBackend {
                     false
                 }
             };
-            if !is_api_backend {
+            // `!origState.stale &&` of the check above: a stale object is
+            // always rewritten, so the write re-encrypts it under the primary.
+            let stale = match self {
+                #[cfg(feature = "sqlite")]
+                StorageBackend::Sqlite(s) => s.backend.is_stale(key).await,
+                #[cfg(feature = "redis")]
+                StorageBackend::Redis(s) => s.backend.is_stale(key).await,
+                _ => false,
+            };
+            if !is_api_backend && !stale {
                 if let Ok(incoming) = serde_json::to_value(value) {
                     if let Ok(current) = Storage::get::<serde_json::Value>(self, key).await {
                         // Only short-circuit when the caller's resourceVersion is

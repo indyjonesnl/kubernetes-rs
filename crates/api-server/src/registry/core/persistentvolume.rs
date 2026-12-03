@@ -50,6 +50,13 @@ pub fn convert_to_internal(pv: &mut PersistentVolume) {
         iscsi.set_defaults();
     }
 
+    // SetDefaults_HostPathVolumeSource (defaults.go:408), reached from
+    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:138).
+    if let Some(hp) = pv.spec.host_path.as_mut() {
+        hp.r#type
+            .get_or_insert(kubernetes_rs_common::resources::volume::HostPathType::Unset);
+    }
+
     // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:137-181)
     pv.spec.more_sources.apply_defaults();
 }

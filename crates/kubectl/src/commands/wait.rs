@@ -324,8 +324,22 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             )
         };
         let mut first = true;
+        // The watch in `IsDeleted` (delete.go) is on the object that existed
+        // at the start and ends on its Deleted event; a same-name replacement
+        // is a different UID. Polling emulates that by pinning the first UID.
+        let mut seen_uid: Option<String> = None;
         loop {
             let got = fetch(client, t).await;
+            if matches!(cond, WaitFor::Delete) {
+                if let Ok(o) = &got {
+                    let uid = o.pointer("/metadata/uid").and_then(Value::as_str);
+                    match (&seen_uid, uid) {
+                        (None, Some(u)) => seen_uid = Some(u.to_string()),
+                        (Some(old), Some(u)) if old != u => break,
+                        _ => {}
+                    }
+                }
+            }
             match (&cond, got) {
                 (WaitFor::Delete, Err(GetError::NotFound(_))) => break,
                 (WaitFor::Delete, Err(GetError::Other(e))) => return Err(e),

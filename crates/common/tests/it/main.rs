@@ -13,6 +13,7 @@ mod authz_rbac_node;
 mod cel_checker_shadow;
 mod cel_crd_cost;
 mod cel_crd_cost_goldens;
+mod cel_ext_runtime;
 mod cel_list_type;
 mod cel_lists;
 mod cel_mutation_types;

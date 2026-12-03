@@ -46,7 +46,7 @@ pub struct Allocator<'a> {
     pub slices: &'a [ResourceSlice],
     pub cel_cache: &'a CelCache,
     /// `availableCounters`, filled lazily per ResourceSlice.
-    pub available_counters: AvailableCounters,
+    pub available_counters: Arc<AvailableCounters>,
 }
 
 impl<'a> Allocator<'a> {
@@ -64,7 +64,7 @@ impl<'a> Allocator<'a> {
             class_lister,
             slices,
             cel_cache,
-            available_counters: AvailableCounters::default(),
+            available_counters: Arc::new(AvailableCounters::default()),
         }
     }
 }

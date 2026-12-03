@@ -125,6 +125,21 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// plus the `PatchType` switch of `callAttrMutatingHook`
 /// (mutating/dispatcher.go:352-365). A failed check is an `ErrCallingWebhook`
 /// (`failed calling webhook "<name>": ...`), so the failure policy applies.
+/// `AdmissionRequest.options` (request/admissionreview.go:213,279,
+/// `attr.GetOperationOptions()`): the operation's options object. The
+/// api-server does not hand the request's own options through yet, so this is
+/// the typed, defaulted object (`CreateOptions` / `UpdateOptions` /
+/// `DeleteOptions`); CONNECT carries none here.
+fn default_operation_options(operation: &Operation) -> Option<Value> {
+    let kind = match operation {
+        Operation::Create => "CreateOptions",
+        Operation::Update => "UpdateOptions",
+        Operation::Delete => "DeleteOptions",
+        Operation::Connect => return None,
+    };
+    Some(serde_json::json!({"kind": kind, "apiVersion": "meta.k8s.io/v1"}))
+}
+
 /// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
 /// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
 /// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
@@ -1199,7 +1214,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         object: object.clone(),
                         old_object: old_object.clone(),
                         dry_run: if dry_run { Some(true) } else { None },
-                        options: None,
+                        options: default_operation_options(operation),
                     };
 
                     info!(
@@ -1750,7 +1765,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         object: object.clone(),
                         old_object: old_object.clone(),
                         dry_run: if dry_run { Some(true) } else { None },
-                        options: None,
+                        options: default_operation_options(operation),
                     };
 
                     // Resolve webhook URL — K8s service names need endpoint IP lookup
@@ -6987,6 +7002,11 @@ mod verify_response_tests {
     #[test]
     fn verifies_uid_and_patch_fields() {
         let v = |m, r: AdmissionReviewResponse| verify_admission_response("w", "u1", m, &r);
+        assert_eq!(
+            default_operation_options(&Operation::Update),
+            Some(serde_json::json!({"kind": "UpdateOptions", "apiVersion": "meta.k8s.io/v1"}))
+        );
+        assert_eq!(default_operation_options(&Operation::Connect), None);
         assert_eq!(
             response_gvk_mismatch("admission.k8s.io/v1", "AdmissionReview"),
             None

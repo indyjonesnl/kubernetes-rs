@@ -438,3 +438,71 @@ async fn test_csr_controller_no_csrs() {
         .unwrap();
     assert_eq!(all_csrs.len(), 0);
 }
+
+// Approval through SubjectAccessReviews (sarapprove.go `handle`).
+mod sar_approval {
+    use super::*;
+    use async_trait::async_trait;
+    use base64::{engine::general_purpose, Engine as _};
+    use kubernetes_rs_common::resources::authorization::SubjectAccessReview;
+    use kubernetes_rs_controller_manager::controllers::csr_sar_approver::SubjectAccessReviewer;
+    use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
+
+    struct Fixed(bool);
+
+    #[async_trait]
+    impl SubjectAccessReviewer for Fixed {
+        async fn review(&self, _sar: SubjectAccessReview) -> Result<bool, String> {
+            Ok(self.0)
+        }
+    }
+
+    fn node_csr(name: &str) -> CertificateSigningRequest {
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "system:node:foo");
+        dn.push(DnType::OrganizationName, "system:nodes");
+        params.distinguished_name = dn;
+        let pem = params
+            .serialize_request(&KeyPair::generate().unwrap())
+            .unwrap()
+            .pem()
+            .unwrap();
+        let mut csr = create_test_csr(
+            name,
+            "kubernetes.io/kube-apiserver-client-kubelet",
+            vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth],
+        );
+        csr.spec.request = general_purpose::STANDARD.encode(pem);
+        csr.spec.username = Some("system:serviceaccount:kube-system:bootstrapper".into());
+        csr
+    }
+
+    async fn run(allow: bool) -> CertificateSigningRequest {
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &node_csr("n1")).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(allow)));
+        c.reconcile_all().await.unwrap();
+        storage.get(&key).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn allowed_sar_approves_with_recognizer_message() {
+        let csr = run(true).await;
+        let cond = &csr.status.unwrap().conditions.unwrap()[0];
+        assert_eq!(cond.type_, "Approved");
+        assert_eq!(cond.reason.as_deref(), Some("AutoApproved"));
+        assert_eq!(
+            cond.message.as_deref(),
+            Some("Auto approving kubelet client certificate after SubjectAccessReview.")
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_sar_leaves_csr_unapproved() {
+        let csr = run(false).await;
+        assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
+    }
+}

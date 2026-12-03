@@ -359,13 +359,16 @@ mod tests {
                 scores: vec![10, 90],
             },
         ];
-        assert_eq!(total_scores(&p, 2).unwrap(), vec![310, 90]);
+        assert_eq!(
+            total_scores(&p, 2, Default::default()).unwrap(),
+            vec![310, 90]
+        );
         let bad = vec![PluginScores {
             name: "A",
             weight: 1,
             scores: vec![101],
         }];
-        assert!(total_scores(&bad, 1)
+        assert!(total_scores(&bad, 1, Default::default())
             .unwrap_err()
             .contains("returns an invalid score 101"));
     }

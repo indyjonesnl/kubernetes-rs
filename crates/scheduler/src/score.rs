@@ -589,22 +589,44 @@ pub struct PluginScores {
     pub scores: Vec<i64>,
 }
 
-/// The weighted-sum phase of `RunScorePlugins` (framework.go:1352-1378):
-/// every normalised score must be within `[0, 100]`.
-pub fn total_scores(plugins: &[PluginScores], num_nodes: usize) -> Result<Vec<i64>, String> {
-    let mut totals = vec![0i64; num_nodes];
-    for p in plugins {
-        for (i, &s) in p.scores.iter().enumerate() {
+/// The weighted-sum phase of `RunScorePlugins` (framework.go:1350-1378):
+/// `Parallelizer().Until(ctx, len(nodes), ...)` over the nodes, summing each
+/// plugin's `score * weight`; every normalised score must be within
+/// `[0, 100]`. The first invalid score is the error (upstream's `errCh`
+/// keeps one and cancels the rest).
+pub fn total_scores(
+    plugins: &[PluginScores],
+    num_nodes: usize,
+    parallelizer: crate::parallelize::Parallelizer,
+) -> Result<Vec<i64>, String> {
+    let totals: Vec<std::sync::atomic::AtomicI64> = (0..num_nodes)
+        .map(|_| std::sync::atomic::AtomicI64::new(0))
+        .collect();
+    let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    parallelizer.until_cancellable(num_nodes, "Score", &cancelled, |i| {
+        let mut sum = 0i64;
+        for p in plugins {
+            let Some(&s) = p.scores.get(i) else { continue };
             if !(MIN_NODE_SCORE..=MAX_NODE_SCORE).contains(&s) {
-                return Err(format!(
-                    "plugin \"{}\" returns an invalid score {}, it should in the range of [{}, {}] after normalizing",
-                    p.name, s, MIN_NODE_SCORE, MAX_NODE_SCORE
-                ));
+                let mut slot = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(format!(
+                        "plugin \"{}\" returns an invalid score {}, it should in the range of [{}, {}] after normalizing",
+                        p.name, s, MIN_NODE_SCORE, MAX_NODE_SCORE
+                    ));
+                }
+                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
             }
-            totals[i] += s * p.weight;
+            sum += s * p.weight;
         }
+        totals[i].store(sum, std::sync::atomic::Ordering::Relaxed);
+    });
+    if let Some(e) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(e);
     }
-    Ok(totals)
+    Ok(totals.into_iter().map(|t| t.into_inner()).collect())
 }
 
 /// `sortedNodeScores` (schedule_one.go:904-927) over `nodeScoreHeap`

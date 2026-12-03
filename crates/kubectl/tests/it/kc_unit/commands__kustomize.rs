@@ -43,4 +43,51 @@ mod tests {
         let cmd = std::process::Command::new("kustomize");
         assert_eq!(cmd.get_program(), "kustomize");
     }
+
+    #[test]
+    fn native_build_aggregates_resources_and_nested_dirs() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("base")).unwrap();
+        std::fs::write(
+            d.path().join("base/kustomization.yaml"),
+            "resources:\n- cm.yaml\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("base/cm.yaml"),
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("svc.yaml"),
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: b\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("kustomization.yaml"),
+            "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- base\n- svc.yaml\n",
+        )
+        .unwrap();
+        let docs = build(d.path()).unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0]["kind"].as_str(), Some("ConfigMap"));
+        assert_eq!(docs[1]["kind"].as_str(), Some("Service"));
+    }
+
+    #[test]
+    fn native_build_rejects_transformers_and_missing_file() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let d = tempfile::tempdir().unwrap();
+        let e = build(d.path()).unwrap_err().to_string();
+        assert!(
+            e.starts_with("unable to find one of 'kustomization.yaml'"),
+            "{e}"
+        );
+        std::fs::write(d.path().join("kustomization.yaml"), "namePrefix: x-\n").unwrap();
+        assert_eq!(
+            build(d.path()).unwrap_err().to_string(),
+            "kustomization field \"namePrefix\" is not supported"
+        );
+    }
 }

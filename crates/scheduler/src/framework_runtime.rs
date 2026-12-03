@@ -25,7 +25,7 @@ use crate::fwk::{
 use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::pod::NodeAffinity;
 use kubernetes_rs_common::resources::{Node, Pod};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -57,10 +57,10 @@ pub mod names {
 /// `config.Plugin` (pkg/scheduler/apis/config/types.go). The internal type has
 /// no json tags, so a marshalled bad value uses the Go field names. The v1
 /// `Weight *int32` converts a nil to 0 (`Convert_Pointer_int32_To_int32`).
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Plugin {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<i32>,
 }
 
@@ -82,11 +82,11 @@ impl Plugin {
 
 /// `config.PluginSet`. `apiequality.Semantic.DeepEqual` treats nil and empty
 /// slices as equal, which `Vec` equality already does.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct PluginSet {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled: Vec<Plugin>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<Plugin>,
 }
 
@@ -172,7 +172,7 @@ impl ExtensionPoint {
 }
 
 /// `config.Plugins`: a `PluginSet` per extension point plus `MultiPoint`.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plugins {
     #[serde(default)]

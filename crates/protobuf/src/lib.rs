@@ -180,10 +180,37 @@ impl DecodeError {
     fn illegal_wire_type(wire_type: u8) -> Self {
         Self(format!("proto: illegal wireType {wire_type}"))
     }
+    /// `proto: wrong wireType = %d for field %s`. Upstream names the Go field
+    /// (`ObjectMeta`, `PodIP`); the schema only knows the JSON name, so this is
+    /// the JSON name with its first letter upper-cased.
+    fn wrong_wire_type(wire_type: u8, json_name: &str) -> Self {
+        let mut chars = json_name.chars();
+        let go_name: String = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        Self(format!(
+            "proto: wrong wireType = {wire_type} for field {go_name}"
+        ))
+    }
     fn illegal_tag(msg_type: &str, field: u32, wire_type: u8) -> Self {
         Self(format!(
             "proto: {msg_type}: illegal tag {field} (wire type {wire_type})"
         ))
+    }
+}
+
+/// The wire type the generated `Unmarshal` accepts for a field of this type:
+/// varint for integers and bools, fixed64 for doubles, length-delimited for
+/// everything else (strings, bytes, messages, map entries). A repeated field
+/// takes its element's wire type (the Kubernetes protos are proto2: no packed
+/// repeated scalars).
+fn expected_wire_type(field_type: &FieldType) -> u8 {
+    match field_type {
+        FieldType::Int | FieldType::Bool => WIRE_VARINT,
+        FieldType::Double => WIRE_64BIT,
+        FieldType::Repeated(inner) => expected_wire_type(inner),
+        _ => WIRE_LENGTH_DELIMITED,
     }
 }
 
@@ -8155,6 +8182,13 @@ impl ProtoRegistry {
             let wire_type = (tag & 0x07) as u8;
             if field_num == 0 {
                 return Err(DecodeError::illegal_tag(msg_type, field_num, wire_type));
+            }
+            // The generated `Unmarshal` of a known field checks the wire type
+            // first: `fmt.Errorf("proto: wrong wireType = %d for field %s", ...)`.
+            if let Some((name, field_type)) = schema.fields.get(&field_num) {
+                if wire_type != expected_wire_type(field_type) {
+                    return Err(DecodeError::wrong_wire_type(wire_type, name));
+                }
             }
 
             match wire_type {

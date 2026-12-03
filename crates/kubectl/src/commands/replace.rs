@@ -186,7 +186,15 @@ pub struct ReplaceOptions {
     pub force: bool,
     /// `--timeout` for the deletion wait (0 = the 5 minute default).
     pub timeout: std::time::Duration,
+    /// `--save-config`: write the object's configuration into the
+    /// `last-applied-configuration` annotation (`CreateOrUpdateAnnotation`).
+    pub save_config: bool,
+    /// `--field-manager` (replace.go:104; default `kubectl-replace`).
+    pub field_manager: String,
 }
+
+/// `cmdutil.AddFieldManagerFlagVar(cmd, &o.fieldManager, "kubectl-replace")`.
+pub const DEFAULT_FIELD_MANAGER: &str = "kubectl-replace";
 
 /// `ReplaceOptions.Validate` (replace.go:218-230).
 pub fn validate_options(o: &ReplaceOptions, timeout_set: bool) -> Result<(), String> {
@@ -235,7 +243,7 @@ pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions)
         if opts.force {
             force_replace_resource(client, &value, opts).await?;
         } else {
-            replace_resource(client, &value, &opts.dry_run).await?;
+            replace_resource(client, &value, opts).await?;
         }
     }
     if opts.force && count == 0 {
@@ -281,17 +289,38 @@ fn identity(value: &serde_yaml::Value) -> Result<Identity<'_>> {
     })
 }
 
+/// Query string of the replace `UpdateOptions`: `fieldManager` and, for a
+/// server dry run, `dryRun=All`.
+pub fn replace_query(opts: &ReplaceOptions) -> String {
+    let mut q = Vec::new();
+    let fm = if opts.field_manager.is_empty() {
+        DEFAULT_FIELD_MANAGER
+    } else {
+        opts.field_manager.as_str()
+    };
+    q.push(format!("fieldManager={fm}"));
+    if opts.dry_run == "server" {
+        q.push("dryRun=All".to_string());
+    }
+    format!("?{}", q.join("&"))
+}
+
 async fn replace_resource(
     client: &ApiClient,
     value: &serde_yaml::Value,
-    dry_run: &str,
+    opts: &ReplaceOptions,
 ) -> Result<()> {
+    let dry_run = opts.dry_run.as_str();
     let id = identity(value)?;
     let path = resource_path(id.api_version, id.kind, id.namespace, id.name)?;
 
     // Convert to JSON for the PUT request
-    let json_value: serde_json::Value = serde_yaml::from_value(value.clone())?;
+    let mut json_value: serde_json::Value = serde_yaml::from_value(value.clone())?;
+    if opts.save_config {
+        crate::commands::apply::set_last_applied_annotation(&mut json_value);
+    }
     let output_name = kind_to_output_name(id.kind, id.api_version);
+    let query = replace_query(opts);
 
     match dry_run {
         // `o.PrintObj(info.Object)` with the "(dry run)" name-printer suffix.
@@ -300,15 +329,13 @@ async fn replace_resource(
             return Ok(());
         }
         "server" => {
-            let _: serde_json::Value = client
-                .put(&format!("{path}?dryRun=All"), &json_value)
-                .await?;
+            let _: serde_json::Value = client.put(&format!("{path}{query}"), &json_value).await?;
             println!("{}/{} replaced (server dry run)", output_name, id.name);
             return Ok(());
         }
         _ => {}
     }
-    let _result: serde_json::Value = client.put(&path, &json_value).await?;
+    let _result: serde_json::Value = client.put(&format!("{path}{query}"), &json_value).await?;
 
     println!("{}/{} replaced", output_name, id.name);
 

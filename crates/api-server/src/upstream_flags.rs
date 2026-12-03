@@ -262,27 +262,21 @@ impl UpstreamCompatArgs {
                 Ok(true)
             }
             KubeletClientFlags::NoCertAuth { cert, key } => {
-                // client-go `TLSConfigFor` (transport/transport.go:78-86) runs
-                // `loadTLSFiles` whenever the config has a CA, whatever
-                // `HasCertAuth()` says, and that reads CertFile and KeyFile
-                // independently (transport.go:213-232): an unreadable file fails
-                // startup even though the half pair authenticates nobody. Without
-                // a CA (and no insecure/ServerName/NextProtos trigger, none of
-                // which the flags set) `TLSConfigFor` returns early, reading
-                // nothing.
-                if self
-                    .kubelet_certificate_authority
-                    .as_deref()
-                    .is_some_and(|ca| !ca.is_empty())
-                {
-                    for (what, path) in [
-                        ("--kubelet-client-certificate", cert),
-                        ("--kubelet-client-key", key),
-                    ] {
-                        if let Some(path) = path {
-                            std::fs::read(&path)
-                                .map_err(|e| format!("{what} {}: {e}", path.display()))?;
-                        }
+                // `NewNodeConnectionInfoGetter` builds two transports
+                // (kubelet_client.go:161-168); `makeTransport` sets
+                // `TLS.Insecure = true` for the insecure one (:92-95) and
+                // `transportConfig()` does so whenever there is no CA
+                // (:114-127). `TLSConfigFor` (transport/transport.go:78-86) then
+                // always runs `loadTLSFiles`, which reads CertFile and KeyFile
+                // independently (:213-232): an unreadable file fails startup
+                // even though the half pair authenticates nobody.
+                for (what, path) in [
+                    ("--kubelet-client-certificate", cert),
+                    ("--kubelet-client-key", key),
+                ] {
+                    if let Some(path) = path {
+                        std::fs::read(&path)
+                            .map_err(|e| format!("{what} {}: {e}", path.display()))?;
                     }
                 }
                 kubernetes_rs_streamproxy::disable_kubelet_client_identity();
@@ -558,15 +552,19 @@ mod tests {
                 key: Some("/x.key".into())
             }
         );
-        // With a CA configured, upstream's loadTLSFiles reads the supplied
-        // file even though a half pair authenticates nobody: unreadable fails.
-        let e = parse(&[
-            "--kubelet-certificate-authority=/ca.crt",
-            "--kubelet-client-certificate=/nonexistent/x.crt",
-        ])
-        .apply_kubelet_client_paths()
-        .unwrap_err();
-        assert!(e.contains("--kubelet-client-certificate"), "{e}");
+        // Upstream's loadTLSFiles reads each supplied file even though a half
+        // pair authenticates nobody (Insecure is always set on one of the two
+        // transports): unreadable fails, with or without a CA.
+        for extra in [None, Some("--kubelet-certificate-authority=/ca.crt")] {
+            let mut v = vec!["--kubelet-client-certificate=/nonexistent/x.crt"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-certificate"), "{e}");
+            let mut v = vec!["--kubelet-client-key=/nonexistent/x.key"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-key"), "{e}");
+        }
         // The applying side effects configure process-wide state in
         // `kubernetes-rs-streamproxy`, so they are not run in this shared test
         // binary; streamproxy's own tests cover them.

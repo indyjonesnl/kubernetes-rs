@@ -74,7 +74,8 @@ mod tests {
 
     /// `TestQueueDrainageUsingShutDownWithDrainWithDirtyItem`: a key re-added
     /// while processing is handed out again after `done`, and the queue only
-    /// reports shut down once that second run is done too.
+    /// reports shut down once that second run is done too. The drain itself
+    /// returns as soon as `processing` empties (queue.go:339-341).
     #[tokio::test]
     async fn shut_down_with_drain_with_dirty_item() {
         let q = WorkQueue::new();
@@ -82,31 +83,26 @@ mod tests {
         let gotten = q.get().await.unwrap();
         q.add("foo".into()).await;
         let q2 = q.clone();
-        let h = tokio::spawn(async move { q2.shut_down_with_drain().await });
+        let mut h = tokio::spawn(async move { q2.shut_down_with_drain().await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(q.shutting_down().await);
         q.done(&gotten).await;
-        // `Done` re-queues the dirty key and signals a worker, not the drain
-        // (queue.go:296-303): the drain is still waiting for the second run.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!h.is_finished(), "drain returned before the dirty key ran");
+        // `ShutDownWithDrain` returns once `processing` is empty
+        // (queue.go:339-341), even though `Done` re-queued the dirty key; the
+        // key stays available to `get()` after shutdown.
+        tokio::time::timeout(Duration::from_secs(5), &mut h)
+            .await
+            .expect("drain never finished")
+            .unwrap();
         let again = tokio::time::timeout(Duration::from_secs(5), q.get())
             .await
             .expect("dirty item was not handed out again")
             .expect("should not have been done");
-        assert!(
-            !h.is_finished(),
-            "drain returned while the key is processing"
-        );
         q.done(&again).await;
         let r = tokio::time::timeout(Duration::from_secs(5), q.get())
             .await
             .expect("get hung after drain");
         assert!(r.is_none(), "should have been done");
-        tokio::time::timeout(Duration::from_secs(5), h)
-            .await
-            .expect("drain never finished")
-            .unwrap();
     }
 
     /// A key re-added while processing whose cooldown is still running when the

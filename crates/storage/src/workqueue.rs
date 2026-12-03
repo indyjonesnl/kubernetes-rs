@@ -73,7 +73,9 @@ pub struct WorkQueue {
     /// `shutdown`/`shut_down_with_drain`, which then wait for the task
     /// (`wg.Wait()`, queue.go:307-319, :327-342).
     metrics_stop: Arc<Notify>,
-    metrics_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// `true` once the loop has exited (or never ran): every shutdown caller
+    /// waits on it, as every caller runs `wg.Wait()`.
+    metrics_exited: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 pub struct WorkQueueInner {
@@ -137,7 +139,9 @@ impl WorkQueue {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let weak = Arc::downgrade(&q.inner);
                 let stop = q.metrics_stop.clone();
-                let task = handle.spawn(async move {
+                let exited = q.metrics_exited.clone();
+                exited.send_replace(false);
+                handle.spawn(async move {
                     let mut tick = tokio::time::interval(UNFINISHED_WORK_UPDATE_PERIOD);
                     loop {
                         tokio::select! {
@@ -153,8 +157,9 @@ impl WorkQueue {
                             m.update_unfinished_work();
                         }
                     }
+                    // Also reached when the queue was dropped (`weak` dead).
+                    exited.send_replace(true);
                 });
-                *q.metrics_task.lock().unwrap() = Some(task);
             }
         }
         q
@@ -182,7 +187,7 @@ impl WorkQueue {
             config: Arc::new(config),
             drained: Arc::new(Notify::new()),
             metrics_stop: Arc::new(Notify::new()),
-            metrics_task: Arc::new(std::sync::Mutex::new(None)),
+            metrics_exited: Arc::new(tokio::sync::watch::channel(true).0),
         }
     }
 
@@ -407,13 +412,16 @@ impl WorkQueue {
             // Enough time has passed — immediate re-queue
             inner.queue.push_back(key.to_string());
             drop(inner);
-            // `Done` (queue.go:296-303): a dirty key is pushed and signals a
-            // worker; only otherwise does an empty `processing` wake a
-            // `ShutDownWithDrain`. The drain must wait for the re-queued key.
             self.notify.notify_one();
+            // `ShutDownWithDrain` returns once `processing` is empty
+            // (queue.go:339-341) even though this key is queued again; it
+            // does not wait for the queue.
+            if processing_empty {
+                self.drained.notify_waiters();
+            }
         } else if processing_empty {
             // `ShutDownWithDrain` waits on `cond.Wait` until processing is
-            // empty (queue.go:327-342); `Done` signals it (:300-303).
+            // empty (queue.go:327-342); `Done` signals it (:299-300).
             drop(inner);
             self.drained.notify_waiters();
         }
@@ -456,17 +464,19 @@ impl WorkQueue {
         drop(inner);
         self.notify.notify_waiters();
         self.drained.notify_waiters();
-        self.stop_metrics_task().await;
+        self.stop_metrics_task();
+        self.wait_metrics_task().await;
     }
 
-    /// Stop the unfinished-work loop and wait for it (`close(q.stopCh)` +
-    /// `q.wg.Wait()`).
-    async fn stop_metrics_task(&self) {
+    /// Ask the unfinished-work loop to stop (`close(q.stopCh)`).
+    fn stop_metrics_task(&self) {
         self.metrics_stop.notify_one();
-        let task = self.metrics_task.lock().unwrap().take();
-        if let Some(task) = task {
-            let _ = task.await;
-        }
+    }
+
+    /// `defer q.wg.Wait()`: every shutdown caller waits for the loop to exit.
+    async fn wait_metrics_task(&self) {
+        let mut rx = self.metrics_exited.subscribe();
+        let _ = rx.wait_for(|exited| *exited).await;
     }
 
     /// `ShuttingDown` (queue.go:344).
@@ -485,7 +495,7 @@ impl WorkQueue {
             inner.shutdown = true;
         }
         self.notify.notify_waiters();
-        self.stop_metrics_task().await;
+        self.stop_metrics_task();
         loop {
             let drained = self.drained.notified();
             tokio::pin!(drained);
@@ -493,11 +503,12 @@ impl WorkQueue {
             {
                 let inner = self.inner.lock().await;
                 if inner.processing.is_empty() || !inner.drain {
-                    return;
+                    break;
                 }
             }
             drained.await;
         }
+        self.wait_metrics_task().await;
     }
 
     /// Returns the number of keys currently waiting in the queue.

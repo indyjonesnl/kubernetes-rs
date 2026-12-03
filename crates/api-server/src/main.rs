@@ -802,13 +802,18 @@ async fn main() -> Result<()> {
             }
         }
     };
-    let storage = Arc::new(
-        StorageBackend::new_with_etcd_compaction_interval(
-            storage_config,
-            args.etcd_compaction_interval,
-        )
-        .await?,
-    );
+    // `--etcd-servers-overrides` is validated like `EtcdOptions.Validate`
+    // (etcd.go:111); routing a resource to its own etcd is not implemented.
+    if !args.upstream.etcd_servers_overrides()?.is_empty() {
+        warn!("--etcd-servers-overrides is validated but not applied: all resources use --etcd-servers");
+    }
+    let storage = StorageBackend::new_with_etcd_compaction_interval(
+        storage_config,
+        args.etcd_compaction_interval,
+    )
+    .await?
+    .with_etcd_key_prefix(&args.upstream.etcd_prefix);
+    let storage = Arc::new(storage);
 
     // Initialize TokenManager — prefer RSA keys for RS256 (K8s OIDC compatible),
     // fall back to HMAC HS256 if no RSA keys found.

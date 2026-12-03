@@ -92,6 +92,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 pub struct EtcdStorage {
+    /// `storagebackend.Config.Prefix` (`--etcd-prefix`): replaces the
+    /// `/registry` that callers address keys with.
+    key_prefix: Arc<str>,
     client: Client,
     /// Keeps the loopback bridges of any `unix:` endpoints alive (see
     /// `etcd_endpoint`); aborted when the last clone of the storage drops.
@@ -264,6 +267,53 @@ fn prefix_range_end(prefix: &[u8]) -> Vec<u8> {
     vec![0]
 }
 
+/// The `/registry` prefix every caller of [`Storage`] addresses keys with, and
+/// the default of `--etcd-prefix` (`kubeoptions.DefaultEtcdPathPrefix`,
+/// `pkg/kubeapiserver/options/options.go`).
+pub const DEFAULT_KEY_PREFIX: &str = "/registry";
+
+/// The etcd key for `key`: upstream's `path.Join(prefix, resourceKey)` in
+/// `etcd3/store.go` `prepareKey` (`storagebackend.Config.Prefix`,
+/// `--etcd-prefix`). Callers here address keys under [`DEFAULT_KEY_PREFIX`];
+/// that leading segment is swapped for the configured prefix.
+pub fn to_etcd_key<'a>(prefix: &str, key: &'a str) -> std::borrow::Cow<'a, str> {
+    if prefix == DEFAULT_KEY_PREFIX {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    match key.strip_prefix(DEFAULT_KEY_PREFIX) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            std::borrow::Cow::Owned(format!("{}{}", prefix.trim_end_matches('/'), rest))
+        }
+        _ => std::borrow::Cow::Borrowed(key),
+    }
+}
+
+/// Inverse of [`to_etcd_key`], for keys read back from etcd (watch events).
+pub fn from_etcd_key(prefix: &str, key: &str) -> String {
+    if prefix == DEFAULT_KEY_PREFIX {
+        return key.to_string();
+    }
+    let prefix = prefix.trim_end_matches('/');
+    match key.strip_prefix(prefix) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{DEFAULT_KEY_PREFIX}{rest}")
+        }
+        _ => key.to_string(),
+    }
+}
+
+impl EtcdStorage {
+    /// Apply `--etcd-prefix` (`storagebackend.Config.Prefix`).
+    pub fn with_key_prefix(mut self, prefix: &str) -> Self {
+        self.key_prefix = Arc::from(prefix);
+        self
+    }
+
+    fn etcd_key<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        to_etcd_key(&self.key_prefix, key)
+    }
+}
+
 impl EtcdStorage {
     /// Create a new EtcdStorage instance
     pub async fn new(endpoints: Vec<String>) -> Result<Self> {
@@ -331,6 +381,7 @@ impl EtcdStorage {
         );
 
         Ok(Self {
+            key_prefix: Arc::from(DEFAULT_KEY_PREFIX),
             client,
             _unix_bridges: Arc::new(bridges),
             page_size: DEFAULT_LIST_PAGE_SIZE,
@@ -592,6 +643,8 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         crate::metrics::timed("create", key, async {
             let mut client = kv_client(&self.client);
             // Stamp system-managed creation metadata (uid, creationTimestamp,
@@ -648,6 +701,8 @@ impl Storage for EtcdStorage {
     where
         T: DeserializeOwned + Send + Sync,
     {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         crate::metrics::timed("get", key, async {
             let mut client = kv_client(&self.client);
 
@@ -686,6 +741,8 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         crate::metrics::timed("update", key, async {
             let mut client = kv_client(&self.client);
             let json = Self::serialize(value)?;
@@ -769,6 +826,8 @@ impl Storage for EtcdStorage {
     }
 
     async fn update_raw(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         let json = serde_json::to_string(value).map_err(Error::Serialization)?;
 
         self.put_guaranteed(key, &json, 0).await?;
@@ -778,6 +837,8 @@ impl Storage for EtcdStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
             let mut client = kv_client(&self.client);
 
@@ -824,6 +885,8 @@ impl Storage for EtcdStorage {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<()> {
+        let key = self.etcd_key(key);
+        let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
             let mut client = kv_client(&self.client);
             for _ in 0..GUARANTEED_UPDATE_ATTEMPTS {
@@ -870,6 +933,8 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         crate::metrics::timed("list", prefix, async {
             let results = self.list_inner(prefix, None).await?;
             debug!("Listed {} resources with prefix: {}", results.len(), prefix);
@@ -882,6 +947,8 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         crate::metrics::timed("list", prefix, async {
             self.list_inner(prefix, Some(revision)).await
         })
@@ -892,6 +959,8 @@ impl Storage for EtcdStorage {
     /// read of the prefix for the count, the average size from the per-key
     /// cache. Walks the range in pages like `list_inner`.
     async fn stats(&self, prefix: &str) -> Result<crate::ResourceStats> {
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         let mut client = kv_client(&self.client);
         let page_size = self.page_size;
         let range_end = prefix_range_end(prefix.as_bytes());
@@ -928,6 +997,8 @@ impl Storage for EtcdStorage {
     }
 
     async fn watch_from_revision(&self, prefix: &str, revision: i64) -> Result<WatchStream> {
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         let mut client = watch_client(&self.client);
         let watch_options = WatchOptions::new()
             .with_prefix()
@@ -952,6 +1023,7 @@ impl Storage for EtcdStorage {
         // IMPORTANT: Move `watcher` into the closure to keep the watch alive.
         // Dropping it closes the gRPC stream, which terminates the watch.
         let sizes = self.sizes.clone();
+        let key_prefix = self.key_prefix.clone();
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
@@ -997,9 +1069,9 @@ impl Storage for EtcdStorage {
                                     key, mod_revision,
                                     if is_create { "ADDED" } else { "MODIFIED" });
                                 if is_create {
-                                    Ok(WatchEvent::Added(key, value))
+                                    Ok(WatchEvent::Added(from_etcd_key(&key_prefix, &key), value))
                                 } else {
-                                    Ok(WatchEvent::Modified(key, value))
+                                    Ok(WatchEvent::Modified(from_etcd_key(&key_prefix, &key), value))
                                 }
                             }
                             etcd_client::EventType::Delete => {
@@ -1021,7 +1093,7 @@ impl Storage for EtcdStorage {
                                         name, ns, mod_revision
                                     )
                                 };
-                                Ok(WatchEvent::Deleted(key, prev_value))
+                                Ok(WatchEvent::Deleted(from_etcd_key(&key_prefix, &key), prev_value))
                             }
                         }
                     }).collect()
@@ -1034,6 +1106,8 @@ impl Storage for EtcdStorage {
     }
 
     async fn watch(&self, prefix: &str) -> Result<WatchStream> {
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         let mut client = watch_client(&self.client);
 
         // Enable prev_kv to get the previous value on DELETE events (required for Kubernetes)
@@ -1050,6 +1124,7 @@ impl Storage for EtcdStorage {
         // IMPORTANT: Move `watcher` into the closure to keep the watch alive.
         // Dropping it closes the gRPC stream, which terminates the watch.
         let sizes = self.sizes.clone();
+        let key_prefix = self.key_prefix.clone();
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
@@ -1094,9 +1169,12 @@ impl Storage for EtcdStorage {
                                     .map(|kv| kv.create_revision() == kv.mod_revision())
                                     .unwrap_or(false);
                                 if is_create {
-                                    Ok(WatchEvent::Added(key, value))
+                                    Ok(WatchEvent::Added(from_etcd_key(&key_prefix, &key), value))
                                 } else {
-                                    Ok(WatchEvent::Modified(key, value))
+                                    Ok(WatchEvent::Modified(
+                                        from_etcd_key(&key_prefix, &key),
+                                        value,
+                                    ))
                                 }
                             }
                             etcd_client::EventType::Delete => {
@@ -1109,7 +1187,10 @@ impl Storage for EtcdStorage {
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =
                                     Self::inject_resource_version(&raw_prev, mod_revision);
-                                Ok(WatchEvent::Deleted(key, prev_value))
+                                Ok(WatchEvent::Deleted(
+                                    from_etcd_key(&key_prefix, &key),
+                                    prev_value,
+                                ))
                             }
                         }
                     })
@@ -1156,7 +1237,11 @@ impl Storage for EtcdStorage {
         }
 
         let opts = GetOptions::new().with_revision(revision);
-        match crate::latency::tracked(client.get("/registry/", Some(opts))).await {
+        match crate::latency::tracked(
+            client.get(self.etcd_key("/registry/").into_owned(), Some(opts)),
+        )
+        .await
+        {
             Ok(_) => Ok(false), // revision still available
             Err(etcd_client::Error::GRpcStatus(status)) => {
                 let compacted = status.code() == tonic::Code::OutOfRange
@@ -1288,5 +1373,34 @@ impl AuthzStorage for EtcdStorage {
         };
 
         Storage::list(self, &prefix).await
+    }
+}
+
+#[cfg(test)]
+mod key_prefix_tests {
+    use super::*;
+
+    /// `--etcd-prefix` swaps the `/registry` segment (upstream
+    /// `path.Join(prefix, key)` in `etcd3/store.go` `prepareKey`).
+    #[test]
+    fn key_prefix_round_trips() {
+        assert_eq!(
+            to_etcd_key("/registry", "/registry/pods/a"),
+            "/registry/pods/a"
+        );
+        assert_eq!(to_etcd_key("/t1", "/registry/pods/a"), "/t1/pods/a");
+        assert_eq!(to_etcd_key("/t1/", "/registry/"), "/t1/");
+        assert_eq!(to_etcd_key("/t1", "/registry"), "/t1");
+        assert_eq!(to_etcd_key("/t1", "/registryx/a"), "/registryx/a");
+        assert_eq!(from_etcd_key("/t1", "/t1/pods/a"), "/registry/pods/a");
+        assert_eq!(from_etcd_key("/t1/", "/t1/pods/a"), "/registry/pods/a");
+        assert_eq!(
+            from_etcd_key("/registry", "/registry/pods/a"),
+            "/registry/pods/a"
+        );
+        assert_eq!(
+            to_etcd_key("/registry/t1", "/registry/pods/a"),
+            "/registry/t1/pods/a"
+        );
     }
 }

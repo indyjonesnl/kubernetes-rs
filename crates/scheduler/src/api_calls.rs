@@ -6,11 +6,13 @@
 //! scheduling cycle enqueues these yet (wiring is a later #4931 slice).
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::binding::Binding;
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::resources::{Pod, PodCondition, PodStatus};
+
+use crate::queue::nominator::{NominatingInfo, NominatingMode};
 
 use crate::call_queue::{ApiCall, ApiCallRelevances, ApiCallType, ExecuteFuture};
 
@@ -94,6 +96,286 @@ impl ApiCall for PodBindingCall {
     }
 }
 
+/// `podutil.UpdatePodCondition` (pkg/api/v1/pod/util.go:363-387): upsert
+/// `condition` by type and report whether anything changed. The transition time
+/// is kept when the status did not flip.
+fn update_pod_condition(status: &mut PodStatus, mut condition: PodCondition) -> bool {
+    condition.last_transition_time = Some(chrono::Utc::now());
+    let conditions = status.conditions.get_or_insert_with(Vec::new);
+    let Some(old) = conditions
+        .iter_mut()
+        .find(|c| c.condition_type == condition.condition_type)
+    else {
+        conditions.push(condition);
+        return true;
+    };
+    if condition.status == old.status {
+        condition.last_transition_time = old.last_transition_time;
+    }
+    let is_equal = condition.status == old.status
+        && condition.reason == old.reason
+        && condition.message == old.message
+        && condition.last_probe_time == old.last_probe_time
+        && condition.last_transition_time == old.last_transition_time;
+    *old = condition;
+    !is_equal
+}
+
+/// `syncStatus` (pod_status_patch.go:68-81): apply the condition and nominating
+/// info to `status`; true if anything was actually updated.
+fn sync_status(
+    status: &mut PodStatus,
+    condition: Option<&PodCondition>,
+    nominating_info: Option<&NominatingInfo>,
+) -> bool {
+    let nnn_needs_update = NominatingInfo::mode(nominating_info) == NominatingMode::Override
+        && status.nominated_node_name.as_deref().unwrap_or("")
+            != nominating_info.map_or("", |i| i.nominated_node_name.as_str());
+    match condition {
+        Some(c) => {
+            if !update_pod_condition(status, c.clone()) && !nnn_needs_update {
+                return false;
+            }
+        }
+        None if !nnn_needs_update => return false,
+        None => {}
+    }
+    if nnn_needs_update {
+        let name = nominating_info.map_or("", |i| i.nominated_node_name.as_str());
+        status.nominated_node_name = (!name.is_empty()).then(|| name.to_string());
+    }
+    true
+}
+
+/// `conditionNeedsUpdate` (pod_status_patch.go:140-156).
+fn condition_needs_update(status: &PodStatus, condition: &PodCondition) -> bool {
+    let Some(old) = status
+        .conditions
+        .iter()
+        .flatten()
+        .find(|c| c.condition_type == condition.condition_type)
+    else {
+        return true;
+    };
+    !(condition.status == old.status
+        && condition.reason == old.reason
+        && condition.message == old.message
+        && condition.last_probe_time == old.last_probe_time)
+}
+
+/// `util.PatchPodStatus` (pkg/scheduler/util/utils.go:105-134): the two-way
+/// strategic-merge delta from `old` to `new` (conditions merge by `type`,
+/// `nominatedNodeName` is cleared with `null`); `None` when nothing changed
+/// (`"{}"`).
+fn status_patch(old: &PodStatus, new: &PodStatus) -> Option<serde_json::Value> {
+    let mut status = serde_json::Map::new();
+    let changed_conditions: Vec<&PodCondition> = new
+        .conditions
+        .iter()
+        .flatten()
+        .filter(|n| {
+            old.conditions
+                .iter()
+                .flatten()
+                .find(|o| o.condition_type == n.condition_type)
+                .map(|o| serde_json::to_value(o).ok() != serde_json::to_value(n).ok())
+                .unwrap_or(true)
+        })
+        .collect();
+    if !changed_conditions.is_empty() {
+        status.insert("conditions".into(), serde_json::json!(changed_conditions));
+    }
+    if old.nominated_node_name != new.nominated_node_name {
+        status.insert(
+            "nominatedNodeName".into(),
+            serde_json::json!(new.nominated_node_name),
+        );
+    }
+    (!status.is_empty()).then(|| serde_json::json!({ "status": status }))
+}
+
+/// `util.Retriable` (utils.go:97-101): internal error, service unavailable or
+/// connection refused.
+fn retriable(e: &anyhow::Error) -> bool {
+    let msg = format!("{e:#}").to_lowercase();
+    kubernetes_rs_client::api_status::is_internal_error(e)
+        || msg.contains("service unavailable")
+        || msg.contains("connection refused")
+}
+
+#[derive(Clone)]
+struct StatusPatchState {
+    /// "executed is set at the beginning of the call's Execute and is used by
+    /// Sync to know if the podStatus should be updated."
+    executed: bool,
+    /// "podStatus contains the actual status of the pod."
+    pod_status: PodStatus,
+}
+
+/// `PodStatusPatchCall` (pod_status_patch.go): patches the pod status with a
+/// condition and/or the nominated node name.
+pub struct PodStatusPatchCall {
+    state: Arc<Mutex<StatusPatchState>>,
+    pod_uid: String,
+    pod_name: String,
+    pod_namespace: String,
+    new_condition: Option<PodCondition>,
+    nominating_info: Option<NominatingInfo>,
+}
+
+impl PodStatusPatchCall {
+    /// `NewPodStatusPatchCall`.
+    pub fn new(
+        pod: &Pod,
+        condition: Option<PodCondition>,
+        nominating_info: Option<NominatingInfo>,
+    ) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(StatusPatchState {
+                executed: false,
+                pod_status: pod.status.clone().unwrap_or_default(),
+            })),
+            pod_uid: pod.metadata.uid.clone(),
+            pod_name: pod.metadata.name.clone(),
+            pod_namespace: pod.metadata.namespace.clone().unwrap_or_default(),
+            new_condition: condition,
+            nominating_info,
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, StatusPatchState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ApiCall for PodStatusPatchCall {
+    fn call_type(&self) -> ApiCallType {
+        POD_STATUS_PATCH
+    }
+
+    fn uid(&self) -> String {
+        self.pod_uid.clone()
+    }
+
+    /// `Execute` (pod_status_patch.go:84-116).
+    fn execute(&self, client: Arc<ApiClient>) -> ExecuteFuture {
+        // "Executed flag is set not to race with podStatus write in Sync."
+        let (old_status, condition, nominating_info) = {
+            let mut st = self.lock_state();
+            st.executed = true;
+            (
+                st.pod_status.clone(),
+                self.new_condition.clone(),
+                self.nominating_info.clone(),
+            )
+        };
+        let (name, ns) = (self.pod_name.clone(), self.pod_namespace.clone());
+        Box::pin(async move {
+            let mut synced_status = old_status.clone();
+            if !sync_status(
+                &mut synced_status,
+                condition.as_ref(),
+                nominating_info.as_ref(),
+            ) {
+                tracing::trace!(pod = %name, "Pod status patch call does not need to be executed because it has no effect");
+                return Ok(());
+            }
+            // "It's safe to run PatchPodStatus even on outdated pod object."
+            let Some(patch) = status_patch(&old_status, &synced_status) else {
+                return Ok(());
+            };
+            // retry.OnError(retry.DefaultBackoff, Retriable, patchFn):
+            // Steps 4, Duration 10ms, Factor 5.0.
+            let mut delay = std::time::Duration::from_millis(10);
+            for attempt in 0..4 {
+                let r: anyhow::Result<serde_json::Value> = client
+                    .patch(
+                        &format!("/api/v1/namespaces/{ns}/pods/{name}/status"),
+                        &patch,
+                        "application/strategic-merge-patch+json",
+                    )
+                    .await;
+                match r {
+                    Ok(_) => return Ok(()),
+                    Err(e) if attempt < 3 && retriable(&e) => {
+                        tokio::time::sleep(delay).await;
+                        delay *= 5;
+                    }
+                    Err(e) => {
+                        tracing::error!(pod = %name, error = %e, "Failed to patch pod status");
+                        return Err(format!("{e:#}"));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `Merge` (pod_status_patch.go:118-132): carry over a no-op nominating info
+    /// and a nil condition from the old call.
+    fn merge(&mut self, old: &dyn ApiCall) -> Result<(), String> {
+        let Some(old) = old.as_any().downcast_ref::<PodStatusPatchCall>() else {
+            return Err("unexpected error: call is not of type PodStatusPatchCall".to_string());
+        };
+        if NominatingInfo::mode(self.nominating_info.as_ref()) == NominatingMode::Noop
+            && NominatingInfo::mode(old.nominating_info.as_ref()) == NominatingMode::Override
+        {
+            self.nominating_info = old.nominating_info.clone();
+        }
+        if self.new_condition.is_none() && old.new_condition.is_some() {
+            self.new_condition = old.new_condition.clone();
+        }
+        Ok(())
+    }
+
+    /// `Sync` (pod_status_patch.go:118-138).
+    fn sync_pod(&mut self, pod: &Pod) -> Result<Pod, String> {
+        {
+            let mut st = self.lock_state();
+            // "Set podStatus only if the call execution haven't started yet,
+            // because otherwise it's irrelevant and might race."
+            if !st.executed {
+                st.pod_status = pod.status.clone().unwrap_or_default();
+            }
+        }
+        let mut pod_copy = pod.clone();
+        let mut status = pod_copy.status.take().unwrap_or_default();
+        let synced = sync_status(
+            &mut status,
+            self.new_condition.as_ref(),
+            self.nominating_info.as_ref(),
+        );
+        if !synced {
+            return Ok(pod.clone());
+        }
+        pod_copy.status = Some(status);
+        Ok(pod_copy)
+    }
+
+    /// `IsNoOp` (pod_status_patch.go:158-168).
+    fn is_no_op(&self) -> bool {
+        let st = self.lock_state();
+        let nnn_needs_update = NominatingInfo::mode(self.nominating_info.as_ref())
+            == NominatingMode::Override
+            && st.pod_status.nominated_node_name.as_deref().unwrap_or("")
+                != self
+                    .nominating_info
+                    .as_ref()
+                    .map_or("", |i| i.nominated_node_name.as_str());
+        if nnn_needs_update {
+            return false;
+        }
+        match &self.new_condition {
+            None => true,
+            Some(c) => !condition_needs_update(&st.pod_status, c),
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +436,172 @@ mod tests {
             "{req}"
         );
         assert!(req.contains("\"name\":\"node\""), "{req}");
+    }
+
+    fn pod_with(nnn: Option<&str>, scheduled: Option<&str>) -> Pod {
+        let mut status = serde_json::json!({});
+        if let Some(n) = nnn {
+            status["nominatedNodeName"] = n.into();
+        }
+        if let Some(st) = scheduled {
+            status["conditions"] = serde_json::json!([{"type": "PodScheduled", "status": st}]);
+        }
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "pod", "namespace": "ns", "uid": "uid"},
+            "status": status
+        }))
+        .unwrap()
+    }
+
+    fn cond(status: &str) -> PodCondition {
+        serde_json::from_value(serde_json::json!({"type": "PodScheduled", "status": status}))
+            .unwrap()
+    }
+
+    fn over(n: &str) -> Option<NominatingInfo> {
+        Some(NominatingInfo::override_node(n))
+    }
+
+    /// `TestPodStatusPatchCall_IsNoOp`.
+    #[test]
+    fn status_patch_is_no_op_cases() {
+        let pod = pod_with(Some("node-a"), Some("False"));
+        let cases = [
+            (Some(cond("False")), over("node-a"), true),
+            (Some(cond("True")), over("node-a"), false),
+            (Some(cond("False")), over("node-b"), false),
+            (None, over("node-a"), true),
+            (None, over("node-b"), false),
+        ];
+        for (i, (c, n, want)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                PodStatusPatchCall::new(&pod, c, n).is_no_op(),
+                want,
+                "case {i}"
+            );
+        }
+    }
+
+    /// `TestPodStatusPatchCall_Merge`.
+    #[test]
+    fn status_patch_merge() {
+        let pod = pod_with(None, None);
+        let old = PodStatusPatchCall::new(&pod, Some(cond("False")), over("node-a"));
+        let mut new = PodStatusPatchCall::new(&pod, None, Some(NominatingInfo::noop()));
+        new.merge(&old).unwrap();
+        assert_eq!(
+            new.nominating_info.as_ref().unwrap().nominated_node_name,
+            "node-a"
+        );
+        assert_eq!(
+            new.new_condition.as_ref().unwrap().condition_type,
+            "PodScheduled"
+        );
+
+        let old = PodStatusPatchCall::new(&pod, None, Some(NominatingInfo::noop()));
+        let mut new = PodStatusPatchCall::new(&pod, Some(cond("False")), over("node-b"));
+        new.merge(&old).unwrap();
+        assert_eq!(
+            new.nominating_info.as_ref().unwrap().nominated_node_name,
+            "node-b"
+        );
+        assert!(new.new_condition.is_some());
+        // Merging a call of another type is an error.
+        assert!(new.merge(&PodBindingCall::new(binding())).is_err());
+    }
+
+    /// `TestPodStatusPatchCall_Sync`.
+    #[test]
+    fn status_patch_sync() {
+        let pod = pod_with(Some("node-a"), Some("False"));
+        let mut call = PodStatusPatchCall::new(&pod, None, over("node-c"));
+        let updated = pod_with(Some("node-b"), Some("False"));
+        let synced = call.sync_pod(&updated).unwrap();
+        assert_eq!(
+            call.lock_state().pod_status.nominated_node_name.as_deref(),
+            Some("node-b")
+        );
+        assert_eq!(
+            synced.status.unwrap().nominated_node_name.as_deref(),
+            Some("node-c")
+        );
+
+        // During/after execution the internal status is not synced, the pod is.
+        let mut call = PodStatusPatchCall::new(&pod, None, over("node-c"));
+        call.lock_state().executed = true;
+        let synced = call.sync_pod(&updated).unwrap();
+        assert_eq!(
+            call.lock_state().pod_status.nominated_node_name.as_deref(),
+            Some("node-a")
+        );
+        assert_eq!(
+            synced.status.unwrap().nominated_node_name.as_deref(),
+            Some("node-c")
+        );
+    }
+
+    #[test]
+    fn status_patch_is_the_two_way_delta() {
+        let old = pod_with(Some("node-a"), None).status.unwrap();
+        let mut new = old.clone();
+        assert!(status_patch(&old, &new).is_none());
+        assert!(sync_status(
+            &mut new,
+            Some(&cond("False")),
+            Some(&NominatingInfo::override_node(""))
+        ));
+        let p = status_patch(&old, &new).unwrap();
+        assert_eq!(p["status"]["conditions"][0]["type"], "PodScheduled");
+        // Clearing the nominated node name patches `null`.
+        assert!(p["status"]["nominatedNodeName"].is_null());
+        assert!(p["status"]
+            .as_object()
+            .unwrap()
+            .contains_key("nominatedNodeName"));
+    }
+
+    /// `TestPodStatusPatchCall_Execute`: patches `pods/{name}/status` with a
+    /// strategic-merge patch, sets `executed`, and skips the API when the call
+    /// has no effect.
+    #[tokio::test]
+    async fn status_patch_execute() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = vec![0u8; 1 << 16];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                let body = "{}";
+                let _ = s
+                    .write_all(
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        let client = Arc::new(ApiClient::new(&format!("http://{addr}"), true, None).unwrap());
+        let pod = pod_with(Some("node-a"), None);
+
+        let call = PodStatusPatchCall::new(&pod, Some(cond("False")), Some(NominatingInfo::noop()));
+        call.execute(client.clone()).await.unwrap();
+        assert!(call.lock_state().executed);
+        let req = rx.recv().await.unwrap();
+        assert!(
+            req.starts_with("PATCH /api/v1/namespaces/ns/pods/pod/status "),
+            "{req}"
+        );
+        assert!(
+            req.to_lowercase()
+                .contains("application/strategic-merge-patch+json"),
+            "{req}"
+        );
+
+        // No effect: node name already matches and no condition -> no request.
+        let noop = PodStatusPatchCall::new(&pod, None, over("node-a"));
+        noop.execute(client).await.unwrap();
+        assert!(rx.try_recv().is_err());
     }
 }

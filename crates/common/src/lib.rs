@@ -23,6 +23,7 @@ pub mod cel_metrics;
 pub mod cel_mutation_types;
 pub mod cel_openapi_resolver;
 pub mod cel_policy_types;
+pub mod cel_quantity;
 pub mod cel_schema_types;
 pub mod cel_struct;
 pub mod cel_versions;

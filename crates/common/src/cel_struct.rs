@@ -244,6 +244,7 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     );
     add_function(&mut ctx, OPT_SELECT_FN, opt_select);
     crate::cel_authz_library::register(&mut ctx);
+    crate::cel_quantity::register(&mut ctx);
     ctx
 }
 

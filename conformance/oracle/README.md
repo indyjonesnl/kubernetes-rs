@@ -68,6 +68,7 @@ finds.
 | API error responses (`metav1.Status`) | P0 | next |
 | API defaulting | P0 | next |
 | admission: webhook `rules`/objectSelector matchers, 5 built-in plugins, LimitRanger | P0 | partial (`admission/`, 1199 cases; NOT covered: webhook `matchPolicy`/namespaceSelector/match conditions, VAP matching, ResourceQuota, ServiceAccount, PodSecurity, Priority, PodTolerationRestriction, namespace lifecycle; see ORACLE.md) |
+| server-side apply field manager (`managedfields`: Apply/Update, managedFields, conflicts, force, caps) | P0 | done (`fieldmanager/`, 159 cases, 33 pinned divergences; Status rendering of conflicts, typed Go structs and version conversion not covered) |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |
 | kube-aggregator: APIService strategy/validation, availability sync, resolvers, sort order, autoregister | P2 | done for those pieces (`aggregator/`, 305 cases); proxy routing, `/apis` handlers, OpenAPI aggregation not covered |

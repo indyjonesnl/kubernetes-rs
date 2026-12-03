@@ -128,3 +128,22 @@ async fn added_affinity_scores_even_without_pod_preferences() {
     assert!(st.is_success());
     assert_eq!(score, 5);
 }
+
+/// `RunScorePlugins` scores the nodes on parallel workers (framework.go:1300)
+/// and writes each node's score in its own slot: over 500 nodes the result is
+/// still in node order. Node i has `i % 3` PreferNoSchedule taints, so the
+/// normalised score is 100, 50 (rounded) and 0 in a repeating pattern.
+#[tokio::test]
+async fn parallel_score_keeps_node_order_over_many_nodes() {
+    let fw = Profile::named("default-scheduler").framework;
+    let nodes: Vec<Node> = (0..500)
+        .map(|i| {
+            let taints: Vec<Value> = (0..i % 3).map(|k| prefer(&format!("k{k}"))).collect();
+            node(&format!("n{i}"), json!({}), json!(taints))
+        })
+        .collect();
+    let p = pod(json!({"containers": []}));
+    let got = scores(&fw, &p, &nodes, "TaintToleration").await.unwrap();
+    let want: Vec<i64> = (0..500).map(|i| [100, 50, 0][i % 3]).collect();
+    assert_eq!(got, want);
+}

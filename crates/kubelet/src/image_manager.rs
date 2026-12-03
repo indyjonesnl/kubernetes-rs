@@ -18,8 +18,10 @@
 //! The pull records on disk (`pullmanager/fs_pullrecords.go`) are in
 //! [`image_pull_manager`].
 //!
+//! The parallel/serial pullers of `puller.go` are in [`image_puller`].
+//!
 //! Not ported: `KubeletEnsureSecretPulledImages` credential verification
-//! (the `pullmanager` policy and manager) and the parallel/serial puller limits (`puller.go`).
+//! (the `pullmanager` policy and manager) and `throttleImagePulling`.
 
 // Declared here (not in lib.rs) to avoid a lib.rs edit collision; file is src/image_pull_manager.rs.
 #[path = "image_pull_manager.rs"]
@@ -30,6 +32,8 @@ pub mod image_pull_manager_core;
 pub mod image_pull_metrics;
 #[path = "image_pull_policies.rs"]
 pub mod image_pull_policies;
+#[path = "image_puller.rs"]
+pub mod image_puller;
 
 use crate::flowcontrol::Backoff;
 use std::collections::HashMap;

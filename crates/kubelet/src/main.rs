@@ -438,6 +438,16 @@ async fn main() -> Result<()> {
         .as_ref()
         .map_or(50, |c| c.effective_node_status_max_images());
 
+    // serializeImagePulls / maxParallelImagePulls (puller selection of
+    // NewImageManager, image_manager.go:90-95).
+    let (serialize_image_pulls, max_parallel_image_pulls) =
+        config_file.as_ref().map_or((true, None), |c| {
+            (
+                c.effective_serialize_image_pulls(),
+                c.max_parallel_image_pulls,
+            )
+        });
+
     // ImageGCPolicy (kubelet.go:509-515); unset fields take the v1beta1 defaults.
     let image_gc_policy = {
         let c = config_file.clone().unwrap_or_default();
@@ -745,6 +755,7 @@ async fn main() -> Result<()> {
         .with_node_status_report_frequency(node_status_report_frequency)
         .with_runtime_request_timeout(runtime_request_timeout)
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
+        .with_image_pulls(serialize_image_pulls, max_parallel_image_pulls)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
         .with_volume_stats_agg_period(volume_stats_agg_period)

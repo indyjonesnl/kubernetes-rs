@@ -2890,41 +2890,45 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
 
-            // Check match conditions from spec.matchConstraints
-            let match_resources = policy
-                .get("spec")
-                .and_then(|s| s.get("matchConstraints"))
-                .and_then(|m| m.get("resourceRules"));
-            if let Some(rules) = match_resources {
-                if let Some(rules_arr) = rules.as_array() {
-                    let matches = rules_arr.iter().any(|rule| {
-                        let api_groups = rule.get("apiGroups").and_then(|g| g.as_array());
-                        let resources = rule.get("resources").and_then(|r| r.as_array());
-                        let ops = rule.get("operations").and_then(|o| o.as_array());
-
-                        let group_match = api_groups.is_none_or(|groups| {
-                            groups.iter().any(|g| {
-                                let gs = g.as_str().unwrap_or("");
-                                gs == "*" || gs == gvk.group
-                            })
-                        });
-                        let resource_match = resources.is_none_or(|res| {
-                            res.iter().any(|r| {
-                                let rs = r.as_str().unwrap_or("");
-                                rs == "*" || rs == derived_resource
-                            })
-                        });
-                        let op_match = ops.is_none_or(|operations| {
-                            operations.iter().any(|o| {
-                                let os = o.as_str().unwrap_or("");
-                                os == "*" || os == op_str
-                            })
-                        });
-                        group_match && resource_match && op_match
-                    });
-                    if !matches {
-                        continue;
-                    }
+            // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
+            // resourceRules (apiVersions, scope, subresource, resourceNames,
+            // matchPolicy) for the policy's `matchConstraints` and the
+            // binding's `matchResources` (policy_matcher.go DefinitionMatches /
+            // BindingMatches).
+            {
+                let rule_gvr = GroupVersionResource {
+                    group: gvk.group.clone(),
+                    version: gvk.version.clone(),
+                    resource: derived_resource.clone(),
+                };
+                let rule_name = object
+                    .and_then(|o| o.pointer("/metadata/name"))
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| {
+                        old_object
+                            .and_then(|o| o.pointer("/metadata/name"))
+                            .and_then(|n| n.as_str())
+                    })
+                    .unwrap_or("");
+                if !equivalent::criteria_resources_match(
+                    policy.pointer("/spec/matchConstraints"),
+                    operation,
+                    &rule_gvr,
+                    namespace,
+                    rule_name,
+                )
+                .await
+                    || !equivalent::criteria_resources_match(
+                        binding.pointer("/spec/matchResources"),
+                        operation,
+                        &rule_gvr,
+                        namespace,
+                        rule_name,
+                    )
+                    .await
+                {
+                    continue;
                 }
             }
 
@@ -4368,7 +4372,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4460,7 +4464,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4515,7 +4519,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["pods"],
                         "operations": ["CREATE"],
                     }]
@@ -4734,7 +4738,7 @@ mod tests {
                 "failurePolicy": "Ignore",
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4803,7 +4807,7 @@ mod tests {
         let manager = AdmissionWebhookManager::new(storage.clone());
         let mut spec = json!({
             "matchConstraints": {"resourceRules": [{
-                "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"],
+                "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"],
             }]},
             "matchConditions": [{"name": "boom", "expression": "object.nonexistent.field > 0"}],
             "validations": [{"expression": "false", "message": "denied"}]

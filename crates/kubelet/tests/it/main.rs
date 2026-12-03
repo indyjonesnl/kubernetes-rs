@@ -60,6 +60,7 @@ mod oracle_allocation;
 mod pc_unit;
 mod pluginmanager_unit;
 mod pod_overhead_test;
+mod podresources_test;
 mod pods_endpoint_test;
 mod qos_policy;
 mod reservation_test;

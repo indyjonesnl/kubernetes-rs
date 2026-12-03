@@ -89,7 +89,8 @@ impl FieldManager {
     /// or the conflicts when `force` is false.
     ///
     /// Layered as `NewDefaultFieldManager` does (fieldmanager.go:46-61): the
-    /// last-applied manager (lastappliedmanager.go) wraps the rest, see
+    /// last-applied updater (lastappliedupdater.go) wraps the last-applied
+    /// manager (lastappliedmanager.go) wraps the rest, see
     /// [`super::lastapplied`].
     pub fn apply_value(
         &self,
@@ -98,7 +99,10 @@ impl FieldManager {
         manager: &str,
         force: bool,
     ) -> Result<Value, UpdateFailure> {
-        self.apply_value_last_applied(live, config, manager, force)
+        let result = self.apply_value_last_applied(live, config, manager, force)?;
+        Ok(super::lastapplied::last_applied_updater_apply(
+            result, config, manager,
+        ))
     }
 
     /// `FieldManager.Apply` below the last-applied manager.

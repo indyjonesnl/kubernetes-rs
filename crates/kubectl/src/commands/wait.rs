@@ -251,47 +251,51 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
 
     let is_delete = matches!(cond, WaitFor::Delete);
     let mut targets: Vec<Target> = Vec::new();
-    for (rtype, name) in want_type_names(&want_type, &names) {
-        let m = mapper.resolve(&rtype).ok_or_else(|| {
-            anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
-        })?;
-        let ns = if args.all_namespaces {
-            None
-        } else {
-            Some(args.namespace)
-        };
-        match name {
-            Some(n) => {
-                // `visitBySelector` (builder.go:906-912): names and
-                // selectors/--all are exclusive.
-                if args.selector.is_some() {
-                    anyhow::bail!("name cannot be provided when a selector is specified");
-                }
-                if args.all {
-                    anyhow::bail!(
+    // `create` polls the whole finder (every requested type) and proceeds as
+    // soon as it finds anything (wait.go RunWait, `foundResource`).
+    'discover: loop {
+        targets.clear();
+        let mut polled_collection = false;
+        for (rtype, name) in want_type_names(&want_type, &names) {
+            let m = mapper.resolve(&rtype).ok_or_else(|| {
+                anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
+            })?;
+            let ns = if args.all_namespaces {
+                None
+            } else {
+                Some(args.namespace)
+            };
+            match name {
+                Some(n) => {
+                    // `visitBySelector` (builder.go:906-912): names and
+                    // selectors/--all are exclusive.
+                    if args.selector.is_some() {
+                        anyhow::bail!("name cannot be provided when a selector is specified");
+                    }
+                    if args.all {
+                        anyhow::bail!(
                         "selectors and the all flag cannot be used when passing resource/name arguments"
                     );
+                    }
+                    // `Builder.resourceTuples` (cli-runtime resource/builder.go
+                    // :1028-1038): a namespaced resource named under `-A` has no
+                    // namespace to be retrieved from.
+                    if m.namespaced && args.all_namespaces {
+                        anyhow::bail!(
+                            "a resource cannot be retrieved by name across all namespaces"
+                        );
+                    }
+                    targets.push(Target {
+                        mapping: m.clone(),
+                        namespace: args.namespace.to_string(),
+                        name: n,
+                    });
                 }
-                // `Builder.resourceTuples` (cli-runtime resource/builder.go
-                // :1028-1038): a namespaced resource named under `-A` has no
-                // namespace to be retrieved from.
-                if m.namespaced && args.all_namespaces {
-                    anyhow::bail!("a resource cannot be retrieved by name across all namespaces");
-                }
-                targets.push(Target {
-                    mapping: m.clone(),
-                    namespace: args.namespace.to_string(),
-                    name: n,
-                });
-            }
-            None => {
-                if !args.all && args.selector.is_none() {
-                    anyhow::bail!("resource(s) were provided, but no name was specified");
-                }
-                // `create` polls the finder until something shows up for THIS
-                // resource type.
-                loop {
-                    let before = targets.len();
+                None => {
+                    if !args.all && args.selector.is_none() {
+                        anyhow::bail!("resource(s) were provided, but no name was specified");
+                    }
+                    polled_collection = true;
                     let q = label_selector_query(args.selector);
                     let items = list_value(client, m, ns, args.all_namespaces, &q).await?;
                     for it in &items {
@@ -304,16 +308,17 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
                             });
                         }
                     }
-                    if targets.len() > before || !matches!(cond, WaitFor::Create) {
-                        break;
-                    }
-                    if Instant::now() >= deadline {
-                        anyhow::bail!("timed out waiting for the condition");
-                    }
-                    tokio::time::sleep(POLL_INTERVAL).await;
                 }
             }
         }
+        if matches!(cond, WaitFor::Create) && polled_collection && targets.is_empty() {
+            if Instant::now() >= deadline {
+                anyhow::bail!("timed out waiting for the condition");
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+            continue 'discover;
+        }
+        break;
     }
     if targets.is_empty() && !is_delete {
         anyhow::bail!("no matching resources found");
@@ -421,7 +426,19 @@ fn split_args(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     if args[0].contains('/') {
         Ok((args.to_vec(), Vec::new()))
     } else {
-        Ok((vec![args[0].clone()], args[1..].to_vec()))
+        // `SplitResourceArgument` (builder.go:1203): comma-separated types,
+        // de-duplicated in order.
+        let mut types: Vec<String> = Vec::new();
+        for t in args[0].split(',') {
+            if !types.iter().any(|x| x == t) {
+                types.push(t.to_string());
+            }
+        }
+        if types.len() > 1 && args.len() > 1 {
+            // `visitByName`: names address exactly one resource type.
+            anyhow::bail!("you must specify only one resource");
+        }
+        Ok((types, args[1..].to_vec()))
     }
 }
 
@@ -509,6 +526,17 @@ mod timeout_fold_tests {
         assert!(parse_duration("-").is_err());
         assert!(parse_duration("-0s").unwrap().is_zero());
         assert!(parse_duration("0s").unwrap().is_zero());
+    }
+
+    #[test]
+    fn split_args_expands_comma_types() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (t, n) = split_args(&a(&["pods,services,pods"])).unwrap();
+        assert_eq!(t, a(&["pods", "services"]));
+        assert!(n.is_empty());
+        assert!(split_args(&a(&["pods,services", "x"])).is_err());
+        let (t, n) = split_args(&a(&["pods", "x", "y"])).unwrap();
+        assert_eq!((t, n), (a(&["pods"]), a(&["x", "y"])));
     }
 
     #[test]

@@ -1,0 +1,407 @@
+//! `--oidc-*` JWT authenticator, first slice.
+//!
+//! Upstream (release-1.35):
+//! * flags and their conversion to a `JWTAuthenticator`:
+//!   `pkg/kubeapiserver/options/authentication.go` (`WithOIDC` defaults,
+//!   `ToAuthenticationConfig` :529-586, `validateOIDCOptions` :851);
+//! * the authenticator: `staging/src/k8s.io/apiserver/plugin/pkg/authenticator/
+//!   token/oidc/oidc.go` (`hasCorrectIssuer`/`untrustedIssuer` :610-648,
+//!   `idTokenVerifier.Verify`/`verifyAudience` :829-858,
+//!   `jwtAuthenticator.AuthenticateToken` :860, `getUsername` :982,
+//!   `getGroups` :1030, `stringOrArray` :1170).
+//!
+//! Provider keys come from OIDC discovery (`<issuer>/.well-known/
+//! openid-configuration` -> `jwks_uri`), like go-oidc's `NewProvider` +
+//! `RemoteKeySet`, fetched lazily and re-fetched when a token names an
+//! unknown `kid`.
+//!
+//! Not in this slice (tracked in the follow-up issue): CEL claim mappings and
+//! validation rules, `--authentication-config`, distributed claims, the
+//! authenticator health check and metrics, UID/extra mappings, ES512 (not
+//! supported by the JWT library).
+
+use async_trait::async_trait;
+use base64::Engine;
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_middleware::secure_serving::authn::{AuthResult, Response, TokenAuthenticator};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+/// `AllValidSigningAlgorithms` (oidc.go:242-257).
+pub const ALL_VALID_SIGNING_ALGORITHMS: [&str; 9] = [
+    "ES256", "ES384", "ES512", "PS256", "PS384", "PS512", "RS256", "RS384", "RS512",
+];
+
+/// The `--oidc-*` flags after `ToAuthenticationConfig` (authentication.go:529-586).
+#[derive(Debug, Clone)]
+pub struct OidcOptions {
+    pub issuer_url: String,
+    pub client_id: String,
+    pub username_claim: String,
+    /// Final prefix (after the legacy `issuer#` / `-` handling).
+    pub username_prefix: String,
+    pub groups_claim: String,
+    pub groups_prefix: String,
+    pub ca_pem: Option<Vec<u8>>,
+    pub signing_algs: Vec<Algorithm>,
+    pub required_claims: BTreeMap<String, String>,
+}
+
+impl OidcOptions {
+    /// `ToAuthenticationConfig` (authentication.go:529-586): the legacy
+    /// username prefix rules and the signing algorithm allow list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_flags(
+        issuer_url: &str,
+        client_id: &str,
+        username_claim: &str,
+        username_prefix: &str,
+        groups_claim: &str,
+        groups_prefix: &str,
+        ca_file: &str,
+        signing_algs: &[String],
+        required_claims: &[String],
+    ) -> Result<Self, String> {
+        let mut prefix = username_prefix.to_string();
+        if username_prefix.is_empty() && username_claim != "email" {
+            // Legacy CLI flag behavior: prefix every claim except "email"
+            // with the issuer URL (kubernetes/kubernetes#31380).
+            prefix = format!("{issuer_url}#");
+        }
+        if username_prefix == "-" {
+            // Special value indicating usernames shouldn't be prefixed.
+            prefix.clear();
+        }
+        let ca_pem = if ca_file.is_empty() {
+            None
+        } else {
+            Some(std::fs::read(ca_file).map_err(|e| format!("{e}"))?)
+        };
+        let mut algs = vec![];
+        for a in signing_algs {
+            algs.push(parse_algorithm(a)?);
+        }
+        let mut req = BTreeMap::new();
+        for kv in required_claims {
+            // `cliflag.NewMapStringStringNoSplit`: `key=value`, value kept whole.
+            let (k, v) = kv.split_once('=').ok_or_else(|| {
+                format!("invalid --oidc-required-claim {kv:?}: expected key=value")
+            })?;
+            req.insert(k.to_string(), v.to_string());
+        }
+        Ok(Self {
+            issuer_url: issuer_url.to_string(),
+            client_id: client_id.to_string(),
+            username_claim: username_claim.to_string(),
+            username_prefix: prefix,
+            groups_claim: groups_claim.to_string(),
+            groups_prefix: groups_prefix.to_string(),
+            ca_pem,
+            signing_algs: algs,
+            required_claims: req,
+        })
+    }
+}
+
+fn parse_algorithm(s: &str) -> Result<Algorithm, String> {
+    Ok(match s {
+        "RS256" => Algorithm::RS256,
+        "RS384" => Algorithm::RS384,
+        "RS512" => Algorithm::RS512,
+        "ES256" => Algorithm::ES256,
+        "ES384" => Algorithm::ES384,
+        "PS256" => Algorithm::PS256,
+        "PS384" => Algorithm::PS384,
+        "PS512" => Algorithm::PS512,
+        "ES512" => return Err("--oidc-signing-algs ES512 is not supported by this build".into()),
+        other => {
+            return Err(format!(
+                "--oidc-signing-algs: unsupported signing algorithm {other:?}, allowed: {}",
+                ALL_VALID_SIGNING_ALGORITHMS.join(", ")
+            ))
+        }
+    })
+}
+
+/// Where the provider's signing keys come from (go-oidc `KeySet`).
+#[async_trait]
+pub trait KeySource: Send + Sync {
+    /// The current key set. `refresh` forces a re-fetch (unknown `kid`).
+    async fn keys(&self, refresh: bool) -> Result<JwkSet, String>;
+}
+
+/// A fixed key set (used by tests and static deployments).
+pub struct StaticKeys(pub JwkSet);
+
+#[async_trait]
+impl KeySource for StaticKeys {
+    async fn keys(&self, _refresh: bool) -> Result<JwkSet, String> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Keys discovered from the issuer (`oidc.NewProvider` + `NewRemoteKeySet`).
+pub struct DiscoveryKeys {
+    issuer: String,
+    client: reqwest::Client,
+    cache: Mutex<Option<(JwkSet, Instant)>>,
+}
+
+/// Minimum spacing between forced re-fetches, so unknown-`kid` tokens cannot
+/// turn the api-server into a request amplifier against the issuer.
+const MIN_REFRESH: Duration = Duration::from_secs(5);
+
+impl DiscoveryKeys {
+    pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, String> {
+        let mut b = reqwest::Client::builder().timeout(Duration::from_secs(30));
+        if let Some(pem) = ca_pem {
+            let certs = reqwest::Certificate::from_pem_bundle(pem)
+                .map_err(|e| format!("oidc: invalid CA bundle: {e}"))?;
+            for c in certs {
+                b = b.add_root_certificate(c);
+            }
+        }
+        Ok(Self {
+            issuer: issuer.to_string(),
+            client: b.build().map_err(|e| e.to_string())?,
+            cache: Mutex::new(None),
+        })
+    }
+
+    async fn fetch(&self) -> Result<JwkSet, String> {
+        let url = format!(
+            "{}/.well-known/openid-configuration",
+            self.issuer.trim_end_matches('/')
+        );
+        let doc: Value = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("oidc: discovery {url}: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("oidc: parse discovery document: {e}"))?;
+        // `oidc.NewProvider`: the document's issuer must equal the configured one.
+        if doc["issuer"].as_str() != Some(self.issuer.as_str()) {
+            return Err(format!(
+                "oidc: issuer did not match the issuer returned by provider, expected {:?} got {:?}",
+                self.issuer,
+                doc["issuer"].as_str().unwrap_or("")
+            ));
+        }
+        let jwks_uri = doc["jwks_uri"]
+            .as_str()
+            .ok_or("oidc: discovery document has no jwks_uri")?;
+        self.client
+            .get(jwks_uri)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?
+            .json::<JwkSet>()
+            .await
+            .map_err(|e| format!("oidc: failed to decode keys: {e}"))
+    }
+}
+
+#[async_trait]
+impl KeySource for DiscoveryKeys {
+    async fn keys(&self, refresh: bool) -> Result<JwkSet, String> {
+        let mut cache = self.cache.lock().await;
+        if let Some((set, at)) = cache.as_ref() {
+            if !refresh || at.elapsed() < MIN_REFRESH {
+                return Ok(set.clone());
+            }
+        }
+        let set = self.fetch().await?;
+        *cache = Some((set.clone(), Instant::now()));
+        Ok(set)
+    }
+}
+
+/// `jwtAuthenticator`.
+pub struct OidcAuthenticator {
+    opts: OidcOptions,
+    keys: Arc<dyn KeySource>,
+}
+
+impl OidcAuthenticator {
+    pub fn new(opts: OidcOptions, keys: Arc<dyn KeySource>) -> Self {
+        Self { opts, keys }
+    }
+
+    /// The discovery-backed authenticator `--oidc-*` builds.
+    pub fn from_options(opts: OidcOptions) -> Result<Self, String> {
+        let keys = DiscoveryKeys::new(&opts.issuer_url, opts.ca_pem.as_deref())?;
+        Ok(Self::new(opts, Arc::new(keys)))
+    }
+
+    async fn verify(&self, token: &str) -> Result<Value, String> {
+        let header = jsonwebtoken::decode_header(token).map_err(|e| format!("{e}"))?;
+        if !self.opts.signing_algs.contains(&header.alg) {
+            return Err(format!(
+                "oidc: id token signed with unsupported algorithm, expected {:?} got {:?}",
+                self.opts.signing_algs, header.alg
+            ));
+        }
+        let mut set = self.keys.keys(false).await?;
+        let find = |set: &JwkSet| {
+            match &header.kid {
+                Some(kid) => set.find(kid).cloned(),
+                // a token without `kid` can only be matched when there is one key
+                None if set.keys.len() == 1 => set.keys.first().cloned(),
+                None => None,
+            }
+        };
+        let mut jwk = find(&set);
+        if jwk.is_none() {
+            set = self.keys.keys(true).await?;
+            jwk = find(&set);
+        }
+        let jwk = jwk.ok_or_else(|| {
+            format!(
+                "failed to verify signature: no matching key for kid {:?}",
+                header.kid.as_deref().unwrap_or("")
+            )
+        })?;
+        let key = DecodingKey::from_jwk(&jwk).map_err(|e| format!("{e}"))?;
+        let mut v = Validation::new(header.alg);
+        // go-oidc verifies issuer, audience (any of the token's), expiry and the
+        // signature; it does not check `nbf` and applies no leeway.
+        v.set_issuer(&[self.opts.issuer_url.as_str()]);
+        v.set_audience(&[self.opts.client_id.as_str()]);
+        v.leeway = 0;
+        v.validate_nbf = false;
+        v.set_required_spec_claims(&["exp", "iss", "aud"]);
+        jsonwebtoken::decode::<Value>(token, &key, &v)
+            .map(|d| d.claims)
+            .map_err(|e| match e.kind() {
+                jsonwebtoken::errors::ErrorKind::InvalidAudience => format!(
+                    "oidc: expected audience in {:?}",
+                    [self.opts.client_id.as_str()]
+                ),
+                _ => format!("{e}"),
+            })
+    }
+}
+
+/// `untrustedIssuer` (oidc.go:610-636): the unverified `iss` claim.
+fn untrusted_issuer(token: &str) -> Result<String, String> {
+    if token.trim().starts_with('{') {
+        return Err("token is not compact JWT".into());
+    }
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return Err("malformed token".into());
+    }
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(parts[1])
+        .map_err(|e| format!("error decoding token: {e}"))?;
+    let v: Value =
+        serde_json::from_slice(&payload).map_err(|e| format!("while unmarshaling token: {e}"))?;
+    let iss = v["iss"].as_str().unwrap_or("");
+    // Coalesce the legacy GoogleIss with the new one
+    // (http://openid.net/specs/openid-connect-core-1_0.html#GoogleIss).
+    if iss == "accounts.google.com" {
+        return Ok("https://accounts.google.com".into());
+    }
+    Ok(iss.to_string())
+}
+
+/// `hasCorrectIssuer` (oidc.go:638-648).
+fn has_correct_issuer(iss: &str, token: &str) -> bool {
+    untrusted_issuer(token).is_ok_and(|u| u == iss)
+}
+
+/// `stringOrArray.UnmarshalJSON` (oidc.go:1170): a claim may be one string or
+/// an array of strings.
+fn string_or_array(v: &Value) -> Option<Vec<String>> {
+    match v {
+        Value::String(s) => Some(vec![s.clone()]),
+        Value::Array(a) => a.iter().map(|e| e.as_str().map(String::from)).collect(),
+        _ => None,
+    }
+}
+
+#[async_trait]
+impl TokenAuthenticator for OidcAuthenticator {
+    /// `jwtAuthenticator.AuthenticateToken` (oidc.go:860-972) for the
+    /// claim-mapping (non-CEL) paths.
+    async fn authenticate_token(&self, token: &str) -> AuthResult {
+        if !has_correct_issuer(&self.opts.issuer_url, token) {
+            return Ok(None);
+        }
+        let c = self
+            .verify(token)
+            .await
+            .map_err(|e| format!("oidc: verify token: {e}"))?;
+
+        // getUsername (oidc.go:982-1028)
+        let claim = &self.opts.username_claim;
+        let username = c[claim.as_str()]
+            .as_str()
+            .ok_or_else(|| format!("oidc: parse username claims {claim:?}: not a string"))?
+            .to_string();
+        if claim == "email" {
+            // If email_verified is present it must be true.
+            if let Some(ev) = c.get("email_verified") {
+                let verified = ev
+                    .as_bool()
+                    .ok_or_else(|| "oidc: parse 'email_verified' claim: not a bool".to_string())?;
+                if !verified {
+                    return Err("oidc: email not verified".into());
+                }
+            }
+        }
+        let username = format!("{}{}", self.opts.username_prefix, username);
+
+        // getGroups (oidc.go:1030-1067)
+        let mut groups = vec![];
+        if !self.opts.groups_claim.is_empty() {
+            if let Some(v) = c.get(&self.opts.groups_claim) {
+                groups = string_or_array(v).ok_or_else(|| {
+                    format!(
+                        "oidc: parse groups claim {:?}: not a string or string array",
+                        self.opts.groups_claim
+                    )
+                })?;
+                for g in groups.iter_mut() {
+                    *g = format!("{}{}", self.opts.groups_prefix, g);
+                }
+            }
+        }
+
+        // required claims (oidc.go:915-933): only string values are supported
+        for (claim, want) in &self.opts.required_claims {
+            let Some(v) = c.get(claim) else {
+                return Err(format!(
+                    "oidc: required claim {claim} not present in ID token"
+                ));
+            };
+            let got = v
+                .as_str()
+                .ok_or_else(|| format!("oidc: parse claim {claim}: not a string"))?;
+            if got != want {
+                return Err(format!(
+                    "oidc: required claim {claim} value does not match. Got = {got}, want = {want}"
+                ));
+            }
+        }
+
+        Ok(Some(Response {
+            user: UserInfo {
+                username,
+                uid: String::new(),
+                groups,
+                extra: Default::default(),
+            },
+        }))
+    }
+}

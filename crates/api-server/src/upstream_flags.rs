@@ -55,6 +55,42 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--oidc-issuer-url` (authentication.go:377). Requires `--oidc-client-id`.
+    #[arg(long)]
+    pub oidc_issuer_url: Option<String>,
+
+    /// `--oidc-client-id` (authentication.go:382): the audience of accepted tokens.
+    #[arg(long)]
+    pub oidc_client_id: Option<String>,
+
+    /// `--oidc-ca-file` (authentication.go:386): CA bundle for the issuer's TLS.
+    #[arg(long)]
+    pub oidc_ca_file: Option<String>,
+
+    /// `--oidc-username-claim` (authentication.go:391, default `sub`).
+    #[arg(long)]
+    pub oidc_username_claim: Option<String>,
+
+    /// `--oidc-username-prefix` (authentication.go:397); `-` means none.
+    #[arg(long)]
+    pub oidc_username_prefix: Option<String>,
+
+    /// `--oidc-groups-claim` (authentication.go:403).
+    #[arg(long)]
+    pub oidc_groups_claim: Option<String>,
+
+    /// `--oidc-groups-prefix` (authentication.go:409).
+    #[arg(long)]
+    pub oidc_groups_prefix: Option<String>,
+
+    /// `--oidc-signing-algs` (authentication.go:414, default `RS256`).
+    #[arg(long, value_delimiter = ',')]
+    pub oidc_signing_algs: Vec<String>,
+
+    /// `--oidc-required-claim` `key=value` (authentication.go:420), repeatable.
+    #[arg(long)]
+    pub oidc_required_claim: Vec<String>,
+
     /// `--authentication-token-webhook-config-file`
     /// (pkg/kubeapiserver/options/authentication.go:478): kubeconfig of the
     /// webhook that validates bearer tokens with a `TokenReview`.
@@ -197,6 +233,55 @@ impl UpstreamCompatArgs {
         kubernetes_rs_discovery::set_runtime_config(Some(merged));
         kubernetes_rs_discovery::check_runtime_config_against_emulation_version()
             .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(())
+    }
+
+    /// Whether any `--oidc-*` flag was given (`OIDC.FlagsSet`).
+    fn oidc_flags_set(&self) -> bool {
+        self.oidc_issuer_url.is_some()
+            || self.oidc_client_id.is_some()
+            || self.oidc_ca_file.is_some()
+            || self.oidc_username_claim.is_some()
+            || self.oidc_username_prefix.is_some()
+            || self.oidc_groups_claim.is_some()
+            || self.oidc_groups_prefix.is_some()
+            || !self.oidc_signing_algs.is_empty()
+            || !self.oidc_required_claim.is_empty()
+    }
+
+    /// `validateOIDCOptions` (authentication.go:851-860) +
+    /// `ToAuthenticationConfig` (:529-586): with an issuer and client ID,
+    /// install the JWT authenticator in the chain. Does nothing when no
+    /// `--oidc-*` flag is set.
+    pub fn apply_oidc_authenticator(&self) -> Result<()> {
+        if !self.oidc_flags_set() {
+            return Ok(());
+        }
+        let issuer = self.oidc_issuer_url.clone().unwrap_or_default();
+        let client = self.oidc_client_id.clone().unwrap_or_default();
+        if issuer.is_empty() || client.is_empty() {
+            bail!("oidc-issuer-url and oidc-client-id must be specified together when any oidc-* flags are set");
+        }
+        let algs = if self.oidc_signing_algs.is_empty() {
+            vec!["RS256".to_string()]
+        } else {
+            self.oidc_signing_algs.clone()
+        };
+        let opts = kubernetes_rs_api_server::oidc_authenticator::OidcOptions::from_flags(
+            &issuer,
+            &client,
+            self.oidc_username_claim.as_deref().unwrap_or("sub"),
+            self.oidc_username_prefix.as_deref().unwrap_or(""),
+            self.oidc_groups_claim.as_deref().unwrap_or(""),
+            self.oidc_groups_prefix.as_deref().unwrap_or(""),
+            self.oidc_ca_file.as_deref().unwrap_or(""),
+            &algs,
+            &self.oidc_required_claim,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let a = kubernetes_rs_api_server::oidc_authenticator::OidcAuthenticator::from_options(opts)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
         Ok(())
     }
 
@@ -586,6 +671,21 @@ mod tests {
                 .contains("unsupported authentication webhook version"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn oidc_flags_require_issuer_and_client_together() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_oidc_authenticator().is_ok());
+        let a = Args::try_parse_from(["api-server", "--oidc-issuer-url=https://i.example"])
+            .unwrap()
+            .upstream;
+        let e = a.apply_oidc_authenticator().unwrap_err();
+        assert!(e.to_string().contains("must be specified together"), "{e}");
+        let a = Args::try_parse_from(["api-server", "--oidc-groups-claim=groups"])
+            .unwrap()
+            .upstream;
+        assert!(a.apply_oidc_authenticator().is_err());
     }
 
     #[test]

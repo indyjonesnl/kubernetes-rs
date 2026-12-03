@@ -55,6 +55,11 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--goaway-chance` (server_run_options.go:367): fraction of HTTP/2 requests
+    /// answered with a GOAWAY. 0 (default) is off; max 0.02.
+    #[arg(long)]
+    pub goaway_chance: Option<f64>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -126,6 +131,12 @@ impl UpstreamCompatArgs {
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
+        }
+        // server_run_options.go:208 `Validate`.
+        if let Some(c) = self.goaway_chance {
+            if !(0.0..=0.02).contains(&c) {
+                bail!("--goaway-chance can not be less than 0 or greater than 0.02");
+            }
         }
         if let Some(p) = &self.encryption_provider_config {
             bail!(
@@ -520,6 +531,22 @@ mod tests {
         .unwrap();
         let e = a.upstream.validate().unwrap_err().to_string();
         assert!(e.contains("encryption at rest is not implemented"), "{e}");
+    }
+
+    #[test]
+    fn goaway_chance_range_validated() {
+        // server_run_options.go:208: [0, 0.02].
+        for (v, ok) in [
+            ("0", true),
+            ("0.02", true),
+            ("0.001", true),
+            ("0.03", false),
+            ("-0.1", false),
+        ] {
+            let a =
+                Args::try_parse_from(["kube-apiserver", &format!("--goaway-chance={v}")]).unwrap();
+            assert_eq!(a.upstream.validate().is_ok(), ok, "{v}");
+        }
     }
 
     #[test]

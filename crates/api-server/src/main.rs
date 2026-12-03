@@ -1039,6 +1039,15 @@ async fn main() -> Result<()> {
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
+    // server/config.go:1075: `c.GoawayChance > 0` mounts WithProbabilisticGoaway.
+    let app = match args.upstream.goaway_chance {
+        Some(chance) if chance > 0.0 => {
+            kubernetes_rs_middleware::secure_serving::filters::with_probabilistic_goaway(
+                app, chance,
+            )
+        }
+        _ => app,
+    };
 
     // Start server (with or without TLS)
     if args.tls {

@@ -65,6 +65,12 @@ struct Args {
     #[arg(long)]
     config: Option<String>,
 
+    /// If set, write the defaulted configuration values to this file and exit
+    /// (cmd/kube-scheduler/app/options/options.go:204, configfile.go
+    /// `LogOrWriteConfig`).
+    #[arg(long)]
+    write_config_to: Option<String>,
+
     /// Scheduling interval in seconds
     #[arg(long, default_value = "2")]
     interval: u64,
@@ -335,6 +341,25 @@ async fn main() -> Result<()> {
     let le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;
+
+    if let Some(out) = args.write_config_to.as_deref() {
+        use kubernetes_rs_scheduler::component_config::{write_config, KubeSchedulerConfiguration};
+        let mut cfg = match &args.config {
+            Some(path) => KubeSchedulerConfiguration::from_yaml(
+                &std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+            )
+            .map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+            None => {
+                let mut c = KubeSchedulerConfiguration::default();
+                c.set_defaults();
+                c
+            }
+        };
+        cfg.set_defaults();
+        write_config(out, &cfg).map_err(|e| anyhow::anyhow!(e))?;
+        info!(file = out, "Wrote configuration");
+        std::process::exit(0);
+    }
 
     let profiles = match &args.config {
         Some(path) => {

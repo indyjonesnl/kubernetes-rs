@@ -363,6 +363,11 @@ enum Commands {
         /// Address to bind to
         #[arg(long, default_value = "localhost")]
         address: String,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait
+        /// until at least one pod is running
+        #[arg(long, default_value = "1m", value_parser = commands::drain::parse_go_duration)]
+        pod_running_timeout: std::time::Duration,
     },
 
     /// Copy files to/from containers
@@ -1425,13 +1430,15 @@ async fn main() -> Result<()> {
             ports,
             namespace,
             address,
+            pod_running_timeout,
         } => {
-            commands::port_forward::execute(
+            commands::port_forward::execute_target(
                 &client,
                 &pod_name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &ports,
                 &address,
+                pod_running_timeout,
             )
             .await?;
         }

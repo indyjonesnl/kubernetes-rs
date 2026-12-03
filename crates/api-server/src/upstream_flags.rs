@@ -66,6 +66,13 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
 
+    /// `--max-connection-bytes-per-sec` (pkg/controlplane/apiserver/options/options.go:170):
+    /// when non-zero, throttle each exec/attach/port-forward connection to this
+    /// many bytes/sec (`capabilities.PerConnectionBandwidthLimitBytesPerSec`;
+    /// `kubernetes_rs_streamproxy::set_max_bytes_per_sec`).
+    #[arg(long, default_value_t = 0)]
+    pub max_connection_bytes_per_sec: u64,
+
     /// `--kubelet-certificate-authority` (cmd/kube-apiserver/app/options/options.go:149):
     /// the CA the kubelet serving certificate is verified against
     /// (`kubernetes_rs_streamproxy::set_kubelet_certificate_authority`). Unset: not verified.

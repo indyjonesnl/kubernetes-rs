@@ -1,3 +1,4 @@
+mod throttle;
 mod tls;
 pub mod tunnel;
 use axum::body::Body;
@@ -5,6 +6,7 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use http::{StatusCode, Uri};
 use http_body_util::BodyExt;
+pub use throttle::{max_bytes_per_sec, set_max_bytes_per_sec};
 pub use tls::{
     kubelet_ca_roots, kubelet_certificate_authority, kubelet_client_identity_pem,
     kubelet_client_paths, kubelet_proxy_connector, kubelet_proxy_connector_insecure,
@@ -126,6 +128,19 @@ fn status_error(code: StatusCode, reason: Option<&str>, message: &str) -> Respon
 /// connection to exit. Once it does the defer will clean up the other half"
 /// (upgradeaware.go tryUpgrade :388-415).
 async fn splice<C, B>(client: C, backend: B)
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    // `if h.MaxBytesPerSec > 0 { flowrate.NewWriter/NewReader(backendConn, ..) }`
+    // (upgradeaware.go:418-440).
+    match max_bytes_per_sec() {
+        0 => splice_io(client, backend).await,
+        limit => splice_io(client, throttle::Throttled::new(backend, limit)).await,
+    }
+}
+
+async fn splice_io<C, B>(client: C, backend: B)
 where
     C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,

@@ -1,3 +1,4 @@
+use crate::controllers::hpa_pod_grouping as grp_defaults;
 use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use chrono::Utc;
@@ -33,6 +34,15 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     /// default 0.1): the controller-wide tolerance, overridden per direction
     /// by `spec.behavior.{scaleUp,scaleDown}.tolerance` (`tolerancesForHpa`).
     tolerance: f64,
+    /// `--horizontal-pod-autoscaler-downscale-stabilization` (default 5m,
+    /// `HorizontalPodAutoscalerDownscaleStabilizationWindow`).
+    downscale_stabilization: chrono::Duration,
+    /// `--horizontal-pod-autoscaler-sync-period` (default 15s): the resync tick.
+    sync_period: std::time::Duration,
+    /// `--horizontal-pod-autoscaler-cpu-initialization-period` (default 5m).
+    cpu_initialization_period: chrono::Duration,
+    /// `--horizontal-pod-autoscaler-initial-readiness-delay` (default 30s).
+    initial_readiness_delay: chrono::Duration,
 }
 
 impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
@@ -57,12 +67,38 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             scale_events: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
+            downscale_stabilization: chrono::Duration::minutes(5),
+            sync_period: std::time::Duration::from_secs(15),
+            cpu_initialization_period: grp_defaults::cpu_initialization_period(),
+            initial_readiness_delay: grp_defaults::initial_readiness_delay(),
         }
     }
 
     /// Set the controller-wide `--horizontal-pod-autoscaler-tolerance`.
     pub fn with_tolerance(mut self, tolerance: f64) -> Self {
         self.tolerance = tolerance;
+        self
+    }
+
+    /// Set `--horizontal-pod-autoscaler-sync-period`.
+    pub fn with_sync_period(mut self, sync_period: std::time::Duration) -> Self {
+        self.sync_period = sync_period;
+        self
+    }
+
+    /// Set `--horizontal-pod-autoscaler-downscale-stabilization`,
+    /// `--horizontal-pod-autoscaler-cpu-initialization-period` and
+    /// `--horizontal-pod-autoscaler-initial-readiness-delay`.
+    pub fn with_timing(
+        mut self,
+        downscale_stabilization: std::time::Duration,
+        cpu_initialization_period: std::time::Duration,
+        initial_readiness_delay: std::time::Duration,
+    ) -> Self {
+        let c = |d: std::time::Duration| chrono::Duration::from_std(d).unwrap_or_default();
+        self.downscale_stabilization = c(downscale_stabilization);
+        self.cpu_initialization_period = c(cpu_initialization_period);
+        self.initial_readiness_delay = c(initial_readiness_delay);
         self
     }
 
@@ -74,6 +110,10 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             scale_events: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
+            downscale_stabilization: chrono::Duration::minutes(5),
+            sync_period: std::time::Duration::from_secs(15),
+            cpu_initialization_period: grp_defaults::cpu_initialization_period(),
+            initial_readiness_delay: grp_defaults::initial_readiness_delay(),
         }
     }
 
@@ -108,7 +148,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
+            let mut resync = tokio::time::interval(self.sync_period);
             resync.tick().await;
 
             let mut watch_broken = false;
@@ -429,8 +469,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             &pods,
             &info,
             Utc::now(),
-            grp::cpu_initialization_period(),
-            grp::initial_readiness_delay(),
+            self.cpu_initialization_period,
+            self.initial_readiness_delay,
         );
         info.into_iter()
             .filter(|(k, _)| ready.contains(k))
@@ -506,8 +546,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // periodSeconds history) before the final min/max clamp; mirrors
         // upstream normalizeDesiredReplicasWithBehaviors. Without behavior, the
         // plain clamp is unchanged.
+        use crate::controllers::hpa_behavior as bhv;
         let rated = if let Some(behavior) = hpa.spec.behavior.as_ref() {
-            use crate::controllers::hpa_behavior as bhv;
             let key = format!("{}/{}", namespace, hpa.metadata.name);
             let now = Utc::now();
 
@@ -524,7 +564,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .scale_down
                 .as_ref()
                 .and_then(|r| r.stabilization_window_seconds)
-                .unwrap_or(0);
+                .unwrap_or(self.downscale_stabilization.num_seconds() as i32);
             let recs = self.recommendations.snapshot(&key);
             let stabilized = bhv::stabilize_recommendation(
                 current_replicas,
@@ -549,7 +589,24 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 now,
             )
         } else {
-            max_desired
+            // No spec.behavior: upstream normalizeDesiredReplicas ->
+            // stabilizeRecommendation over the downscale stabilization window.
+            let key = format!("{}/{}", namespace, hpa.metadata.name);
+            let now = Utc::now();
+            let recs = self.recommendations.snapshot(&key);
+            let stabilized = bhv::stabilize_recommendation_default(
+                max_desired,
+                self.downscale_stabilization,
+                &recs,
+                now,
+            );
+            self.recommendations.record(
+                &key,
+                max_desired,
+                self.downscale_stabilization.num_seconds() as i32,
+                now,
+            );
+            stabilized
         };
         let bounded = rated.max(min_replicas).min(max_replicas);
         Ok((bounded, statuses))

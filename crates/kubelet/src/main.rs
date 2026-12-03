@@ -758,6 +758,14 @@ async fn main() -> Result<()> {
                 .as_ref()
                 .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
         )
+        .with_max_pods(
+            config_file
+                .as_ref()
+                .map_or(110, |c| c.effective_max_pods() as i64),
+            config_file
+                .as_ref()
+                .map_or(0, |c| c.effective_pods_per_core() as i64),
+        )
         .with_node_labels(node_labels)
         .with_register_with_taints(register_with_taints),
     );

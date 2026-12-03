@@ -666,6 +666,54 @@ mod tests {
         k
     }
 
+    /// `maxPods` / `podsPerCore` reach `status.capacity[pods]`
+    /// (`MachineInfo` setter, nodestatus/setters.go:228-241:
+    /// `min(numCores*podsPerCore, maxPods)` when podsPerCore > 0, else `maxPods`).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn max_pods_and_pods_per_core_set_node_pods_capacity() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        for (max_pods, per_core, want) in [(50, 0, "50"), (50, 1, "2"), (1, 5, "1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = tempfile::tempdir().unwrap();
+            let put = |rel: &str, body: &str| {
+                let p = fake.path().join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, body).unwrap();
+            };
+            put(
+                "proc/meminfo",
+                "MemTotal:        2097152 kB\nMemFree: 1 kB\nSwapTotal:       0 kB\n",
+            );
+            put("proc/cpuinfo", "");
+            for i in 0..2 {
+                put(
+                    &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                    &format!("{i}\n"),
+                );
+                put(
+                    &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                    "0\n",
+                );
+            }
+            let storage = std::sync::Arc::new(StorageBackend::new_memory());
+            let mut k =
+                node_ip_kubelet(&dir, storage.clone(), "node-pods", &["10.1.1.1"], false).await;
+            k.node_capacity_info =
+                kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+            let k = k.with_max_pods(max_pods, per_core);
+            k.register_node().await.unwrap();
+            k.update_node_status().await.unwrap();
+            let n: kubernetes_rs_common::resources::Node = storage
+                .get(&build_key("nodes", None, "node-pods"))
+                .await
+                .unwrap();
+            let status = n.status.as_ref().unwrap();
+            assert_eq!(status.capacity.as_ref().unwrap()["pods"], want);
+            assert_eq!(status.allocatable.as_ref().unwrap()["pods"], want);
+        }
+    }
+
     /// The machine-derived path end to end: with `node_capacity_info` built
     /// from a fake machine tree, the registered node carries the machine's
     /// capacity / allocatable / identity fields (not the fixture's hardcoded

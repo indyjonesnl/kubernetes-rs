@@ -4275,6 +4275,26 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
         self.data.list_namespaces().await.map_err(|e| e.to_string())
     }
 
+    async fn device_class(
+        &self,
+        name: &str,
+    ) -> Result<Option<kubernetes_rs_common::resources::dra::DeviceClass>, String> {
+        match self.data.get_device_class(name).await {
+            Ok(c) => Ok(Some(c)),
+            Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn resource_claims(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::ResourceClaim>, String> {
+        self.data
+            .list_resource_claims()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn resource_slices(
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::ResourceSlice>, String> {

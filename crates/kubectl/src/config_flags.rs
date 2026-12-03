@@ -642,10 +642,11 @@ fn bearer_token(a: &AuthInfo) -> Result<Option<String>, String> {
 /// `getServerIdentificationPartialConfig` does; the client identity is
 /// presented regardless.
 ///
-/// Not carried over yet: `--tls-server-name`, `--request-timeout` and
-/// `--disable-compression` are parsed and validated but have no effect
-/// (reqwest has no SNI override, the shared client keeps its 60s request
-/// timeout, and compression is not negotiated at all).
+/// `--tls-server-name` overrides the SNI and certificate-verification name
+/// (`rest.TLSClientConfig.ServerName`). Not carried over yet:
+/// `--request-timeout` and `--disable-compression` are parsed and validated
+/// but have no effect (the shared client keeps its 60s request timeout, and
+/// compression is not negotiated at all).
 pub fn build_api_client(
     r: &ResolvedConfig,
 ) -> Result<kubernetes_rs_client::http::ApiClient, String> {
@@ -675,13 +676,14 @@ pub fn build_api_client(
     if token.is_some() && !a.username.is_empty() {
         return Err("username/password or bearer token may be set, but not both".to_string());
     }
-    let mut client = kubernetes_rs_client::http::ApiClient::with_tls(
+    let mut client = kubernetes_rs_client::http::ApiClient::with_tls_server_name(
         &server,
         c.insecure_skip_tls_verify,
         ca,
         cert,
         key,
         token,
+        Some(c.tls_server_name.as_str()),
     )
     .map_err(|e| format!("{e:#}"))?
     .with_extra_headers(a.impersonation_headers());

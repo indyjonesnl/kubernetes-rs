@@ -1,4 +1,5 @@
 pub mod advanced;
+pub mod api_calls;
 pub mod api_dispatcher;
 pub mod async_binding;
 pub mod async_preemption;

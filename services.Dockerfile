@@ -483,7 +483,7 @@ RUN chmod +x /app/entrypoint.sh
 # that exhausts fs.mount-max during crash-loops. See #66.
 
 ENTRYPOINT ["/app/entrypoint.sh"]
-CMD ["--hostname-override", "node-1", "--etcd-servers", "http://etcd:2379"]
+CMD ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://etcd:2379"]
 
 # ---------------------------------------------------------------------
 # Stage 5: scheduler runtime.

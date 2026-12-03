@@ -79,6 +79,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     config: Option<String>,
 
+    /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
+    /// cmd/kubelet/app/options/options.go; default true via
+    /// SetDefaults_KubeletConfiguration). `failSwapOn` in `--config` wins.
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    fail_swap_on: Option<bool>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     root_dir: Option<String>,
@@ -458,11 +464,11 @@ async fn main() -> Result<()> {
         .and_then(|c| c.effective_max_container_restart_period_gated());
 
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
-    // Deviation: enforced only when the config file sets `failSwapOn: true`
-    // explicitly. Upstream defaults it to true, but the compose/CI stacks in
-    // this repo run the kubelet on hosts with swap and pass no such setting;
-    // flipping the default is tracked in the K3 consumers issue.
-    if config_file.as_ref().and_then(|c| c.fail_swap_on) == Some(true) {
+    // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
+    // deployments on swap hosts pass `--fail-swap-on=false` / `failSwapOn: false`.
+    // The config file overrides the flag, as upstream.
+    let fail_swap_on = config::resolve_fail_swap_on(args.fail_swap_on, config_file.as_ref());
+    if fail_swap_on {
         let swap_on = kubernetes_rs_kubelet::swap_util::is_swap_on()
             .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
         kubernetes_rs_kubelet::swap_util::check_fail_swap_on(true, swap_on)

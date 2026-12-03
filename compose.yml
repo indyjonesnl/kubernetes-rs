@@ -194,7 +194,7 @@ services:
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-1
       - KUBERNETES_RS_DUMP_PAYLOADS=${KUBERNETES_RS_DUMP_PAYLOADS:-}
-    command: ["--hostname-override", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
 
   # Kubelet 2 - second node agent for multi-node conformance tests
   kubelet2:
@@ -225,7 +225,7 @@ services:
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-2
       - KUBERNETES_RS_DUMP_PAYLOADS=${KUBERNETES_RS_DUMP_PAYLOADS:-}
-    command: ["--hostname-override", "node-2", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--metrics-port", "10250", "--sync-interval", "3"]
+    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--metrics-port", "10250", "--sync-interval", "3"]
 
   # Kube-proxy runs INSIDE the containerd service's network namespace
   # (network_mode: service:containerd) so its iptables Service rules live where

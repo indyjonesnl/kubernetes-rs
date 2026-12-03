@@ -2392,7 +2392,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             .filter(|n| !n.is_empty())
             .and_then(|n| nodes.iter().position(|x| x.metadata.name == n));
         let mut nominated_failed = false;
-        let mut filter_error: Option<String> = None;
         // (node indexes to visit, stop after this many feasible, is the full search)
         let mut passes: Vec<(Vec<usize>, usize, bool)> = Vec::new();
         if let Some(idx) = nominated_idx {
@@ -2415,29 +2414,24 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         for (order, to_find, full_search) in passes {
             feasible.clear();
             crate::in_tree::clear_pod_volumes_by_node(cycle_state);
-            let mut processed_nodes = 0usize;
+            let mut processed_nodes;
             // `beginCheckNode` (schedule_one.go:683-690): the Filter extension
             // point is recorded once per `findNodesThatPassFilters` (one
             // pass here), not per node; an Error status is recorded when the
             // search aborts (:703-706).
             let begin_check_node = std::time::Instant::now();
-            // `result := make([]*nodeStatus, numAllNodes)` (schedule_one.go:
-            // 654-658): each `checkNode` records its rejection in its own
-            // slot and the diagnosis is filled after the search
-            // (schedule_one.go:709-715), so `checkNode` itself touches no
-            // shared state and can run on any thread.
-            let mut rejected: Vec<(usize, crate::fwk::Status)> = Vec::new();
-            for &ix in &order {
+            // `checkNode` (schedule_one.go:654-681): the Filter plugins that
+            // are objects (`RunFilterPlugins`, framework.go:1033), with the
+            // nominated pods added (`RunFilterPluginsWithNominatedPods`).
+            // It touches no shared state, so it can run on any worker; the
+            // outcome is recorded by the caller in the node's own slot.
+            let cycle_state_ref: &CycleState = &*cycle_state;
+            let check_node = |ix: usize| {
                 let node = &nodes[ix];
-                processed_nodes += 1;
-                let eval = async {
-                    // The Filter plugins that are objects (`RunFilterPlugins`,
-                    // framework.go:1033): NodeUnschedulable, NodeName, TaintToleration, NodeAffinity, NodePorts. They run first,
-                    // as in the default plugin order, ahead of the filters
-                    // still inline below.
+                async move {
                     let status = fw
                         .run_filter_plugins_with_nominated_pods(
-                            cycle_state,
+                            cycle_state_ref,
                             pod,
                             node,
                             all_pods,
@@ -2445,49 +2439,51 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             nominated_pods_for_node(&node.metadata.name),
                         )
                         .await;
-                    if !status.is_success() {
-                        if status.is_rejected() {
-                            rejected.push((ix, status));
-                        } else {
-                            // `findNodesThatPassFilters` (schedule_one.go:664-668):
-                            // an Error status aborts the whole search.
-                            filter_error = Some(status.message());
-                        }
-                        return None;
-                    }
-                    // InterPodAffinity and PodTopologySpread Filters are
-                    // plugin objects (run above).
-                    Some(NodeEval { node })
-                }
-                .await;
-                if let Some(e) = filter_error.take() {
-                    // `errCh.ReceiveError()` (schedule_one.go:703-706): the
-                    // error replaces the whole result; no feasible nodes.
-                    // The statuses recorded so far are still applied
-                    // (:709-715 runs before the error is received).
-                    for (ix, status) in rejected.drain(..) {
-                        record_node_status(diag, &nodes[ix].metadata.name, &status);
-                    }
-                    diag.scheduling_error = Some(e);
-                    fw.observe_extension_point(
-                        crate::metrics::FILTER,
-                        crate::fwk::Code::Error,
-                        begin_check_node,
-                    );
-                    return None;
-                }
-                if let Some(eval) = eval {
-                    feasible.push(eval);
-                    if feasible.len() >= to_find {
-                        break;
+                    if status.is_success() {
+                        NodeFilterOutcome::Feasible
+                    } else if status.is_rejected() {
+                        NodeFilterOutcome::Rejected(status)
+                    } else {
+                        // schedule_one.go:664-668: an Error status aborts the
+                        // whole search.
+                        NodeFilterOutcome::Error(status.message())
                     }
                 }
-            }
+            };
+            let (found, rejected, filter_error) = filter_nodes(
+                &order,
+                to_find,
+                // Only the full search fans out (`Until(ctx, numAllNodes,
+                // checkNode, metrics.Filter)`, :694); the nominated/hinted
+                // node is a search over one node.
+                if full_search {
+                    crate::parallelize::Parallelizer::default()
+                } else {
+                    crate::parallelize::Parallelizer::new(1)
+                },
+                check_node,
+            )
+            .await;
             // schedule_one.go:709-715: `diagnosis.NodeToStatus.Set` and
             // `AddPluginStatus` for every recorded rejection, in node order.
-            for (ix, status) in rejected {
-                record_node_status(diag, &nodes[ix].metadata.name, &status);
+            // `processedNodes` (:545-548) is the feasible nodes plus every
+            // node with a recorded status.
+            processed_nodes = found.len() + rejected.len();
+            for (ix, status) in &rejected {
+                record_node_status(diag, &nodes[*ix].metadata.name, status);
             }
+            if let Some(e) = filter_error {
+                // `errCh.ReceiveError()` (:703-706): the error replaces the
+                // whole result; no feasible nodes.
+                diag.scheduling_error = Some(e);
+                fw.observe_extension_point(
+                    crate::metrics::FILTER,
+                    crate::fwk::Code::Error,
+                    begin_check_node,
+                );
+                return None;
+            }
+            feasible.extend(found.into_iter().map(|ix| NodeEval { node: &nodes[ix] }));
             fw.observe_extension_point(
                 crate::metrics::FILTER,
                 crate::fwk::Code::Success,
@@ -3587,6 +3583,108 @@ fn random_offset(num_nodes: usize) -> usize {
 
 /// A node that passed every filter, with the per-plugin score inputs computed
 /// while filtering.
+/// What `checkNode` decided about one node.
+enum NodeFilterOutcome {
+    Feasible,
+    Rejected(crate::fwk::Status),
+    Error(String),
+}
+
+/// `Parallelizer().Until(ctx, numAllNodes, checkNode, metrics.Filter)` plus
+/// the bookkeeping around it (schedule_one.go:643-707): visit `order` (node
+/// indexes, starting where the last cycle left off), stop once `to_find`
+/// nodes are feasible (`cancel(.. "found enough nodes")`) or a node errors
+/// (`SendErrorWithCancel`).
+///
+/// Returns the feasible node indexes in visit order (at most `to_find`), the
+/// rejections `(node index, status)` in visit order, and the first error.
+///
+/// With a multi-threaded runtime the nodes fan out over the
+/// [`Parallelizer`](crate::parallelize::Parallelizer)'s workers; a
+/// current-thread runtime cannot block its only thread, so it visits the nodes
+/// one by one (the sequential result is the parallel one with one worker).
+async fn filter_nodes<F, Fut>(
+    order: &[usize],
+    to_find: usize,
+    parallelizer: crate::parallelize::Parallelizer,
+    check_node: F,
+) -> (Vec<usize>, Vec<(usize, crate::fwk::Status)>, Option<String>)
+where
+    F: Fn(usize) -> Fut + Sync,
+    Fut: std::future::Future<Output = NodeFilterOutcome>,
+{
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Mutex;
+    // Slots indexed by position in `order` (`result[i]`, :654-658).
+    let slots: Vec<Mutex<Option<NodeFilterOutcome>>> =
+        (0..order.len()).map(|_| Mutex::new(None)).collect();
+    let cancelled = AtomicBool::new(false);
+    let feasible_len = AtomicUsize::new(0);
+    let first_error: Mutex<Option<String>> = Mutex::new(None);
+    let record = |i: usize, outcome: NodeFilterOutcome| {
+        match outcome {
+            NodeFilterOutcome::Feasible => {
+                let len = feasible_len.fetch_add(1, Ordering::SeqCst) + 1;
+                if len > to_find {
+                    // "findNodesThatPassFilters has found enough nodes".
+                    cancelled.store(true, Ordering::SeqCst);
+                    feasible_len.fetch_sub(1, Ordering::SeqCst);
+                } else {
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(NodeFilterOutcome::Feasible);
+                    if len == to_find {
+                        cancelled.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            NodeFilterOutcome::Error(e) => {
+                first_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(e);
+                cancelled.store(true, Ordering::SeqCst);
+            }
+            rejected => *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(rejected),
+        }
+    };
+    let handle = tokio::runtime::Handle::try_current()
+        .ok()
+        .filter(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    match handle {
+        Some(handle) if parallelizer.parallelism() > 1 => {
+            // The workers are plain threads that drive each node's future to
+            // completion; the calling runtime thread is told it may block.
+            tokio::task::block_in_place(|| {
+                parallelizer.until_cancellable(
+                    order.len(),
+                    crate::metrics::FILTER,
+                    &cancelled,
+                    |i| record(i, handle.block_on(check_node(order[i]))),
+                );
+            });
+        }
+        _ => {
+            for (i, &ix) in order.iter().enumerate() {
+                if cancelled.load(Ordering::SeqCst) {
+                    break;
+                }
+                record(i, check_node(ix).await);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut rejected = Vec::new();
+    for (i, slot) in slots.into_iter().enumerate() {
+        match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(NodeFilterOutcome::Feasible) => found.push(order[i]),
+            Some(NodeFilterOutcome::Rejected(s)) => rejected.push((order[i], s)),
+            _ => {}
+        }
+    }
+    let err = first_error.into_inner().unwrap_or_else(|e| e.into_inner());
+    (found, rejected, err)
+}
+
 /// The per-rejection part of `findNodesThatPassFilters`
 /// (schedule_one.go:709-715): `NodeToStatus.Set` + `AddPluginStatus`, plus the
 /// reasons `Diagnosis` keeps for the FitError message.

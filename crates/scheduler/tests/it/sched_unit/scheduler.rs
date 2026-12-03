@@ -2509,6 +2509,56 @@ mod tests {
         assert_eq!(count(), before + 1);
     }
 
+    /// `findNodesThatPassFilters` fans the nodes out over the Parallelizer's
+    /// workers (schedule_one.go:694). On a multi-threaded runtime 200 nodes
+    /// are checked concurrently: a pod that fits is assumed, and one that fits
+    /// nowhere is unschedulable with every node's status recorded.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parallel_filter_over_many_nodes() {
+        let storage = Arc::new(MemoryStorage::new());
+        for i in 0..200 {
+            let n = format!("node-{i:03}");
+            storage
+                .create(&format!("/registry/nodes/{n}"), &make_node(&n))
+                .await
+                .unwrap();
+        }
+        for (name, cpu) in [("fits", "1"), ("too-big", "9999")] {
+            storage
+                .create(
+                    &format!("/registry/pods/default/{name}"),
+                    &pod_requesting(name, cpu),
+                )
+                .await
+                .unwrap();
+        }
+        let scheduler = running(Scheduler::new_with_name(
+            storage.clone(),
+            1,
+            "default-scheduler".to_string(),
+        ));
+        let queue = test_queue();
+        for (name, assumed) in [("fits", true), ("too-big", false)] {
+            let pod: Pod = storage
+                .get(&format!("/registry/pods/default/{name}"))
+                .await
+                .unwrap();
+            next(&queue, pod).await;
+            let outcome = scheduler
+                .try_schedule_pod(&queue, &format!("pods/default/{name}"))
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(outcome, ScheduleOutcome::Assumed(_)),
+                assumed,
+                "{name}"
+            );
+            if !assumed {
+                assert!(matches!(outcome, ScheduleOutcome::Unschedulable(..)));
+            }
+        }
+    }
+
     /// `handleBindingCycleError` (schedule_one.go:349-382): a failed PreBind
     /// unreserves, forgets the assumed pod and requeues the pod with backoff.
     #[tokio::test]

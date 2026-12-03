@@ -21,6 +21,7 @@ prost.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
+prometheus.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

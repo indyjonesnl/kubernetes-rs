@@ -253,7 +253,12 @@ async fn scrape(state: &State, cri: &mut CriClient) -> String {
         if guard.is_none() {
             let req =
                 kubernetes_rs_cri::with_deadline(v1::ListMetricDescriptorsRequest {}, timeout);
-            match cri.runtime().list_metric_descriptors(req).await {
+            match kubernetes_rs_cri::instrument_operation(
+                "list_metric_descriptors",
+                cri.runtime().list_metric_descriptors(req),
+            )
+            .await
+            {
                 Ok(r) => {
                     *guard = Some(Arc::new(CriMetricsCollector::new(
                         &r.into_inner().descriptors,
@@ -270,7 +275,12 @@ async fn scrape(state: &State, cri: &mut CriClient) -> String {
         return render_with_machine(machine, None, &[]);
     };
     let req = kubernetes_rs_cri::with_deadline(v1::ListPodSandboxMetricsRequest {}, timeout);
-    match cri.runtime().list_pod_sandbox_metrics(req).await {
+    match kubernetes_rs_cri::instrument_operation(
+        "list_podsandbox_metrics",
+        cri.runtime().list_pod_sandbox_metrics(req),
+    )
+    .await
+    {
         Ok(r) => render_with_machine(machine, Some(&collector), &r.into_inner().pod_metrics),
         Err(e) => {
             tracing::error!("Failed to get pod metrics: {e}");

@@ -196,6 +196,34 @@ fn read_identity_file(path: &std::path::Path, explicit: bool) -> Result<Option<V
     }
 }
 
+/// Read both files of the identity. Both default (kubeadm) files absent is
+/// `Ok(None)` (no client identity); exactly one present is an error, as
+/// client-go's `loadTLSFiles` reads each configured path independently and
+/// fails when either cannot be read (transport.go:213-232), so a broken
+/// certificate installation must not silently degrade to anonymous requests.
+fn read_identity_pair(
+    cert: &std::path::Path,
+    key: &std::path::Path,
+    explicit: bool,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+    let c = read_identity_file(cert, explicit)?;
+    let k = read_identity_file(key, explicit)?;
+    match (c, k) {
+        (Some(c), Some(k)) => Ok(Some((c, k))),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(format!(
+            "kubelet client certificate {} exists but key {} is missing",
+            cert.display(),
+            key.display()
+        )),
+        (None, Some(_)) => Err(format!(
+            "kubelet client key {} exists but certificate {} is missing",
+            key.display(),
+            cert.display()
+        )),
+    }
+}
+
 /// Load the api-server's kubelet client identity (cert chain + key). `Ok(None)`
 /// when the default kubeadm files are absent (the connector then uses
 /// `.with_no_client_auth()`); `Err` for a half-set/unreadable/invalid explicit
@@ -211,10 +239,7 @@ fn load_kubelet_client_identity() -> Result<
         return Ok(None);
     }
     let p = kubelet_client_paths()?;
-    let Some(cert_pem) = read_identity_file(&p.cert, p.explicit)? else {
-        return Ok(None);
-    };
-    let Some(key_pem) = read_identity_file(&p.key, p.explicit)? else {
+    let Some((cert_pem, key_pem)) = read_identity_pair(&p.cert, &p.key, p.explicit)? else {
         return Ok(None);
     };
     let certs: Vec<_> = rustls_pemfile::certs(&mut cert_pem.as_slice())
@@ -255,13 +280,10 @@ pub fn kubelet_client_identity_pem() -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
     let p = kubelet_client_paths()?;
-    let Some(mut pem) = read_identity_file(&p.cert, p.explicit)? else {
+    let Some((mut pem, key)) = read_identity_pair(&p.cert, &p.key, p.explicit)? else {
         return Ok(None);
     };
     pem.push(b'\n');
-    let Some(key) = read_identity_file(&p.key, p.explicit)? else {
-        return Ok(None);
-    };
     pem.extend_from_slice(&key);
     Ok(Some(pem))
 }
@@ -282,8 +304,7 @@ pub fn check_kubelet_transport_startup() -> Result<(), String> {
         return Ok(());
     }
     let p = kubelet_client_paths()?;
-    read_identity_file(&p.cert, p.explicit)?;
-    read_identity_file(&p.key, p.explicit)?;
+    read_identity_pair(&p.cert, &p.key, p.explicit)?;
     Ok(())
 }
 
@@ -693,5 +714,29 @@ mod tests {
         assert!(kubelet_client_identity_pem().is_err());
         assert!(load_kubelet_client_identity().is_err());
         clear();
+    }
+
+    #[test]
+    fn default_pair_half_present_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert = dir.path().join("c.crt");
+        let key = dir.path().join("c.key");
+        // Neither present: anonymous.
+        assert_eq!(read_identity_pair(&cert, &key, false).unwrap(), None);
+        // Certificate only.
+        std::fs::write(&cert, "C").unwrap();
+        let e = read_identity_pair(&cert, &key, false).unwrap_err();
+        assert!(e.contains("key") && e.contains("missing"), "{e}");
+        // Key only.
+        std::fs::remove_file(&cert).unwrap();
+        std::fs::write(&key, "K").unwrap();
+        let e = read_identity_pair(&cert, &key, false).unwrap_err();
+        assert!(e.contains("certificate") && e.contains("missing"), "{e}");
+        // Both present.
+        std::fs::write(&cert, "C").unwrap();
+        assert_eq!(
+            read_identity_pair(&cert, &key, false).unwrap(),
+            Some((b"C".to_vec(), b"K".to_vec()))
+        );
     }
 }

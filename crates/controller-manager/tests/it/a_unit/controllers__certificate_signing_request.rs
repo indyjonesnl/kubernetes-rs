@@ -142,6 +142,31 @@ mod tests {
         );
     }
 
+    /// Per-signer CA: a signer with its own CA signs without a cluster CA,
+    /// and another built-in signer without any CA stays unsigned.
+    #[tokio::test]
+    async fn csr_signing_uses_the_signers_own_authority() {
+        let (ca, request_b64) = ca_and_request("system:node:n1");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_signer_authority("kubernetes.io/kube-apiserver-client", ca);
+
+        let csr = approved_csr("own-ca", request_b64.clone());
+        let key = "/registry/certificatesigningrequests/own-ca";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.unwrap().certificate.is_some());
+
+        let mut other = approved_csr("no-ca", request_b64);
+        other.spec.signer_name = "kubernetes.io/kube-apiserver-client-kubelet".to_string();
+        let key = "/registry/certificatesigningrequests/no-ca";
+        storage.create(key, &other).await.unwrap();
+        controller.reconcile_csr(&other).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.unwrap().certificate.is_none());
+    }
+
     /// signer.go `handle`: a CSR for a signerName without a built-in signing
     /// controller (custom or unknown kubernetes.io name) is never signed or
     /// failed by us.

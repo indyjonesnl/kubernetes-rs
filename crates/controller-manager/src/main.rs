@@ -577,13 +577,20 @@ struct Args {
     #[arg(long)]
     service_account_private_key_file: Option<String>,
 
-    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`).
-    /// Accepted, ignored.
+    /// Upstream `--cluster-signing-duration`
+    /// (`options/csrsigningcontroller.go:48`, default 365 days): the longest
+    /// lifetime signed certificates are given.
+    #[arg(long, default_value = "8760h", value_parser = parse_clean_up_period)]
+    cluster_signing_duration: std::time::Duration,
+
+    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`):
+    /// the CA certificate the in-process CSR signer issues with. With
+    /// `--cluster-signing-key-file` it takes precedence over the
+    /// `KUBERNETES_RS_CA_CERT_FILE`/`KUBERNETES_RS_CA_KEY_FILE` environment.
     #[arg(long)]
     cluster_signing_cert_file: Option<String>,
 
     /// Upstream `--cluster-signing-key-file` (`csrsigningcontroller.go:39`).
-    /// Accepted, ignored.
     #[arg(long)]
     cluster_signing_key_file: Option<String>,
 }
@@ -658,14 +665,6 @@ impl Args {
                 "--configure-cloud-routes",
             ),
             (self.root_ca_file.is_some(), "--root-ca-file"),
-            (
-                self.cluster_signing_cert_file.is_some(),
-                "--cluster-signing-cert-file",
-            ),
-            (
-                self.cluster_signing_key_file.is_some(),
-                "--cluster-signing-key-file",
-            ),
         ];
         given
             .into_iter()
@@ -673,6 +672,35 @@ impl Args {
             .map(|(_, n)| n)
             .collect()
     }
+}
+
+/// The CA the in-process CSR signer uses: `--cluster-signing-cert-file` +
+/// `--cluster-signing-key-file` when both are set (a failure to load them is
+/// logged and disables the signer, as the env path does), else the
+/// `KUBERNETES_RS_CA_*` environment. `--cluster-signing-duration` applies to
+/// either.
+fn signing_authority(
+    args: &Args,
+) -> Option<Arc<controllers::cert_authority::CertificateAuthority>> {
+    let ca = match (
+        args.cluster_signing_cert_file.as_deref(),
+        args.cluster_signing_key_file.as_deref(),
+    ) {
+        (Some(cert), Some(key)) => {
+            match controllers::cert_authority::CertificateAuthority::from_files(cert, key) {
+                Ok(ca) => Some(ca),
+                Err(e) => {
+                    tracing::warn!(
+                        "CSR signer disabled: failed to load --cluster-signing-*-file: {e:#}"
+                    );
+                    None
+                }
+            }
+        }
+        _ => controllers::cert_authority::load_cluster_ca_from_env()
+            .and_then(|ca| Arc::try_unwrap(ca).ok()),
+    };
+    ca.map(|ca| Arc::new(ca.with_cert_ttl(args.cluster_signing_duration)))
 }
 
 /// Parse a Go duration (`time.ParseDuration`) for a clap flag.
@@ -1786,7 +1814,7 @@ async fn main() -> Result<()> {
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
         let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if let Some(ca) = controllers::cert_authority::load_cluster_ca_from_env() {
+        if let Some(ca) = signing_authority(&args) {
             controller = controller.with_certificate_authority(ca);
         }
         Arc::new(controller)
@@ -2192,6 +2220,39 @@ async fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+mod cluster_signing_flag_tests {
+    use super::*;
+
+    #[test]
+    fn cluster_signing_flags_default_and_parse() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(365 * 24 * 3600)
+        );
+        assert!(
+            signing_authority(&args).is_none()
+                || std::env::var("KUBERNETES_RS_CA_CERT_FILE").is_ok()
+        );
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(48 * 3600)
+        );
+        // Unreadable CA material disables the signer rather than aborting.
+        assert!(signing_authority(&args).is_none());
+        // Not reported as ignored any more.
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod csi_node_deployment_flag_tests {
     use super::*;
     use std::time::Duration;
@@ -2474,8 +2535,6 @@ mod upstream_argv_tests {
                 "--controllers",
                 "--use-service-account-credentials",
                 "--root-ca-file",
-                "--cluster-signing-cert-file",
-                "--cluster-signing-key-file",
             ]
         );
     }

@@ -251,12 +251,44 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 }
 
 /// Watch resources by streaming newline-delimited JSON from the API
-async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Result<()> {
+async fn watch_resources(
+    client: &ApiClient,
+    api_path: &str,
+    query: &str,
+    extras: &GetPrintExtras,
+    output: Option<&str>,
+) -> Result<()> {
+    // `GetOptions.watch` (get.go:608-712). `--watch-only` starts the watch at
+    // the list's resourceVersion, which "won't return an initial watch event"
+    // (get.go:649-658), so nothing existing is printed.
+    let mut rv_param = String::new();
+    if extras.watch_only {
+        let list_path = if query.is_empty() {
+            format!("{api_path}?limit=1")
+        } else {
+            format!("{api_path}{query}&limit=1")
+        };
+        let list: serde_json::Value = client
+            .get(&list_path)
+            .await
+            .map_err(crate::ops::map_get_error)?;
+        if let Some(rv) = list
+            .pointer("/metadata/resourceVersion")
+            .and_then(|r| r.as_str())
+        {
+            rv_param = format!("&resourceVersion={rv}");
+        }
+    }
+    let format = match output.map(OutputFormat::from_str).transpose()? {
+        Some(f @ (OutputFormat::Json | OutputFormat::Yaml)) => Some(f),
+        _ if extras.output_watch_events => Some(OutputFormat::Json),
+        _ => None,
+    };
     // If query already starts with ?, append &watch=true; else ?watch=true
     let watch_path = if query.is_empty() {
-        format!("{}?watch=true", api_path)
+        format!("{}?watch=true{rv_param}", api_path)
     } else {
-        format!("{}{}&watch=true", api_path, query)
+        format!("{}{}&watch=true{rv_param}", api_path, query)
     };
 
     let response = client
@@ -282,6 +314,16 @@ async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Res
 
             // Parse watch event: {"type": "ADDED/MODIFIED/DELETED", "object": {...}}
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Some(f) = &format {
+                    // `--output-watch-events` wraps the object in a WatchEvent;
+                    // `-o json|yaml` alone prints the bare object.
+                    if extras.output_watch_events {
+                        format_output(&event, f)?;
+                    } else if let Some(o) = event.get("object") {
+                        format_output(o, f)?;
+                    }
+                    continue;
+                }
                 let event_type = event
                     .get("type")
                     .and_then(|t| t.as_str())
@@ -342,6 +384,10 @@ pub struct GetPrintExtras {
     /// `--chunk-size`: `limit` per request, 0 disables (get.go:455-460 forces
     /// 0 with `--sort-by`).
     pub chunk_size: i64,
+    /// `--watch-only`: watch without listing the initial objects first.
+    pub watch_only: bool,
+    /// `--output-watch-events`: print each event as `{type, object}`.
+    pub output_watch_events: bool,
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -395,6 +441,10 @@ pub async fn execute_enhanced_with(
     sort_by: Option<&str>,
     extras: &GetPrintExtras,
 ) -> Result<()> {
+    // GetOptions.Validate (get.go:317).
+    if extras.output_watch_events && !(watch || extras.watch_only) {
+        anyhow::bail!("--output-watch-events option can only be used with --watch or --watch-only");
+    }
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
     if extras.chunk_size > 0 && sort_by.is_none() {
@@ -454,12 +504,12 @@ pub async fn execute_enhanced_with(
             }
         };
 
-        if watch {
+        if watch || extras.watch_only {
             // Build the watch collection path from the mapping. ops::list_path
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
             let base_path = crate::ops::list_path(mapping, namespace, all_namespaces);
-            watch_resources(client, &base_path, &query_string).await?;
+            watch_resources(client, &base_path, &query_string, extras, output).await?;
             return Ok(());
         }
 

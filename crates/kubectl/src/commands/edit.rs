@@ -120,6 +120,21 @@ use kubernetes_rs_client::http::ApiClient;
 use std::fs;
 use std::process::Command;
 
+/// `EditOptions` flags (kubectl/pkg/cmd/util/editor/editoptions.go,
+/// cmd/edit/edit.go): `--windows-line-endings`, `--subresource`.
+#[derive(Debug, Clone, Default)]
+pub struct EditFlags {
+    /// Defaults to `true` on Windows (`edit.go`: `WindowsLineEndings: goruntime.GOOS == "windows"`).
+    pub windows_line_endings: bool,
+    /// `--subresource`: edit e.g. `status` or `scale` of the object.
+    pub subresource: Option<String>,
+}
+
+/// `crlf.NewCRLFWriter`: every `\n` not already preceded by `\r` becomes `\r\n`.
+pub fn to_crlf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 /// Edit a resource in an editor
 pub async fn execute(
     client: &ApiClient,
@@ -128,12 +143,46 @@ pub async fn execute(
     namespace: &str,
     output_format: &str,
 ) -> Result<()> {
+    execute_with(
+        client,
+        resource_type,
+        name,
+        namespace,
+        output_format,
+        &EditFlags::default(),
+    )
+    .await
+}
+
+/// [`execute`] with the `--windows-line-endings` / `--subresource` flags. A
+/// resource type outside the built-in table (e.g. a CRD) is resolved through
+/// discovery, as the resource builder does upstream.
+pub async fn execute_with(
+    client: &ApiClient,
+    resource_type: &str,
+    name: &str,
+    namespace: &str,
+    output_format: &str,
+    flags: &EditFlags,
+) -> Result<()> {
     // `editor.NewDefaultEditor(editorEnvs())`: KUBE_EDITOR, then EDITOR
     // (editoptions.go `editorEnvs`).
     let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
 
     // Get API path for resource
-    let api_path = get_resource_api_path(resource_type, namespace, name)?;
+    let mut api_path = match get_resource_api_path(resource_type, namespace, name) {
+        Ok(p) => p,
+        Err(_) => {
+            let mapper = crate::discovery::RestMapper::from_server(client).await?;
+            let m = mapper.resolve(resource_type).ok_or_else(|| {
+                anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
+            })?;
+            crate::ops::build_path(m, Some(namespace), Some(name))
+        }
+    };
+    if let Some(sub) = flags.subresource.as_deref().filter(|s| !s.is_empty()) {
+        api_path = format!("{api_path}/{sub}");
+    }
 
     // Fetch current resource
     let resource: serde_json::Value = client
@@ -154,10 +203,17 @@ pub async fn execute(
     } else {
         ".yaml"
     };
+    let to_edit = if flags.windows_line_endings {
+        to_crlf(&content)
+    } else {
+        content.clone()
+    };
     let (edited_bytes, temp_path) =
-        editor.launch_temp_file("kubectl-edit-", suffix, content.as_bytes())?;
+        editor.launch_temp_file("kubectl-edit-", suffix, to_edit.as_bytes())?;
     let _ = fs::remove_file(&temp_path);
-    let edited_content = String::from_utf8(edited_bytes).context("Failed to read edited file")?;
+    let edited_content = String::from_utf8(edited_bytes)
+        .context("Failed to read edited file")?
+        .replace("\r\n", "\n");
 
     // Check if content changed
     if edited_content.trim() == content.trim() {

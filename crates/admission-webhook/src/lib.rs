@@ -1949,6 +1949,19 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         if patches.is_empty() {
                             return Ok(patches);
                         }
+                        // dispatcher.go:350-353: a non-empty patch with no object to
+                        // apply it to (e.g. DELETE) is an internal error, judged
+                        // before the patch type and not a calling-webhook failure.
+                        if object.is_none() {
+                            return Err((
+                                kubernetes_rs_common::Error::Internal(format!(
+                                    "admission webhook {:?} attempted to modify the object, \
+                                     which is not supported for this operation",
+                                    webhook.name
+                                )),
+                                false,
+                            ));
+                        }
                         check_patch_type(&webhook.name, response.patch_type.as_deref())
                             .map_err(|e| (kubernetes_rs_common::Error::Internal(e), true))?;
 

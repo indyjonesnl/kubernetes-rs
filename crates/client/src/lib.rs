@@ -10,6 +10,7 @@ pub mod kubeconfig;
 pub mod pager;
 pub mod ratelimit;
 pub mod reflector;
+pub mod retry_watcher;
 pub mod token_source;
 pub mod urlbackoff;
 pub mod warnings;

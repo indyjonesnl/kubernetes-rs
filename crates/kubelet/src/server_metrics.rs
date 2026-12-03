@@ -98,6 +98,8 @@ static REGISTER_METRICS: Once = Once::new();
 pub fn register() {
     REGISTER_METRICS.call_once(|| {
         let r = prometheus::default_registry();
+        // metrics.go:1228-1230: RuntimeOperations{,Duration,Errors}.
+        kubernetes_rs_cri::metrics::register(r).expect("runtime operation metrics registered once");
         kubernetes_rs_common::observability::register_vec(r, &*HTTP_REQUESTS)
             .expect("http requests counter registered once");
         kubernetes_rs_common::observability::register_vec(r, &*HTTP_REQUESTS_DURATION)

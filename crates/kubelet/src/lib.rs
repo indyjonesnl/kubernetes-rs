@@ -13,6 +13,7 @@ pub mod credentialprovider_plugin;
 pub mod cri_runtime;
 pub mod devicemanager;
 pub mod downward_api;
+pub mod dra;
 pub mod events;
 pub mod eviction;
 pub mod eviction_notifier;

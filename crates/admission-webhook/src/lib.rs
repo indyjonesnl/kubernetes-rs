@@ -40,6 +40,45 @@ use std::time::Duration;
 use tracing::{debug, error, info, warn};
 use transport::{Dial, ServiceRef, WebhookTarget};
 
+/// `webhookAnnotator.addMutationAnnotation` (mutating/dispatcher.go:424-436,
+/// `mutationAnnotationValue` :476-483): recorded by the `defer` of
+/// `callAttrMutatingHook` for every call, `mutated` being its `changed`.
+fn record_mutation_annotation(
+    round: u8,
+    idx: usize,
+    configuration: &str,
+    webhook: &str,
+    mutated: bool,
+) {
+    side_effects::add_raw_audit_annotation(
+        format!("mutation.webhook.admission.k8s.io/round_{round}_index_{idx}"),
+        serde_json::json!({"configuration": configuration, "webhook": webhook, "mutated": mutated})
+            .to_string(),
+    );
+}
+
+/// `webhookAnnotator.addPatchAnnotation` (dispatcher.go:438-459,
+/// `jsonPatchAnnotationValue` :485-494): the applied JSON patch, kept only at
+/// audit level Request (`AddAnnotationWithLevel(.., LevelRequest)`).
+fn record_patch_annotation(
+    round: u8,
+    idx: usize,
+    configuration: &str,
+    webhook: &str,
+    patch: &[PatchOperation],
+) {
+    side_effects::add_request_level_annotation(
+        format!("patch.webhook.admission.k8s.io/round_{round}_index_{idx}"),
+        serde_json::json!({
+            "configuration": configuration,
+            "webhook": webhook,
+            "patch": patch,
+            "patchType": "JSONPatch",
+        })
+        .to_string(),
+    );
+}
+
 /// `webhookReinvokeContext`, this plugin's value in the request's shared
 /// `ReinvocationContext` (webhook/mutating/reinvocationcontext.go:28-79).
 #[derive(Debug, Default, Clone)]
@@ -1570,6 +1609,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         let mut all_patches = Vec::new();
         let mut all_warnings = Vec::new();
         let mut should_reinvoke = false;
+        let mut matched_hook_counter = 0usize;
 
         for config in configs {
             if let Some(webhooks) = &config.webhooks {
@@ -1724,6 +1764,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         }
                     }
 
+                    // dispatcher.go:127-166: `i` indexes the matched hooks and
+                    // the round is 1 during reinvocation.
+                    let hook_idx = matched_hook_counter;
+                    matched_hook_counter += 1;
+                    let round = u8::from(is_reinvoke);
                     // dispatcher.go:150-153: during reinvocation a webhook is not
                     // called for the first time; only those the context marked.
                     if is_reinvoke && !reinvoke_ctx.should_reinvoke_webhook(&webhook_uid) {
@@ -1824,7 +1869,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 // dispatcher.go:152,207 / :396.
                                 side_effects::add_raw_audit_annotation(
                                     format!(
-                                        "failed-open.mutating.webhook.admission.k8s.io/round_0_index_{index}"
+                                        "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
                                     ),
                                     webhook.name.clone(),
                                 );
@@ -1898,6 +1943,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             resp
                         }
                         Err(e) => {
+                            record_mutation_annotation(
+                                round,
+                                hook_idx,
+                                &config.metadata.name,
+                                &webhook.name,
+                                false,
+                            );
                             let fp = webhook
                                 .failure_policy
                                 .as_ref()
@@ -1912,7 +1964,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     // round is not tracked here (round 0).
                                     side_effects::add_raw_audit_annotation(
                                         format!(
-                                            "failed-open.mutating.webhook.admission.k8s.io/round_0_index_{index}"
+                                            "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
                                         ),
                                         webhook.name.clone(),
                                     );
@@ -1952,6 +2004,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
                     // Check if request was denied
                     if !response.allowed {
+                        record_mutation_annotation(
+                            round,
+                            hook_idx,
+                            &config.metadata.name,
+                            &webhook.name,
+                            false,
+                        );
                         // `ToStatusErr` (webhook/errors/statuserror.go:28-56).
                         return Ok((
                             AdmissionResponse::Deny(webhook_match::webhook_denial_message(
@@ -2056,6 +2115,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     let patches = match patch_outcome {
                         Ok(p) => p,
                         Err((e, calling_webhook_code)) => {
+                            record_mutation_annotation(
+                                round,
+                                hook_idx,
+                                &config.metadata.name,
+                                &webhook.name,
+                                false,
+                            );
                             observe_webhook_patch_failure(
                                 &webhook.name,
                                 operation,
@@ -2101,6 +2167,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `changed` is judged on the patched object before it is
                     // defaulted (dispatcher.go:385 precedes :390).
                     let changed = object != object_before_call;
+                    // dispatcher.go:247 (deferred) and :387.
+                    record_mutation_annotation(
+                        round,
+                        hook_idx,
+                        &config.metadata.name,
+                        &webhook.name,
+                        changed,
+                    );
+                    if !patches.is_empty() && object.is_some() {
+                        record_patch_annotation(
+                            round,
+                            hook_idx,
+                            &config.metadata.name,
+                            &webhook.name,
+                            &patches,
+                        );
+                    }
                     // dispatcher.go:390 `GetObjectDefaulter().Default(
                     // attr.VersionedObject)`, run when a non-empty patch was
                     // applied (:340-342): a custom resource is defaulted by
@@ -6582,6 +6665,44 @@ mod dispatcher_metrics_tests {
         .await;
         assert!(res.is_err());
         assert_eq!(fx.warnings, ["later"]);
+    }
+
+    /// mutating/dispatcher.go:247,387,403-408,424-459: every call leaves a
+    /// `mutation.*` annotation; an applied patch leaves a Request-level `patch.*`.
+    #[tokio::test]
+    async fn mutating_webhook_records_mutation_and_patch_annotations() {
+        let url = serve_with(200, true, None, None, None).await;
+        let (res, fx) =
+            side_effects::collect(run_mutating("mut.example.com", &url, FailurePolicy::Fail)).await;
+        assert!(res.is_ok());
+        assert_eq!(
+            fx.audit_annotations,
+            [(
+                "mutation.webhook.admission.k8s.io/round_0_index_0".to_string(),
+                r#"{"configuration":"mut.example.com","mutated":false,"webhook":"mut.example.com"}"#
+                    .to_string()
+            )]
+        );
+        let ((), fx) = side_effects::collect(async {
+            record_patch_annotation(
+                1,
+                2,
+                "cfg",
+                "hook",
+                &[PatchOperation {
+                    op: kubernetes_rs_common::admission::PatchOp::Add,
+                    path: "/a".into(),
+                    value: Some(json!(1)),
+                    from: None,
+                }],
+            )
+        })
+        .await;
+        let (k, v) = &fx.request_level_annotations[0];
+        assert_eq!(k, "patch.webhook.admission.k8s.io/round_1_index_2");
+        let v: Value = serde_json::from_str(v).unwrap();
+        assert_eq!(v["patchType"], "JSONPatch");
+        assert_eq!(v["patch"][0]["path"], "/a");
     }
 
     async fn run_mutating(

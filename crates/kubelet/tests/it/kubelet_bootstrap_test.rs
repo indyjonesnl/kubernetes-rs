@@ -220,8 +220,7 @@ mod kubelet_bootstrap {
         std::fs::write(&k, key.serialize_pem()).unwrap();
         std::fs::write(&c, self_signed(3600, &key)).unwrap();
         let boot = kubeconfig(d.path(), &c, &k);
-        let bootstrap =
-            kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file(&boot).unwrap();
+        let bootstrap = load_rest_client_config(&boot).unwrap();
         let out = d.path().join("sub/kubelet.conf");
         write_kubeconfig_from_bootstrapping(
             &bootstrap,

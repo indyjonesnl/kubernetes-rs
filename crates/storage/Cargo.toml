@@ -23,6 +23,8 @@ api-client = ["dep:kubernetes-rs-client"]
 
 [dependencies]
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-protobuf = { path = "../protobuf" }
+prost.workspace = true
 kubernetes-rs-client = { path = "../client", optional = true }
 # Pinned by commit; Cargo.lock holds the same rev. Bump both this and
 # `ARG RHINO_REV` in rhino.Dockerfile together (scripts/check-rhino-rev.sh

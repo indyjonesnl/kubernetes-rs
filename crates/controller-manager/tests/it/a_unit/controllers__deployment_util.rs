@@ -1,0 +1,155 @@
+//! Cases from `pkg/controller/deployment/util/deployment_util_test.go`:
+//! `TestResolveFenceposts`, `TestGetReplicaSetFraction`, `TestSetCondition`,
+//! `TestRemoveCondition`, `TestGetCondition`.
+
+use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
+use kubernetes_rs_common::resources::policy::IntOrString;
+use kubernetes_rs_controller_manager::controllers::deployment_util::*;
+
+fn s(v: &str) -> IntOrString {
+    IntOrString::String(v.to_string())
+}
+
+#[test]
+fn resolve_fenceposts_table() {
+    // (maxSurge, maxUnavailable, desired, surge, unavailable, error)
+    let cases: Vec<(Option<&str>, Option<&str>, i32, i32, i32, bool)> = vec![
+        (Some("0%"), Some("0%"), 0, 0, 1, false),
+        (Some("39%"), Some("39%"), 10, 4, 3, false),
+        (Some("oops"), Some("39%"), 10, 0, 0, true),
+        (Some("55%"), Some("urg"), 10, 0, 0, true),
+        (None, Some("39%"), 10, 0, 3, false),
+        (Some("39%"), None, 10, 4, 0, false),
+        (None, None, 10, 0, 1, false),
+    ];
+    for (i, (surge, unavail, desired, es, eu, err)) in cases.into_iter().enumerate() {
+        let (surge, unavail) = (surge.map(s), unavail.map(s));
+        let got = resolve_fenceposts(surge.as_ref(), unavail.as_ref(), desired);
+        match got {
+            Ok(v) => {
+                assert!(!err, "#{i}: expected error");
+                assert_eq!(v, (es, eu), "#{i}");
+            }
+            Err(_) => assert!(err, "#{i}: unexpected error"),
+        }
+    }
+}
+
+#[test]
+fn integer_fenceposts_are_not_scaled() {
+    let r = resolve_fenceposts(Some(&IntOrString::Int(2)), Some(&IntOrString::Int(1)), 100);
+    assert_eq!(r.unwrap(), (2, 1));
+}
+
+#[test]
+fn replica_set_fraction_table() {
+    // (name, d_replicas, d_status_replicas, d_max_surge, rs_replicas, max annotation, want)
+    let cases: &[(&str, i32, i32, i32, i32, Option<i32>, i32)] = &[
+        (
+            "empty deployment always scales to 0",
+            0,
+            0,
+            0,
+            10,
+            None,
+            -10,
+        ),
+        ("annotation missing", 10, 0, 0, 5, None, 0),
+        ("annotation 0", 10, 0, 0, 5, Some(0), 0),
+        ("1/5 up, annotation missing", 120, 100, 0, 50, None, 10),
+        ("1/5 up, annotation 0", 120, 100, 0, 50, Some(0), 10),
+        ("1/5 up", 120, 0, 0, 50, Some(100), 10),
+        ("1/5 up with maxSurge", 120, 0, 10, 50, Some(110), 9),
+        ("1/6 down", 10, 0, 0, 6, Some(12), -1),
+        ("1/6 down with maxSurge", 100, 0, 10, 50, Some(130), -8),
+    ];
+    for (name, dr, ds, surge, rs, ann, want) in cases {
+        assert_eq!(
+            get_replica_set_fraction(*rs, *ann, *dr, *surge, *ds),
+            *want,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn proportion_is_bounded_by_the_replicas_still_to_add() {
+    // GetReplicaSetProportion: zero-sized sets never scale; nothing left to add.
+    assert_eq!(get_replica_set_proportion(0, || 5, 10, 0), 0);
+    assert_eq!(get_replica_set_proportion(5, || 5, 0, 0), 0);
+    assert_eq!(get_replica_set_proportion(5, || 5, 10, 10), 0);
+    // Up: min(fraction, allowed).
+    assert_eq!(get_replica_set_proportion(5, || 8, 10, 7), 3);
+    assert_eq!(get_replica_set_proportion(5, || 2, 10, 7), 2);
+    // Down: max(fraction, allowed).
+    assert_eq!(get_replica_set_proportion(5, || -8, -10, -7), -3);
+    assert_eq!(get_replica_set_proportion(5, || -2, -10, -7), -2);
+}
+
+fn cond(t: &str, status: &str, reason: &str) -> DeploymentCondition {
+    new_deployment_condition(t, status, reason, "")
+}
+
+#[test]
+fn set_condition_cases() {
+    // first time
+    let mut st = DeploymentStatus::default();
+    set_deployment_condition(&mut st, cond("Available", "True", "r"));
+    assert_eq!(st.conditions.as_ref().unwrap().len(), 1);
+    // simple set appends the new condition last
+    let mut st = DeploymentStatus::default();
+    set_deployment_condition(&mut st, cond("Progressing", "True", "p"));
+    set_deployment_condition(&mut st, cond("Available", "True", "a"));
+    let types: Vec<_> = st
+        .conditions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|c| c.condition_type.as_str())
+        .collect();
+    assert_eq!(types, ["Progressing", "Available"]);
+    // overwrite moves the condition to the end
+    set_deployment_condition(&mut st, cond("Progressing", "True", "p2"));
+    let c = st.conditions.as_ref().unwrap();
+    assert_eq!(c.last().unwrap().reason.as_deref(), Some("p2"));
+    assert_eq!(c.len(), 2);
+}
+
+#[test]
+fn set_condition_keeps_transition_time_when_status_unchanged_and_ignores_duplicates() {
+    let mut st = DeploymentStatus::default();
+    let mut first = cond("Progressing", "True", "p");
+    first.last_transition_time = Some(chrono::DateTime::from_timestamp(1000, 0).unwrap());
+    set_deployment_condition(&mut st, first.clone());
+    // Same status+reason: untouched.
+    set_deployment_condition(&mut st, cond("Progressing", "True", "p"));
+    assert_eq!(
+        st.conditions.as_ref().unwrap()[0].last_transition_time,
+        first.last_transition_time
+    );
+    // Same status, new reason: replaced but lastTransitionTime preserved.
+    set_deployment_condition(&mut st, cond("Progressing", "True", "q"));
+    let c = &st.conditions.as_ref().unwrap()[0];
+    assert_eq!(c.reason.as_deref(), Some("q"));
+    assert_eq!(c.last_transition_time, first.last_transition_time);
+    // Status flips: transition time moves.
+    set_deployment_condition(&mut st, cond("Progressing", "False", "q"));
+    assert_ne!(
+        st.conditions.as_ref().unwrap()[0].last_transition_time,
+        first.last_transition_time
+    );
+}
+
+#[test]
+fn remove_and_get_condition() {
+    let mut st = DeploymentStatus::default();
+    remove_deployment_condition(&mut st, "Progressing");
+    assert!(st.conditions.is_none());
+    set_deployment_condition(&mut st, cond("Progressing", "True", "p"));
+    assert!(get_deployment_condition(&st, "Progressing").is_some());
+    assert!(get_deployment_condition(&st, "Available").is_none());
+    remove_deployment_condition(&mut st, "ReplicaFailure");
+    assert_eq!(st.conditions.as_ref().unwrap().len(), 1);
+    remove_deployment_condition(&mut st, "Progressing");
+    assert!(st.conditions.is_none());
+}

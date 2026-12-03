@@ -15,7 +15,7 @@ Run these before every commit:
 ```bash
 cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+cargo nextest run
 ```
 
 Or run all three at once:
@@ -67,13 +67,13 @@ mod tests {
 To run tests for a single crate (note: use underscores in the package name):
 
 ```bash
-cargo test -p kubernetes-rs-api-server
+cargo nextest run -p kubernetes-rs-api-server
 ```
 
 To run a single test with output:
 
 ```bash
-cargo test test_name -- --nocapture
+cargo nextest run test_name -- --nocapture
 ```
 
 ## Serialization Conventions

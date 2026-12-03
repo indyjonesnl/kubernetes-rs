@@ -79,6 +79,13 @@ struct FakeState {
     /// `StopContainer` removes the container and fails `NotFound` (it
     /// vanished between `ListContainers` and the stop).
     vanish_on_stop: bool,
+    /// `ListPodSandboxStats` answers `UNIMPLEMENTED` (a runtime that predates
+    /// the RPC) instead of the stats in `pod_sandbox_stats`.
+    pod_sandbox_stats_unimplemented: bool,
+    /// Stats returned by `ListPodSandboxStats`.
+    pod_sandbox_stats: Vec<v1::PodSandboxStats>,
+    /// Stats returned by `ListContainerStats`.
+    container_stats: Vec<v1::ContainerStats>,
 }
 
 impl FakeState {
@@ -187,6 +194,22 @@ impl FakeCri {
                 ..Default::default()
             },
         );
+    }
+
+    /// Seed the stats `ListPodSandboxStats` returns.
+    pub fn set_pod_sandbox_stats(&self, stats: Vec<v1::PodSandboxStats>) {
+        self.state.lock().unwrap().pod_sandbox_stats = stats;
+    }
+
+    /// Seed the stats `ListContainerStats` returns.
+    pub fn set_container_stats(&self, stats: Vec<v1::ContainerStats>) {
+        self.state.lock().unwrap().container_stats = stats;
+    }
+
+    /// Make `ListPodSandboxStats` answer `UNIMPLEMENTED`, as a CRI runtime
+    /// that does not support the RPC does.
+    pub fn unimplement_list_pod_sandbox_stats(&self) {
+        self.state.lock().unwrap().pod_sandbox_stats_unimplemented = true;
     }
 
     /// Make every `ImageStatus` fail with this status message.
@@ -385,6 +408,31 @@ fake_runtime_service! {
             .cloned()
             .collect();
         Ok(Response::new(v1::ListContainersResponse { containers }))
+    }
+
+    async fn list_container_stats(
+        &self,
+        _request: Request<v1::ListContainerStatsRequest>,
+    ) -> Result<Response<v1::ListContainerStatsResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record("ListContainerStats");
+        Ok(Response::new(v1::ListContainerStatsResponse {
+            stats: st.container_stats.clone(),
+        }))
+    }
+
+    async fn list_pod_sandbox_stats(
+        &self,
+        _request: Request<v1::ListPodSandboxStatsRequest>,
+    ) -> Result<Response<v1::ListPodSandboxStatsResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record("ListPodSandboxStats");
+        if st.pod_sandbox_stats_unimplemented {
+            return Err(Status::unimplemented("list_pod_sandbox_stats"));
+        }
+        Ok(Response::new(v1::ListPodSandboxStatsResponse {
+            stats: st.pod_sandbox_stats.clone(),
+        }))
     }
 
     async fn list_pod_sandbox(
@@ -745,9 +793,7 @@ fake_runtime_service! {
         attach: AttachRequest => AttachResponse,
         port_forward: PortForwardRequest => PortForwardResponse,
         container_stats: ContainerStatsRequest => ContainerStatsResponse,
-        list_container_stats: ListContainerStatsRequest => ListContainerStatsResponse,
         pod_sandbox_stats: PodSandboxStatsRequest => PodSandboxStatsResponse,
-        list_pod_sandbox_stats: ListPodSandboxStatsRequest => ListPodSandboxStatsResponse,
         status: StatusRequest => StatusResponse,
         checkpoint_container: CheckpointContainerRequest => CheckpointContainerResponse,
         list_metric_descriptors: ListMetricDescriptorsRequest => ListMetricDescriptorsResponse,

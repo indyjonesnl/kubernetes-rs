@@ -122,8 +122,8 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
 /// Port of `VerifyAdmissionResponse` for a v1 review
 /// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/request/admissionreview.go:56-100)
-/// plus the `PatchType` switch of `callAttrMutatingHook`
-/// (mutating/dispatcher.go:352-365). A failed check is an `ErrCallingWebhook`
+/// (the `PatchType` switch of `callAttrMutatingHook`, mutating/dispatcher.go:
+/// 352-365, runs later: see [`check_patch_type`]). A failed check is an `ErrCallingWebhook`
 /// (`failed calling webhook "<name>": ...`), so the failure policy applies.
 fn verify_admission_response(
     webhook_name: &str,
@@ -156,9 +156,6 @@ fn verify_admission_response(
                     "webhook returned invalid response.patchType of {pt:?}"
                 )));
             }
-            if pt != "JSONPatch" {
-                return Err(calling(format!("unsupported patch type {pt:?}")));
-            }
         }
     } else {
         if has_patch {
@@ -173,6 +170,23 @@ fn verify_admission_response(
         }
     }
     Ok(())
+}
+
+/// The `PatchType` switch of `callAttrMutatingHook`
+/// (mutating/dispatcher.go:352-365): only reached for an allowed response
+/// whose patch decoded to at least one operation (:331-350), so a denied
+/// response or an empty patch never fails on its patch type.
+fn check_patch_type(
+    webhook_name: &str,
+    patch_type: Option<&str>,
+) -> std::result::Result<(), String> {
+    match patch_type {
+        Some("JSONPatch") => Ok(()),
+        other => Err(format!(
+            "failed calling webhook \"{webhook_name}\": unsupported patch type {:?}",
+            other.unwrap_or_default()
+        )),
+    }
 }
 
 /// The `CallFailure` of a response that fails [`verify_admission_response`].
@@ -1929,6 +1943,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     true,
                                 )
                             })?;
+
+                        // `len(patchObj) == 0` returns before the patch type is
+                        // looked at (dispatcher.go:346-348).
+                        if patches.is_empty() {
+                            return Ok(patches);
+                        }
+                        check_patch_type(&webhook.name, response.patch_type.as_deref())
+                            .map_err(|e| (kubernetes_rs_common::Error::Internal(e), true))?;
 
                         // Apply patches to object
                         if let Some(ref mut obj) = object {
@@ -6979,7 +7001,11 @@ mod verify_response_tests {
         assert!(v(true, resp("u1", Some("e30="), Some("")))
             .unwrap_err()
             .contains("invalid response.patchType"));
-        assert!(v(true, resp("u1", Some("e30="), Some("MergePatch")))
+        // The patch type itself is only judged by the dispatcher, after the
+        // patch decoded to a non-empty operation list.
+        assert!(v(true, resp("u1", Some("e30="), Some("MergePatch"))).is_ok());
+        assert!(check_patch_type("w", Some("JSONPatch")).is_ok());
+        assert!(check_patch_type("w", Some("MergePatch"))
             .unwrap_err()
             .contains("unsupported patch type \"MergePatch\""));
         assert!(v(false, resp("u1", Some("e30="), None))

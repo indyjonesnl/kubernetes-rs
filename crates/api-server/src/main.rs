@@ -750,6 +750,11 @@ async fn main() -> Result<()> {
     kubernetes_rs_streamproxy::check_kubelet_transport_startup()
         .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
 
+    // `--max-connection-bytes-per-sec` -> `capabilities.Initialize`
+    // (pkg/capabilities/capabilities.go:33), read by the throttled upgrade-aware
+    // proxy (pod exec/attach/portforward).
+    kubernetes_rs_streamproxy::set_max_bytes_per_sec(args.upstream.max_connection_bytes_per_sec);
+
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
     );

@@ -411,14 +411,47 @@ async fn watch_resources(
     watch_query: &str,
     extras: &GetPrintExtras,
     kind: &str,
+    output: Option<&str>,
 ) -> Result<()> {
     let list_kind = "unknown";
+    // `-o json|yaml|name` print each watched object through that printer
+    // (get.go ToPrinter); `--output-watch-events` wraps it in a WatchEvent
+    // (get.go:670, :698).
+    let out_format = match output.map(OutputFormat::from_str).transpose()? {
+        Some(f @ (OutputFormat::Json | OutputFormat::Yaml | OutputFormat::Name)) => Some(f),
+        _ => None,
+    };
+    let wrap = extras.output_watch_events;
+    let emit = |event_type: &str, object: &serde_json::Value| -> Result<bool> {
+        let Some(f) = &out_format else {
+            return Ok(false);
+        };
+        if wrap && !matches!(f, OutputFormat::Name) {
+            // printers/json.go:44 (compact event + newline), yaml.go:57.
+            let ev = serde_json::json!({"type": event_type, "object": object});
+            match f {
+                OutputFormat::Json => println!("{}", serde_json::to_string(&ev)?),
+                _ => format_output(&ev, f)?,
+            }
+        } else {
+            // name.go:48 unwraps the event to its object.
+            format_output(object, f)?;
+        }
+        Ok(true)
+    };
     use crate::printers::table::{HumanReadablePrinter, PrintOptions};
     // GetOptions.watch reuses the configured human-readable printer for every
     // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
     // objects (no Table watch events), so wrap each object in a Name table and
     // let the same printer decorate it.
-    let use_printer = !extras.label_columns.is_empty() || extras.show_kind;
+    let use_printer = !extras.label_columns.is_empty() || extras.show_kind || wrap;
+    let human_event = |event_type: &str| {
+        if wrap {
+            event_type.to_string()
+        } else {
+            String::new()
+        }
+    };
     let mut printer = HumanReadablePrinter::new(PrintOptions {
         with_kind: extras.show_kind,
         kind: Some(kind.to_string()),
@@ -458,8 +491,16 @@ async fn watch_resources(
 
     // get.go:663-676: the initial objects are printed as ordinary objects
     // (not watch events; only --output-watch-events wraps them in ADDED).
-    for object in &initial {
-        print!("{}", printer.print_object(object, "")?);
+    // `--watch-only` suppresses the initial objects (outputObjects =
+    // !WatchOnly, get.go:635); `--output-watch-events` prints them as ADDED
+    // events (get.go:669-672).
+    if !extras.watch_only {
+        for object in &initial {
+            if emit("ADDED", object)? {
+                continue;
+            }
+            print!("{}", printer.print_object(object, &human_event("ADDED"))?);
+        }
     }
 
     let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
@@ -475,9 +516,15 @@ async fn watch_resources(
             .pointer("/metadata/namespace")
             .and_then(|n| n.as_str())
             .unwrap_or("");
+        if emit(event_type, object)? {
+            return Ok(());
+        }
         if use_printer {
             // printObjectMeta fallback (NAME/AGE) + configured decorations.
-            print!("{}", printer.print_object(object, "")?);
+            print!(
+                "{}",
+                printer.print_object(object, &human_event(event_type))?
+            );
             return Ok(());
         }
         let ns_prefix = if ns.is_empty() {
@@ -565,6 +612,10 @@ pub struct GetPrintExtras {
     /// `--chunk-size`: `limit` per request, 0 disables (get.go:455-460 forces
     /// 0 with `--sort-by`).
     pub chunk_size: i64,
+    /// `--watch-only` (get.go:66): watch without printing the initial objects.
+    pub watch_only: bool,
+    /// `--output-watch-events` (get.go:69): print each event as `{type, object}`.
+    pub output_watch_events: bool,
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -621,6 +672,10 @@ pub async fn execute_enhanced_with(
     ignore_not_found: bool,
     extras: &GetPrintExtras,
 ) -> Result<()> {
+    // GetOptions.Validate (get.go:316).
+    if extras.output_watch_events && !(watch || extras.watch_only) {
+        anyhow::bail!("--output-watch-events option can only be used with --watch or --watch-only");
+    }
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
     if let Some(sel) = selector {
@@ -710,7 +765,7 @@ pub async fn execute_enhanced_with(
             }
         };
 
-        if watch {
+        if watch || extras.watch_only {
             // Build the watch collection path from the mapping. ops::list_path
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
@@ -823,6 +878,7 @@ pub async fn execute_enhanced_with(
                 &watch_query_string,
                 extras,
                 &kind,
+                output,
             )
             .await
             {

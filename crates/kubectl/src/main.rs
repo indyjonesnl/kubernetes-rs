@@ -97,6 +97,16 @@ enum Commands {
         /// future.
         #[arg(long, default_value_t = 500)]
         chunk_size: i64,
+
+        /// Watch for changes to the requested object(s), without listing
+        /// them first.
+        #[arg(long)]
+        watch_only: bool,
+
+        /// Output watch event objects when --watch or --watch-only is used.
+        /// Existing objects are output as initial ADDED events.
+        #[arg(long)]
+        output_watch_events: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1511,6 +1521,8 @@ async fn main() -> Result<()> {
             show_kind,
             ignore_not_found,
             chunk_size,
+            watch_only,
+            output_watch_events,
         } => {
             let ns = if all_namespaces {
                 None
@@ -1535,6 +1547,8 @@ async fn main() -> Result<()> {
                     label_columns,
                     show_kind,
                     chunk_size,
+                    watch_only,
+                    output_watch_events,
                 },
             )
             .await?;

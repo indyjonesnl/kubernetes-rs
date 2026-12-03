@@ -270,6 +270,15 @@ enum Commands {
         /// The length of time to wait before giving up on a delete with --force (0 = 5 minutes)
         #[arg(long)]
         timeout: Option<String>,
+
+        /// If true, the configuration of current object will be saved in its
+        /// annotation. Otherwise, the annotation will be unchanged.
+        #[arg(long)]
+        save_config: bool,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long, default_value = "kubectl-replace")]
+        field_manager: String,
     },
 
     /// Run a particular image on the cluster
@@ -1697,10 +1706,14 @@ async fn main() -> Result<()> {
             dry_run,
             force,
             timeout,
+            save_config,
+            field_manager,
         } => {
             let opts = commands::replace::ReplaceOptions {
                 dry_run,
                 force,
+                save_config,
+                field_manager,
                 timeout: match timeout.as_deref() {
                     Some(t) => kubernetes_rs_kubectl::config_flags::parse_timeout(t)
                         .map_err(anyhow::Error::msg)?,

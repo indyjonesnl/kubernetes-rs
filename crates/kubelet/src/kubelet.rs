@@ -7231,6 +7231,7 @@ impl Kubelet {
         // The `admissionFailureHandler` is the critical-pod preemption handler
         // (predicate.go:97); the pods it selects are killed below.
         let mut to_preempt: Vec<Pod> = Vec::new();
+        let mut preemption_signal = String::new();
         let result = crate::lifecycle_predicate::admit_with_failure_handler(
             &crate::lifecycle_predicate::PodAdmitAttributes {
                 pod,
@@ -7240,6 +7241,7 @@ impl Kubelet {
             |admit_pod, reasons| {
                 let o = crate::preemption::handle_admission_failure(admit_pod, &other, reasons);
                 to_preempt = o.to_preempt.into_iter().cloned().collect();
+                preemption_signal = o.preemption_signal;
                 (o.reasons, o.error)
             },
         );
@@ -7275,6 +7277,11 @@ impl Kubelet {
             .await;
             match res {
                 Ok(Ok(())) => {
+                    // preemption.go:122-126.
+                    crate::server_metrics::register();
+                    crate::server_metrics::PREEMPTIONS
+                        .with_label_values(&[preemption_signal.as_str()])
+                        .inc();
                     tracing::info!(pod = %victim.metadata.name, "Pod evicted successfully")
                 }
                 Ok(Err(e)) => {

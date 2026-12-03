@@ -90,6 +90,20 @@ pub static GRACEFUL_SHUTDOWN_END_TIME: LazyLock<prometheus::Gauge> = LazyLock::n
     .expect("valid graceful shutdown end time gauge definition")
 });
 
+/// `Preemptions` (pkg/kubelet/metrics/metrics.go:481-492): cumulative pod
+/// preemptions initiated by the kubelet, by `preemption_signal` (the first
+/// insufficient resource, or `""`). `StabilityLevel: ALPHA`.
+pub static PREEMPTIONS: LazyLock<CounterVec> = LazyLock::new(|| {
+    CounterVec::new(
+        Opts::new(
+            format!("{KUBELET_SUBSYSTEM}_preemptions"),
+            "[ALPHA] Cumulative number of pod preemptions by preemption resource",
+        ),
+        &["preemption_signal"],
+    )
+    .expect("valid preemptions counter definition")
+});
+
 static REGISTER_METRICS: Once = Once::new();
 
 /// `Register` (`metrics.go:84-91`): `registerMetrics.Do(...)` over the same
@@ -107,6 +121,9 @@ pub fn register() {
         prometheus::default_registry()
             .register(Box::new(VOLUME_STAT_CAL_DURATION.clone()))
             .expect("volume stat histogram registered once");
+        // metrics.go:1233 (`legacyregistry.MustRegister(Preemptions)`).
+        r.register(Box::new(PREEMPTIONS.clone()))
+            .expect("preemptions counter registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

@@ -657,6 +657,9 @@ async fn main() -> Result<()> {
     args.upstream.apply_runtime_config()?;
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
+    // `--authentication-token-webhook-config-file` (config.go:195).
+    args.upstream.apply_oidc_authenticator()?;
+    args.upstream.apply_webhook_token_authenticator()?;
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,

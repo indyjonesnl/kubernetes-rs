@@ -32,6 +32,7 @@ mod secure_serving;
 mod secure_serving_sni_ip;
 mod upstream_golden;
 mod warning_request_recorder;
+mod webhook_token_authn_config;
 
 /// Serializes the tests that read or flip the process-global
 /// `UnauthenticatedHTTP2DOSMitigation` gate (read per request, like upstream).

@@ -28,9 +28,8 @@ use kubernetes_rs_common::{
         GroupVersionKind, GroupVersionResource, Operation, PatchOperation, UserInfo,
     },
     resources::{
-        FailurePolicy, MutatingWebhook, MutatingWebhookConfiguration, OperationType,
-        ReinvocationPolicy, Rule, SideEffectClass, ValidatingWebhook,
-        ValidatingWebhookConfiguration, WebhookClientConfig,
+        FailurePolicy, MutatingWebhook, MutatingWebhookConfiguration, ReinvocationPolicy,
+        SideEffectClass, ValidatingWebhook, ValidatingWebhookConfiguration, WebhookClientConfig,
     },
     Result,
 };
@@ -2544,98 +2543,29 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         true
     }
 
+    /// Whether any rule of the webhook matches the request: the `rules.Matcher`
+    /// (predicates/rules/rules.go `Matcher.Matches`, ported in
+    /// [`rules_matcher`]) over the request's group/version/resource, its
+    /// subresource, namespace and operation.
     fn webhook_matches(
         &self,
         rules: &[kubernetes_rs_common::resources::RuleWithOperations],
         operation: &Operation,
-        gvk: &GroupVersionKind,
+        _gvk: &GroupVersionKind,
         gvr: &GroupVersionResource,
         namespace: Option<&str>,
     ) -> bool {
-        for rule in rules {
-            // Check if operation matches
-            if !self.operation_matches(&rule.operations, operation) {
-                continue;
-            }
-
-            // Check if resource matches
-            if !self.resource_matches(&rule.rule, gvk, gvr) {
-                continue;
-            }
-
-            // Check if scope matches
-            if let Some(scope) = &rule.rule.scope {
-                if scope == "Namespaced" && namespace.is_none() {
-                    continue;
-                }
-                if scope == "Cluster" && namespace.is_some() {
-                    continue;
-                }
-            }
-
-            // Rule matches!
-            return true;
-        }
-
-        false
-    }
-
-    /// Check if operation matches webhook rule
-    fn operation_matches(&self, operations: &[OperationType], operation: &Operation) -> bool {
-        for op in operations {
-            match op {
-                OperationType::All => return true,
-                OperationType::Create if matches!(operation, Operation::Create) => return true,
-                OperationType::Update if matches!(operation, Operation::Update) => return true,
-                OperationType::Delete if matches!(operation, Operation::Delete) => return true,
-                OperationType::Connect if matches!(operation, Operation::Connect) => return true,
-                _ => continue,
-            }
-        }
-        false
-    }
-
-    /// Check if resource matches webhook rule
-    /// K8s supports resource/subresource format in rules (e.g. "pods/attach", "pods/*", "*/*")
-    /// See: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
-    fn resource_matches(
-        &self,
-        rule: &Rule,
-        _gvk: &GroupVersionKind,
-        gvr: &GroupVersionResource,
-    ) -> bool {
-        // Check API group
-        if !rule.api_groups.contains(&"*".to_string()) && !rule.api_groups.contains(&gvr.group) {
-            return false;
-        }
-
-        // Check API version
-        if !rule.api_versions.contains(&"*".to_string())
-            && !rule.api_versions.contains(&gvr.version)
-        {
-            return false;
-        }
-
-        // Check resource — handle resource/subresource format
-        // Split the request resource into resource and subresource parts
-        let (op_res, op_sub) = if let Some(idx) = gvr.resource.find('/') {
-            (&gvr.resource[..idx], &gvr.resource[idx + 1..])
-        } else {
-            (gvr.resource.as_str(), "")
+        // The request's resource may carry the subresource ("pods/attach").
+        let (resource, subresource) = gvr.resource.split_once('/').unwrap_or((&gvr.resource, ""));
+        let attr = rules_matcher::RuleAttributes {
+            group: gvr.group.clone(),
+            version: gvr.version.clone(),
+            resource: resource.to_string(),
+            subresource: subresource.to_string(),
+            namespace: namespace.unwrap_or("").to_string(),
+            operation: operation.clone(),
         };
-
-        let resource_matched = rule.resources.iter().any(|r| {
-            let (rule_res, rule_sub) = if let Some(idx) = r.find('/') {
-                (&r[..idx], &r[idx + 1..])
-            } else {
-                (r.as_str(), "")
-            };
-            let res_match = rule_res == "*" || rule_res == op_res;
-            let sub_match = rule_sub == "*" || rule_sub == op_sub;
-            res_match && sub_match
-        });
-
-        resource_matched
+        rules.iter().any(|rule| rules_matcher::matches(rule, &attr))
     }
 }
 
@@ -3840,137 +3770,6 @@ mod tests {
     fn create_test_manager() -> AdmissionWebhookManager<MemoryStorage> {
         let storage = Arc::new(MemoryStorage::new());
         AdmissionWebhookManager::new(storage)
-    }
-
-    #[test]
-    fn test_operation_matches_create() {
-        let manager = create_test_manager();
-        let operations = vec![OperationType::Create];
-
-        assert!(manager.operation_matches(&operations, &Operation::Create));
-        assert!(!manager.operation_matches(&operations, &Operation::Update));
-        assert!(!manager.operation_matches(&operations, &Operation::Delete));
-    }
-
-    #[test]
-    fn test_operation_matches_all() {
-        let manager = create_test_manager();
-        let operations = vec![OperationType::All];
-
-        assert!(manager.operation_matches(&operations, &Operation::Create));
-        assert!(manager.operation_matches(&operations, &Operation::Update));
-        assert!(manager.operation_matches(&operations, &Operation::Delete));
-        assert!(manager.operation_matches(&operations, &Operation::Connect));
-    }
-
-    #[test]
-    fn test_operation_matches_multiple() {
-        let manager = create_test_manager();
-        let operations = vec![OperationType::Create, OperationType::Update];
-
-        assert!(manager.operation_matches(&operations, &Operation::Create));
-        assert!(manager.operation_matches(&operations, &Operation::Update));
-        assert!(!manager.operation_matches(&operations, &Operation::Delete));
-    }
-
-    #[test]
-    fn test_resource_matches_exact() {
-        let manager = create_test_manager();
-        let rule = Rule {
-            api_groups: vec!["".to_string()],
-            api_versions: vec!["v1".to_string()],
-            resources: vec!["pods".to_string()],
-            scope: None,
-        };
-
-        let gvk = GroupVersionKind {
-            group: "".to_string(),
-            version: "v1".to_string(),
-            kind: "Pod".to_string(),
-        };
-
-        let gvr = GroupVersionResource {
-            group: "".to_string(),
-            version: "v1".to_string(),
-            resource: "pods".to_string(),
-        };
-
-        assert!(manager.resource_matches(&rule, &gvk, &gvr));
-    }
-
-    #[test]
-    fn test_resource_matches_wildcard_group() {
-        let manager = create_test_manager();
-        let rule = Rule {
-            api_groups: vec!["*".to_string()],
-            api_versions: vec!["v1".to_string()],
-            resources: vec!["pods".to_string()],
-            scope: None,
-        };
-
-        let gvr = GroupVersionResource {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            resource: "pods".to_string(),
-        };
-
-        let gvk = GroupVersionKind {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            kind: "Pod".to_string(),
-        };
-
-        assert!(manager.resource_matches(&rule, &gvk, &gvr));
-    }
-
-    #[test]
-    fn test_resource_matches_wildcard_all() {
-        let manager = create_test_manager();
-        let rule = Rule {
-            api_groups: vec!["*".to_string()],
-            api_versions: vec!["*".to_string()],
-            resources: vec!["*".to_string()],
-            scope: None,
-        };
-
-        let gvr = GroupVersionResource {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            resource: "deployments".to_string(),
-        };
-
-        let gvk = GroupVersionKind {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            kind: "Deployment".to_string(),
-        };
-
-        assert!(manager.resource_matches(&rule, &gvk, &gvr));
-    }
-
-    #[test]
-    fn test_resource_matches_mismatch() {
-        let manager = create_test_manager();
-        let rule = Rule {
-            api_groups: vec!["".to_string()],
-            api_versions: vec!["v1".to_string()],
-            resources: vec!["pods".to_string()],
-            scope: None,
-        };
-
-        let gvr = GroupVersionResource {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            resource: "deployments".to_string(),
-        };
-
-        let gvk = GroupVersionKind {
-            group: "apps".to_string(),
-            version: "v1".to_string(),
-            kind: "Deployment".to_string(),
-        };
-
-        assert!(!manager.resource_matches(&rule, &gvk, &gvr));
     }
 
     #[test]

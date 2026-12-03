@@ -176,25 +176,26 @@ pub fn check_jsonpath(j: &JsonPath, obj: &Value, want: Option<&str>) -> Result<b
     Ok(s.trim() == want.trim())
 }
 
-/// Go `fmt.Sprintf("%v", float64)`: shortest repr, `%e`-style exponent when
-/// the decimal exponent is < -4 or >= 21 (strconv 'g' with shortest precision).
+/// Go `fmt.Sprintf("%v", float64)` = strconv 'g' with shortest precision:
+/// `%e` form when the decimal exponent is < -4 or >= 6 (strconv/ftoa.go:
+/// `if shortest { eprec = 6 }`), else plain decimal.
 fn go_format_float(v: f64) -> String {
     if v == 0.0 {
         return "0".to_string();
     }
-    let exp = v.abs().log10().floor() as i32;
-    if !(-4..21).contains(&exp) {
-        let e = format!("{v:e}"); // e.g. 1e21, 1.5e-7
-        if let Some((m, x)) = e.split_once('e') {
-            let (sign, digits) = match x.strip_prefix('-') {
-                Some(d) => ('-', d),
-                None => ('+', x),
-            };
-            return format!("{m}e{sign}{digits:0>2}");
-        }
+    let e = format!("{v:e}"); // shortest digits, e.g. 1e6, 1.5e-7
+    let Some((m, x)) = e.split_once('e') else {
         return e;
+    };
+    let exp: i32 = x.parse().unwrap_or(0);
+    if (-4..6).contains(&exp) {
+        return format!("{v}");
     }
-    format!("{v}")
+    let (sign, digits) = match x.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', x),
+    };
+    format!("{m}e{sign}{digits:0>2}")
 }
 
 /// One resolved wait target (`resource.Info`).
@@ -557,8 +558,11 @@ mod timeout_fold_tests {
         assert_eq!(go_format_float(-2.0), "-2");
         assert_eq!(go_format_float(1e21), "1e+21");
         assert_eq!(go_format_float(1.5e-7), "1.5e-07");
-        assert_eq!(go_format_float(123456789.0), "123456789");
+        assert_eq!(go_format_float(123456789.0), "1.23456789e+08");
         assert_eq!(go_format_float(0.0001), "0.0001");
+        assert_eq!(go_format_float(0.00001), "1e-05");
+        assert_eq!(go_format_float(100000.0), "100000");
+        assert_eq!(go_format_float(1000000.0), "1e+06");
     }
 
     #[test]

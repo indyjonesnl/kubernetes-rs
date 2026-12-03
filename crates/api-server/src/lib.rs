@@ -514,6 +514,12 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     log_openid_metadata_status(&token_manager);
 
     install_server_options(&config)?;
+    // `matchPolicy: Equivalent` over CRD served versions (generic/webhook.go `ShouldCallHook`).
+    kubernetes_rs_admission_webhook::equivalent::set_equivalence_provider(std::sync::Arc::new(
+        conversion::CrdEquivalence {
+            storage: storage.clone(),
+        },
+    ));
 
     if config.skip_auth {
         warn!("Authentication and authorization disabled - insecure mode");

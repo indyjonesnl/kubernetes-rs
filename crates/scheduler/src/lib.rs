@@ -3,6 +3,7 @@ pub mod async_binding;
 pub mod async_preemption;
 pub mod batch;
 pub mod cache;
+pub mod configz;
 pub mod data_plane;
 pub mod default_preemption;
 pub mod diagnosis;

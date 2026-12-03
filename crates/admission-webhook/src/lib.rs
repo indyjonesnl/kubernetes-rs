@@ -826,9 +826,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // Webhooks must not be able to mutate or prevent deletion of webhook
         // configuration objects, otherwise a broken webhook could lock the cluster.
         // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
-        if gvr.resource == "validatingwebhookconfigurations"
-            || gvr.resource == "mutatingwebhookconfigurations"
-        {
+        if crate::webhook_match::is_exempt_admission_configuration_resource(gvk) {
             return Ok(AdmissionResponse::Allow);
         }
 
@@ -1416,9 +1414,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
     ) -> Result<(AdmissionResponse, Option<Value>, bool)> {
         // K8s exempts webhook configuration objects from admission webhooks.
         // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
-        if gvr.resource == "validatingwebhookconfigurations"
-            || gvr.resource == "mutatingwebhookconfigurations"
-        {
+        if crate::webhook_match::is_exempt_admission_configuration_resource(gvk) {
             return Ok((AdmissionResponse::Allow, object, false));
         }
 

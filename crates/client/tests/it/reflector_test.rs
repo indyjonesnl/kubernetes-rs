@@ -1222,3 +1222,52 @@ async fn reflector_store_maintains_indexers() {
     assert_eq!(names("2"), vec!["a".to_string()]);
     assert!(r.store().by_index("nope", "1").is_err());
 }
+
+// ResourceEventHandlerRegistration.HasSynced (shared_informer.go:645-724):
+// synced only once the replayed initial items were processed.
+#[tokio::test]
+async fn tracked_subscription_syncs_after_replayed_items_are_processed() {
+    let lw = Arc::new(MockLw {
+        // One event: an empty watch trips the very-short-watch check
+        // (reflector.go watchHandler).
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "a".into(),
+                v: 2,
+            }),
+            Some("3".into()),
+        )]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    // Registered before the list: nothing to replay, but not synced either
+    // (the reflector itself has not listed).
+    let early = r.subscribe_tracked();
+    assert!(early.items.is_empty());
+    assert!(!early.has_synced());
+
+    r.sync_once().await.unwrap();
+    assert!(early.has_synced());
+
+    // Registered after: two items to replay; synced only once both processed.
+    let late = r.subscribe_tracked();
+    assert_eq!(late.items.len(), 2);
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(late.has_synced());
+}

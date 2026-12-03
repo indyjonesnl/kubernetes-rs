@@ -1882,7 +1882,7 @@ impl WatchFieldSelector {
         };
         if custom {
             let selector = kubernetes_rs_common::field_selector::FieldSelector::parse(raw)
-                .map_err(|e| Error::InvalidResource(format!("Invalid field selector: {e}")))?;
+                .map_err(|e| Error::BadRequest(format!("Invalid field selector: {e}")))?;
             return Ok((!selector.is_empty()).then_some(Self {
                 rt: kubernetes_rs_common::field_label::ResourceType::new("", "", ""),
                 selector,

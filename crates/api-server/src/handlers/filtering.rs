@@ -17,7 +17,7 @@ pub fn parse_field_selector(
     rt: ResourceType,
 ) -> Result<FieldSelector, kubernetes_rs_common::Error> {
     let selector = FieldSelector::parse(raw).map_err(|e| {
-        kubernetes_rs_common::Error::InvalidResource(format!("Invalid field selector: {}", e))
+        kubernetes_rs_common::Error::BadRequest(format!("Invalid field selector: {}", e))
     })?;
     transform_for(&selector, rt.group, rt.version, rt.kind)
         .map_err(kubernetes_rs_common::Error::BadRequest)
@@ -32,7 +32,7 @@ pub fn apply_custom_resource_selectors<T: Serialize>(
 ) -> Result<(), kubernetes_rs_common::Error> {
     if let Some(raw) = params.get("fieldSelector") {
         let selector = FieldSelector::parse(raw).map_err(|e| {
-            kubernetes_rs_common::Error::InvalidResource(format!("Invalid field selector: {}", e))
+            kubernetes_rs_common::Error::BadRequest(format!("Invalid field selector: {}", e))
         })?;
         if !selector.is_empty() {
             resources.retain(|r| selector.matches(&serde_json::to_value(r).unwrap_or_default()));
@@ -158,4 +158,24 @@ pub fn apply_selectors<T: Serialize>(
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod malformed_selector_tests {
+    use super::*;
+    use kubernetes_rs_common::field_label::ResourceType;
+
+    /// `fields.ParseSelector` failures are `errors.NewBadRequest`
+    /// (`endpoints/handlers/get.go:212-220`), never a 422 `Invalid`.
+    #[test]
+    fn malformed_field_selector_is_bad_request() {
+        let rt = ResourceType::new("", "v1", "Pod");
+        let err = parse_field_selector("metadata.name", rt).unwrap_err();
+        assert!(matches!(err, kubernetes_rs_common::Error::BadRequest(_)));
+
+        let params = HashMap::from([("fieldSelector".to_string(), "metadata.name".to_string())]);
+        let mut items: Vec<serde_json::Value> = vec![];
+        let err = apply_custom_resource_selectors(&mut items, &params).unwrap_err();
+        assert!(matches!(err, kubernetes_rs_common::Error::BadRequest(_)));
+    }
 }

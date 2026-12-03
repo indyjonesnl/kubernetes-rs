@@ -1,0 +1,52 @@
+//! `kubectl-convert`: the standalone binary of `cmd/kubectl-convert`.
+
+use clap::Parser;
+use kubernetes_rs_kubectl::commands::convert::convert_all;
+
+/// Convert config files between different API versions. Both YAML and JSON
+/// formats are accepted.
+#[derive(Parser)]
+#[command(name = "kubectl-convert")]
+struct Args {
+    /// Filename, directory, or URL to files to need to get converted.
+    #[arg(short = 'f', long = "filename", required = true)]
+    filename: Vec<String>,
+
+    /// Output the formatted object with the given group version (for ex:
+    /// 'extensions/v1beta1').
+    #[arg(long = "output-version", default_value = "")]
+    output_version: String,
+
+    /// Output format. One of: json|yaml.
+    #[arg(short = 'o', long = "output", default_value = "yaml")]
+    output: String,
+
+    /// If true, convert will NOT try to contact api-server but run locally.
+    #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    local: bool,
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let mut objs = Vec::new();
+    for f in &args.filename {
+        for d in kubernetes_rs_kubectl::manifest::read_documents(f)? {
+            objs.push(serde_json::to_value(d)?);
+        }
+    }
+    let force_list = args.filename.len() > 1 || objs.len() > 1;
+    let out = convert_all(&objs, &args.output_version, force_list)?;
+    match args.output.as_str() {
+        "json" => println!("{}", serde_json::to_string_pretty(&out)?),
+        "yaml" => print!("{}", serde_yaml::to_string(&out)?),
+        o => anyhow::bail!("unable to match a printer suitable for the output format {o:?}, allowed formats are: json,yaml"),
+    }
+    Ok(())
+}

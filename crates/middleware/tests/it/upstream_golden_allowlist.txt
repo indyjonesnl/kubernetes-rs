@@ -8,5 +8,3 @@
 # --- crdtyped: typed CRD status lacks observedGeneration (status and status.conditions[]); typed-wire also hits the JSONSchemaProps codec gap
 
 
-# --- pdb: typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode
-typed,typed-wire | policy.v1.PodDisruptionBudget | #2958 | typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode

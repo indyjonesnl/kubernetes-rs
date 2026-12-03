@@ -3253,6 +3253,18 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     .layer(axum::middleware::from_fn(
         crate::request_timeout::request_timeout_middleware,
     ))
+    // `WithWaitGroup`, `WithWatchTerminationDuringShutdown` and `WithRetryAfter`
+    // (server/config.go:1072-1077): inside request-info, outside the
+    // timeout filters; inactive until the shutdown sequence signals them.
+    .layer(axum::middleware::from_fn(
+        crate::lifecycle::wait_group_middleware,
+    ))
+    .layer(axum::middleware::from_fn(
+        crate::lifecycle::watch_termination_middleware,
+    ))
+    .layer(axum::middleware::from_fn(
+        crate::lifecycle::retry_after_middleware,
+    ))
     .layer(axum::middleware::from_fn(
         crate::middleware::capture_payload,
     ))

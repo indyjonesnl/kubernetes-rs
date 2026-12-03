@@ -8,6 +8,7 @@ pub mod certificate_signing_request;
 pub mod cidrset_metrics;
 pub mod cloud_node_lifecycle;
 pub mod clustertrustbundle_publisher;
+pub mod controller_history;
 pub mod controller_ref_manager;
 pub mod controller_utils;
 pub mod cronjob;

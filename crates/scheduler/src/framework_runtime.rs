@@ -1330,43 +1330,97 @@ impl Framework {
         all_pods: &[Pod],
         all_nodes: &[Node],
     ) -> Result<Vec<crate::score::PluginScores>, String> {
-        let mut out = Vec::new();
-        for pl in &self.score_plugin_objects.0 {
-            if state.skip_score_plugins().contains(pl.name()) {
-                continue;
-            }
-            let mut scores = Vec::with_capacity(nodes.len());
-            for node in nodes {
-                let info = NodeInfo::new(node, all_pods).with_all_nodes(all_nodes);
-                let (score, status) = pl.score(state, pod, &info);
-                if !status.is_success() {
-                    return Err(format!(
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+        use std::sync::Mutex;
+        let plugins: Vec<_> = self
+            .score_plugin_objects
+            .0
+            .iter()
+            .filter(|pl| !state.skip_score_plugins().contains(pl.name()))
+            .collect();
+        let parallelizer = crate::parallelize::Parallelizer::default();
+        let cancelled = AtomicBool::new(false);
+        let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let fail = |pl: &str, status: &Status| {
+            first_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(|| {
+                    format!(
                         "plugin {:?} failed with: {}",
-                        pl.name(),
+                        pl,
                         status.as_error().unwrap_or_default()
-                    ));
-                }
-                scores.push(NodeScore {
-                    name: node.metadata.name.clone(),
-                    score,
+                    )
                 });
+            cancelled.store(true, Ordering::SeqCst);
+        };
+        // `pluginToNodeScores` (framework.go:1280-1286): one slot per plugin
+        // per node, written by the worker that scores the node.
+        let raw: Vec<Vec<AtomicI64>> = plugins
+            .iter()
+            .map(|_| (0..nodes.len()).map(|_| AtomicI64::new(0)).collect())
+            .collect();
+        // "Run Score method for each node in parallel." (framework.go:1300).
+        if !plugins.is_empty() {
+            parallelizer.until_cancellable(nodes.len(), crate::metrics::SCORE, &cancelled, |i| {
+                let info = NodeInfo::new(nodes[i], all_pods).with_all_nodes(all_nodes);
+                for (p, pl) in plugins.iter().enumerate() {
+                    let (score, status) = pl.score(state, pod, &info);
+                    if !status.is_success() {
+                        fail(pl.name(), &status);
+                        return;
+                    }
+                    raw[p][i].store(score, Ordering::Relaxed);
+                }
+            });
+            if let Some(e) = first_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(e);
             }
-            if let Some(status) = pl.normalize_score(state, pod, &mut scores) {
+        }
+        let lists: Vec<Mutex<Vec<NodeScore>>> = plugins
+            .iter()
+            .enumerate()
+            .map(|(p, _)| {
+                Mutex::new(
+                    nodes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| NodeScore {
+                            name: n.metadata.name.clone(),
+                            score: raw[p][i].load(Ordering::Relaxed),
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        // "Run NormalizeScore method for each ScorePlugin in parallel."
+        // (framework.go:1331).
+        parallelizer.until_cancellable(plugins.len(), crate::metrics::SCORE, &cancelled, |p| {
+            let pl = &plugins[p];
+            let mut list = lists[p].lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(status) = pl.normalize_score(state, pod, &mut list) {
                 if !status.is_success() {
-                    return Err(format!(
-                        "plugin {:?} failed with: {}",
-                        pl.name(),
-                        status.as_error().unwrap_or_default()
-                    ));
+                    fail(pl.name(), &status);
                 }
             }
-            out.push(crate::score::PluginScores {
+        });
+        if let Some(e) = first_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Err(e);
+        }
+        Ok(plugins
+            .iter()
+            .zip(lists)
+            .map(|(pl, list)| crate::score::PluginScores {
                 name: pl.name(),
                 weight: i64::from(self.score_weight(pl.name())),
-                scores: scores.into_iter().map(|s| s.score).collect(),
-            });
-        }
-        Ok(out)
+                scores: list
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .into_iter()
+                    .map(|s| s.score)
+                    .collect(),
+            })
+            .collect())
     }
 
     /// `computeBatchablePlugins` (framework.go:757-803): signatures are only

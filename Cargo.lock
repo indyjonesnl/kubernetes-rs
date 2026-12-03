@@ -3117,6 +3117,7 @@ name = "kubernetes-rs-streamproxy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "futures",
  "http",
  "http-body-util",

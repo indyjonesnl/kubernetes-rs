@@ -141,9 +141,10 @@ impl UpstreamCompatArgs {
     /// resource config and hand the result to the discovery evaluator
     /// (`c.MergedResourceConfig`). Does nothing when the flag is unset.
     ///
-    /// The merged config feeds the resource-expiration evaluator only: serving
-    /// is not yet gated by it (see the tracking issue), so the flag is
-    /// validated but does not enable or disable groups.
+    /// The merged config feeds the resource-expiration evaluator, the group
+    /// list / aggregated discovery and a 404 gate on disabled
+    /// group/version/resource request paths (`router::runtime_config_gate`).
+    /// Per-version legacy `APIResourceList` documents are not yet filtered.
     pub fn apply_runtime_config(&self) -> Result<()> {
         use kubernetes_rs_common::resource_encoding::Scheme;
         use kubernetes_rs_discovery::resource_config as rc;
@@ -195,8 +196,8 @@ impl UpstreamCompatArgs {
             return vec![];
         }
         vec![
-            "--runtime-config is parsed and validated but does not yet enable or disable \
-              API groups, versions or resources at serving time"
+            "--runtime-config gates serving and group/aggregated discovery, but the per-version \
+              legacy APIResourceList documents still list disabled resources"
                 .into(),
         ]
     }

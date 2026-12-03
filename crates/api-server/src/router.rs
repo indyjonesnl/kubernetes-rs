@@ -2996,6 +2996,11 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
 
+    // `--runtime-config`: a disabled group/version/resource has no route
+    // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage
+    // provider), so it is a 404 after authn/authz. Innermost layer.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
+
     // Conditionally apply authentication middleware
     if skip_auth {
         // In skip-auth mode, inject a default admin user context
@@ -3294,4 +3299,20 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 .into_response()
         },
     ))
+}
+
+/// 404 for requests naming a version or resource disabled by `--runtime-config`.
+async fn runtime_config_gate(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if kubernetes_rs_discovery::runtime_config_serves_path(req.uri().path()) {
+        next.run(req).await
+    } else {
+        kubernetes_rs_common::Error::NotFound(
+            "the server could not find the requested resource".to_string(),
+        )
+        .into_response()
+    }
 }

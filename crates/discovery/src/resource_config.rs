@@ -195,6 +195,32 @@ impl ResourceConfig {
         self.version_enabled(&gv(group, version))
     }
 
+    /// Whether `version` was turned off by `--runtime-config`, either
+    /// explicitly or because the merge (`api/ga=false`, `api/all=false`, ...)
+    /// switched off a version this config tracks. A version this config does
+    /// not track at all is not "disabled": the default source only lists GA
+    /// versions (see `apply_runtime_config`), so reading absence as `false`
+    /// the way `ResourceConfig.VersionEnabled` does would hide every beta API
+    /// this server serves today.
+    pub fn version_disabled(&self, group: &str, version: &str) -> bool {
+        let v = gv(group, version);
+        self.explicit_group_version_configs.get(&v) == Some(&false)
+            || self.group_version_configs.get(&v) == Some(&false)
+    }
+
+    /// Resource-level counterpart of [`Self::version_disabled`], following
+    /// `ResourceEnabled` order: a resource setting beats its version's.
+    pub fn resource_disabled(&self, group: &str, version: &str, resource: &str) -> bool {
+        let key = (group.to_string(), version.to_string(), resource.to_string());
+        if let Some(enabled) = self.explicit_resource_configs.get(&key) {
+            return !*enabled;
+        }
+        if let Some(enabled) = self.resource_configs.get(&key) {
+            return !*enabled;
+        }
+        self.version_disabled(group, version)
+    }
+
     /// `AnyResourceForGroupEnabled`.
     pub fn any_resource_for_group_enabled(&self, group: &str) -> bool {
         self.group_version_configs
@@ -204,6 +230,35 @@ impl ResourceConfig {
                 .resource_configs
                 .keys()
                 .any(|r| r.0 == group && self.resource_enabled(&r.0, &r.1, &r.2))
+    }
+}
+
+#[cfg(test)]
+mod gating_tests {
+    use super::*;
+
+    fn gv(g: &str, v: &str) -> Gv {
+        (g.to_string(), v.to_string())
+    }
+
+    /// `TestDisabledVersion` / `TestDisabledResource`
+    /// (resource_config_test.go) viewed through the serving gate.
+    #[test]
+    fn disabled_version_and_resource() {
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("apps", "v1"), gv("batch", "v1")]);
+        c.disable_versions(&[gv("batch", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        assert!(!c.version_disabled("apps", "v1"));
+        assert!(c.version_disabled("batch", "v1"));
+        assert!(c.resource_disabled("apps", "v1", "daemonsets"));
+        assert!(!c.resource_disabled("apps", "v1", "deployments"));
+        // Untracked versions stay served.
+        assert!(!c.version_disabled("example.com", "v1"));
+        // A resource setting beats its version's.
+        c.enable_resources(&[("batch".into(), "v1".into(), "jobs".into())]);
+        assert!(!c.resource_disabled("batch", "v1", "jobs"));
+        assert!(c.resource_disabled("batch", "v1", "cronjobs"));
     }
 }
 

@@ -1,0 +1,47 @@
+//! `Config.DisableCompression`: gzip is negotiated by default (Go's transport
+//! sends `Accept-Encoding: gzip`) and is not when disabled.
+
+use kubernetes_rs_client::http::{ApiClient, TransportOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn request_headers(disable: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = s.read(&mut buf).await.unwrap();
+        s.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        )
+        .await
+        .unwrap();
+        String::from_utf8_lossy(&buf[..n]).to_lowercase()
+    });
+    let client = ApiClient::with_transport_options(
+        &format!("http://127.0.0.1:{port}"),
+        false,
+        None,
+        None,
+        None,
+        None,
+        &TransportOptions {
+            tls_server_name: None,
+            disable_compression: disable,
+        },
+    )
+    .unwrap();
+    let _: serde_json::Value = client.get("/version").await.unwrap();
+    server.await.unwrap()
+}
+
+#[tokio::test]
+async fn gzip_is_requested_by_default() {
+    assert!(request_headers(false).await.contains("accept-encoding: gzip"));
+}
+
+#[tokio::test]
+async fn disable_compression_sends_no_accept_encoding_gzip() {
+    assert!(!request_headers(true).await.contains("accept-encoding: gzip"));
+}

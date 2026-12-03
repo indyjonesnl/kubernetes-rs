@@ -38,6 +38,7 @@ mod container_log_manager;
 mod coverage_qos;
 mod cri_translate_e2e;
 mod csi_fake;
+mod devicemanager_endpoint;
 mod dirs_unit;
 mod ephemeral_containers_test;
 mod etc_hosts_hostaliases_test;

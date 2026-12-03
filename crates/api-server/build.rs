@@ -7,6 +7,7 @@ fn main() {
     // these two files are the complete input set. Mirrors crates/cri/build.rs.
     println!("cargo:rerun-if-changed=proto/openapiv2.proto");
     println!("cargo:rerun-if-changed=proto/openapiv3.proto");
+    println!("cargo:rerun-if-changed=proto/konnectivity.proto");
 
     // Compile the gnostic OpenAPI v2 protobuf definition.
     // This generates Rust types matching the gnostic openapi_v2 proto used by
@@ -27,4 +28,11 @@ fn main() {
     prost_build::Config::new()
         .compile_protos(&["proto/openapiv3.proto"], &["proto/"])
         .expect("Failed to compile openapiv3.proto");
+
+    // konnectivity `ProxyService` messages for the GRPC egress tunnel (#3463).
+    // Verbatim copy of apiserver-network-proxy konnectivity-client
+    // proto/client/client.proto (v0.33.0); no `package`, so output is `_.rs`.
+    prost_build::Config::new()
+        .compile_protos(&["proto/konnectivity.proto"], &["proto/"])
+        .expect("Failed to compile konnectivity.proto");
 }

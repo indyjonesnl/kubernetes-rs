@@ -54,6 +54,7 @@ pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
 pub mod gnostic;
 pub mod handlers;
+pub mod konnectivity;
 pub mod max_in_flight_filter;
 pub use kubernetes_rs_middleware as middleware;
 pub mod bootstrap_token_authenticator;

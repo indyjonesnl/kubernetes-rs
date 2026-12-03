@@ -46,3 +46,12 @@ fn unknown_kind_falls_back_to_json_and_json_is_sniffed() {
     assert_eq!(stored, cr.to_vec());
     assert_eq!(decode_from_storage(&stored).unwrap(), cr.to_vec());
 }
+
+#[test]
+fn object_with_field_the_schema_lacks_is_stored_as_json() {
+    // Hand-written registry schemas can lack a field; storing protobuf would
+    // silently drop it, so the codec keeps JSON for that object.
+    let cm = br#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"},"bogusField":"x"}"#;
+    let stored = encode_for_storage(StorageMediaType::Protobuf, cm);
+    assert_eq!(stored, cm.to_vec());
+}

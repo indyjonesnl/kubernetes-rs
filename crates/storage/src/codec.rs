@@ -17,9 +17,9 @@
 //! * Kinds without a native protobuf schema (custom resources, which upstream
 //!   decodes as `unstructured` through the JSON serializer) are stored as JSON.
 //!
-//! This slice supplies the codec seam only; the etcd/SQLite/Redis backends
-//! still write JSON until they are switched over (tracked in #4972). The
-//! default therefore stays [`StorageMediaType::Json`].
+//! The api-server's `--storage-media-type` defaults to protobuf, as upstream
+//! (`DefaultStorageMediaType`); the library default ([`StorageMediaType::Json`])
+//! applies to embedders that never call [`set_storage_media_type`].
 
 use kubernetes_rs_common::protobuf::{Unknown, UnknownTypeMeta};
 use prost::Message;
@@ -92,7 +92,40 @@ fn encode_protobuf(json: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(PROTO_MAGIC.len() + unknown.encoded_len());
     out.extend_from_slice(PROTO_MAGIC);
     unknown.encode(&mut out).ok()?;
+    // Deliberate deviation from upstream, whose generated marshalers are
+    // lossless by construction: kubernetes-rs's registry schemas are
+    // hand-written, so a field a schema lacks would be silently dropped from
+    // a stored object. Keep the protobuf form only when decoding it gives
+    // back everything the object carried; otherwise store JSON (always
+    // readable, see `decode_from_storage`).
+    let back: serde_json::Value =
+        serde_json::from_slice(&kubernetes_rs_protobuf::PROTO_REGISTRY.decode_k8s_resource(&out)?)
+            .ok()?;
+    if !carried(&value, &back) {
+        return None;
+    }
     Some(out)
+}
+
+/// True when every meaningful (non-null, non-empty, non-zero) value in
+/// `original` is present, equal, in `decoded`. Zero values may be dropped by
+/// protobuf's proto3 semantics without losing information.
+fn carried(original: &serde_json::Value, decoded: &serde_json::Value) -> bool {
+    use serde_json::Value::*;
+    match (original, decoded) {
+        (Null, _) | (Bool(false), _) => true,
+        (String(s), _) if s.is_empty() => true,
+        (Array(a), _) if a.is_empty() => true,
+        (Object(o), _) if o.is_empty() => true,
+        (Number(n), _) if n.as_f64() == Some(0.0) => true,
+        (Object(o), Object(d)) => o.iter().all(|(k, v)| {
+            d.get(k)
+                .map_or_else(|| carried(v, &Null), |dv| carried(v, dv))
+        }),
+        (Array(a), Array(d)) => a.len() == d.len() && a.iter().zip(d).all(|(x, y)| carried(x, y)),
+        (Number(a), Number(b)) => a.as_f64() == b.as_f64(),
+        (a, b) => a == b,
+    }
 }
 
 /// Decode a stored value to JSON bytes, whatever its encoding: a `k8s\0`

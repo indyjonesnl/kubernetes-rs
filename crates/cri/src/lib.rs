@@ -171,6 +171,12 @@ impl CriClient {
         // redial schedule between failed attempts; tonic has no counterpart (a
         // lazy channel redials when the next RPC drives it), so that part of
         // the reconnect behaviour is a known parity gap, not an equivalent.
+        //
+        // Scope of the guarantee: tonic applies `connect_timeout` to the
+        // connector (the unix-socket dial), whereas grpc-go's deadline spans
+        // the whole transport attempt including the HTTP/2 handshake. A
+        // runtime that accepts the socket but never completes the handshake
+        // is therefore not bounded by this timeout (known parity gap).
         let endpoint = Endpoint::try_from("http://[::]:50051")
             .map_err(CriError::Endpoint)?
             .connect_timeout(MIN_CONNECTION_TIMEOUT);

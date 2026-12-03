@@ -339,6 +339,9 @@ const ALL_RESOURCE_KINDS: &[&str] = &[
 pub struct GetPrintExtras {
     pub label_columns: Vec<String>,
     pub show_kind: bool,
+    /// `--chunk-size`: `limit` per request, 0 disables (get.go:455-460 forces
+    /// 0 with `--sort-by`).
+    pub chunk_size: i64,
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -394,6 +397,9 @@ pub async fn execute_enhanced_with(
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
+    if extras.chunk_size > 0 && sort_by.is_none() {
+        query_params.push(format!("limit={}", extras.chunk_size));
+    }
     if let Some(sel) = selector {
         query_params.push(format!("labelSelector={}", urlencoding::encode(sel)));
     }

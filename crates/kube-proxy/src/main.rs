@@ -126,6 +126,11 @@ struct Args {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     iptables_localhost_nodeports: bool,
 
+    /// Fwmark bit used for SNAT of masqueraded traffic, must be within [0, 31]
+    /// (options.go `--iptables-masquerade-bit`).
+    #[arg(long, default_value_t = 14)]
+    iptables_masquerade_bit: i32,
+
     /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
     /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
     #[arg(long, default_value = "")]
@@ -174,6 +179,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.metrics_bind_address = cfg.metrics_bind_address.clone();
     args.nodeport_addresses = cfg.node_port_addresses.clone();
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
+    args.iptables_masquerade_bit = cfg.iptables.masquerade_bit.unwrap_or(14);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
     args.profiling = cfg.enable_profiling;
     args.detect_local_mode = cfg.detect_local_mode.clone();
@@ -209,6 +215,13 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     apply_config_file(&mut args)?;
+    // validation.go validateKubeProxyIPTablesConfiguration: masqueradeBit in [0, 31].
+    if !(0..=31).contains(&args.iptables_masquerade_bit) {
+        anyhow::bail!(
+            "invalid --iptables-masquerade-bit {}: must be within the range [0, 31]",
+            args.iptables_masquerade_bit
+        );
+    }
     if let Some(path) = args.config.clone() {
         // options.go initWatcher/runLoop: exit with an error when the file changes.
         let watcher =
@@ -261,6 +274,7 @@ async fn main() -> Result<()> {
         enable_profiling: args.profiling,
         nodeport_addresses: args.nodeport_addresses.clone(),
         localhost_nodeports: args.iptables_localhost_nodeports,
+        masquerade_bit: args.iptables_masquerade_bit as u32,
         detect_local_mode: args.detect_local_mode.clone(),
         detect_local_cluster_cidrs: args
             .pod_cidr

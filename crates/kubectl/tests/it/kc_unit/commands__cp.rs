@@ -232,6 +232,7 @@ mod tests {
             "/tmp",
             "/nonexistent/path/file.txt",
             None,
+            false,
         )
         .await;
         assert!(result.is_err());

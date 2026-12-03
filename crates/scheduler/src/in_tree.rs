@@ -1324,6 +1324,16 @@ const DYNAMIC_RESOURCES_STATE_KEY: &str = "PreFilterDynamicResources";
 struct DynamicResourcesState {
     claims: Vec<kubernetes_rs_common::resources::ResourceClaim>,
     slices: Vec<kubernetes_rs_common::resources::ResourceSlice>,
+    /// `stateData.allocator`: set when the scheduler has claims to allocate.
+    allocator: Option<crate::dra_setup::AllocatorSetup>,
+    /// `stateData.nodeAllocations`: what Filter's `Allocate` found per node,
+    /// for Reserve.
+    node_allocations: std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            Vec<kubernetes_rs_common::resources::dra::AllocationResult>,
+        >,
+    >,
     /// `state.claims.set(index, claim)` (dynamicresources.go:1100-1101): the
     /// claims as PreBind updated them, for Unreserve.
     updated: std::sync::Mutex<
@@ -1337,9 +1347,10 @@ struct DynamicResourcesState {
 /// any; Filter (:631-) rejects a node outside an allocated claim's node
 /// selector.
 ///
-/// Deviations: kubernetes-rs has no structured-parameters allocator, so an
-/// unallocated claim cannot be satisfied and rejects every node
-/// ("cannot allocate all claims"), and an allocated claim's devices must be
+/// Filter runs the structured-parameters allocator (`dra_allocate`) for the
+/// claims that are not allocated yet and keeps the per-node result for Reserve.
+///
+/// Deviations: an allocated claim's devices must be
 /// advertised by a ResourceSlice of the node (driver, pool, device). A
 /// ResourceClaimTemplate reference is treated as the claim's name, as the
 /// previous inline check did (no `resourceclaim.Name` owner lookup);
@@ -1353,6 +1364,44 @@ pub struct DynamicResources;
 impl Plugin for DynamicResources {
     fn name(&self) -> &'static str {
         names::DYNAMIC_RESOURCES
+    }
+}
+
+/// `claim.Status.Allocation`.
+fn claim_allocation(
+    c: &kubernetes_rs_common::resources::ResourceClaim,
+) -> Option<&kubernetes_rs_common::resources::dra::AllocationResult> {
+    c.status.as_ref().and_then(|s| s.allocation.as_ref())
+}
+
+/// `statusUnschedulable` for PreFilter.
+fn unresolvable_unschedulable(m: String) -> (Option<PreFilterResult>, Status) {
+    (None, Status::new(Code::Unschedulable, vec![m]))
+}
+
+/// `validateDeviceClass` (dynamicresources.go:588-603). A lookup error other
+/// than NotFound is ignored, as upstream does ("If the class cannot be
+/// retrieved, allocation cannot proceed" but only NotFound is reported).
+async fn validate_device_class(
+    handle: &dyn Handle,
+    device_class_name: &str,
+    request_name: &str,
+) -> Option<Status> {
+    if device_class_name.is_empty() {
+        return Some(Status::from_error(format!(
+            "request {request_name}: unsupported request type"
+        )));
+    }
+    match handle.device_class(device_class_name).await {
+        // Here the pod is "unschedulable": it sleeps in the unschedulable
+        // queue until a DeviceClass event occurs.
+        Ok(None) => Some(Status::new(
+            Code::Unschedulable,
+            vec![format!(
+                "request {request_name}: device class {device_class_name} does not exist"
+            )],
+        )),
+        _ => None,
     }
 }
 
@@ -1397,12 +1446,52 @@ impl PreFilterPlugin for DynamicResources {
                 Err(e) => return unresolvable(e),
             }
         }
-        let needs_slices = claims.iter().any(|c| {
-            c.status
-                .as_ref()
-                .and_then(|s| s.allocation.as_ref())
-                .is_some_and(|a| !a.devices.results.is_empty())
-        });
+        let mut num_claims_to_allocate = 0;
+        for claim in &claims {
+            if claim_allocation(claim).is_some() {
+                continue;
+            }
+            num_claims_to_allocate += 1;
+            // Check all requests and device classes. If a class does not
+            // exist, scheduling cannot proceed, no matter how the claim is
+            // being allocated (dynamicresources.go:467-496).
+            for request in &claim.spec.devices.requests {
+                if let Some(exactly) = &request.exactly {
+                    if let Some(st) =
+                        validate_device_class(handle, &exactly.device_class_name, &request.name)
+                            .await
+                    {
+                        return (None, st);
+                    }
+                } else if !request.first_available.is_empty() {
+                    if !crate::dra_setup::allocator_features().prioritized_list {
+                        return unresolvable_unschedulable(format!(
+                            "resource claim {}, request {}: has subrequests, but the DRAPrioritizedList feature is disabled",
+                            crate::dra_allocator::kobj(claim),
+                            request.name
+                        ));
+                    }
+                    for sub in &request.first_available {
+                        let qualified = format!("{}/{}", request.name, sub.name);
+                        if let Some(st) =
+                            validate_device_class(handle, &sub.device_class_name, &qualified).await
+                        {
+                            return (None, st);
+                        }
+                    }
+                } else {
+                    return unresolvable_unschedulable(format!(
+                        "resource claim {}, request {}: unknown request type",
+                        crate::dra_allocator::kobj(claim),
+                        request.name
+                    ));
+                }
+            }
+        }
+        let needs_slices = num_claims_to_allocate > 0
+            || claims
+                .iter()
+                .any(|c| claim_allocation(c).is_some_and(|a| !a.devices.results.is_empty()));
         let slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
@@ -1411,11 +1500,62 @@ impl PreFilterPlugin for DynamicResources {
         } else {
             Vec::new()
         };
+        let allocator = if num_claims_to_allocate > 0 {
+            // Claims (and thus their devices) are treated as "allocated" when
+            // they carry an allocation; this does not change during
+            // filtering, so it is determined once.
+            let all_claims = match handle.resource_claims().await {
+                Ok(c) => c,
+                Err(e) => {
+                    return (
+                        None,
+                        Status::from_error(format!("gather allocation state: {e}")),
+                    )
+                }
+            };
+            let allocated_devices =
+                crate::dra_allocated::list_all_allocated_devices(&all_claims, &[]);
+            let mut classes = crate::dra_setup::ClassMap::default();
+            for claim in claims.iter().filter(|c| claim_allocation(c).is_none()) {
+                for request in &claim.spec.devices.requests {
+                    let names = request
+                        .exactly
+                        .iter()
+                        .map(|e| e.device_class_name.as_str())
+                        .chain(
+                            request
+                                .first_available
+                                .iter()
+                                .map(|s| s.device_class_name.as_str()),
+                        );
+                    for name in names {
+                        if name.is_empty() || classes.0.contains_key(name) {
+                            continue;
+                        }
+                        if let Ok(Some(class)) = handle.device_class(name).await {
+                            classes
+                                .0
+                                .insert(name.to_string(), std::sync::Arc::new(class));
+                        }
+                    }
+                }
+            }
+            Some(crate::dra_setup::AllocatorSetup::new(
+                crate::dra_setup::allocator_features(),
+                allocated_devices,
+                classes,
+                slices.clone(),
+            ))
+        } else {
+            None
+        };
         state.write(
             DYNAMIC_RESOURCES_STATE_KEY,
             DynamicResourcesState {
                 claims,
                 slices,
+                allocator,
+                node_allocations: Default::default(),
                 updated: Default::default(),
             },
         );
@@ -1616,10 +1756,8 @@ impl FilterPlugin for DynamicResources {
         for claim in &s.claims {
             let Some(allocation) = claim.status.as_ref().and_then(|st| st.allocation.as_ref())
             else {
-                return Status::new(
-                    Code::Unschedulable,
-                    vec!["cannot allocate all claims".to_string()],
-                );
+                // Not allocated yet: the allocator below decides.
+                continue;
             };
             // This node selector only gets set if the claim is allocated.
             if let Some(selector) = &allocation.node_selector {
@@ -1643,6 +1781,47 @@ impl FilterPlugin for DynamicResources {
                         vec!["resourceclaim not available on the node".to_string()],
                     );
                 }
+            }
+        }
+        // Use the allocator to check the node and cache the result in case
+        // the node is picked (dynamicresources.go:684-740, 762-768).
+        if let Some(setup) = &s.allocator {
+            let to_allocate: Vec<_> = s
+                .claims
+                .iter()
+                .filter(|c| {
+                    c.status
+                        .as_ref()
+                        .and_then(|st| st.allocation.as_ref())
+                        .is_none()
+                })
+                .cloned()
+                .collect();
+            match setup.allocate(node, &to_allocate) {
+                Err(e) if e.failed_allocation_on_node => {
+                    // Not a fatal error, allocation on other nodes may proceed.
+                    return Status::new(Code::Unschedulable, vec![e.message]);
+                }
+                // This should only fail if there is something wrong with the
+                // claim or class: abort scheduling of the pod.
+                Err(e) => return Status::from_error(e.message),
+                // Check for exact length just to be sure. In practice this is
+                // all-or-nothing.
+                Ok(a) => match a {
+                    Some(a) if a.len() == to_allocate.len() => {
+                        // Reserve uses this information.
+                        s.node_allocations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(node.metadata.name.clone(), a);
+                    }
+                    _ => {
+                        return Status::new(
+                            Code::Unschedulable,
+                            vec!["cannot allocate all claims".to_string()],
+                        )
+                    }
+                },
             }
         }
         Status::success()

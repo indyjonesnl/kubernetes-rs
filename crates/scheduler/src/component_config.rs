@@ -8,10 +8,10 @@
 //!   `RecommendedDefaultLeaderElectionConfiguration`
 //! - `cmd/kube-scheduler/app/options/configfile.go` `LogOrWriteConfig`/`encodeConfig`
 //!
-//! Slice 1 of #4930: the top-level scalar/struct fields and the default profile
-//! name. `profiles[].plugins` default-plugin merging and per-plugin `pluginConfig`
-//! defaults (`setDefaults_KubeSchedulerProfile`) are not rendered yet; profiles and
-//! extenders are carried through verbatim.
+//! Slices of #4930: the top-level scalar/struct fields, the default profile
+//! name, and `profiles[].plugins` default-plugin merging
+//! (`setDefaults_KubeSchedulerProfile`). Per-plugin `pluginConfig` defaults are
+//! not rendered yet; extenders are carried through verbatim.
 
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +115,9 @@ impl KubeSchedulerConfiguration {
                 }
             }
         }
+        for profile in &mut self.profiles {
+            set_defaults_profile_plugins(profile);
+        }
         if self.percentage_of_nodes_to_score.is_none() {
             // config.DefaultPercentageOfNodesToScore
             self.percentage_of_nodes_to_score = Some(0);
@@ -180,6 +183,30 @@ impl KubeSchedulerConfiguration {
     }
 }
 
+/// The plugin half of `setDefaults_KubeSchedulerProfile` (v1/defaults.go:70-72):
+/// `prof.Plugins = mergePlugins(logger, getDefaultPlugins(), prof.Plugins)`.
+/// A profile whose `plugins` cannot be decoded is left untouched (validation
+/// reports it). Per-plugin `pluginConfig` defaults (defaults.go:73-102) are
+/// not rendered yet.
+fn set_defaults_profile_plugins(profile: &mut serde_yaml::Value) {
+    use crate::framework_runtime::{default_plugins, merge_plugins, Plugins};
+    let serde_yaml::Value::Mapping(m) = profile else {
+        return;
+    };
+    let key = serde_yaml::Value::String("plugins".into());
+    let custom: Option<Plugins> = match m.get(&key) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(v) => match serde_yaml::from_value(v.clone()) {
+            Ok(p) => Some(p),
+            Err(_) => return,
+        },
+    };
+    let merged = merge_plugins(default_plugins(), custom.as_ref());
+    if let Ok(v) = serde_yaml::to_value(&merged) {
+        m.insert(key, v);
+    }
+}
+
 /// `LogOrWriteConfig` write half: write the defaulted configuration to `file`.
 /// The caller exits the process afterwards (configfile.go:97-108).
 pub fn write_config(file: &str, cfg: &KubeSchedulerConfiguration) -> Result<(), String> {
@@ -230,5 +257,39 @@ mod tests {
         let cfg = KubeSchedulerConfiguration::from_yaml("{}").unwrap();
         let again = KubeSchedulerConfiguration::from_yaml(&cfg.to_yaml().unwrap()).unwrap();
         assert_eq!(cfg, again);
+    }
+
+    #[test]
+    fn profile_plugins_merge_defaults_and_custom() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- schedulerName: a\n  plugins:\n    multiPoint:\n      disabled:\n      - name: ImageLocality\n      enabled:\n      - name: NodeAffinity\n        weight: 9\n",
+        )
+        .unwrap();
+        let plugins: crate::framework_runtime::Plugins =
+            serde_yaml::from_value(cfg.profiles[0]["plugins"].clone()).unwrap();
+        let names: Vec<_> = plugins
+            .multi_point
+            .enabled
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert!(!names.contains(&"ImageLocality"));
+        assert!(names.contains(&"DefaultBinder"));
+        let na = plugins
+            .multi_point
+            .enabled
+            .iter()
+            .find(|p| p.name == "NodeAffinity")
+            .unwrap();
+        assert_eq!(na.weight, Some(9));
+        assert_eq!(plugins.multi_point.disabled[0].name, "ImageLocality");
+    }
+
+    #[test]
+    fn profile_without_plugins_gets_default_plugins() {
+        let cfg = KubeSchedulerConfiguration::from_yaml("").unwrap();
+        let plugins: crate::framework_runtime::Plugins =
+            serde_yaml::from_value(cfg.profiles[0]["plugins"].clone()).unwrap();
+        assert_eq!(plugins, crate::framework_runtime::default_plugins());
     }
 }

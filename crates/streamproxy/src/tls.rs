@@ -266,6 +266,27 @@ pub fn kubelet_client_identity_pem() -> Result<Option<Vec<u8>>, String> {
     Ok(Some(pem))
 }
 
+/// Startup half of building the kubelet transport (`NewNodeConnectionInfoGetter`
+/// -> `transport.New`, kubelet_client.go:161-168): what `TLSConfigFor` /
+/// `loadTLSFiles` (client-go transport.go:78-86, 213-232) reject at
+/// construction. The CA must read and parse (`rootCertPool`), and an explicit
+/// identity's cert and key files must be readable. Their CONTENTS are not
+/// parsed here: `ReloadTLSFiles` (kubelet_client.go:117-119) installs
+/// `cachingCertificateLoader`, whose `newCertificateCacheEntry`
+/// (transport.go:371-374) keeps the `tls.LoadX509KeyPair` error and returns it
+/// from the handshake, so a readable but malformed or mismatched pair starts
+/// fine and fails each connection ([`kubelet_tls_config`] reports it then).
+pub fn check_kubelet_transport_startup() -> Result<(), String> {
+    kubelet_ca_roots().map_err(|e| format!("kubelet certificate authority: {e}"))?;
+    if DISABLED.get().is_some() {
+        return Ok(());
+    }
+    let p = kubelet_client_paths()?;
+    read_identity_file(&p.cert, p.explicit)?;
+    read_identity_file(&p.key, p.explicit)?;
+    Ok(())
+}
+
 /// The api-server's kubelet client TLS config (`KubeletClientConfig.transportConfig`
 /// and `makeTransport`, kubelet_client.go:89-128): the serving cert is verified
 /// against `--kubelet-certificate-authority` when one is configured and

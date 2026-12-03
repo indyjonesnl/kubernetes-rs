@@ -277,6 +277,40 @@ async fn expired_state_gives_no_hint() {
     );
 }
 
+/// `metrics.BatchAttemptStats` / `BatchCacheFlushed` / `StoreScheduleResultsDuration`
+/// record sites in batch.go (:89, :124, :135, :167, :100).
+#[test]
+fn batch_metrics_are_recorded_per_profile() {
+    use kubernetes_rs_scheduler::batch::{FlushReason, OpportunisticBatch};
+    use kubernetes_rs_scheduler::metrics::metrics;
+    let prof = "batch-metrics-profile";
+    let batch = OpportunisticBatch::new(prof);
+    let m = metrics();
+    let attempts = |r: &str| m.batch_attempt_stats.with_label_values(&[prof, r]).get();
+    let flushed = |r: &str| m.batch_cache_flushed.with_label_values(&[prof, r]).get();
+
+    // No state: GetNodeHint reports no_hint.
+    batch.precheck(Some(&b"sig".to_vec()), 1);
+    assert_eq!(attempts("no_hint"), 1.0);
+
+    // A hint that was used.
+    batch.store_schedule_results(Some(b"sig".to_vec()), "n1", "n1", None, 2);
+    assert_eq!(attempts("hint_used"), 1.0);
+    // A hint that was not used, and an unbatchable pod flushes the cache.
+    batch.store_schedule_results(Some(b"sig".to_vec()), "n1", "n2", None, 3);
+    assert_eq!(attempts("hint_not_used"), 1.0);
+    assert_eq!(flushed("empty_list"), 1.0);
+
+    batch.log_unusable_state(4, FlushReason::NodeMissing);
+    assert_eq!(flushed("node_missing"), 1.0);
+    assert_eq!(
+        m.store_schedule_results_duration
+            .with_label_values(&[prof])
+            .get_sample_count(),
+        2
+    );
+}
+
 /// Three identical blocking pods on three nodes through `schedulePod`: the
 /// first one filters and scores every node, the next two take the batch's
 /// hints and evaluate only the hinted node.

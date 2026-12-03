@@ -181,7 +181,7 @@ pub fn check_jsonpath(j: &JsonPath, obj: &Value, want: Option<&str>) -> Result<b
 /// `if shortest { eprec = 6 }`), else plain decimal.
 fn go_format_float(v: f64) -> String {
     if v == 0.0 {
-        return "0".to_string();
+        return if v.is_sign_negative() { "-0" } else { "0" }.to_string();
     }
     let e = format!("{v:e}"); // shortest digits, e.g. 1e6, 1.5e-7
     let Some((m, x)) = e.split_once('e') else {
@@ -609,6 +609,8 @@ mod timeout_fold_tests {
     #[test]
     fn go_float_formatting() {
         assert_eq!(go_format_float(1.0), "1");
+        assert_eq!(go_format_float(-0.0), "-0");
+        assert_eq!(go_format_float(0.0), "0");
         assert_eq!(go_format_float(1.5), "1.5");
         assert_eq!(go_format_float(-2.0), "-2");
         assert_eq!(go_format_float(1e21), "1e+21");

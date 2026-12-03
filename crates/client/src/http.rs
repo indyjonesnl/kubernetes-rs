@@ -502,6 +502,15 @@ fn format_status_error(
     })
 }
 
+/// Per-client transport settings of `rest.Config` that `with_tls` does not cover.
+#[derive(Debug, Clone, Default)]
+pub struct TransportOptions {
+    /// `TLSClientConfig.ServerName`.
+    pub tls_server_name: Option<String>,
+    /// `Config.DisableCompression`.
+    pub disable_compression: bool,
+}
+
 impl ApiClient {
     /// Ergonomic constructor without a CA (system trust store / insecure).
     /// Used widely by tests; production wiring uses [`Self::with_tls`].

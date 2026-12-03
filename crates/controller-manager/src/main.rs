@@ -520,6 +520,10 @@ struct Args {
     )]
     legacy_service_account_token_clean_up_period: std::time::Duration,
 
+    /// Endpoint-family flags (`options/endpoint*controller.go`).
+    #[command(flatten)]
+    endpoint_flags: kubernetes_rs_controller_manager::flags_endpoint::EndpointFlags,
+
     /// Upstream `--leader-elect` (`leaderelectionconfig.go:26-30`), a pflag
     /// bool: bare or `=true` enables; overrides `--enable-leader-election`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -667,11 +671,13 @@ impl Args {
                 "--cluster-signing-key-file",
             ),
         ];
-        given
+        let mut out: Vec<&'static str> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
-            .collect()
+            .collect();
+        out.extend(self.endpoint_flags.given());
+        out
     }
 }
 
@@ -1002,6 +1008,11 @@ async fn main() -> Result<()> {
                 "cloud provider {name:?} was specified, but built-in cloud providers are disabled. Please set --cloud-provider=external and migrate to an external cloud provider"
             );
         }
+    }
+    // options.go `Validate()`: endpoint-family bounds.
+    let endpoint_flags_errs = args.endpoint_flags.validate();
+    if !endpoint_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", endpoint_flags_errs.join("; "));
     }
     let le = args
         .leader_election_settings()

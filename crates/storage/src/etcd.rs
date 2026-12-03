@@ -186,6 +186,15 @@ impl LeaseManager {
     }
 }
 
+/// `interpretWatchError` for `etcdrpc.ErrCompacted`
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go:31-35): a watch
+/// response carrying `CompactRevision != 0` (`WatchResponse.Err()`,
+/// client/v3/watch.go) is a ResourceExpired 410 whose message is below, which
+/// the watch handler turns into an ERROR event.
+pub(crate) fn compacted_watch_error() -> Error {
+    Error::Gone("The resourceVersion for the provided watch is too old.".to_string())
+}
+
 /// Whether a cached compaction floor alone settles "is `revision` compacted?".
 ///
 /// `Some(true)` means answer from memory; `None` means the floor cannot tell
@@ -955,6 +964,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => {
                     resp.events().iter().map(|event| {
                         let key = event
@@ -1053,6 +1065,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => resp
                     .events()
                     .iter()
@@ -1288,5 +1303,21 @@ impl AuthzStorage for EtcdStorage {
         };
 
         Storage::list(self, &prefix).await
+    }
+}
+
+#[cfg(test)]
+mod watch_compaction_tests {
+    use super::*;
+
+    /// `interpretWatchError(etcdrpc.ErrCompacted)` is a ResourceExpired 410
+    /// (etcd3/errors.go:31-35).
+    #[test]
+    fn compacted_watch_error_is_410_expired() {
+        let e = compacted_watch_error();
+        assert_eq!(e.status_code(), 410);
+        assert!(e
+            .to_string()
+            .contains("The resourceVersion for the provided watch is too old."));
     }
 }

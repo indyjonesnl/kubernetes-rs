@@ -6,6 +6,7 @@ pub mod batch;
 pub mod cache;
 pub mod call_queue;
 pub mod component_config;
+pub mod configz;
 pub mod data_plane;
 pub mod debugger;
 pub mod default_preemption;

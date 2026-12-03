@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_client::kubeconfig::KubeConfig;
+use kubernetes_rs_client::kubeconfig::LoadingRules;
 use kubernetes_rs_common::resources::{
     CertificateSigningRequest, CertificateSigningRequestSpec, KeyUsage,
 };
@@ -118,11 +118,173 @@ impl FileStore {
     }
 }
 
+// ---- rest.Config subset + loadRESTClientConfig / LoadClientConfig ----
+
+/// The subset of `restclient.Config` that `bootstrap.go` reads and writes:
+/// `Host`, `BearerToken` and the `TLSClientConfig` fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestClientConfig {
+    pub host: String,
+    pub insecure: bool,
+    pub ca_file: String,
+    pub ca_data: Vec<u8>,
+    pub cert_file: String,
+    pub cert_data: Vec<u8>,
+    pub key_file: String,
+    pub key_data: Vec<u8>,
+    pub bearer_token: String,
+}
+
+impl RestClientConfig {
+    /// `restclient.AnonymousClientConfig`: server identification only, no
+    /// credentials.
+    pub fn anonymous(&self) -> Self {
+        Self {
+            host: self.host.clone(),
+            insecure: self.insecure,
+            ca_file: self.ca_file.clone(),
+            ca_data: self.ca_data.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// `dataFromSliceOrFile` for the client cert and key: inline data wins,
+    /// else the file is read.
+    fn client_cert_and_key(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        fn pick(data: &[u8], file: &str, what: &str) -> Result<Vec<u8>> {
+            if !data.is_empty() {
+                return Ok(data.to_vec());
+            }
+            if file.is_empty() {
+                bail!("no {what} configured");
+            }
+            std::fs::read(file).with_context(|| format!("reading {what} {file}"))
+        }
+        Ok((
+            pick(&self.cert_data, &self.cert_file, "client certificate")?,
+            pick(&self.key_data, &self.key_file, "client key")?,
+        ))
+    }
+}
+
+/// `loadRESTClientConfig` (bootstrap.go): load `kubeconfig` alone (explicit
+/// path, relative file references resolved against it) and flatten its current
+/// context into a rest config (`NewNonInteractiveClientConfig(...).ClientConfig()`).
+pub fn load_rest_client_config(kubeconfig: &Path) -> Result<RestClientConfig> {
+    use base64::engine::general_purpose::STANDARD;
+    let loaded = LoadingRules {
+        explicit_path: kubeconfig.to_string_lossy().into_owned(),
+        ..Default::default()
+    }
+    .load()?;
+    let ctx = loaded
+        .contexts
+        .iter()
+        .find(|c| c.name == loaded.current_context)
+        .map(|c| &c.context)
+        .ok_or_else(|| {
+            anyhow!(
+                "invalid configuration: context was not found for specified context: {}",
+                loaded.current_context
+            )
+        })?;
+    let cluster = &loaded
+        .clusters
+        .iter()
+        .find(|c| c.name == ctx.cluster)
+        .ok_or_else(|| {
+            anyhow!(
+                "invalid configuration: cluster {:?} was not found for context {:?}",
+                ctx.cluster,
+                loaded.current_context
+            )
+        })?
+        .cluster;
+    if cluster.server.is_empty() {
+        bail!(
+            "invalid configuration: no server found for cluster {:?}",
+            ctx.cluster
+        );
+    }
+    let decode = |d: &Option<String>| -> Result<Vec<u8>> {
+        match d {
+            Some(d) => Ok(STANDARD.decode(d.trim())?),
+            None => Ok(Vec::new()),
+        }
+    };
+    let mut cfg = RestClientConfig {
+        host: cluster.server.clone(),
+        insecure: cluster.insecure_skip_tls_verify.unwrap_or(false),
+        ca_file: cluster.certificate_authority.clone().unwrap_or_default(),
+        ca_data: decode(&cluster.certificate_authority_data)?,
+        ..Default::default()
+    };
+    if !ctx.user.is_empty() {
+        let user = &loaded
+            .users
+            .iter()
+            .find(|u| u.name == ctx.user)
+            .ok_or_else(|| {
+                anyhow!(
+                    "invalid configuration: auth info {:?} was not found for context {:?}",
+                    ctx.user,
+                    loaded.current_context
+                )
+            })?
+            .user;
+        cfg.cert_file = user.client_certificate.clone().unwrap_or_default();
+        cfg.cert_data = decode(&user.client_certificate_data)?;
+        cfg.key_file = user.client_key.clone().unwrap_or_default();
+        cfg.key_data = decode(&user.client_key_data)?;
+        cfg.bearer_token = user.token.clone().unwrap_or_default();
+    }
+    Ok(cfg)
+}
+
+/// `LoadClientConfig` (bootstrap.go): returns `(cert_config, user_config)`.
+/// Without a bootstrap kubeconfig only `kubeconfig_path` is used for both. With
+/// one, a still-valid `kubeconfig_path` is used for both; otherwise
+/// `kubeconfig_path` is (re)written from the bootstrap kubeconfig pointing at
+/// the client cert in `cert_dir`, the bootstrap config is used to request
+/// certs and the anonymous-plus-cert config for everything else, so later
+/// restarts request new certs with the most recent client cert.
+pub fn load_client_config(
+    kubeconfig_path: &Path,
+    bootstrap_path: Option<&Path>,
+    cert_dir: &Path,
+) -> Result<(RestClientConfig, RestClientConfig)> {
+    let Some(bootstrap_path) = bootstrap_path else {
+        let c = load_rest_client_config(kubeconfig_path)
+            .map_err(|e| anyhow!("unable to load kubeconfig: {e}"))?;
+        tracing::debug!("No bootstrapping requested, will use kubeconfig");
+        return Ok((c.clone(), c));
+    };
+    let store = FileStore::new(cert_dir);
+    if is_client_config_still_valid(kubeconfig_path)? {
+        let c = load_rest_client_config(kubeconfig_path)
+            .map_err(|e| anyhow!("unable to load kubeconfig: {e}"))?;
+        tracing::debug!("Current kubeconfig file contents are still valid, no bootstrap necessary");
+        return Ok((c.clone(), c));
+    }
+    let bootstrap = load_rest_client_config(bootstrap_path)
+        .map_err(|e| anyhow!("unable to load bootstrap kubeconfig: {e}"))?;
+    let pem_path = store.current_path();
+    let mut client = bootstrap.anonymous();
+    client.cert_file = pem_path.to_string_lossy().into_owned();
+    client.key_file = client.cert_file.clone();
+    write_kubeconfig_from_bootstrapping(&client, kubeconfig_path, &pem_path)?;
+    tracing::debug!(
+        "Use the bootstrap credentials to request a cert, and set kubeconfig to point to the certificate dir"
+    );
+    Ok((bootstrap, client))
+}
+
 // ---- isClientConfigStillValid (bootstrap.go) ----
 
-/// True when the kubeconfig exists and its client certificates are all
-/// unexpired. A read error other than not-exist stops bootstrapping; an
-/// unparseable config or certificate means "not valid".
+/// `isClientConfigStillValid`: true when the kubeconfig exists and its client
+/// certificates are all unexpired. A stat error other than not-exist stops
+/// bootstrapping; an unloadable config, TLS material or certificate means "not
+/// valid" (upstream logs these via `HandleError` and returns `false, nil`).
 pub fn is_client_config_still_valid(kubeconfig_path: &Path) -> Result<bool> {
     match std::fs::metadata(kubeconfig_path) {
         Ok(_) => {}
@@ -132,13 +294,33 @@ pub fn is_client_config_still_valid(kubeconfig_path: &Path) -> Result<bool> {
             kubeconfig_path.display()
         ),
     }
-    let Ok(cfg) = KubeConfig::load_from_file(&kubeconfig_path.to_path_buf()) else {
-        return Ok(false);
+    let not_valid = |what: &str, e: &dyn std::fmt::Display| {
+        tracing::error!(
+            "unable to {what} from existing bootstrap client config read from {}: {e}",
+            kubeconfig_path.display()
+        );
+        Ok(false)
     };
-    let Ok(Some(cert_pem)) = cfg.get_client_cert_pem() else {
-        return Ok(false);
+    let cfg = match load_rest_client_config(kubeconfig_path) {
+        Ok(c) => c,
+        Err(e) => return not_valid("read existing bootstrap client config", &e),
     };
-    Ok(certs_unexpired(cert_pem.as_bytes()).unwrap_or(false))
+    // transport.TLSConfigFor: the cert and key must both be loadable.
+    let (cert_pem, key_pem) = match cfg.client_cert_and_key() {
+        Ok(v) => v,
+        Err(e) => return not_valid("load TLS configuration", &e),
+    };
+    if !pem::parse_many(&key_pem)
+        .map(|b| b.iter().any(|b| b.tag().ends_with("PRIVATE KEY")))
+        .unwrap_or(false)
+    {
+        return not_valid("load TLS configuration", &"no private key found");
+    }
+    match certs_unexpired(&cert_pem) {
+        Ok(true) => Ok(true),
+        Ok(false) => not_valid("load TLS certificates", &"expired or no certificates"),
+        Err(e) => not_valid("load TLS certificates", &e),
+    }
 }
 
 /// `now.After(cert.NotAfter)` for every certificate; false when there is none.
@@ -393,20 +575,19 @@ async fn wait_for_server(client: &ApiClient, deadline: Duration) -> Result<()> {
 /// `writeKubeconfigFromBootstrapping` (bootstrap.go): a kubeconfig with the
 /// bootstrap kubeconfig's cluster and the issued cert/key pair.
 pub fn write_kubeconfig_from_bootstrapping(
-    bootstrap: &KubeConfig,
+    bootstrap: &RestClientConfig,
     kubeconfig_path: &Path,
     pem_path: &Path,
 ) -> Result<()> {
-    let cluster = bootstrap.get_cluster(bootstrap.get_current_context()?)?;
-    let mut c = serde_json::json!({ "server": cluster.server });
-    if let Some(v) = cluster.insecure_skip_tls_verify.filter(|v| *v) {
-        c["insecure-skip-tls-verify"] = v.into();
+    let mut c = serde_json::json!({ "server": bootstrap.host });
+    if bootstrap.insecure {
+        c["insecure-skip-tls-verify"] = true.into();
     }
     // CAFile wins over CAData (`caFile, caData := ...; if len(caFile)==0 {caData=...}`).
-    if let Some(f) = &cluster.certificate_authority {
-        c["certificate-authority"] = f.clone().into();
-    } else if let Some(d) = &cluster.certificate_authority_data {
-        c["certificate-authority-data"] = d.clone().into();
+    if !bootstrap.ca_file.is_empty() {
+        c["certificate-authority"] = bootstrap.ca_file.clone().into();
+    } else if !bootstrap.ca_data.is_empty() {
+        c["certificate-authority-data"] = STANDARD.encode(&bootstrap.ca_data).into();
     }
     let pem = pem_path.to_string_lossy();
     let cfg = serde_json::json!({
@@ -431,14 +612,25 @@ pub fn write_kubeconfig_from_bootstrapping(
     Ok(())
 }
 
-fn api_client(cfg: &KubeConfig) -> Result<ApiClient> {
+fn api_client(cfg: &RestClientConfig) -> Result<ApiClient> {
+    let ca = if !cfg.ca_data.is_empty() {
+        Some(cfg.ca_data.clone())
+    } else if !cfg.ca_file.is_empty() {
+        Some(std::fs::read(&cfg.ca_file).with_context(|| format!("reading {}", cfg.ca_file))?)
+    } else {
+        None
+    };
+    let (cert, key) = match cfg.client_cert_and_key() {
+        Ok((c, k)) => (Some(c), Some(k)),
+        Err(_) => (None, None),
+    };
     ApiClient::with_tls(
-        &cfg.get_server()?,
-        cfg.should_skip_tls_verify()?,
-        cfg.get_ca_cert_pem()?,
-        cfg.get_client_cert_pem()?.map(String::into_bytes),
-        cfg.get_client_key_pem()?.map(String::into_bytes),
-        cfg.get_token()?,
+        &cfg.host,
+        cfg.insecure,
+        ca,
+        cert,
+        key,
+        (!cfg.bearer_token.is_empty()).then(|| cfg.bearer_token.clone()),
     )
 }
 
@@ -458,7 +650,7 @@ pub async fn load_client_cert(
         );
         return Ok(());
     }
-    let bootstrap = KubeConfig::load_from_file(&bootstrap_path.to_path_buf())
+    let bootstrap = load_rest_client_config(bootstrap_path)
         .map_err(|e| anyhow!("unable to load bootstrap kubeconfig: {e}"))?;
     let client =
         api_client(&bootstrap).context("unable to create certificates signing request client")?;

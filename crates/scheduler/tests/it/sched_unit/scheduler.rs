@@ -2720,4 +2720,32 @@ mod tests {
         assert!(second.is_err(), "AssumePod must fail the second cycle");
         assert_eq!(scheduler.cache.assumed_count(), 1);
     }
+
+    /// scheduler.go:353-355: the APIDispatcher exists only when the
+    /// `SchedulerAsyncAPICalls` gate is on.
+    #[test]
+    #[serial_test::serial]
+    fn api_dispatcher_follows_async_api_calls_gate() {
+        use kubernetes_rs_common::feature_gates::set_from_map;
+        let build = || {
+            let client = Arc::new(
+                kubernetes_rs_client::http::ApiClient::new("http://127.0.0.1:1", true, None)
+                    .unwrap(),
+            );
+            Scheduler::new_api_with_profiles(
+                ApiBackend::new(client),
+                1,
+                kubernetes_rs_scheduler::profile::Map::new_map(vec![
+                    kubernetes_rs_scheduler::profile::Profile::named(DEFAULT_SCHEDULER_NAME),
+                ])
+                .unwrap(),
+            )
+        };
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), false)]).unwrap();
+        assert!(build().api_dispatcher.is_none());
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), true)]).unwrap();
+        let on = build();
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), false)]).unwrap();
+        assert!(on.api_dispatcher.is_some());
+    }
 }

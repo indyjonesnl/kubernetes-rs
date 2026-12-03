@@ -912,7 +912,7 @@ impl Storage for EtcdStorage {
         T: Serialize + DeserializeOwned + Send + Sync,
     {
         if limit == 0 {
-            return Ok((self.list(prefix).await?, None));
+            return Ok((Storage::list(self, prefix).await?, None));
         }
         crate::metrics::timed("list", prefix, async {
             let decoded = match continue_token {

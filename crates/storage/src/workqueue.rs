@@ -89,6 +89,9 @@ pub struct WorkQueueInner {
     pub last_dequeued: HashMap<String, Instant>,
     /// Whether the queue has been shut down.
     pub shutdown: bool,
+    /// `q.drain` (queue.go): set by `ShutDownWithDrain`, cleared by a later
+    /// `ShutDown`, which forces the drain wait to stop.
+    pub drain: bool,
     /// `workqueue_*` metrics; `None` for an unnamed queue (client-go
     /// `newQueueMetrics`: an empty name selects `noMetrics`).
     pub metrics: Option<QueueMetrics>,
@@ -162,6 +165,7 @@ impl WorkQueue {
                 delayed: HashMap::new(),
                 last_dequeued: HashMap::new(),
                 shutdown: false,
+                drain: false,
                 metrics,
             })),
             notify: Arc::new(Notify::new()),
@@ -421,9 +425,13 @@ impl WorkQueue {
     /// queue is drained.
     pub async fn shutdown(&self) {
         let mut inner = self.inner.lock().await;
+        // `ShutDown` (queue.go:307-319): `q.drain = false`, which also
+        // releases any `ShutDownWithDrain` still waiting.
+        inner.drain = false;
         inner.shutdown = true;
         drop(inner);
         self.notify.notify_waiters();
+        self.drained.notify_waiters();
     }
 
     /// `ShuttingDown` (queue.go:344).
@@ -432,15 +440,25 @@ impl WorkQueue {
     }
 
     /// `ShutDownWithDrain` (queue.go:327-342): shut down, then block until
-    /// every key a worker is processing has been `done()`.
+    /// every key a worker is processing has been `done()`, or until a later
+    /// `shutdown()` clears the drain flag (`for q.processing.Len() != 0 &&
+    /// q.drain`).
     pub async fn shut_down_with_drain(&self) {
-        self.shutdown().await;
+        {
+            let mut inner = self.inner.lock().await;
+            inner.drain = true;
+            inner.shutdown = true;
+        }
+        self.notify.notify_waiters();
         loop {
             let drained = self.drained.notified();
             tokio::pin!(drained);
             drained.as_mut().enable();
-            if self.inner.lock().await.processing.is_empty() {
-                return;
+            {
+                let inner = self.inner.lock().await;
+                if inner.processing.is_empty() || !inner.drain {
+                    return;
+                }
             }
             drained.await;
         }

@@ -54,6 +54,53 @@ mod tests {
             .unwrap();
     }
 
+    /// `ShutDown` after `ShutDownWithDrain` forces the drain wait to stop
+    /// (queue.go:321-324, `for q.processing.Len() != 0 && q.drain`).
+    #[tokio::test]
+    async fn shutdown_cancels_active_drain() {
+        let q = WorkQueue::new();
+        q.add("a".into()).await;
+        let _k = q.get().await.unwrap();
+        let q2 = q.clone();
+        let h = tokio::spawn(async move { q2.shut_down_with_drain().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!h.is_finished());
+        q.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("shutdown did not release the drain")
+            .unwrap();
+    }
+
+    /// `TestQueueDrainageUsingShutDownWithDrainWithDirtyItem`: a key re-added
+    /// while processing is handed out again after `done`, and the queue only
+    /// reports shut down once that second run is done too.
+    #[tokio::test]
+    async fn shut_down_with_drain_with_dirty_item() {
+        let q = WorkQueue::new();
+        q.add("foo".into()).await;
+        let gotten = q.get().await.unwrap();
+        q.add("foo".into()).await;
+        let q2 = q.clone();
+        let h = tokio::spawn(async move { q2.shut_down_with_drain().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(q.shutting_down().await);
+        q.done(&gotten).await;
+        let again = tokio::time::timeout(Duration::from_secs(5), q.get())
+            .await
+            .expect("dirty item was not handed out again")
+            .expect("should not have been done");
+        q.done(&again).await;
+        let r = tokio::time::timeout(Duration::from_secs(5), q.get())
+            .await
+            .expect("get hung after drain");
+        assert!(r.is_none(), "should have been done");
+        tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("drain never finished")
+            .unwrap();
+    }
+
     /// A key that finished processing leaves no `last_dequeued` entry
     /// (queue.go `Done` :289-305 cleans per-key state).
     #[tokio::test]

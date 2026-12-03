@@ -76,6 +76,7 @@ pub mod selinux_warning;
 pub mod service;
 pub mod serviceaccount;
 pub mod servicecidr;
+pub mod stateful_set_utils;
 pub mod statefulset;
 pub mod status_subresource_double;
 pub mod storage_class;

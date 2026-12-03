@@ -6,6 +6,7 @@ pub mod cache;
 pub mod data_plane;
 pub mod default_preemption;
 pub mod diagnosis;
+pub mod dra_allocator;
 pub mod dra_cel;
 pub mod dra_constraints;
 pub mod dra_counters;

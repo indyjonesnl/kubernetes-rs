@@ -82,9 +82,16 @@ impl std::fmt::Display for CallError {
     }
 }
 
-/// `fwk.APICall` (api_dispatcher.go:58-79), without `Execute` (the dispatcher
-/// slice adds it with the client).
+/// The future returned by [`ApiCall::execute`]: it owns what it needs, so the
+/// dispatcher runs it without holding the queue's lock on the call.
+pub type ExecuteFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+/// `fwk.APICall` (api_dispatcher.go:58-79).
 pub trait ApiCall: Send + Any {
+    /// `Execute(ctx, client)`: perform the call against the API server. Built
+    /// under the call's lock but self-contained (`'static`).
+    fn execute(&self, client: Arc<kubernetes_rs_client::http::ApiClient>) -> ExecuteFuture;
     /// `CallType()`.
     fn call_type(&self) -> ApiCallType;
     /// `UID()`: the object this call refers to.
@@ -125,7 +132,7 @@ impl QueuedApiCall {
     }
 
     /// `sendOnFinish`: a non-blocking send; a full or closed channel drops it.
-    fn send_on_finish(&self, r: Result<(), CallError>) {
+    pub(crate) fn send_on_finish(&self, r: Result<(), CallError>) {
         if let Some(tx) = &self.on_finish {
             let _ = tx.try_send(r);
         }

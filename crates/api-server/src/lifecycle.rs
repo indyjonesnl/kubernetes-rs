@@ -55,6 +55,9 @@ pub struct ApiServerLifecycle {
     shutdown_send_retry_after: AtomicBool,
     /// `Config.ShutdownWatchTerminationGracePeriod` in ns, as Go's Duration (default 0).
     watch_termination_grace_period_ns: AtomicU64,
+    /// Whether any `MuxAndDiscoveryCompleteSignals` are registered (see
+    /// [`track_mux_and_discovery`]).
+    mux_and_discovery_tracked: AtomicBool,
 }
 
 /// `apirequest.ServerShutdownSignal` over `lifecycleSignals.ShuttingDown()`.
@@ -105,6 +108,7 @@ impl ApiServerLifecycle {
             watch_requests: Arc::new(RateLimitedSafeWaitGroup::new()),
             shutdown_send_retry_after: AtomicBool::new(false),
             watch_termination_grace_period_ns: AtomicU64::new(0),
+            mux_and_discovery_tracked: AtomicBool::new(false),
         }
     }
 
@@ -164,6 +168,111 @@ impl ApiServerLifecycle {
 /// Defaults (never called) are upstream's: `false` / `0`.
 pub fn configure(send_retry_after: bool, watch_termination_grace_period: Duration) {
     lifecycle().configure(send_retry_after, watch_termination_grace_period);
+}
+
+/// The request-context value `WithMuxAndDiscoveryComplete` stores under
+/// `muxAndDiscoveryIncompleteKey`: the request arrived before all known HTTP
+/// paths were installed.
+#[derive(Clone, Copy, Debug)]
+pub struct MuxAndDiscoveryIncomplete;
+
+/// `NoMuxAndDiscoveryIncompleteKey`.
+pub fn no_mux_and_discovery_incomplete_key(req: &Request) -> bool {
+    req.extensions()
+        .get::<MuxAndDiscoveryIncomplete>()
+        .is_none()
+}
+
+/// `WithMuxAndDiscoveryComplete` (endpoints/filters/mux_discovery_complete.go:
+/// 47-55): mark a request made before `MuxAndDiscoveryComplete` was signaled,
+/// so the not-found handler answers 503 rather than 404. Upstream skips the
+/// marking when the signal channel is nil; here that is "no signals registered"
+/// (a router that is not run by [`watch_mux_and_discovery_complete`], i.e.
+/// every router built by tests).
+pub async fn mux_and_discovery_complete_middleware(mut req: Request, next: Next) -> Response {
+    let l = lifecycle();
+    if l.mux_and_discovery_tracked.load(Ordering::SeqCst)
+        && !l.signals.mux_and_discovery_complete.is_signaled()
+    {
+        req.extensions_mut().insert(MuxAndDiscoveryIncomplete);
+    }
+    next.run(req).await
+}
+
+/// `notfoundhandler.Handler.ServeHTTP` (util/notfoundhandler/not_found_handler.go:
+/// 47-69): for a request that no handler served and that was made before the
+/// paths were installed, a 503 `ServiceUnavailable` Status with
+/// `retryAfterSeconds: 5` (and the `Retry-After` header `ErrorNegotiated`
+/// derives from it); `None` means "answer the 404 as usual".
+pub fn not_found_handler_unavailable(incomplete: bool) -> Option<Response> {
+    if !incomplete {
+        return None;
+    }
+    let body = serde_json::json!({
+        "kind": "Status", "apiVersion": "v1", "metadata": {},
+        "status": "Failure",
+        "message": "the request has been made before all known HTTP paths have been installed, please try again",
+        "reason": "ServiceUnavailable",
+        "details": {"retryAfterSeconds": 5},
+        "code": 503
+    });
+    let mut resp = Response::new(axum::body::Body::from(body.to_string()));
+    *resp.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    let h = resp.headers_mut();
+    h.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    h.insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("5"),
+    );
+    Some(resp)
+}
+
+/// The signals `RegisterMuxAndDiscoveryCompleteSignal` is called with:
+/// `CRDInformerHasNotSynced` (apiextensions-apiserver/pkg/apiserver/
+/// apiserver.go:136, closed by the `crd-informer-synced` post-start hook) and
+/// `APIServiceRegistrationControllerInitiated` (kube-aggregator apiserver.go:231,
+/// closed once `apiservice-registration-controller` has installed all known
+/// APIServices). A signal whose hook is not registered is not waited for.
+pub const MUX_AND_DISCOVERY_SIGNAL_HOOKS: [&str; 2] = [
+    crate::bootstrap::CRD_INFORMER_SYNCED_HOOK,
+    crate::apiservice_registration::APISERVICE_REGISTRATION_HOOK,
+];
+
+/// Whether every registered signal in `hooks` has fired (`registry.check`
+/// is `Ok` once the hook finished).
+fn mux_signals_complete(registry: &crate::post_start_hooks::PostStartHooks) -> bool {
+    MUX_AND_DISCOVERY_SIGNAL_HOOKS
+        .iter()
+        .all(|h| registry.check(h).is_none_or(|r| r.is_ok()))
+}
+
+/// The goroutine of `RunWithContext` (genericapiserver.go:541-556): once every
+/// registered signal has fired, signal `MuxAndDiscoveryComplete`; give up when
+/// `stop` fires. Also starts the protection: requests are marked as
+/// incomplete until then.
+pub fn watch_mux_and_discovery_complete(stop: LifecycleSignal) {
+    let l = lifecycle();
+    l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+    tokio::spawn(async move {
+        let complete = &lifecycle().signals.mux_and_discovery_complete;
+        loop {
+            if mux_signals_complete(crate::post_start_hooks::global()) {
+                complete.signal();
+                tracing::debug!(
+                    "{} has all endpoints registered and discovery information is complete",
+                    complete.name()
+                );
+                return;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                _ = stop.signaled() => return,
+            }
+        }
+    });
 }
 
 /// The shutdown-related `Config` fields consumed by `RunWithContext`.
@@ -575,5 +684,63 @@ mod tests {
             until_server_shutting_down_in(l, std::future::pending::<()>()).await,
             None
         );
+    }
+
+    /// `TestWithMuxAndDiscoveryCompleteProtection` (mux_discovery_complete_test.go):
+    /// no marker when untracked or complete, marker when tracked and not yet complete.
+    #[tokio::test]
+    async fn mux_and_discovery_complete_marks_early_requests() {
+        use std::sync::atomic::AtomicBool;
+        // The global state is shared by every test in this binary, so the
+        // marker logic is exercised through the same predicate on a local value.
+        let tracked = AtomicBool::new(false);
+        let signal = LifecycleSignal::new("MuxAndDiscoveryComplete");
+        let marks = |tracked: &AtomicBool, signal: &LifecycleSignal| {
+            tracked.load(Ordering::SeqCst) && !signal.is_signaled()
+        };
+        assert!(!marks(&tracked, &signal), "no signals registered: no key");
+        tracked.store(true, Ordering::SeqCst);
+        assert!(marks(&tracked, &signal), "signal not ready: key set");
+        signal.signal();
+        assert!(!marks(&tracked, &signal), "signal ready: no key");
+
+        let plain = Request::new(Body::empty());
+        assert!(no_mux_and_discovery_incomplete_key(&plain));
+        let mut marked = Request::new(Body::empty());
+        marked.extensions_mut().insert(MuxAndDiscoveryIncomplete);
+        assert!(!no_mux_and_discovery_incomplete_key(&marked));
+    }
+
+    /// `notfoundhandler` 503 vs 404.
+    #[tokio::test]
+    async fn not_found_handler_is_503_only_before_installation() {
+        assert!(not_found_handler_unavailable(false).is_none());
+        let resp = not_found_handler_unavailable(true).unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()["retry-after"], "5");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["reason"], "ServiceUnavailable");
+        assert_eq!(v["details"]["retryAfterSeconds"], 5);
+    }
+
+    /// `MuxAndDiscoveryComplete` waits for every registered hook signal.
+    #[test]
+    fn mux_signals_complete_waits_for_registered_hooks() {
+        use crate::post_start_hooks::PostStartHooks;
+        let r = PostStartHooks::new();
+        assert!(
+            mux_signals_complete(&r),
+            "nothing registered: nothing to wait for"
+        );
+        let crd = r.register(crate::bootstrap::CRD_INFORMER_SYNCED_HOOK);
+        let agg = r.register(crate::apiservice_registration::APISERVICE_REGISTRATION_HOOK);
+        assert!(!mux_signals_complete(&r));
+        crd.store(true, Ordering::SeqCst);
+        assert!(!mux_signals_complete(&r));
+        agg.store(true, Ordering::SeqCst);
+        assert!(mux_signals_complete(&r));
     }
 }

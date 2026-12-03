@@ -962,6 +962,41 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// Get one DeviceClass (cluster-scoped) by name
+    /// (`draManager.DeviceClasses().Get`).
+    pub async fn get_device_class<T>(&self, name: &str) -> Result<T>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => s.get(&build_key("deviceclasses", None, name)).await,
+            DataPlane::Api(a) => a
+                .client
+                .get(&format!("/apis/resource.k8s.io/v1/deviceclasses/{name}"))
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
+    /// List every ResourceClaim in all namespaces (the claim informer cache
+    /// `claimTracker.ListAllAllocatedDevices` is built from).
+    pub async fn list_resource_claims<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix("resourceclaims", None))
+                    .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1/resourceclaims")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
     /// List every ResourceSlice (DRA device topology).
     pub async fn list_resource_slices<T>(&self) -> Result<Vec<T>>
     where

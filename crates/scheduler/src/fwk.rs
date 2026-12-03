@@ -18,6 +18,7 @@
 use crate::node_volume_limits::NodeVolumeLimitsSnapshot;
 use crate::volume_binding::VolumeSnapshot;
 use async_trait::async_trait;
+use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Namespace, Node, Pod, ResourceClaim, ResourceSlice};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -526,6 +527,19 @@ pub trait Handle: Send + Sync {
 
     /// `nsLister.List` (interpodaffinity/scoring.go PreScore).
     async fn list_namespaces(&self) -> Result<Vec<Namespace>, String> {
+        Err("no cluster access".to_string())
+    }
+
+    /// `draManager.DeviceClasses().Get(name)`. `Ok(None)` is a NotFound, which
+    /// PreFilter turns into "device class ... does not exist"
+    /// (dynamicresources.go `validateDeviceClass`).
+    async fn device_class(&self, _name: &str) -> Result<Option<DeviceClass>, String> {
+        Err("no cluster access".to_string())
+    }
+
+    /// `draManager.ResourceClaims().List()`: every claim, for
+    /// `ListAllAllocatedDevices`.
+    async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
         Err("no cluster access".to_string())
     }
 

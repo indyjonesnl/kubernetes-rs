@@ -231,6 +231,7 @@ mod tests {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         });
         node
     }
@@ -300,6 +301,7 @@ mod tests {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         });
 
         let fakecpu_pod = |name: &str, req: &str| {
@@ -360,6 +362,7 @@ mod tests {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         });
 
         let fakecpu_pod = |name: &str, req: &str, priority: i32| {

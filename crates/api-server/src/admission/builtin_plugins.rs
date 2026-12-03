@@ -131,6 +131,7 @@ pub fn node_taint_admit(node: &mut Node) {
         provider_id: None,
         unschedulable: None,
         taints: None,
+        ..Default::default()
     });
     let taints = spec.taints.get_or_insert_with(Vec::new);
     if !taints

@@ -338,6 +338,7 @@ mod tests {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         };
         old.spec = Some(spec);
         let mut new = old.clone();
@@ -347,6 +348,7 @@ mod tests {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         });
         assert_eq!(
             prepare_patch_for_node_status(&old, &new).unwrap(),

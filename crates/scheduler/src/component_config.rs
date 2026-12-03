@@ -205,6 +205,139 @@ fn set_defaults_profile_plugins(profile: &mut serde_yaml::Value) {
     if let Ok(v) = serde_yaml::to_value(&merged) {
         m.insert(key, v);
     }
+    set_defaults_plugin_config(m, &merged);
+}
+
+/// Decode `existing` (or start from the zero value), apply the plugin's
+/// `SetDefaults_*Args`, and encode it again.
+fn default_args<T>(
+    existing: Option<&serde_yaml::Value>,
+    defaults: impl FnOnce(&mut T),
+) -> Option<serde_yaml::Value>
+where
+    T: Default + serde::de::DeserializeOwned + Serialize,
+{
+    let mut args: T = match existing {
+        Some(v) => serde_yaml::from_value(v.clone()).ok()?,
+        None => T::default(),
+    };
+    defaults(&mut args);
+    let mut out = serde_yaml::to_value(&args).ok()?;
+    omit_empty(&mut out);
+    // The typed args carry no TypeMeta: keep the `kind`/`apiVersion` the
+    // document had.
+    if let (Some(serde_yaml::Value::Mapping(old)), serde_yaml::Value::Mapping(new)) =
+        (existing, &mut out)
+    {
+        for k in ["kind", "apiVersion"] {
+            if let Some(v) = old.get(k) {
+                new.insert(k.into(), v.clone());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Go's `omitempty` on the pointer and slice fields of the versioned args: a
+/// nil pointer and an empty slice are not rendered.
+fn omit_empty(v: &mut serde_yaml::Value) {
+    if let serde_yaml::Value::Mapping(m) = v {
+        m.retain(|_, x| {
+            !matches!(x, serde_yaml::Value::Null)
+                && !matches!(x, serde_yaml::Value::Sequence(s) if s.is_empty())
+        });
+        for (_, x) in m.iter_mut() {
+            omit_empty(x);
+        }
+    }
+}
+
+/// `scheme.Default` of one plugin's args by name (`GetPluginArgConversionScheme`
+/// registers `<Name>Args` for these plugins); `None` for a plugin without args.
+fn default_plugin_args(
+    name: &str,
+    existing: Option<&serde_yaml::Value>,
+) -> Option<serde_yaml::Value> {
+    use crate::scheduler_config::*;
+    match name {
+        "DefaultPreemption" => {
+            default_args::<DefaultPreemptionArgs>(existing, |a| a.set_defaults())
+        }
+        "InterPodAffinity" => default_args::<InterPodAffinityArgs>(existing, |a| a.set_defaults()),
+        "NodeAffinity" => default_args::<NodeAffinityArgs>(existing, |_| {}),
+        "NodeResourcesBalancedAllocation" => {
+            default_args::<NodeResourcesBalancedAllocationArgs>(existing, |a| a.set_defaults())
+        }
+        "NodeResourcesFit" => default_args::<NodeResourcesFitArgs>(existing, |a| a.set_defaults()),
+        "PodTopologySpread" => {
+            default_args::<PodTopologySpreadArgs>(existing, |a| a.set_defaults())
+        }
+        "VolumeBinding" => default_args::<VolumeBindingArgs>(existing, |a| {
+            a.set_defaults(kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::StorageCapacityScoring,
+            ))
+        }),
+        "DynamicResources" => default_args::<DynamicResourcesArgs>(existing, |a| {
+            a.set_defaults(DynamicResourcesFeatures::from_gates())
+        }),
+        _ => None,
+    }
+}
+
+/// The `pluginConfig` half of `setDefaults_KubeSchedulerProfile`
+/// (v1/defaults.go:73-102): default the args of every configured plugin, then
+/// "append default configs for plugins that didn't have one explicitly set"
+/// for each enabled plugin (`pluginsNames`, sorted) that has an args type.
+fn set_defaults_plugin_config(
+    profile: &mut serde_yaml::Mapping,
+    plugins: &crate::framework_runtime::Plugins,
+) {
+    let key = serde_yaml::Value::String("pluginConfig".into());
+    let mut configs: Vec<serde_yaml::Value> = match profile.get(&key) {
+        Some(serde_yaml::Value::Sequence(s)) => s.clone(),
+        _ => Vec::new(),
+    };
+    let mut existing = std::collections::BTreeSet::new();
+    for c in &mut configs {
+        let serde_yaml::Value::Mapping(m) = c else {
+            continue;
+        };
+        let Some(name) = m.get("name").and_then(|n| n.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        existing.insert(name.clone());
+        if let Some(args) = m.get("args").cloned() {
+            if let Some(d) = default_plugin_args(&name, Some(&args)) {
+                m.insert("args".into(), d);
+            }
+        }
+    }
+    // `pluginsNames`: every enabled plugin of every extension point.
+    let mut names = std::collections::BTreeSet::new();
+    for set in std::iter::once(&plugins.multi_point).chain(
+        crate::framework_runtime::ExtensionPoint::ALL
+            .iter()
+            .map(|ep| plugins.set(*ep)),
+    ) {
+        names.extend(set.enabled.iter().map(|p| p.name.clone()));
+    }
+    for name in names {
+        if existing.contains(&name) {
+            continue;
+        }
+        let Some(serde_yaml::Value::Mapping(mut args)) = default_plugin_args(&name, None) else {
+            continue;
+        };
+        args.insert("kind".into(), format!("{name}Args").into());
+        args.insert("apiVersion".into(), API_VERSION.into());
+        let mut entry = serde_yaml::Mapping::new();
+        entry.insert("name".into(), name.into());
+        entry.insert("args".into(), serde_yaml::Value::Mapping(args));
+        configs.push(serde_yaml::Value::Mapping(entry));
+    }
+    if !configs.is_empty() {
+        profile.insert(key, serde_yaml::Value::Sequence(configs));
+    }
 }
 
 /// `LogOrWriteConfig` write half: write the defaulted configuration to `file`.
@@ -291,5 +424,38 @@ mod tests {
         let plugins: crate::framework_runtime::Plugins =
             serde_yaml::from_value(cfg.profiles[0]["plugins"].clone()).unwrap();
         assert_eq!(plugins, crate::framework_runtime::default_plugins());
+    }
+
+    #[test]
+    fn default_plugin_config_is_appended_and_explicit_args_are_defaulted() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- pluginConfig:\n  - name: DefaultPreemption\n    args:\n      minCandidateNodesAbsolute: 7\n",
+        )
+        .unwrap();
+        let pc = cfg.profiles[0]["pluginConfig"].as_sequence().unwrap();
+        let by_name = |n: &str| pc.iter().find(|c| c["name"] == n).unwrap();
+        // Explicit arg kept, the other defaulted.
+        assert_eq!(
+            by_name("DefaultPreemption")["args"]["minCandidateNodesAbsolute"],
+            7
+        );
+        assert_eq!(
+            by_name("DefaultPreemption")["args"]["minCandidateNodesPercentage"],
+            10
+        );
+        // Absent plugin config appended with kind and apiVersion.
+        let ipa = by_name("InterPodAffinity");
+        assert_eq!(ipa["args"]["hardPodAffinityWeight"], 1);
+        assert_eq!(ipa["args"]["kind"], "InterPodAffinityArgs");
+        assert_eq!(ipa["args"]["apiVersion"], API_VERSION);
+        assert_eq!(
+            by_name("PodTopologySpread")["args"]["defaultingType"],
+            "System"
+        );
+        // Plugins without an args type get none.
+        assert!(pc.iter().all(|c| c["name"] != "NodePorts"));
+        // Idempotent through a write/read cycle.
+        let again = KubeSchedulerConfiguration::from_yaml(&cfg.to_yaml().unwrap()).unwrap();
+        assert_eq!(again.profiles, cfg.profiles);
     }
 }

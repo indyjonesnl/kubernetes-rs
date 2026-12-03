@@ -1,5 +1,6 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod controller_selector;
 mod controllers__attach_detach;
 mod controllers__bootstrap_signer;
 mod controllers__bootstrap_token_cleaner;

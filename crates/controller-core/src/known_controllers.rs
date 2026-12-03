@@ -163,3 +163,23 @@ pub fn disabled_by_default() -> HashSet<&'static str> {
 pub fn validate_controllers_flag(controllers: &[String]) -> Vec<String> {
     validate_controllers(controllers, KNOWN_CONTROLLERS, &controller_aliases())
 }
+
+/// `GenericControllerManagerConfigurationOptions.ApplyTo`
+/// (`staging/src/k8s.io/controller-manager/options/generic.go:92-104`): the
+/// `--controllers` entries with aliases replaced by canonical names, keeping a
+/// leading `-`.
+pub fn resolve_controller_aliases(controllers: &[String]) -> Vec<String> {
+    let aliases = controller_aliases();
+    controllers
+        .iter()
+        .map(|initial| {
+            let bare = initial.strip_prefix('-').unwrap_or(initial);
+            let name = aliases.get(bare).copied().unwrap_or(bare);
+            if initial.starts_with('-') {
+                format!("-{name}")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect()
+}

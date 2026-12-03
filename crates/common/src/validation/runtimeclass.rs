@@ -129,11 +129,22 @@ pub(crate) fn validate_container_resource_name(name: &str, fld_path: &Path) -> E
 /// non-negative + integer-divisible quantity validation, and the
 /// "HugePages require cpu or memory" cross-field check.
 fn validate_overhead(overhead: &Overhead, fld_path: &Path) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
     let Some(pod_fixed) = &overhead.pod_fixed else {
-        return errs;
+        return Vec::new();
     };
-    let pf_path = fld_path.child("podFixed");
+    validate_overhead_limits(pod_fixed, &fld_path.child("podFixed"))
+}
+
+/// The limits branch of `ValidateContainerResourceRequirements`
+/// (validation.go:7821) for a requirements struct holding only `Limits`.
+/// `limits_path` is the path of the `limits` map (`limPath`). Shared by
+/// RuntimeClass `overhead.podFixed` and Pod `spec.overhead`
+/// (`validateOverhead`, validation.go:369).
+pub(crate) fn validate_overhead_limits(
+    pod_fixed: &std::collections::HashMap<String, String>,
+    pf_path: &Path,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
 
     let mut contains_cpu_or_memory = false;
     let mut contains_huge_pages = false;
@@ -174,10 +185,7 @@ fn validate_overhead(overhead: &Overhead, fld_path: &Path) -> ErrorList {
 
     // Upstream: HugePages limits require an accompanying cpu or memory entry.
     if !contains_cpu_or_memory && contains_huge_pages {
-        errs.push(Error::forbidden(
-            &pf_path,
-            "HugePages require cpu or memory",
-        ));
+        errs.push(Error::forbidden(pf_path, "HugePages require cpu or memory"));
     }
 
     errs

@@ -884,6 +884,7 @@ impl Framework {
         all_nodes: &[Node],
         handle: &dyn Handle,
     ) -> Status {
+        state.set_parallelizer(self.parallelizer);
         let mut skip: HashSet<String> = HashSet::new();
         for pl in &self.pre_score_plugin_objects.0 {
             let s = pl

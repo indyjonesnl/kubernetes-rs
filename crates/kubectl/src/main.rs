@@ -1379,6 +1379,50 @@ fn parse_cli_or_plugin() -> Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // cobra's hidden `__complete` command (completions.go): the rest of argv is
+    // the command line being completed.
+    if std::env::args().nth(1).as_deref() == Some("__complete") {
+        use clap::CommandFactory;
+        let words: Vec<String> = std::env::args().skip(2).collect();
+        let root = Cli::command();
+        let rt = || -> Vec<String> {
+            // Resource types come from API discovery; any failure just yields
+            // no candidates.
+            let flags = Cli::try_parse_from(["kubectl", "version"])
+                .ok()
+                .map(|c| c.config_flags);
+            let Some(flags) = flags else {
+                return Vec::new();
+            };
+            let Ok(config) = loading_rules_for(&flags).load() else {
+                return Vec::new();
+            };
+            let Ok(resolved) = resolve(&config, &flags.to_overrides()) else {
+                return Vec::new();
+            };
+            let Ok(client) = build_api_client(&resolved) else {
+                return Vec::new();
+            };
+            let handle = tokio::runtime::Handle::current();
+            tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    match kubernetes_rs_kubectl::discovery::RestMapper::from_server(&client).await {
+                        Ok(m) => m
+                            .all()
+                            .iter()
+                            .flat_map(|r| {
+                                std::iter::once(r.plural.clone()).chain(r.short_names.clone())
+                            })
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    }
+                })
+            })
+        };
+        let (c, d) = commands::complete::complete(&root, &words, &rt);
+        print!("{}", commands::complete::render(&c, d));
+        return Ok(());
+    }
     let cli = parse_cli_or_plugin();
     // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
     // stderr is the default handler for every request.

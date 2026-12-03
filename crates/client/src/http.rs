@@ -88,6 +88,9 @@ pub struct ApiClient {
     /// The TLS trust settings the clients above were built with, so a client
     /// presenting an exec plugin's certificate trusts the same servers.
     base_tls: Arc<BaseTls>,
+    /// A static client certificate/key is configured (`HasCertAuth`): it takes
+    /// precedence over the exec plugin (`UpdateTransportConfig`, exec.go:312-321).
+    static_cert_auth: bool,
     /// The clients built for the exec plugin's current client certificate
     /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
     exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
@@ -659,6 +662,7 @@ impl ApiClient {
             extra_headers: Vec::new(),
             exec_auth: None,
             base_tls,
+            static_cert_auth: identity.is_some(),
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
         })
     }
@@ -738,6 +742,7 @@ impl ApiClient {
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
             base_tls: self.base_tls.clone(),
+            static_cert_auth: self.static_cert_auth,
             exec_identity: self.exec_identity.clone(),
         }
     }
@@ -797,6 +802,13 @@ impl ApiClient {
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
+        // `HasTokenAuth() || HasBasicAuth() || HasCertAuth()`: explicitly
+        // configured credentials win and the exec plugin is not installed
+        // (exec.go:312-321). A token or basic auth shows up as the request's
+        // Authorization header.
+        if self.static_cert_auth {
+            return Ok((request, None));
+        }
         let has_auth = request
             .try_clone()
             .and_then(|r| r.build().ok())

@@ -155,3 +155,38 @@ async fn exec_plugin_client_certificate_is_presented_on_watch_streams() {
     let _ = c.get_stream("/api?watch=true").await;
     assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
 }
+
+/// `UpdateTransportConfig` (exec.go:312-321): a static client certificate
+/// takes precedence, the plugin is never run and the static one is presented.
+#[tokio::test(flavor = "multi_thread")]
+async fn static_client_certificate_takes_precedence_over_exec() {
+    let d = tempfile::tempdir().unwrap();
+    let static_id = client_identity();
+    let exec_id = client_identity();
+    let (port, seen) = server(vec![static_id.der.clone(), exec_id.der.clone()]).await;
+    let auth = plugin(d.path(), &[&exec_id]);
+    // The plugin records that it ran.
+    let marker = d.path().join("ran");
+    let script = std::fs::read_to_string(d.path().join("p")).unwrap();
+    std::fs::write(
+        d.path().join("p"),
+        script.replacen("\n", &format!("\ntouch {}\n", marker.display()), 1),
+    )
+    .unwrap();
+    let c = ApiClient::with_tls(
+        &format!("https://127.0.0.1:{port}"),
+        true,
+        None,
+        Some(static_id.cert_pem.clone().into_bytes()),
+        Some(static_id.key_pem.clone().into_bytes()),
+        None,
+    )
+    .unwrap()
+    .with_exec_authenticator(auth);
+    c.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [static_id.der.as_ref().to_vec()]
+    );
+    assert!(!marker.exists(), "the exec plugin must not run");
+}

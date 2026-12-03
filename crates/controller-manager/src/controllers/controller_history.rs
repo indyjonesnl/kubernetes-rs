@@ -90,3 +90,60 @@ pub fn find_equal_revisions<'a>(
         .filter(|r| equal_revision(r, needle))
         .collect()
 }
+
+/// Why a [`ControllerRevisionClient::create`] failed. `AlreadyExists` is the
+/// `errors.IsAlreadyExists(err)` branch of `CreateControllerRevision`.
+#[derive(Debug)]
+pub enum CreateRevisionError {
+    AlreadyExists,
+    Other(anyhow::Error),
+}
+
+/// The slice of `AppsV1().ControllerRevisions(ns)` that `realHistory` uses
+/// for `CreateControllerRevision`.
+#[async_trait::async_trait]
+pub trait ControllerRevisionClient: Send + Sync {
+    async fn create(
+        &self,
+        namespace: &str,
+        revision: &ControllerRevision,
+    ) -> Result<ControllerRevision, CreateRevisionError>;
+    async fn get(&self, namespace: &str, name: &str) -> anyhow::Result<ControllerRevision>;
+}
+
+/// `realHistory.CreateControllerRevision`
+/// (`pkg/controller/history/controller_history.go:221-249`): create the
+/// revision named `<parent>-<hash>`; on a name collision with different data
+/// bump `collision_count` (folded into the hash) and try again, and on a
+/// collision with identical data return the existing revision.
+///
+/// `collision_count` mirrors the Go `*int32`: `None` is the
+/// "collisionCount should not be nil" error.
+pub async fn create_controller_revision<C: ControllerRevisionClient>(
+    client: &C,
+    parent_name: &str,
+    parent_namespace: &str,
+    revision: &ControllerRevision,
+    collision_count: Option<&mut i32>,
+) -> anyhow::Result<ControllerRevision> {
+    let Some(collision_count) = collision_count else {
+        anyhow::bail!("collisionCount should not be nil");
+    };
+    // Clone the input; the hash is always taken from the original revision.
+    let mut clone = revision.clone();
+    loop {
+        let hash = hash_controller_revision(revision, Some(*collision_count));
+        clone.metadata.name = controller_revision_name(parent_name, &hash);
+        match client.create(parent_namespace, &clone).await {
+            Ok(created) => return Ok(created),
+            Err(CreateRevisionError::AlreadyExists) => {
+                let exists = client.get(parent_namespace, &clone.metadata.name).await?;
+                if exists.data == clone.data {
+                    return Ok(exists);
+                }
+                *collision_count += 1;
+            }
+            Err(CreateRevisionError::Other(e)) => return Err(e),
+        }
+    }
+}

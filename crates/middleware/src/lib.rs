@@ -366,6 +366,30 @@ async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> 
     }
 }
 
+static WEBHOOK_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
+    Arc<dyn secure_serving::authn::TokenAuthenticator>,
+> = std::sync::OnceLock::new();
+
+/// Add the webhook token authenticator
+/// (`--authentication-token-webhook-config-file`, config.go:195-201) to the
+/// chain, after the bootstrap-token authenticator (set once at startup).
+pub fn set_webhook_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAuthenticator>) {
+    let _ = WEBHOOK_TOKEN_AUTHENTICATOR.set(a);
+}
+
+/// An error is logged and fails closed (a 401), like every other token
+/// authenticator error here.
+async fn authenticate_webhook_token(token: &str) -> Option<UserInfo> {
+    let a = WEBHOOK_TOKEN_AUTHENTICATOR.get()?;
+    match a.authenticate_token(token).await {
+        Ok(r) => r.map(|r| r.user),
+        Err(e) => {
+            warn!("webhook token authenticator error: {e}");
+            None
+        }
+    }
+}
+
 fn add_authenticated_group(mut user: UserInfo) -> UserInfo {
     if user.username == "system:anonymous"
         || user
@@ -1327,6 +1351,12 @@ pub async fn auth_middleware(
         // the service account tokens. Fails closed: a miss or an error is a 401.
         else if let Some(user) = authenticate_bootstrap_token(&storage, token).await {
             debug!("Authenticated user (bootstrap token): {}", user.username);
+            add_authenticated_group(user)
+        }
+        // Webhook token (`config.WebhookTokenAuthnConfigFile`, config.go:195):
+        // last token authenticator in the chain.
+        else if let Some(user) = authenticate_webhook_token(token).await {
+            debug!("Authenticated user (webhook token): {}", user.username);
             add_authenticated_group(user)
         }
         // Invalid token

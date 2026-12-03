@@ -1164,6 +1164,14 @@ pub struct WebhookTokenAuthenticator {
     client: Arc<dyn ReviewClient>,
     retry_backoff: Backoff,
     request_timeout: Duration,
+    /// `apiVersion` of the TokenReview sent (`authentication.k8s.io/<version>`).
+    api_version: String,
+    /// Path posted to. The delegating client posts to
+    /// `/apis/authentication.k8s.io/v1/tokenreviews`; the generic webhook
+    /// client posts to the exact URL in the kubeconfig (webhook.go
+    /// `tokenReviewInterfaceFromConfig`: "arbitrary non-API servers can be
+    /// targeted"), i.e. an empty path.
+    path: String,
 }
 
 impl WebhookTokenAuthenticator {
@@ -1177,7 +1185,28 @@ impl WebhookTokenAuthenticator {
             client,
             retry_backoff,
             request_timeout,
+            api_version: "authentication.k8s.io/v1".to_string(),
+            path: "/apis/authentication.k8s.io/v1/tokenreviews".to_string(),
         }
+    }
+
+    /// `webhook.New` (webhook.go `tokenReviewInterfaceFromConfig`): the
+    /// TokenReview `version` (`v1` or `v1beta1`) sent to the exact URL of the
+    /// webhook kubeconfig. Other versions are rejected with upstream's error.
+    pub fn new_generic(
+        client: Arc<dyn ReviewClient>,
+        version: &str,
+        retry_backoff: Backoff,
+    ) -> Result<Self, String> {
+        if version != "v1" && version != "v1beta1" {
+            return Err(format!(
+                "unsupported authentication webhook version {version:?}, supported versions are \"v1\", \"v1beta1\""
+            ));
+        }
+        let mut a = Self::new(client, retry_backoff, Duration::ZERO);
+        a.api_version = format!("authentication.k8s.io/{version}");
+        a.path = String::new();
+        Ok(a)
     }
 }
 
@@ -1185,7 +1214,7 @@ impl WebhookTokenAuthenticator {
 impl TokenAuthenticator for WebhookTokenAuthenticator {
     async fn authenticate_token(&self, token: &str) -> AuthResult {
         let review = serde_json::json!({
-            "apiVersion": "authentication.k8s.io/v1",
+            "apiVersion": self.api_version,
             "kind": "TokenReview",
             "spec": {"token": token},
         });
@@ -1196,11 +1225,10 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
             || {
                 let client = self.client.clone();
                 let review = review.clone();
+                let path = self.path.clone();
                 let result = result.clone();
                 async move {
-                    let r = client
-                        .create("/apis/authentication.k8s.io/v1/tokenreviews", &review)
-                        .await?;
+                    let r = client.create(&path, &review).await?;
                     *result.lock().unwrap() = Some(r);
                     Ok(())
                 }
@@ -1255,6 +1283,48 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
             },
         }))
     }
+}
+
+/// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:402-416):
+/// load the webhook kubeconfig (`webhookutil.LoadKubeconfig`), build
+/// `webhook.New(config, version, ...)` and wrap it in
+/// `tokencache.New(auth, false, cacheTTL, cacheTTL)`.
+pub fn new_webhook_token_authenticator(
+    config_file: &str,
+    version: &str,
+    cache_ttl: Duration,
+    retry_backoff: Backoff,
+) -> Result<Arc<dyn TokenAuthenticator>, String> {
+    let cfg = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file(
+        &std::path::PathBuf::from(config_file),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let server = cfg.get_server().map_err(|e| format!("{e:#}"))?;
+    let client = kubernetes_rs_client::http::ApiClient::with_tls(
+        &server,
+        cfg.should_skip_tls_verify().unwrap_or(false),
+        cfg.get_ca_cert_pem().ok().flatten(),
+        cfg.get_client_cert_pem()
+            .ok()
+            .flatten()
+            .map(String::into_bytes),
+        cfg.get_client_key_pem()
+            .ok()
+            .flatten()
+            .map(String::into_bytes),
+        cfg.get_token().ok().flatten(),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let review: Arc<dyn ReviewClient> =
+        Arc::new(super::webhook::ApiClientReviewClient(Arc::new(client)));
+    let auth = Arc::new(WebhookTokenAuthenticator::new_generic(
+        review,
+        version,
+        retry_backoff,
+    )?);
+    Ok(Arc::new(CachedTokenAuthenticator::new(
+        auth, false, cache_ttl, cache_ttl,
+    )))
 }
 
 // ------------------------------------------------------------------ factory

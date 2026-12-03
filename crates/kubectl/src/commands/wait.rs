@@ -33,11 +33,10 @@ pub enum WaitFor {
 
 /// `conditionFuncFor` (wait.go:193-236).
 pub fn parse_for(condition: &str) -> Result<WaitFor> {
-    let lower = condition.to_lowercase();
-    if lower == "delete" {
+    if equal_fold(condition, "delete") {
         return Ok(WaitFor::Delete);
     }
-    if lower == "create" {
+    if equal_fold(condition, "create") {
         return Ok(WaitFor::Create);
     }
     if let Some(rest) = condition.strip_prefix("condition=") {
@@ -132,7 +131,7 @@ pub fn check_named_condition(obj: &Value, name: &str, status: &str) -> bool {
         let Some(t) = c.get("type").and_then(Value::as_str) else {
             continue;
         };
-        if t.to_lowercase() != name.to_lowercase() {
+        if !equal_fold(t, name) {
             continue;
         }
         let Some(st) = c.get("status").and_then(Value::as_str) else {
@@ -145,7 +144,7 @@ pub fn check_named_condition(obj: &Value, name: &str, status: &str) -> bool {
                 }
             }
         }
-        return st.to_lowercase() == status.to_lowercase();
+        return equal_fold(st, status);
     }
     false
 }
@@ -198,10 +197,45 @@ pub struct WaitArgs<'a> {
 
 /// `ToOptions` timeout rules: negative means one week; zero checks once.
 fn effective_timeout(timeout: &str) -> Result<Duration> {
-    if timeout.trim().starts_with('-') {
+    // flag.DurationVar parses first; only a successfully parsed negative
+    // duration becomes a week (`ToOptions`), and `-0s` is zero.
+    if let Some(rest) = timeout.trim().strip_prefix('-') {
+        if rest.is_empty() {
+            anyhow::bail!("Invalid duration format");
+        }
+        let d = parse_duration(rest)?;
+        if d.is_zero() {
+            return Ok(d);
+        }
         return Ok(Duration::from_secs(168 * 3600));
     }
     parse_duration(timeout)
+}
+
+/// `strings.EqualFold`: Unicode simple case folding, per character.
+fn equal_fold(a: &str, b: &str) -> bool {
+    let mut x = a.chars();
+    let mut y = b.chars();
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return true,
+            (Some(c), Some(d)) => {
+                if c == d {
+                    continue;
+                }
+                let lc: Vec<char> = c.to_lowercase().collect();
+                let ld: Vec<char> = d.to_lowercase().collect();
+                let uc: Vec<char> = c.to_uppercase().collect();
+                let ud: Vec<char> = d.to_uppercase().collect();
+                if !((lc.len() == 1 && ld.len() == 1 && lc == ld)
+                    || (uc.len() == 1 && ud.len() == 1 && uc == ud))
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// Wait for a specific condition on resources (`WaitOptions.RunWait`).
@@ -435,5 +469,31 @@ pub fn parse_duration(duration: &str) -> Result<Duration> {
         // Try parsing as raw seconds
         let secs: u64 = duration.parse().context("Invalid duration format")?;
         Ok(Duration::from_secs(secs))
+    }
+}
+
+#[cfg(test)]
+mod timeout_fold_tests {
+    use super::*;
+
+    #[test]
+    fn negative_timeout_parses_first() {
+        assert_eq!(
+            effective_timeout("-5s").unwrap(),
+            Duration::from_secs(168 * 3600)
+        );
+        assert!(effective_timeout("-abc").is_err());
+        assert!(effective_timeout("-").is_err());
+        assert!(effective_timeout("-0s").unwrap().is_zero());
+        assert!(effective_timeout("0s").unwrap().is_zero());
+    }
+
+    #[test]
+    fn equal_fold_is_simple_case_folding() {
+        assert!(equal_fold("True", "tRUE"));
+        assert!(equal_fold("Delete", "DELETE"));
+        assert!(equal_fold("K", "\u{212A}")); // Kelvin sign folds to k
+        assert!(!equal_fold("ß", "SS"));
+        assert!(!equal_fold("a", "ab"));
     }
 }

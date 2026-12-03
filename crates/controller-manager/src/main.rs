@@ -621,6 +621,10 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     configure_cloud_routes: Option<bool>,
 
+    /// Per-signer `--cluster-signing-*-{cert,key}-file` flags.
+    #[command(flatten)]
+    csr_signing_flags: kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags,
+
     /// Upstream `--root-ca-file` (`serviceaccountcontroller.go:38`). Accepted, ignored.
     #[arg(long)]
     root_ca_file: Option<String>,
@@ -735,6 +739,7 @@ impl Args {
             .collect();
         out.extend(self.endpoint_flags.given());
         out.extend(self.concurrent_syncs_flags.given());
+        out.extend(self.csr_signing_flags.given());
         out
     }
 }
@@ -1140,6 +1145,16 @@ async fn main() -> Result<()> {
     let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
     if !concurrent_syncs_flags_errs.is_empty() {
         anyhow::bail!("invalid flags: {}", concurrent_syncs_flags_errs.join("; "));
+    }
+    {
+        // options.go `Validate()` (csrsigningcontroller.go:78-120).
+        let errs = args.csr_signing_flags.validate(
+            args.cluster_signing_cert_file.as_deref(),
+            args.cluster_signing_key_file.as_deref(),
+        );
+        if !errs.is_empty() {
+            anyhow::bail!("invalid flags: {}", errs.join("; "));
+        }
     }
     let le = args
         .leader_election_settings()

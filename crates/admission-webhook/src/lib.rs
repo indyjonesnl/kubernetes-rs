@@ -120,11 +120,6 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// transport, timeout, decode or verification failure is not a `StatusError`
 /// to client-go, so the dispatcher builds `NewServiceUnavailable` (503)
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
-/// Port of `VerifyAdmissionResponse` for a v1 review
-/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/request/admissionreview.go:56-100)
-/// (the `PatchType` switch of `callAttrMutatingHook`, mutating/dispatcher.go:
-/// 352-365, runs later: see [`check_patch_type`]). A failed check is an `ErrCallingWebhook`
-/// (`failed calling webhook "<name>": ...`), so the failure policy applies.
 /// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
 /// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
 /// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
@@ -138,6 +133,11 @@ fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
     ))
 }
 
+/// Port of `VerifyAdmissionResponse` for a v1 review
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/request/admissionreview.go:56-100)
+/// (the `PatchType` switch of `callAttrMutatingHook`, mutating/dispatcher.go:
+/// 352-365, runs later: see [`check_patch_type`]). A failed check is an `ErrCallingWebhook`
+/// (`failed calling webhook "<name>": ...`), so the failure policy applies.
 fn verify_admission_response(
     webhook_name: &str,
     request_uid: &str,
@@ -6794,6 +6794,28 @@ mod dispatcher_failure_policy_tests {
         format!("http://{addr}/admit")
     }
 
+    /// Serve `body` with `UID` replaced by the request's uid, so only the
+    /// envelope under test is wrong.
+    async fn serve_raw(body: &'static str) -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/admit",
+            post(move |Json(review): Json<AdmissionReview>| async move {
+                let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body.replace("UID", &uid),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+        format!("http://{addr}/admit")
+    }
+
     fn cfg(url: Option<&str>) -> WebhookClientConfig {
         WebhookClientConfig {
             url: url.map(String::from),
@@ -6987,6 +7009,35 @@ mod dispatcher_failure_policy_tests {
         let r = run_mutating("fp-m-pt-ign", Some(&url), FailurePolicy::Ignore).await;
         assert!(r.is_ok(), "Ignore must fail open: {r:?}");
         assert_eq!(fail_open("fp-m-pt-ign", "admit"), 1);
+    }
+
+    /// admissionreview.go:58-62: a response that is not an
+    /// admission.k8s.io/v1 AdmissionReview (wrong or MISSING apiVersion/kind)
+    /// is an invalid response, so failurePolicy applies; nothing is defaulted.
+    #[tokio::test]
+    async fn response_gvk_is_verified_under_failure_policy() {
+        let bodies: [&'static str; 4] = [
+            r#"{"apiVersion":"admission.k8s.io/v1beta1","kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"apiVersion":"admission.k8s.io/v1","kind":"Other","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"apiVersion":"admission.k8s.io/v1","response":{"uid":"UID","allowed":true}}"#,
+        ];
+        let ok = serve_raw(
+            r#"{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+        )
+        .await;
+        let r = run_mutating("fp-gvk-ok", Some(&ok), FailurePolicy::Fail).await;
+        assert!(r.is_ok(), "a correct envelope must be accepted: {r:?}");
+        for (i, body) in bodies.into_iter().enumerate() {
+            let url = serve_raw(body).await;
+            let name = format!("fp-gvk-{i}");
+            let r = run_mutating(&name, Some(&url), FailurePolicy::Fail).await;
+            assert!(r.is_err(), "case {i} must fail closed: {r:?}");
+            let ign = format!("fp-gvk-ign-{i}");
+            let r = run_mutating(&ign, Some(&url), FailurePolicy::Ignore).await;
+            assert!(r.is_ok(), "case {i} must fail open: {r:?}");
+            assert_eq!(fail_open(&ign, "admit"), 1);
+        }
     }
 
     /// validating/dispatcher.go:263-266, mutating/dispatcher.go:262-265: an

@@ -102,6 +102,20 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub etcd_keyfile: Option<String>,
 
+    /// `--etcd-prefix` (options/etcd.go:174, default
+    /// `kubeoptions.DefaultEtcdPathPrefix` = `/registry`): "The prefix to
+    /// prepend to all resource paths in etcd." Applied to the etcd backend by
+    /// `EtcdStorage::with_key_prefix`; other backends ignore it.
+    #[arg(long, default_value = "/registry")]
+    pub etcd_prefix: String,
+
+    /// `--etcd-servers-overrides` (options/etcd.go:132): per-resource etcd
+    /// servers, `group/resource#servers` with `;`-separated servers. Parsed and
+    /// validated by [`Self::etcd_servers_overrides`]; not yet applied to the
+    /// storage layer (single etcd cluster only).
+    #[arg(long, value_delimiter = ',')]
+    pub etcd_servers_overrides: Vec<String>,
+
     /// `--profiling` (feature.go:54). No pprof handlers are served.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
@@ -272,6 +286,13 @@ impl UpstreamCompatArgs {
     /// storage layer, which owns the connection.
     ///
     /// Returns `None` when no flag is given at all (plain connection).
+    /// `ParseEtcdServersOverrides` (options/etcd.go:563): `group/resource#servers`
+    /// entries, each server non-empty, split on `;`. Returns
+    /// `(group, resource, servers)` triples.
+    pub fn etcd_servers_overrides(&self) -> Result<Vec<(String, String, Vec<String>)>> {
+        parse_etcd_servers_overrides(&self.etcd_servers_overrides)
+    }
+
     pub fn etcd_tls(&self) -> Result<Option<EtcdTlsConfig>> {
         if self.etcd_cafile.is_none() && self.etcd_certfile.is_none() && self.etcd_keyfile.is_none()
         {
@@ -362,6 +383,32 @@ fn validate_etcd_pems(tls: &EtcdTlsConfig) -> Result<()> {
             })?;
     }
     Ok(())
+}
+
+/// `errOverridesInvalid` (options/etcd.go:561).
+const ERR_OVERRIDES_INVALID: &str = "--etcd-servers-overrides invalid, must be of format: group/resource#servers, where servers are URLs, semicolon separated";
+
+/// `ParseEtcdServersOverrides` (options/etcd.go:563-585).
+pub fn parse_etcd_servers_overrides(
+    overrides: &[String],
+) -> Result<Vec<(String, String, Vec<String>)>> {
+    let mut out = Vec::new();
+    for o in overrides {
+        let tokens: Vec<&str> = o.split('#').collect();
+        if tokens.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let gr: Vec<&str> = tokens[0].split('/').collect();
+        if gr.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let servers: Vec<String> = tokens[1].split(';').map(str::to_string).collect();
+        if servers.iter().any(|s| s.is_empty()) {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        out.push((gr[0].to_string(), gr[1].to_string(), servers));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -713,5 +760,43 @@ mod tests {
             .unwrap();
         let e = expect_err(a.upstream.etcd_tls());
         assert!(e.contains("reading --etcd-cafile"), "{e}");
+    }
+
+    fn parse_args(extra: &[&str]) -> Args {
+        let mut v = vec!["api-server"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn etcd_prefix_defaults_to_registry() {
+        assert_eq!(parse_args(&[]).upstream.etcd_prefix, "/registry");
+        assert_eq!(
+            parse_args(&["--etcd-prefix=/tenant"]).upstream.etcd_prefix,
+            "/tenant"
+        );
+    }
+
+    /// Cases of upstream `ParseEtcdServersOverrides` (options/etcd.go:563).
+    #[test]
+    fn etcd_servers_overrides_parse_and_reject() {
+        let a = parse_args(&["--etcd-servers-overrides=/pods#http://a:2379;http://b:2379,apps/deployments#http://c:2379"]);
+        let got = a.upstream.etcd_servers_overrides().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, "pods");
+        assert_eq!(got[0].2.len(), 2);
+        assert_eq!(got[1].1, "deployments");
+        for bad in [
+            "pods#http://a",
+            "/pods",
+            "/pods#",
+            "/pods#a;;b",
+            "a/b/c#x",
+            "/pods#x#y",
+        ] {
+            let a = parse_args(&[&format!("--etcd-servers-overrides={bad}")]);
+            let e = a.upstream.etcd_servers_overrides().unwrap_err().to_string();
+            assert!(e.contains("--etcd-servers-overrides invalid"), "{bad}: {e}");
+        }
     }
 }

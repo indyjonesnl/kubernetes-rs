@@ -1313,6 +1313,15 @@ fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json
 }
 
 impl StorageBackend {
+    /// Apply `--etcd-prefix` (`storagebackend.Config.Prefix`) to the etcd
+    /// backend; other backends keep addressing keys under `/registry`.
+    pub fn with_etcd_key_prefix(self, prefix: &str) -> Self {
+        match self {
+            StorageBackend::Etcd(s) => StorageBackend::Etcd(s.with_key_prefix(prefix)),
+            other => other,
+        }
+    }
+
     /// Create a new storage backend from the given configuration.
     pub async fn new(config: StorageConfig) -> Result<Self> {
         Self::new_with_etcd_compaction_interval(config, etcd_compactor::DEFAULT_COMPACT_INTERVAL)

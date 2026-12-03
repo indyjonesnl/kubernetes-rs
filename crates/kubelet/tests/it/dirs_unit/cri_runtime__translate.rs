@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(cfg.command, vec!["/bin/sh"]);
         assert_eq!(cfg.args, vec!["-c", "sleep 1"]);
         assert_eq!(cfg.envs[0].key, "FOO");
-        assert_eq!(cfg.envs[0].value, "bar");
+        assert_eq!(cfg.envs[0].value, b"bar");
         let res = cfg.linux.unwrap().resources.unwrap();
         assert_eq!(res.cpu_quota, 50_000); // 500m -> quota 50000 @ 100ms period
                                            // No CPU request, so shares fall back to the limit: 500m -> 512 shares.
@@ -2004,10 +2004,63 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         assert_eq!(get("FROM_CM"), Some("blue"));
         assert_eq!(get("FROM_SECRET"), Some("s3cr3t"));
+    }
+
+    /// `KeyValue.value` is `bytes` (cri-api api.proto:840-843): a secret value
+    /// that is not valid UTF-8 must reach the runtime byte-for-byte, both via
+    /// `secretKeyRef` and `envFrom`, and survive the protobuf wire encoding.
+    /// Upstream: `makeEnvironmentVariables` (`string(runtimeValBytes)` then
+    /// `Value: []byte(e.Value)`, kuberuntime_container.go:401-404).
+    #[test]
+    fn non_utf8_secret_env_round_trips_as_bytes() {
+        use kubernetes_rs_common::resources::pod::{
+            EnvFromSource, SecretEnvSource, SecretKeySelector,
+        };
+        use prost::Message;
+        let raw = vec![0xff, 0xfe, b'a', 0x00, 0x80];
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env = Some(vec![env_from(
+            "KEYREF",
+            kubernetes_rs_common::resources::pod::EnvVarSource {
+                secret_key_ref: Some(SecretKeySelector {
+                    name: "creds".to_string(),
+                    key: "bin".to_string(),
+                    optional: None,
+                }),
+                ..empty_source()
+            },
+        )]);
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: Some("P_".to_string()),
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+
+        let cfg =
+            container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets).unwrap();
+        let decoded = v1::ContainerConfig::decode(cfg.encode_to_vec().as_slice()).unwrap();
+        for key in ["KEYREF", "P_bin"] {
+            let kv = decoded.envs.iter().find(|e| e.key == key).unwrap();
+            assert_eq!(kv.value, raw, "{key} must keep the exact bytes");
+        }
     }
 
     #[test]
@@ -2059,7 +2112,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         assert_eq!(get("COLOR"), Some("blue"));
         assert_eq!(get("SIZE"), Some("large"));
@@ -2110,7 +2163,7 @@ mod tests {
             .envs
             .iter()
             .filter(|e| e.key == "COLOR")
-            .map(|e| e.value.as_str())
+            .map(|e| std::str::from_utf8(&e.value).unwrap())
             .collect();
         // Explicit env wins over envFrom, and there is exactly one COLOR entry.
         assert_eq!(colors, vec!["red"]);
@@ -2457,7 +2510,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         // Conformance expectations from test/e2e/common/node/downwardapi.go:234-237:
         // CPU_LIMIT=2 (ceil(1250m / 1000m) = 2)
@@ -2547,7 +2600,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         // Node has 4 CPU cores → CPU_LIMIT must match /[1-9]/ (conformance line 269).
         assert_eq!(

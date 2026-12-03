@@ -55,6 +55,26 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--authentication-token-webhook-config-file`
+    /// (pkg/kubeapiserver/options/authentication.go:478): kubeconfig of the
+    /// webhook that validates bearer tokens with a `TokenReview`.
+    #[arg(long, default_value = "")]
+    pub authentication_token_webhook_config_file: String,
+
+    /// `--authentication-token-webhook-version` (authentication.go:482):
+    /// `v1` or `v1beta1`.
+    #[arg(long, default_value = "v1")]
+    pub authentication_token_webhook_version: String,
+
+    /// `--authentication-token-webhook-cache-ttl` (authentication.go:485,
+    /// default 2m, `WithWebHook`).
+    #[arg(
+        long,
+        default_value = "2m",
+        value_parser = kubernetes_rs_api_server::authorization_webhook::parse_go_duration
+    )]
+    pub authentication_token_webhook_cache_ttl: std::time::Duration,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -195,6 +215,27 @@ impl UpstreamCompatArgs {
         kubernetes_rs_discovery::set_runtime_config(Some(merged));
         kubernetes_rs_discovery::check_runtime_config_against_emulation_version()
             .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(())
+    }
+
+    /// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:195-201,
+    /// 402-416): with `--authentication-token-webhook-config-file`, install
+    /// the cached webhook token authenticator in the chain. `Ok` and does
+    /// nothing when the flag is unset.
+    pub fn apply_webhook_token_authenticator(&self) -> Result<()> {
+        if self.authentication_token_webhook_config_file.is_empty() {
+            return Ok(());
+        }
+        let auth =
+            kubernetes_rs_middleware::secure_serving::authn::new_webhook_token_authenticator(
+                &self.authentication_token_webhook_config_file,
+                &self.authentication_token_webhook_version,
+                self.authentication_token_webhook_cache_ttl,
+                // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
+                kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
+            )
+            .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
+        kubernetes_rs_middleware::set_webhook_token_authenticator(auth);
         Ok(())
     }
 
@@ -660,6 +701,42 @@ mod tests {
         c.apply_allow_privileged();
         assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
         kubernetes_rs_common::capabilities::reset_for_test();
+    }
+
+    #[test]
+    fn webhook_token_authn_flags_default_and_reject_bad_version() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert_eq!(a.authentication_token_webhook_version, "v1");
+        assert_eq!(
+            a.authentication_token_webhook_cache_ttl,
+            std::time::Duration::from_secs(120)
+        );
+        // unset: nothing installed, no error
+        assert!(a.apply_webhook_token_authenticator().is_ok());
+        let dir = std::env::temp_dir().join(format!("wh-kc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kc = dir.join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: \"http://127.0.0.1:1/auth\"}\nusers:\n- name: u\n  user: {}\ncontexts:\n- name: x\n  context: {cluster: c, user: u}\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let bad = Args::try_parse_from([
+            "api-server".to_string(),
+            format!(
+                "--authentication-token-webhook-config-file={}",
+                kc.display()
+            ),
+            "--authentication-token-webhook-version=v2".to_string(),
+        ])
+        .unwrap()
+        .upstream;
+        let e = bad.apply_webhook_token_authenticator().unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("unsupported authentication webhook version"),
+            "{e}"
+        );
     }
 
     #[test]

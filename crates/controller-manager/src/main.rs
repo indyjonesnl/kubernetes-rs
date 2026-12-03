@@ -542,6 +542,11 @@ struct Args {
     #[arg(long)]
     leader_elect_resource_lock: Option<String>,
 
+    /// Sync-period and volume-provisioning flags (`options/namespacecontroller.go` et al.).
+    #[command(flatten)]
+    sync_period_volume_flags:
+        kubernetes_rs_controller_manager::flags_sync_period_volume::SyncPeriodVolumeFlags,
+
     /// Upstream `--profiling` (`controller-manager/options/debugging.go:46`).
     /// Accepted for argv compatibility; no pprof handlers are served.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -667,11 +672,13 @@ impl Args {
                 "--cluster-signing-key-file",
             ),
         ];
-        given
+        let mut out: Vec<&'static str> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
-            .collect()
+            .collect();
+        out.extend(self.sync_period_volume_flags.given());
+        out
     }
 }
 

@@ -120,6 +120,7 @@ fn resolve_api_config(args: &Args) -> Result<Option<ClientConfig>> {
             client_key_pem: None,
             // DNS trusts the SA CA (or system roots); no insecure override.
             insecure_skip_tls_verify: false,
+            bearer_token_file: None,
         }));
     }
     if args.etcd_servers.is_none() && args.storage_backend.is_none() {
@@ -193,7 +194,10 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd at: {:?}", endpoints);
-            StorageConfig::Etcd { endpoints }
+            StorageConfig::Etcd {
+                endpoints,
+                tls: None,
+            }
         }
     };
     let storage = Arc::new(StorageBackend::new(storage_config).await?);

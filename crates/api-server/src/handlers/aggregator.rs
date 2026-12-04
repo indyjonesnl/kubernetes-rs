@@ -1121,10 +1121,15 @@ pub async fn availability_discovery_request(
             .send(hyper::Method::GET, &url, &headers, Vec::new())
             .await
         {
-            // we should always been in the 200s or 300s
-            Ok(resp) if !(200..300).contains(&resp.status) => {
-                Err(format!("bad status from {url}: {}", resp.status))
-            }
+            // we should always been in the 200s or 300s. The attempt's error
+            // is wrapped as `results <- fmt.Errorf("failing or missing
+            // response from %v: %w", discoveryURL, err)`
+            // (remote_available_controller.go:339), the bad-status one
+            // included (:328).
+            Ok(resp) if !(200..300).contains(&resp.status) => Err(format!(
+                "failing or missing response from {url}: bad status from {url}: {}",
+                resp.status
+            )),
             Ok(_) => Ok(()),
             Err(e) => Err(format!(
                 "failing or missing response from {url}: {}",

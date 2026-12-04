@@ -19,8 +19,7 @@
 //! `observe_client_certificate_expiration` from the x509 authn path.
 
 use prometheus::{
-    register, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts,
-    DEFAULT_BUCKETS,
+    Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, DEFAULT_BUCKETS,
 };
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -32,7 +31,8 @@ const ERROR: &str = "error";
 
 fn counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
     let c = IntCounterVec::new(Opts::new(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
@@ -67,7 +67,8 @@ static AUTHENTICATION_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["result"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 
@@ -81,7 +82,8 @@ static TOKEN_CACHE_REQUEST_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["status"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 
@@ -107,7 +109,8 @@ static TOKEN_CACHE_ACTIVE_FETCH_COUNT: LazyLock<IntGaugeVec> = LazyLock::new(|| 
         &["status"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 });
 
@@ -130,7 +133,8 @@ static CLIENT_CERTIFICATE_EXPIRATION: LazyLock<Histogram> = LazyLock::new(|| {
         ]),
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

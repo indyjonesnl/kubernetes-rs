@@ -3,6 +3,7 @@
 mod allocation_manager;
 mod allocation_resize;
 mod allocation_state;
+mod allocation_wiring;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;
@@ -29,6 +30,7 @@ mod kubelet;
 mod kubelet_config_oracle;
 mod labels;
 mod lifecycle;
+mod machine_metrics;
 mod node_ip;
 mod node_log_query;
 mod node_status;

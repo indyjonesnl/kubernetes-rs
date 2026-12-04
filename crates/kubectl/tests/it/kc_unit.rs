@@ -10,6 +10,7 @@ mod commands__auth;
 mod commands__autoscale;
 mod commands__certificate;
 mod commands__cluster_info;
+mod commands__complete;
 mod commands__completion;
 mod commands__config;
 mod commands__cp;

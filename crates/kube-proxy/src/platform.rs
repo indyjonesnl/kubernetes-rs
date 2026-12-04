@@ -39,14 +39,23 @@ pub fn apply_oom_score_adj_at(proc_root: &Path, value: i32) -> std::io::Result<(
 }
 
 /// Apply `--oom-score-adj` to this process; failures are logged, not fatal.
+/// Linux only (oom_linux.go); a no-op elsewhere (oom_unsupported.go).
 pub fn apply_oom_score_adj(value: i32) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     if let Err(e) = apply_oom_score_adj_at(Path::new("/proc"), value) {
         tracing::debug!(error = %e, "Failed to apply OOMScore");
     }
 }
 
 /// `platformSetup`: tune the conntrack sysctls from the configuration.
+/// Linux only (server_linux.go); a no-op elsewhere (server_others.go).
 pub fn platform_setup(conntrack: &KubeProxyConntrackConfiguration) -> anyhow::Result<()> {
+    if !cfg!(target_os = "linux") {
+        let _ = conntrack;
+        return Ok(());
+    }
     let read_only = setup_conntrack(&RealConntracker::default(), conntrack)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if read_only {

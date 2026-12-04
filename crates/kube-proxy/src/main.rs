@@ -165,7 +165,14 @@ struct Args {
     conntrack_tcp_timeout_close_wait: Option<kubernetes_rs_kube_proxy::config::Duration>,
 
     /// Set `nf_conntrack_tcp_be_liberal` to 1 (options.go:168).
-    #[arg(long)]
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = clap::value_parser!(bool),
+    )]
     conntrack_tcp_be_liberal: bool,
 
     /// Idle timeout for UNREPLIED UDP connections (options.go:169; 0 = as-is).
@@ -327,6 +334,22 @@ async fn main() -> Result<()> {
     // `ProxyServer.Run` applies OOMScoreAdj (server.go:537-542); `platformSetup`
     // tunes conntrack before the proxier is created (server_linux.go:71-79).
     let (oom_score_adj, conntrack) = linux_platform_config(&args);
+    // validateKubeProxyLinuxConfiguration (validation.go:119-129) applies to
+    // the flag path too: oom-score-adj in [-1000, 1000], no negative conntrack.
+    {
+        use kubernetes_rs_kube_proxy::config as kpc;
+        let mut c = kpc::KubeProxyConfiguration::default();
+        kpc::set_defaults(&mut c);
+        c.conntrack = conntrack.clone();
+        c.oom_score_adj = oom_score_adj;
+        let errs: Vec<String> = kpc::validate(&kpc::convert_to_internal(&c), cfg!(windows))
+            .iter()
+            .map(|e| format!("{}: {}", e.field, e.detail))
+            .collect();
+        if !errs.is_empty() {
+            anyhow::bail!("invalid configuration: {}", errs.join("; "));
+        }
+    }
     if let Some(v) = oom_score_adj {
         kubernetes_rs_kube_proxy::platform::apply_oom_score_adj(v);
     }
@@ -502,6 +525,13 @@ mod platform_flags_tests {
             ct.tcp_close_wait_timeout.map(|d| d.0),
             Some(3600 * 1_000_000_000)
         );
+        assert!(!ct.tcp_be_liberal);
+    }
+
+    // pflag bool: `--x=false` must parse (options.go:168).
+    #[test]
+    fn be_liberal_accepts_explicit_false() {
+        let (_, ct) = linux_platform_config(&parse(&["--conntrack-tcp-be-liberal=false"]));
         assert!(!ct.tcp_be_liberal);
     }
 

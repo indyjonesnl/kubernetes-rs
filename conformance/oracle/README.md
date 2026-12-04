@@ -54,6 +54,7 @@ finds.
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
 | selectable-fields (field label whitelist, `ToSelectableFields`) | P1 | done |
+| discovery documents (`/api`, `/apis`, group/version lists, aggregated v2; content only, static default registry, no negotiation/ETag/dynamic CRDs) | P1 | done (`discovery/`, 55 requests, 296 pinned divergences, issues #4992-#4996) |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | done (`api-errors/`, ~1,470 cases, 245 pinned live-helper divergences) |
 | API validation (`rest.BeforeCreate/BeforeUpdate`, 27 kinds) | P0 | done (`validation/`, ~2,200 cases, 481 pinned divergences, #4789) |

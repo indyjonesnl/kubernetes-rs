@@ -511,7 +511,7 @@ pub fn parse_resource_quantity(quantity: &str, resource_type: &str) -> i64 {
 /// !EnablePodLevelResources`, `noderesources/fit.go:296-297`,
 /// `framework/types.go:722-731`), and `spec.overhead` added.
 pub fn pod_request_amounts(pod: &Pod) -> HashMap<String, i64> {
-    kubernetes_rs_common::quota::pod_requests(pod)
+    kubernetes_rs_common::quota::pod_requests_opts(pod, None, use_status_resources())
         .into_iter()
         .map(|(name, q)| {
             let v = if name == "cpu" {
@@ -522,6 +522,16 @@ pub fn pod_request_amounts(pod: &Pod) -> HashMap<String, i64> {
             (name, v.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
         })
         .collect()
+}
+
+/// `UseStatusResources: inPlacePodVerticalScalingEnabled`
+/// (`framework/types.go:722-735`, `noderesources/fit.go:427`,
+/// `resource_allocation.go:213`): price containers from their reported
+/// `status` resources while `InPlacePodVerticalScaling` is on.
+pub fn use_status_resources() -> bool {
+    kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::InPlacePodVerticalScaling,
+    )
 }
 
 /// `DefaultMilliCPURequest` — `pkg/scheduler/util/pod_resources.go:29`
@@ -542,9 +552,10 @@ pub const DEFAULT_MEMORY_REQUEST: i64 = 200 * 1024 * 1024;
 /// [`pod_request_amounts`].
 pub fn non_zero_request_amounts(pod: &Pod) -> (i64, i64) {
     use kubernetes_rs_common::quantity::{Format, Quantity};
-    use kubernetes_rs_common::quota::{pod_requests, pod_requests_non_missing, ResourceList};
+    use kubernetes_rs_common::quota::{pod_requests_opts, ResourceList};
 
-    let requests = pod_requests(pod);
+    let use_status = use_status_resources();
+    let requests = pod_requests_opts(pod, None, use_status);
     let pod_level_set = kubernetes_rs_common::feature_gates::enabled(
         kubernetes_rs_common::feature_gates::Feature::PodLevelResources,
     ) && pod
@@ -569,7 +580,7 @@ pub fn non_zero_request_amounts(pod: &Pod) -> (i64, i64) {
     let non0 = if non_missing.is_empty() {
         requests
     } else {
-        pod_requests_non_missing(pod, Some(&non_missing))
+        pod_requests_opts(pod, Some(&non_missing), use_status)
     };
     let clamp = |v: i128| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
     (

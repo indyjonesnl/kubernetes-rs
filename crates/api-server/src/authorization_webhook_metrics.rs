@@ -11,7 +11,7 @@
 //! so those are not ported either. The `canceled` result has no request
 //! context to inspect; a future dropped mid-call records it (#3217).
 
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -28,7 +28,8 @@ fn counter(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
         labels,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
@@ -41,7 +42,8 @@ fn histogram(name: &str, help: &str, labels: &[&str], buckets: &[f64]) -> Histog
         labels,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 }
 

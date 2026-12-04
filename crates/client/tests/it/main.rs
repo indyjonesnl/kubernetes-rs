@@ -11,6 +11,7 @@ mod config_test;
 mod events_test;
 mod exec_credential;
 mod exec_credential_cache;
+mod exec_credential_mtls;
 mod exec_credential_roundtrip;
 mod get_not_found_test;
 mod http_retry;

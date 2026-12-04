@@ -12,7 +12,6 @@ use axum::extract::State;
 use axum::extract::{Path, RawQuery};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -266,6 +265,15 @@ pub async fn metrics(State(state): State<Arc<ApiServerState>>) -> String {
     state.metrics.gather()
 }
 
+/// `DELETE /metrics` (only routed with `--profiling`): upstream
+/// `routes.MetricsWithReset` -> `metrics.HandlerWithReset`
+/// (component-base/metrics/http.go:77-87) resets every resettable metric and
+/// answers `metrics reset\n`.
+pub async fn metrics_reset(State(state): State<Arc<ApiServerState>>) -> &'static str {
+    state.metrics.reset();
+    "metrics reset\n"
+}
+
 /// CPU profiling endpoint - returns pprof CPU profile
 /// This endpoint captures CPU profiling data for performance analysis
 #[cfg(feature = "pprof")]
@@ -363,190 +371,50 @@ pub async fn pprof_trace() -> Result<String, (StatusCode, String)> {
     )
 }
 
-/// OpenID Connect discovery endpoint
-/// Returns the OIDC provider metadata for service account issuer discovery
-pub async fn openid_configuration(State(state): State<Arc<ApiServerState>>) -> Response {
-    // Configured keys: `openIDConfigJSON` (pkg/serviceaccount/openidmetadata.go),
-    // honouring --service-account-issuer and --service-account-jwks-uri.
-    match state.token_manager.openid_config_json() {
-        Ok(Some(cfg)) => return Json(cfg).into_response(),
-        // `NewOpenIDMetadataProvider` refused (controlplane/apiserver/
-        // server.go:104-125): the endpoints are not installed.
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-        Ok(None) => {}
-    }
-    Json(serde_json::json!({
-        "issuer": "https://kubernetes.default.svc.cluster.local",
-        "jwks_uri": "https://kubernetes.default.svc.cluster.local/openid/v1/jwks",
-        "response_types_supported": ["id_token"],
-        "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": ["RS256"]
-    }))
-    .into_response()
+/// `Cache-Control` of both OIDC documents: `public, max-age=<maxAge>` with
+/// `maxAge = GetCacheAgeMaxSeconds()`, hard-coded to 3600 upstream
+/// (pkg/serviceaccount/jwt.go:304-307; pkg/routes/openidmetadata.go:39-41,
+/// :97-109).
+const OIDC_CACHE_CONTROL: &str = "public, max-age=3600";
+
+/// `mimeJWKS`, the JWKS content type (RFC 7517 §8.5.1;
+/// pkg/routes/openidmetadata.go:46).
+const MIME_JWKS: &str = "application/jwk-set+json";
+
+fn oidc_response(content_type: &'static str, doc: &serde_json::Value) -> Response {
+    let body = serde_json::to_vec(doc).unwrap_or_default();
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (axum::http::header::CACHE_CONTROL, OIDC_CACHE_CONTROL),
+        ],
+        body,
+    )
+        .into_response()
 }
 
-/// JSON Web Key Set endpoint
-/// Returns the public keys used to verify service account tokens.
+/// OpenID Connect discovery endpoint
+/// (pkg/routes/openidmetadata.go `serveConfiguration`). Like upstream, the
+/// route is only served when an issuer and verification keys are configured
+/// (`NewOpenIDMetadataProvider`, controlplane/apiserver/server.go:104-125);
+/// otherwise it is not installed and the path is a 404.
+pub async fn openid_configuration(State(state): State<Arc<ApiServerState>>) -> Response {
+    match state.token_manager.openid_config_json() {
+        Ok(Some(cfg)) => oidc_response("application/json", &cfg),
+        Ok(None) | Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// JSON Web Key Set endpoint (`serveKeys`): the public keys used to verify
+/// service account tokens, as `application/jwk-set+json`. Installed or
+/// skipped together with the configuration endpoint.
 /// K8s ref: pkg/serviceaccount/openidmetadata.go — publicJWKSFromKeys
 pub async fn openid_jwks(State(state): State<Arc<ApiServerState>>) -> Response {
-    // Both endpoints are installed or skipped together
-    // (controlplane/apiserver/server.go:104-125).
-    if state.token_manager.openid_config_json().is_err() {
+    if !matches!(state.token_manager.openid_config_json(), Ok(Some(_))) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    // Configured keys: `openIDKeysetJSON` (--service-account-key-file).
-    if let Some(set) = state.token_manager.openid_keyset_json() {
-        return Json(set).into_response();
-    }
-    // Try to load the RSA public key from standard paths
-    let key_paths = [
-        "/etc/kubernetes/pki/sa.pub",
-        "/root/.kubernetes-rs/keys/sa-signing-key.pub",
-    ];
-
-    for path in &key_paths {
-        if let Ok(pem_data) = std::fs::read(path) {
-            if let Some(jwk) = rsa_pem_to_jwk(&pem_data) {
-                return Json(serde_json::json!({ "keys": [jwk] })).into_response();
-            }
-        }
-    }
-
-    // No RSA key available — return empty JWKS
-    Json(serde_json::json!({ "keys": [] })).into_response()
-}
-
-/// Convert an RSA public key PEM to JWK format for OIDC discovery.
-/// K8s uses the jose library; we extract n and e from the DER directly.
-fn rsa_pem_to_jwk(pem_data: &[u8]) -> Option<serde_json::Value> {
-    use base64::Engine;
-
-    // Parse PEM to get DER bytes
-    let pem_str = std::str::from_utf8(pem_data).ok()?;
-    let der_b64: String = pem_str
-        .lines()
-        .filter(|l| !l.starts_with("-----"))
-        .collect();
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(&der_b64)
-        .ok()?;
-
-    // Parse SubjectPublicKeyInfo DER to extract RSA n and e
-    // ASN.1 structure: SEQUENCE { SEQUENCE { OID, NULL }, BIT STRING { SEQUENCE { INTEGER n, INTEGER e } } }
-    let (n, e) = extract_rsa_params_from_spki(&der)?;
-
-    // Compute key ID as SHA-256 thumbprint of JWK canonical form
-    use sha2::{Digest, Sha256};
-    let n_b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&n);
-    let e_b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&e);
-
-    let canonical = format!(r#"{{"e":"{}","kty":"RSA","n":"{}"}}"#, e_b64url, n_b64url);
-    let kid = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(Sha256::digest(canonical.as_bytes()));
-
-    Some(serde_json::json!({
-        "kty": "RSA",
-        "alg": "RS256",
-        "use": "sig",
-        "kid": kid,
-        "n": n_b64url,
-        "e": e_b64url,
-    }))
-}
-
-/// Extract RSA modulus (n) and exponent (e) from a SubjectPublicKeyInfo DER.
-fn extract_rsa_params_from_spki(der: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    // Quick ASN.1 DER parser for RSA SPKI
-    // Skip outer SEQUENCE, inner SEQUENCE (OID+NULL), BIT STRING header
-    let mut pos = 0;
-
-    // Outer SEQUENCE
-    if pos >= der.len() || der[pos] != 0x30 {
-        return None;
-    }
-    pos += 1;
-    pos = skip_length(der, pos)?;
-
-    // Inner SEQUENCE (algorithm identifier)
-    if pos >= der.len() || der[pos] != 0x30 {
-        return None;
-    }
-    pos += 1;
-    let inner_len = read_length(der, pos)?;
-    pos = skip_length(der, pos)?;
-    pos += inner_len; // Skip algorithm identifier
-
-    // BIT STRING
-    if pos >= der.len() || der[pos] != 0x03 {
-        return None;
-    }
-    pos += 1;
-    pos = skip_length(der, pos)?;
-    if pos >= der.len() {
-        return None;
-    }
-    pos += 1; // Skip unused bits byte (should be 0)
-
-    // Inner SEQUENCE containing n and e
-    if pos >= der.len() || der[pos] != 0x30 {
-        return None;
-    }
-    pos += 1;
-    pos = skip_length(der, pos)?;
-
-    // INTEGER n
-    if pos >= der.len() || der[pos] != 0x02 {
-        return None;
-    }
-    pos += 1;
-    let n_len = read_length(der, pos)?;
-    pos = skip_length(der, pos)?;
-    let mut n = der[pos..pos + n_len].to_vec();
-    // Strip leading zero (ASN.1 uses it for positive numbers)
-    if !n.is_empty() && n[0] == 0 {
-        n.remove(0);
-    }
-    pos += n_len;
-
-    // INTEGER e
-    if pos >= der.len() || der[pos] != 0x02 {
-        return None;
-    }
-    pos += 1;
-    let e_len = read_length(der, pos)?;
-    pos = skip_length(der, pos)?;
-    let e = der[pos..pos + e_len].to_vec();
-
-    Some((n, e))
-}
-
-fn read_length(der: &[u8], pos: usize) -> Option<usize> {
-    if pos >= der.len() {
-        return None;
-    }
-    if der[pos] & 0x80 == 0 {
-        Some(der[pos] as usize)
-    } else {
-        let num_bytes = (der[pos] & 0x7f) as usize;
-        let mut len = 0usize;
-        for i in 0..num_bytes {
-            if pos + 1 + i >= der.len() {
-                return None;
-            }
-            len = (len << 8) | der[pos + 1 + i] as usize;
-        }
-        Some(len)
-    }
-}
-
-fn skip_length(der: &[u8], pos: usize) -> Option<usize> {
-    if pos >= der.len() {
-        return None;
-    }
-    if der[pos] & 0x80 == 0 {
-        Some(pos + 1)
-    } else {
-        let num_bytes = (der[pos] & 0x7f) as usize;
-        Some(pos + 1 + num_bytes)
+    match state.token_manager.openid_keyset_json() {
+        Some(set) => oidc_response(MIME_JWKS, &set),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }

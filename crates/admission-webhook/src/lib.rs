@@ -2850,8 +2850,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
-        let Some((resource_prefix, namespaced)) =
-            self.resolve_param_resource(group, version, kind).await
+        let Some((resource_prefix, namespaced)) = self
+            .resolve_param_resource(group, version, kind)
+            .await
+            .map_err(|e| {
+                format!("unable to resolve paramKind `{api_version}, Kind={kind}`: {e}")
+            })?
         else {
             return Err(format!(
                 "paramKind kind `{api_version}, Kind={kind}` not known"
@@ -2936,26 +2940,31 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         group: &str,
         version: &str,
         kind: &str,
-    ) -> Option<(String, bool)> {
+    ) -> std::result::Result<Option<(String, bool)>, String> {
         if let Some(r) =
             kubernetes_rs_discovery::resolve_kind_to_resource_scoped(group, version, kind)
         {
-            return Some(r);
+            return Ok(Some(r));
         }
+        // A failed lookup is an error (the discovery resolver's lookup error),
+        // not "kind not known".
         let crds: Vec<Value> = self
             .storage
             .list("/registry/customresourcedefinitions/")
             .await
-            .ok()?;
-        crds.iter().find_map(|crd| {
+            .map_err(|e| e.to_string())?;
+        Ok(crds.iter().find_map(|crd| {
             (crd.pointer("/spec/group").and_then(|v| v.as_str()) == Some(group)
                 && crd.pointer("/spec/names/kind").and_then(|v| v.as_str()) == Some(kind)
                 && crd
                     .pointer("/spec/versions")
                     .and_then(|v| v.as_array())
                     .is_some_and(|vs| {
-                        vs.iter()
-                            .any(|v| v.get("name").and_then(|n| n.as_str()) == Some(version))
+                        // Only a served version is discoverable.
+                        vs.iter().any(|v| {
+                            v.get("name").and_then(|n| n.as_str()) == Some(version)
+                                && v.get("served").and_then(|s| s.as_bool()).unwrap_or(true)
+                        })
                     }))
             .then(|| {
                 let plural = crd.pointer("/spec/names/plural")?.as_str()?;
@@ -2967,7 +2976,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 ))
             })
             .flatten()
-        })
+        }))
     }
 
     /// Evaluate matchConditions for a VAP. `Matched` if all conditions pass
@@ -5520,6 +5529,44 @@ mod tests {
         assert!(matches!(delete_resp, AdmissionResponse::Deny(_)));
 
         handle.abort();
+    }
+
+    /// `paramKind` of a CRD resolves only through a served version, and a
+    /// storage failure is an error, not "kind not known".
+    #[tokio::test]
+    async fn param_kind_crd_resolution() {
+        let storage = Arc::new(MemoryStorage::new());
+        let crd = |versions: Value| {
+            json!({"metadata": {"name": "widgets.example.com"},
+                   "spec": {"group": "example.com", "scope": "Namespaced",
+                            "names": {"kind": "Widget", "plural": "widgets"},
+                            "versions": versions}})
+        };
+        storage
+            .create(
+                "/registry/customresourcedefinitions/widgets.example.com",
+                &crd(json!([
+                    {"name": "v1", "served": true},
+                    {"name": "v0", "served": false},
+                    {"name": "v2"}
+                ])),
+            )
+            .await
+            .unwrap();
+        let m = AdmissionWebhookManager::new(storage);
+        let r = |v: &'static str| {
+            let m = &m;
+            async move { m.resolve_param_resource("example.com", v, "Widget").await }
+        };
+        assert_eq!(
+            r("v1").await.unwrap(),
+            Some(("example_com_widgets".to_string(), true))
+        );
+        // served defaults to true when absent in the stored object.
+        assert!(r("v2").await.unwrap().is_some());
+        // served: false is not discoverable.
+        assert_eq!(r("v0").await.unwrap(), None);
+        assert_eq!(r("v9").await.unwrap(), None);
     }
 
     #[tokio::test]

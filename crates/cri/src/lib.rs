@@ -18,7 +18,10 @@ use hyper_util::rt::TokioIo;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
+pub mod metrics;
 pub mod stream;
+
+pub use metrics::instrument_operation;
 
 /// In-process fake CRI `RuntimeService` for tests (feature `fake-server`).
 #[cfg(feature = "fake-server")]
@@ -226,18 +229,21 @@ impl CriClient {
     /// `api_version` in the request is advisory; the response carries the
     /// runtime's name/version and the CRI API version it implements.
     pub async fn version(&mut self) -> Result<v1::VersionResponse> {
-        let request = v1::VersionRequest {
-            version: "v1".to_string(),
-        };
-        let response = self
-            .runtime
-            .version(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "Version",
-                source: Box::new(source),
-            })?;
-        Ok(response.into_inner())
+        instrument_operation("version", async {
+            let request = v1::VersionRequest {
+                version: "v1".to_string(),
+            };
+            let response = self
+                .runtime
+                .version(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "Version",
+                    source: Box::new(source),
+                })?;
+            Ok(response.into_inner())
+        })
+        .await
     }
 
     /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
@@ -324,20 +330,23 @@ impl CriClient {
         auth: Option<v1::AuthConfig>,
         sandbox_config: Option<v1::PodSandboxConfig>,
     ) -> Result<String> {
-        let request = v1::PullImageRequest {
-            image: Some(spec),
-            auth,
-            sandbox_config,
-        };
-        let resp = self
-            .image
-            .pull_image(request)
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "PullImage",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().image_ref)
+        instrument_operation("pull_image", async {
+            let request = v1::PullImageRequest {
+                image: Some(spec),
+                auth,
+                sandbox_config,
+            };
+            let resp = self
+                .image
+                .pull_image(request)
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "PullImage",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().image_ref)
+        })
+        .await
     }
 
     /// Look up an image's status; `None` if the runtime does not have it.
@@ -362,66 +371,78 @@ impl CriClient {
         spec: v1::ImageSpec,
         verbose: bool,
     ) -> Result<Option<v1::Image>> {
-        let request = v1::ImageStatusRequest {
-            image: Some(spec),
-            verbose,
-        };
-        let resp = self
-            .image
-            .image_status(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ImageStatus",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().image)
+        instrument_operation("image_status", async {
+            let request = v1::ImageStatusRequest {
+                image: Some(spec),
+                verbose,
+            };
+            let resp = self
+                .image
+                .image_status(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ImageStatus",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().image)
+        })
+        .await
     }
 
     /// List every image the runtime holds (`ListImages` with no filter, as
     /// `kubeGenericRuntimeManager.ListImages` calls `imageService.ListImages(ctx, nil)`,
     /// `pkg/kubelet/kuberuntime/kuberuntime_image.go:106`).
     pub async fn list_images(&mut self) -> Result<Vec<v1::Image>> {
-        let request = v1::ListImagesRequest { filter: None };
-        let resp = self
-            .image
-            .list_images(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ListImages",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().images)
+        instrument_operation("list_images", async {
+            let request = v1::ListImagesRequest { filter: None };
+            let resp = self
+                .image
+                .list_images(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ListImages",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().images)
+        })
+        .await
     }
 
     /// Remove an image by reference (`RemoveImage`).
     pub async fn remove_image(&mut self, image: &str) -> Result<()> {
-        let request = v1::RemoveImageRequest {
-            image: Some(v1::ImageSpec {
-                image: image.to_string(),
-                ..Default::default()
-            }),
-        };
-        self.image
-            .remove_image(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "RemoveImage",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("remove_image", async {
+            let request = v1::RemoveImageRequest {
+                image: Some(v1::ImageSpec {
+                    image: image.to_string(),
+                    ..Default::default()
+                }),
+            };
+            self.image
+                .remove_image(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "RemoveImage",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Filesystem usage of the image store (`ImageFsInfo`).
     pub async fn image_fs_info(&mut self) -> Result<v1::ImageFsInfoResponse> {
-        let resp = self
-            .image
-            .image_fs_info(with_deadline(v1::ImageFsInfoRequest {}, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ImageFsInfo",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner())
+        instrument_operation("image_fs_info", async {
+            let resp = self
+                .image
+                .image_fs_info(with_deadline(v1::ImageFsInfoRequest {}, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ImageFsInfo",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner())
+        })
+        .await
     }
 
     // ---- Pod sandbox lifecycle (RuntimeService) ----------------------------
@@ -435,49 +456,58 @@ impl CriClient {
         config: v1::PodSandboxConfig,
         runtime_handler: &str,
     ) -> Result<String> {
-        let request = v1::RunPodSandboxRequest {
-            config: Some(config),
-            runtime_handler: runtime_handler.to_string(),
-        };
-        let resp = self
-            .runtime
-            .run_pod_sandbox(with_deadline(request, Some(sandbox_timeout(self.timeout))))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "RunPodSandbox",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().pod_sandbox_id)
+        instrument_operation("run_podsandbox", async {
+            let request = v1::RunPodSandboxRequest {
+                config: Some(config),
+                runtime_handler: runtime_handler.to_string(),
+            };
+            let resp = self
+                .runtime
+                .run_pod_sandbox(with_deadline(request, Some(sandbox_timeout(self.timeout))))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "RunPodSandbox",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().pod_sandbox_id)
+        })
+        .await
     }
 
     /// Stop a running pod sandbox (idempotent on the runtime side).
     pub async fn stop_pod_sandbox(&mut self, pod_sandbox_id: &str) -> Result<()> {
-        let request = v1::StopPodSandboxRequest {
-            pod_sandbox_id: pod_sandbox_id.to_string(),
-        };
-        self.runtime
-            .stop_pod_sandbox(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "StopPodSandbox",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("stop_podsandbox", async {
+            let request = v1::StopPodSandboxRequest {
+                pod_sandbox_id: pod_sandbox_id.to_string(),
+            };
+            self.runtime
+                .stop_pod_sandbox(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "StopPodSandbox",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Remove a (stopped) pod sandbox and any remaining containers in it.
     pub async fn remove_pod_sandbox(&mut self, pod_sandbox_id: &str) -> Result<()> {
-        let request = v1::RemovePodSandboxRequest {
-            pod_sandbox_id: pod_sandbox_id.to_string(),
-        };
-        self.runtime
-            .remove_pod_sandbox(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "RemovePodSandbox",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("remove_podsandbox", async {
+            let request = v1::RemovePodSandboxRequest {
+                pod_sandbox_id: pod_sandbox_id.to_string(),
+            };
+            self.runtime
+                .remove_pod_sandbox(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "RemovePodSandbox",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Fetch a pod sandbox's status.
@@ -486,19 +516,22 @@ impl CriClient {
         pod_sandbox_id: &str,
         verbose: bool,
     ) -> Result<v1::PodSandboxStatusResponse> {
-        let request = v1::PodSandboxStatusRequest {
-            pod_sandbox_id: pod_sandbox_id.to_string(),
-            verbose,
-        };
-        let resp = self
-            .runtime
-            .pod_sandbox_status(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "PodSandboxStatus",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner())
+        instrument_operation("podsandbox_status", async {
+            let request = v1::PodSandboxStatusRequest {
+                pod_sandbox_id: pod_sandbox_id.to_string(),
+                verbose,
+            };
+            let resp = self
+                .runtime
+                .pod_sandbox_status(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "PodSandboxStatus",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner())
+        })
+        .await
     }
 
     // ---- Container lifecycle (RuntimeService) ------------------------------
@@ -511,70 +544,82 @@ impl CriClient {
         config: v1::ContainerConfig,
         sandbox_config: v1::PodSandboxConfig,
     ) -> Result<String> {
-        let request = v1::CreateContainerRequest {
-            pod_sandbox_id: pod_sandbox_id.to_string(),
-            config: Some(config),
-            sandbox_config: Some(sandbox_config),
-        };
-        let resp = self
-            .runtime
-            .create_container(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "CreateContainer",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().container_id)
+        instrument_operation("create_container", async {
+            let request = v1::CreateContainerRequest {
+                pod_sandbox_id: pod_sandbox_id.to_string(),
+                config: Some(config),
+                sandbox_config: Some(sandbox_config),
+            };
+            let resp = self
+                .runtime
+                .create_container(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "CreateContainer",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().container_id)
+        })
+        .await
     }
 
     /// Start a previously-created container.
     pub async fn start_container(&mut self, container_id: &str) -> Result<()> {
-        let request = v1::StartContainerRequest {
-            container_id: container_id.to_string(),
-        };
-        self.runtime
-            .start_container(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "StartContainer",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("start_container", async {
+            let request = v1::StartContainerRequest {
+                container_id: container_id.to_string(),
+            };
+            self.runtime
+                .start_container(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "StartContainer",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Stop a running container, giving it `timeout` seconds to exit before the
     /// runtime forcibly kills it.
     pub async fn stop_container(&mut self, container_id: &str, timeout: i64) -> Result<()> {
-        let request = v1::StopContainerRequest {
-            container_id: container_id.to_string(),
-            timeout,
-        };
-        self.runtime
-            .stop_container(with_deadline(
-                request,
-                Some(stop_container_timeout(self.timeout, timeout)),
-            ))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "StopContainer",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("stop_container", async {
+            let request = v1::StopContainerRequest {
+                container_id: container_id.to_string(),
+                timeout,
+            };
+            self.runtime
+                .stop_container(with_deadline(
+                    request,
+                    Some(stop_container_timeout(self.timeout, timeout)),
+                ))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "StopContainer",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Remove a (stopped) container.
     pub async fn remove_container(&mut self, container_id: &str) -> Result<()> {
-        let request = v1::RemoveContainerRequest {
-            container_id: container_id.to_string(),
-        };
-        self.runtime
-            .remove_container(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "RemoveContainer",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("remove_container", async {
+            let request = v1::RemoveContainerRequest {
+                container_id: container_id.to_string(),
+            };
+            self.runtime
+                .remove_container(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "RemoveContainer",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Update a running container's linux resource limits in place (in-place
@@ -584,19 +629,22 @@ impl CriClient {
         container_id: &str,
         resources: v1::LinuxContainerResources,
     ) -> Result<()> {
-        let request = v1::UpdateContainerResourcesRequest {
-            container_id: container_id.to_string(),
-            linux: Some(resources),
-            ..Default::default()
-        };
-        self.runtime
-            .update_container_resources(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "UpdateContainerResources",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("update_container", async {
+            let request = v1::UpdateContainerResourcesRequest {
+                container_id: container_id.to_string(),
+                linux: Some(resources),
+                ..Default::default()
+            };
+            self.runtime
+                .update_container_resources(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "UpdateContainerResources",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Fetch a container's status.
@@ -605,35 +653,41 @@ impl CriClient {
         container_id: &str,
         verbose: bool,
     ) -> Result<v1::ContainerStatusResponse> {
-        let request = v1::ContainerStatusRequest {
-            container_id: container_id.to_string(),
-            verbose,
-        };
-        let resp = self
-            .runtime
-            .container_status(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ContainerStatus",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner())
+        instrument_operation("container_status", async {
+            let request = v1::ContainerStatusRequest {
+                container_id: container_id.to_string(),
+                verbose,
+            };
+            let resp = self
+                .runtime
+                .container_status(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ContainerStatus",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner())
+        })
+        .await
     }
 
     /// `ReopenContainerLog` (`remote_runtime.go`): ask the runtime to reopen
     /// the container's log file, after log rotation renamed it.
     pub async fn reopen_container_log(&mut self, container_id: &str) -> Result<()> {
-        let request = v1::ReopenContainerLogRequest {
-            container_id: container_id.to_string(),
-        };
-        self.runtime
-            .reopen_container_log(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ReopenContainerLog",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("reopen_container_log", async {
+            let request = v1::ReopenContainerLogRequest {
+                container_id: container_id.to_string(),
+            };
+            self.runtime
+                .reopen_container_log(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ReopenContainerLog",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     // ---- Listing / reconciliation ------------------------------------------
@@ -643,16 +697,19 @@ impl CriClient {
         &mut self,
         filter: Option<v1::ContainerFilter>,
     ) -> Result<Vec<v1::Container>> {
-        let request = v1::ListContainersRequest { filter };
-        let resp = self
-            .runtime
-            .list_containers(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ListContainers",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().containers)
+        instrument_operation("list_containers", async {
+            let request = v1::ListContainersRequest { filter };
+            let resp = self
+                .runtime
+                .list_containers(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ListContainers",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().containers)
+        })
+        .await
     }
 
     /// List pod sandboxes, optionally filtered.
@@ -660,31 +717,37 @@ impl CriClient {
         &mut self,
         filter: Option<v1::PodSandboxFilter>,
     ) -> Result<Vec<v1::PodSandbox>> {
-        let request = v1::ListPodSandboxRequest { filter };
-        let resp = self
-            .runtime
-            .list_pod_sandbox(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ListPodSandbox",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().items)
+        instrument_operation("list_podsandbox", async {
+            let request = v1::ListPodSandboxRequest { filter };
+            let resp = self
+                .runtime
+                .list_pod_sandbox(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ListPodSandbox",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().items)
+        })
+        .await
     }
 
     /// Node-level runtime status (readiness conditions, handlers, features).
     /// The kubelet uses this to report the node's container-runtime health.
     pub async fn runtime_status(&mut self, verbose: bool) -> Result<v1::StatusResponse> {
-        let request = v1::StatusRequest { verbose };
-        let resp = self
-            .runtime
-            .status(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "Status",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner())
+        instrument_operation("status", async {
+            let request = v1::StatusRequest { verbose };
+            let resp = self
+                .runtime
+                .status(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "Status",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner())
+        })
+        .await
     }
 
     // ---- Stats (eviction / metrics) ----------------------------------------
@@ -694,18 +757,21 @@ impl CriClient {
         &mut self,
         container_id: &str,
     ) -> Result<Option<v1::ContainerStats>> {
-        let request = v1::ContainerStatsRequest {
-            container_id: container_id.to_string(),
-        };
-        let resp = self
-            .runtime
-            .container_stats(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ContainerStats",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().stats)
+        instrument_operation("container_stats", async {
+            let request = v1::ContainerStatsRequest {
+                container_id: container_id.to_string(),
+            };
+            let resp = self
+                .runtime
+                .container_stats(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ContainerStats",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().stats)
+        })
+        .await
     }
 
     /// Stats for all matching containers; the kubelet's eviction manager polls
@@ -714,16 +780,19 @@ impl CriClient {
         &mut self,
         filter: Option<v1::ContainerStatsFilter>,
     ) -> Result<Vec<v1::ContainerStats>> {
-        let request = v1::ListContainerStatsRequest { filter };
-        let resp = self
-            .runtime
-            .list_container_stats(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ListContainerStats",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().stats)
+        instrument_operation("list_container_stats", async {
+            let request = v1::ListContainerStatsRequest { filter };
+            let resp = self
+                .runtime
+                .list_container_stats(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ListContainerStats",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().stats)
+        })
+        .await
     }
 
     // ---- Exec / attach / port-forward / logs -------------------------------
@@ -737,23 +806,26 @@ impl CriClient {
         cmd: &[&str],
         timeout: i64,
     ) -> Result<v1::ExecSyncResponse> {
-        let request = v1::ExecSyncRequest {
-            container_id: container_id.to_string(),
-            cmd: cmd.iter().map(|s| (*s).to_string()).collect(),
-            timeout,
-        };
-        let resp = self
-            .runtime
-            .exec_sync(with_deadline(
-                request,
-                exec_sync_timeout(self.timeout, timeout),
-            ))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "ExecSync",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner())
+        instrument_operation("exec_sync", async {
+            let request = v1::ExecSyncRequest {
+                container_id: container_id.to_string(),
+                cmd: cmd.iter().map(|s| (*s).to_string()).collect(),
+                timeout,
+            };
+            let resp = self
+                .runtime
+                .exec_sync(with_deadline(
+                    request,
+                    exec_sync_timeout(self.timeout, timeout),
+                ))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "ExecSync",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner())
+        })
+        .await
     }
 
     /// `CheckpointContainer` (remote_runtime.go:812-856): checkpoint a container
@@ -766,74 +838,86 @@ impl CriClient {
         location: &str,
         timeout: i64,
     ) -> Result<()> {
-        if timeout < 0 {
-            return Err(CriError::Invalid(
-                "CheckpointContainer requires the timeout value to be > 0".to_string(),
-            ));
-        }
-        let default_timeout = self.timeout.as_secs() as i64;
-        let (timeout, deadline) = if timeout > default_timeout {
-            (timeout, Duration::from_secs(timeout as u64))
-        } else {
-            (default_timeout, self.timeout)
-        };
-        let request = v1::CheckpointContainerRequest {
-            container_id: container_id.to_string(),
-            location: location.to_string(),
-            timeout,
-        };
-        self.runtime
-            .checkpoint_container(with_deadline(request, Some(deadline)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "CheckpointContainer",
-                source: Box::new(source),
-            })?;
-        Ok(())
+        instrument_operation("checkpoint_container", async {
+            if timeout < 0 {
+                return Err(CriError::Invalid(
+                    "CheckpointContainer requires the timeout value to be > 0".to_string(),
+                ));
+            }
+            let default_timeout = self.timeout.as_secs() as i64;
+            let (timeout, deadline) = if timeout > default_timeout {
+                (timeout, Duration::from_secs(timeout as u64))
+            } else {
+                (default_timeout, self.timeout)
+            };
+            let request = v1::CheckpointContainerRequest {
+                container_id: container_id.to_string(),
+                location: location.to_string(),
+                timeout,
+            };
+            self.runtime
+                .checkpoint_container(with_deadline(request, Some(deadline)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "CheckpointContainer",
+                    source: Box::new(source),
+                })?;
+            Ok(())
+        })
+        .await
     }
 
     /// Prepare a streaming `exec` session, returning the URL the kubelet's
     /// streaming proxy connects to for an interactive `kubectl exec`.
     pub async fn exec(&mut self, request: v1::ExecRequest) -> Result<String> {
-        let resp = self
-            .runtime
-            .exec(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "Exec",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().url)
+        instrument_operation("exec", async {
+            let resp = self
+                .runtime
+                .exec(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "Exec",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().url)
+        })
+        .await
     }
 
     /// Prepare a streaming `attach` session, returning its URL.
     pub async fn attach(&mut self, request: v1::AttachRequest) -> Result<String> {
-        let resp = self
-            .runtime
-            .attach(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "Attach",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().url)
+        instrument_operation("attach", async {
+            let resp = self
+                .runtime
+                .attach(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "Attach",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().url)
+        })
+        .await
     }
 
     /// Prepare a `port-forward` session to a sandbox, returning its URL.
     pub async fn port_forward(&mut self, pod_sandbox_id: &str, ports: &[i32]) -> Result<String> {
-        let request = v1::PortForwardRequest {
-            pod_sandbox_id: pod_sandbox_id.to_string(),
-            port: ports.to_vec(),
-        };
-        let resp = self
-            .runtime
-            .port_forward(with_deadline(request, Some(self.timeout)))
-            .await
-            .map_err(|source| CriError::Rpc {
-                rpc: "PortForward",
-                source: Box::new(source),
-            })?;
-        Ok(resp.into_inner().url)
+        instrument_operation("port_forward", async {
+            let request = v1::PortForwardRequest {
+                pod_sandbox_id: pod_sandbox_id.to_string(),
+                port: ports.to_vec(),
+            };
+            let resp = self
+                .runtime
+                .port_forward(with_deadline(request, Some(self.timeout)))
+                .await
+                .map_err(|source| CriError::Rpc {
+                    rpc: "PortForward",
+                    source: Box::new(source),
+                })?;
+            Ok(resp.into_inner().url)
+        })
+        .await
     }
 }
 

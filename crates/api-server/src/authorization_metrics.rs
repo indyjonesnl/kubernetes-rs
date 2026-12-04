@@ -30,7 +30,10 @@ static REGISTER: Once = Once::new();
 /// `RegisterMetrics` (metrics.go:47-51).
 pub fn register_metrics() {
     REGISTER.call_once(|| {
-        let _ = register(Box::new(DECISIONS_TOTAL.clone()));
+        let _ = kubernetes_rs_common::observability::register_tracked(
+            prometheus::default_registry(),
+            &*DECISIONS_TOTAL,
+        );
     });
 }
 

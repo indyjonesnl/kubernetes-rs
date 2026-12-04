@@ -14,7 +14,8 @@ static TERMINATED_WATCHERS: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["group", "resource"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 

@@ -24,13 +24,15 @@ fn size_based_list_cost_estimate() -> bool {
 
 fn counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
     let c = IntCounterVec::new(Opts::new(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
 fn gauge_vec(name: &str, help: &str, labels: &[&str]) -> GaugeVec {
     let g = GaugeVec::new(Opts::new(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 }
 
@@ -48,7 +50,8 @@ static ETCD_REQUEST_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["operation", "group", "resource"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 
@@ -110,7 +113,8 @@ static ETCD_BOOKMARK_COUNTS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
         &["group", "resource"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 });
 
@@ -124,7 +128,8 @@ static ETCD_LEASE_OBJECT_COUNTS: LazyLock<Histogram> = LazyLock::new(|| {
         .buckets(vec![10.0, 50.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0]),
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

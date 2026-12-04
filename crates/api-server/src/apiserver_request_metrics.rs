@@ -96,14 +96,16 @@ const VALID_CONNECT_REQUESTS: &[&str] = &["log", "exec", "portforward", "attach"
 fn counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
     let c = IntCounterVec::new(Opts::new(name, help).namespace(APISERVER), labels)
         .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
 fn gauge_vec(name: &str, help: &str, labels: &[&str]) -> IntGaugeVec {
     let g =
         IntGaugeVec::new(Opts::new(name, help).namespace(APISERVER), labels).expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 }
 
@@ -271,7 +273,8 @@ fn histogram_vec(name: &str, help: &str, buckets: Vec<f64>, labels: &[&str]) -> 
         labels,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 }
 
@@ -531,7 +534,8 @@ static FIELD_VALIDATION_REQUEST_LATENCIES: LazyLock<HistogramVec> = LazyLock::ne
         &["field_validation"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

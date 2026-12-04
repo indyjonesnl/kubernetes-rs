@@ -53,7 +53,8 @@ pub static POLICY_CHECK: LazyLock<IntCounterVec> = LazyLock::new(|| {
         LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -69,7 +70,8 @@ pub static POLICY_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

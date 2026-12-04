@@ -30,7 +30,7 @@ static ATTEMPTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["result"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ = crate::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -49,7 +49,7 @@ static LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["result"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ = crate::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

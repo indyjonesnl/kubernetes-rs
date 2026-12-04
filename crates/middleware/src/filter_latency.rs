@@ -41,7 +41,8 @@ static REQUEST_FILTER_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["filter"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

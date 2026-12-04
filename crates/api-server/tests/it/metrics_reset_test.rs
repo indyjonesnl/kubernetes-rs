@@ -145,3 +145,32 @@ async fn delete_metrics_does_not_reset_private_registry_vecs() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(vec.with_label_values(&["x"]).get(), 1);
 }
+
+/// The flow-control vectors (counters, gauges and the custom
+/// `TimingRatioHistogramVec`) are `Resettable` upstream and registered through
+/// `kubeRegistry`, so `DELETE /metrics` clears their series.
+#[tokio::test]
+async fn delete_metrics_resets_flow_control_series() {
+    let (app, _metrics) = app(true, true, true);
+    kubernetes_rs_api_server::flow_control_metrics::register_all();
+    kubernetes_rs_api_server::flow_control_metrics::add_reject(
+        "pl-reset-test",
+        "fs-reset-test",
+        "queue-full",
+    );
+    kubernetes_rs_api_server::flow_control_metrics::add_in_queues(
+        "pl-reset-test",
+        "fs-reset-test",
+        1,
+        1,
+    );
+    let (_, b) = call(&app, "GET").await;
+    assert!(b.contains("pl-reset-test"), "{b}");
+    let (s, _) = call(&app, "DELETE").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, b) = call(&app, "GET").await;
+    assert!(
+        !b.contains("pl-reset-test"),
+        "flow-control series survived reset: {b}"
+    );
+}

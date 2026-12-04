@@ -53,7 +53,7 @@ static GRAPH_ACTIONS_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["operation"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ = crate::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

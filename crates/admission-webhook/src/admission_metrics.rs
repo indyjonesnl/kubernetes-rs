@@ -80,7 +80,8 @@ fn histogram(name: &str, help: &str, buckets: Vec<f64>, labels: &[&str]) -> Hist
         labels,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 }
 
@@ -92,7 +93,8 @@ fn counter(name: &str, help: String, labels: &[&str]) -> IntCounterVec {
         labels,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
@@ -130,7 +132,18 @@ impl SummaryVec {
 }
 
 /// The registry owns a boxed collector; the metric set keeps observing.
+#[derive(Clone)]
 struct SummaryHandle(Arc<SummaryVec>);
+
+/// `SummaryVec` is `Resettable` upstream (component-base/metrics/summary.go).
+impl kubernetes_rs_common::observability::TrackReset for SummaryHandle {
+    fn track_reset(&self) {
+        let v = self.0.clone();
+        kubernetes_rs_common::observability::register_resettable(move || {
+            v.series.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        });
+    }
+}
 
 impl Collector for SummaryHandle {
     fn desc(&self) -> Vec<&Desc> {
@@ -211,7 +224,10 @@ static STEP: LazyLock<MetricSet> = LazyLock::new(|| {
         alpha("Admission sub-step latency summary in seconds, broken out for each operation and API resource and step type (validate or admit)."),
         STEP_LABELS,
     ));
-    let _ = register(Box::new(SummaryHandle(summary.clone())));
+    let _ = kubernetes_rs_common::observability::register_tracked(
+        prometheus::default_registry(),
+        &SummaryHandle(summary.clone()),
+    );
     MetricSet {
         latencies: histogram(
             "step_admission_duration_seconds",
@@ -410,7 +426,8 @@ pub static MATCH_CONDITION_EVAL_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(
         MATCH_CONDITION_LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -425,7 +442,8 @@ pub static MATCH_CONDITION_EXCLUSIONS: LazyLock<IntCounterVec> = LazyLock::new(|
         MATCH_CONDITION_LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -441,7 +459,8 @@ pub static MATCH_CONDITION_EVALUATION_SECONDS: LazyLock<HistogramVec> = LazyLock
         MATCH_CONDITION_LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

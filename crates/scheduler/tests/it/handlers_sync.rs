@@ -54,3 +54,47 @@ async fn wait_for_handlers_sync_blocks_until_every_handler_has_synced() {
         .await
         .expect("returns once all handlers synced");
 }
+
+/// Pod and node handlers are registered handlers like any other: the
+/// informer delivers the initial list as adds before `HasSynced`, so a pod
+/// already in the store is in the queue when `start_informers` returns
+/// (`registeredHandlers`, eventhandlers.go:723; server.go:284-289).
+#[tokio::test]
+async fn initial_pods_are_queued_before_handlers_report_synced() {
+    use kubernetes_rs_common::resources::{Node, Pod};
+    use kubernetes_rs_storage::Storage;
+
+    let storage = Arc::new(MemoryStorage::new());
+    let pod: Pod = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "p", "namespace": "default", "uid": "p-uid"},
+        "spec": {"containers": [{"name": "main", "image": "busybox"}]},
+        "status": {"phase": "Pending"}
+    }))
+    .unwrap();
+    let node: Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node",
+        "metadata": {"name": "n", "uid": "n-uid"},
+        "status": {}
+    }))
+    .unwrap();
+    storage
+        .create("/registry/pods/default/p", &pod)
+        .await
+        .unwrap();
+    storage.create("/registry/nodes/n", &node).await.unwrap();
+
+    let flag = Arc::new(AtomicBool::new(false));
+    let scheduler = Arc::new(
+        Scheduler::new_with_name(storage, 3600, "default-scheduler".to_string())
+            .with_handlers_synced(flag.clone()),
+    );
+    let queue = tokio::time::timeout(Duration::from_secs(10), scheduler.start_informers())
+        .await
+        .expect("start_informers returns");
+
+    assert!(flag.load(Ordering::SeqCst));
+    let (pending, _) = queue.pending_pods();
+    assert_eq!(pending.len(), 1, "initial pod delivered as an add");
+    assert_eq!(pending[0].metadata.name, "p");
+}

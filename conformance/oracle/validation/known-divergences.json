@@ -9819,6 +9819,11 @@
    "details": {
     "causes": [
      {
+      "field": "spec.containers[0].securityContext.privileged",
+      "message": "Forbidden: disallowed by cluster policy",
+      "reason": "FieldValueForbidden"
+     },
+     {
       "field": "spec.containers[0].securityContext",
       "message": "Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
       "reason": "FieldValueInvalid"
@@ -9828,7 +9833,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
+   "message": "Pod \"x\" is invalid: [spec.containers[0].securityContext.privileged: Forbidden: disallowed by cluster policy, spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9875,6 +9880,11 @@
       "reason": "FieldValueForbidden"
      },
      {
+      "field": "spec.containers[0].securityContext.privileged",
+      "message": "Forbidden: disallowed by cluster policy",
+      "reason": "FieldValueForbidden"
+     },
+     {
       "field": "spec.containers[0].securityContext",
       "message": "Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
       "reason": "FieldValueInvalid"
@@ -9889,7 +9899,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.tcpSocket: Forbidden: may not specify more than 1 handler type, spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true, spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -21,14 +21,45 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": {\n+     \"Command\": [\n+      \"x\"\n+     ]\n+    },\n+    \"HTTPGet\": null,\n+    \"TCPSocket\": {\n+     \"Port\": 80,\n+     \"Host\": \"\"\n+    },\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n    \"ImagePullPolicy\": \"Always\",\n-   \"SecurityContext\": null,\n+   \"SecurityContext\": {\n+    \"Capabilities\": null,\n+    \"Privileged\": true,\n+    \"SELinuxOptions\": null,\n+    \"WindowsOptions\": null,\n+    \"RunAsUser\": null,\n+    \"RunAsGroup\": null,\n+    \"RunAsNonRoot\": null,\n+    \"ReadOnlyRootFilesystem\": null,\n+    \"AllowPrivilegeEscalation\": false,\n+    \"ProcMount\": null,\n+    \"SeccompProfile\": null,\n+    \"AppArmorProfile\": null\n+   },\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n    \"TTY\": false\n]",
+   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.tcpSocket: Forbidden: may not specify more than 1 handler type, spec.containers[0].securityContext.privileged: Forbidden: disallowed by cluster policy, spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true, spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -21,14 +21,45 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": {\n+     \"Command\": [\n+      \"x\"\n+     ]\n+    },\n+    \"HTTPGet\": null,\n+    \"TCPSocket\": {\n+     \"Port\": 80,\n+     \"Host\": \"\"\n+    },\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n    \"ImagePullPolicy\": \"Always\",\n-   \"SecurityContext\": null,\n+   \"SecurityContext\": {\n+    \"Capabilities\": null,\n+    \"Privileged\": true,\n+    \"SELinuxOptions\": null,\n+    \"WindowsOptions\": null,\n+    \"RunAsUser\": null,\n+    \"RunAsGroup\": null,\n+    \"RunAsNonRoot\": null,\n+    \"ReadOnlyRootFilesystem\": null,\n+    \"AllowPrivilegeEscalation\": false,\n+    \"ProcMount\": null,\n+    \"SeccompProfile\": null,\n+    \"AppArmorProfile\": null\n+   },\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n    \"TTY\": false\n]",
    "reason": "Invalid",
    "status": "Failure"
   }

@@ -276,48 +276,41 @@ impl CsiControllerClient {
         Ok(resp.ready.unwrap_or(true))
     }
 
-    /// `rpc.ProbeForever`: probe every `interval` until the driver reports
-    /// ready. Errors are retried too; an `Unimplemented` driver is treated as
-    /// ready (nothing to wait for).
+    /// `rpc.ProbeForever` (csi-lib-utils `rpc/common.go`): probe every
+    /// `interval` (`probeInterval = 1s`), each under the per-call timeout, until
+    /// the driver reports ready. Only `ready=false` and a `DeadlineExceeded`
+    /// status are retried; any other error (including `Unimplemented`) fails
+    /// with "CSI driver probe failed", as upstream.
     pub async fn probe_forever(&self, interval: Duration) -> Result<(), ControllerError> {
         loop {
             match self.probe().await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
-                Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => {
-                    return Ok(())
+                Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::DeadlineExceeded => {}
+                Err(e) => {
+                    return Err(ControllerError::InvalidResponse(format!(
+                        "CSI driver probe failed: {e}"
+                    )))
                 }
-                Err(_) => {}
             }
             tokio::time::sleep(interval).await;
         }
     }
 
-    /// Readiness + identity gate a sidecar runs before its first controller RPC
-    /// (external-provisioner `csi-provisioner.go`: `ProbeForever`, then
-    /// `GetDriverName` against `--provisioner`). Single attempt: a driver that
-    /// is not ready yet, or that serves another name, is an error the caller's
-    /// work queue retries. A driver without `Probe` / `GetPluginInfo`
-    /// (`Unimplemented`) is not gated on that part.
+    /// Readiness + identity gate a sidecar runs once at start-up, before its
+    /// first controller RPC (external-provisioner `csi-provisioner.go` /
+    /// csi-attacher `main.go`: `rpc.ProbeForever`, then `rpc.GetDriverName`
+    /// compared to `--provisioner` / the attacher name; failure is fatal).
+    /// A driver without `Probe` / `GetPluginInfo` is an error, as upstream.
     pub async fn verify_driver(&self, expected_name: &str) -> Result<(), ControllerError> {
-        match self.probe().await {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(ControllerError::Grpc(Box::new(tonic::Status::unavailable(
-                    "CSI driver is not ready (Probe returned ready=false)",
-                ))))
-            }
-            Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => {}
-            Err(e) => return Err(e),
-        }
-        match self.get_driver_name().await {
-            Ok(name) if name == expected_name => Ok(()),
-            Ok(name) => Err(ControllerError::InvalidArgument(format!(
+        self.probe_forever(Duration::from_secs(1)).await?;
+        let name = self.get_driver_name().await?;
+        if name != expected_name {
+            return Err(ControllerError::InvalidArgument(format!(
                 "CSI driver name {name:?} does not match {expected_name:?}"
-            ))),
-            Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::Unimplemented => Ok(()),
-            Err(e) => Err(e),
+            )));
         }
+        Ok(())
     }
 
     /// Port of `GetNodeInfo` (external-provisioner `controller.go:350-355`):
@@ -1116,23 +1109,31 @@ mod tests {
             .await
             .expect("ready after two not-ready probes");
         assert!(client.probe().await.unwrap(), "explicit ready=true");
-        // verify_driver: probe says not ready -> unavailable.
-        let err = client.verify_driver("csi.example.com").await.unwrap_err();
-        assert_eq!(err.status().unwrap().code(), tonic::Code::Unavailable);
+        // Probe Unimplemented fails (upstream only retries DeadlineExceeded).
+        let (_d2, c2, _r) = start(Fake::full());
+        let err = c2
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CSI driver probe failed"), "{err}");
     }
 
     #[tokio::test]
     async fn verify_driver_checks_the_name() {
+        let ready = || Arc::new(Mutex::new(vec![None, None, None]));
         let mut f = Fake::full();
         f.plugin_name = Some("csi.example.com".into());
+        f.probe_answers = ready();
         let (_d, client, _rec) = start(f);
-        // Probe unimplemented -> not gated; name matches.
         client.verify_driver("csi.example.com").await.unwrap();
         let err = client.verify_driver("other.example.com").await.unwrap_err();
         assert!(matches!(err, ControllerError::InvalidArgument(_)));
-        // GetPluginInfo unimplemented -> not gated.
-        let (_d2, c2, _r) = start(Fake::full());
-        c2.verify_driver("anything").await.unwrap();
+        // GetPluginInfo Unimplemented is an error (rpc.GetDriverName).
+        let mut f = Fake::full();
+        f.probe_answers = ready();
+        let (_d2, c2, _r) = start(f);
+        let err = c2.verify_driver("anything").await.unwrap_err();
+        assert_eq!(err.status().unwrap().code(), tonic::Code::Unimplemented);
     }
 
     #[tokio::test]

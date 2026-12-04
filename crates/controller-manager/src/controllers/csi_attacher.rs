@@ -211,6 +211,10 @@ impl<S: Storage + 'static> CsiAttacher<S> {
     /// resync tick, runs one reconcile pass.
     pub async fn run(self: Arc<Self>) -> Result<()> {
         info!("Starting CSI attacher for driver {}", self.driver_name);
+        // csi-attacher `main.go`: `rpc.ProbeForever` then `rpc.GetDriverName`
+        // against the attacher's driver before the controller starts; failure
+        // is fatal upstream (`klog.Fatal`), here `run` returns the error.
+        self.client.verify_driver(&self.driver_name).await?;
         // `wait.UntilWithContext(ctx, ReconcileVA, reconcileSync)`
         // (`controller.go:153-164`): runs at once, then every interval.
         let mut next_reconcile_va = Instant::now();
@@ -499,9 +503,6 @@ impl<S: Storage + 'static> CsiAttacher<S> {
     async fn caps(&self) -> Result<Caps> {
         self.capabilities
             .get_or_try_init(|| async {
-                // `ProbeForever` + `GetDriverName` against the attacher's driver
-                // (csi-attacher main.go) before the first controller RPC.
-                self.client.verify_driver(&self.driver_name).await?;
                 Ok::<_, ControllerError>(Caps::of(&self.client.get_driver_capabilities().await?))
             })
             .await

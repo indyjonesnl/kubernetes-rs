@@ -3257,6 +3257,13 @@ impl Kubelet {
         // directory with a mounted volume (`kubelet_volumes.go:169`).
         self.runtime.cleanup_orphaned_pod_dirs(&live_pod_uids);
 
+        // `kl.allocationManager.RemoveOrphanedPods(allPodsByUID)` in
+        // `HandlePodCleanups` (pkg/kubelet/kubelet_pods.go:1291), right after
+        // `removeOrphanedPodStatuses`: drop the checkpointed allocation of
+        // every UID that is no longer known (a pod deleted while the kubelet
+        // was down), so it stops counting against admission and resize.
+        self.resize.remove_orphans(&live_pod_uids);
+
         // Garbage-collect terminal pods (Succeeded/Failed) from storage.
         // K8s has a terminated-pod-gc-threshold (default 12500) and the kubelet
         // periodically cleans up terminal pods. This prevents accumulation of

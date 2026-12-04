@@ -87,3 +87,18 @@ fn round_trip_and_wire_shape() {
     let d = decode_default_token(&encode_default_token("a", -1)).unwrap();
     assert_eq!(d.compacted_at, Some(-1));
 }
+
+/// Go's `json.Unmarshal` decodes `null` into the zero value, so a null field
+/// reaches the same errors as an absent one (continue.go DecodeContinue).
+#[test]
+fn json_null_fields_decode_to_zero_value() {
+    let enc = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.as_bytes());
+    let err = |v: &str| decode_default_token(&enc(v)).unwrap_err().to_string();
+    assert!(err(r#"{"v":null,"rv":1,"start":"key"}"#)
+        .contains("server does not recognize this encoded version"));
+    assert!(err(r#"{"v":"meta.k8s.io/v1","rv":null,"start":"key"}"#)
+        .contains("incorrect encoded start resourceVersion"));
+    assert!(
+        err(r#"{"v":"meta.k8s.io/v1","rv":1,"start":null}"#).contains("encoded start key empty")
+    );
+}

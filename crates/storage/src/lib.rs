@@ -772,12 +772,22 @@ const ERR_UNRECOGNIZED_ENCODED_VERSION: &str =
 /// `continueToken` (continue.go:40-44): the wire shape of a continue token.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct WireContinueToken {
-    #[serde(rename = "v", default)]
+    #[serde(rename = "v", default, deserialize_with = "null_as_default")]
     api_version: String,
-    #[serde(rename = "rv", default)]
+    #[serde(rename = "rv", default, deserialize_with = "null_as_default")]
     resource_version: i64,
-    #[serde(rename = "start", default)]
+    #[serde(rename = "start", default, deserialize_with = "null_as_default")]
     start_key: String,
+}
+
+/// Go's `json.Unmarshal` decodes `null` into a field's zero value (a no-op);
+/// serde would reject it for non-`Option` types.
+fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    Ok(<Option<T> as serde::Deserialize>::deserialize(d)?.unwrap_or_default())
 }
 
 /// `storage.EncodeContinue` (continue.go:84): base64url (no padding) of

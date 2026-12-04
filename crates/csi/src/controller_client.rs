@@ -48,9 +48,11 @@ use tower::service_fn;
 /// volumes would fail with `OutOfRange`. 16 MiB mirrors `maxMsgSize` in
 /// staging/src/k8s.io/cri-client/pkg/utils.go (applied through
 /// `grpc.MaxCallRecvMsgSize` in remote_runtime.go:98) and PR #4843 for the
-/// CRI client. Deviation: the csi-lib-utils `connection` package (the
-/// external-provisioner's dialer) is not present on this machine, so this
-/// limit is not cited from CSI sidecar source.
+/// CRI client. Deviation: csi-lib-utils `connection/connection.go` (the
+/// sidecars' dialer, `Connect`/`connect`) sets no `MaxCallRecvMsgSize` or
+/// `grpc.WithDefaultCallOptions` at all, so a sidecar runs on grpc-go's 4 MiB
+/// default and there is no csi-lib-utils constant to cite; the CRI client
+/// value is the only upstream precedent for raising it.
 pub const MAX_MSG_SIZE: usize = 16 * 1024 * 1024;
 
 fn controller_client(ch: Channel) -> ControllerClient<Channel> {
@@ -231,6 +233,8 @@ pub fn check_driver_capabilities(
 pub struct CsiControllerClient {
     endpoint: PathBuf,
     timeout: Duration,
+    /// `driver_name` label of `csi_sidecar_operations_seconds`.
+    driver_name: String,
 }
 
 impl CsiControllerClient {
@@ -238,7 +242,15 @@ impl CsiControllerClient {
         Self {
             endpoint: endpoint.into(),
             timeout: DEFAULT_OPERATION_TIMEOUT,
+            driver_name: crate::metrics::UNKNOWN_DRIVER_NAME.to_string(),
         }
+    }
+
+    /// Driver name for the `driver_name` metric label
+    /// (`NewCSIMetricsManagerForSidecar(driverName)`).
+    pub fn with_driver_name(mut self, driver_name: impl Into<String>) -> Self {
+        self.driver_name = driver_name.into();
+        self
     }
 
     /// Per-operation timeout (`--timeout`, default [`DEFAULT_OPERATION_TIMEOUT`]).
@@ -265,25 +277,40 @@ impl CsiControllerClient {
 
     /// One operation under its own timeout (`context.WithTimeout(.., p.timeout)`),
     /// a timeout surfacing as the `DeadlineExceeded` status Go's context yields.
+    ///
+    /// Every call is timed and recorded in `csi_sidecar_operations_seconds`
+    /// under its full gRPC `method`, as csi-lib-utils
+    /// `RecordMetricsClientInterceptor` does for each unary call.
     async fn call<T>(
         &self,
+        method: &'static str,
         fut: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
     ) -> Result<T, ControllerError> {
-        match tokio::time::timeout(self.timeout, fut).await {
-            Ok(r) => r
-                .map(|r| r.into_inner())
-                .map_err(|s| ControllerError::Grpc(Box::new(s))),
-            Err(_) => Err(ControllerError::Grpc(Box::new(
-                tonic::Status::deadline_exceeded("context deadline exceeded"),
-            ))),
-        }
+        let start = std::time::Instant::now();
+        let r = match tokio::time::timeout(self.timeout, fut).await {
+            Ok(r) => r,
+            Err(_) => Err(tonic::Status::deadline_exceeded(
+                "context deadline exceeded",
+            )),
+        };
+        crate::metrics::record_operation(
+            &self.driver_name,
+            method,
+            r.as_ref().map(|_| ()),
+            start.elapsed(),
+        );
+        r.map(|r| r.into_inner())
+            .map_err(|s| ControllerError::Grpc(Box::new(s)))
     }
 
     /// Port of `GetNodeInfo` (external-provisioner `controller.go:350-355`):
     /// `NodeGetInfo` on the driver's socket, used by `--node-deployment`.
     pub async fn get_node_info(&self) -> Result<proto::NodeGetInfoResponse, ControllerError> {
-        self.call(node_client(self.channel()?).node_get_info(proto::NodeGetInfoRequest {}))
-            .await
+        self.call(
+            "/csi.v1.Node/NodeGetInfo",
+            node_client(self.channel()?).node_get_info(proto::NodeGetInfoRequest {}),
+        )
+        .await
     }
 
     /// Port of `GetDriverCapabilities` (`controller.go:331-348`) with
@@ -293,12 +320,14 @@ impl CsiControllerClient {
         let ch = self.channel()?;
         let plugin = self
             .call(
+                "/csi.v1.Identity/GetPluginCapabilities",
                 identity_client(ch.clone())
                     .get_plugin_capabilities(GetPluginCapabilitiesRequest {}),
             )
             .await?;
         let controller = self
             .call(
+                "/csi.v1.Controller/ControllerGetCapabilities",
                 controller_client(ch)
                     .controller_get_capabilities(ControllerGetCapabilitiesRequest {}),
             )
@@ -338,7 +367,10 @@ impl CsiControllerClient {
         let caps = self.get_driver_capabilities().await?;
         check_driver_capabilities(&caps, &RequiredCapabilities::for_request(&req))?;
         let resp = self
-            .call(controller_client(self.channel()?).create_volume(req))
+            .call(
+                "/csi.v1.Controller/CreateVolume",
+                controller_client(self.channel()?).create_volume(req),
+            )
             .await?;
         match resp.volume {
             Some(v) if !v.volume_id.is_empty() => Ok(v),
@@ -355,9 +387,12 @@ impl CsiControllerClient {
                 "DeleteVolume: volume_id must be set".into(),
             ));
         }
-        self.call(controller_client(self.channel()?).delete_volume(req))
-            .await
-            .map(|_| ())
+        self.call(
+            "/csi.v1.Controller/DeleteVolume",
+            controller_client(self.channel()?).delete_volume(req),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `cleanupVolume` (`controller.go:2074-2086`): up to `attempts` DeleteVolume
@@ -379,7 +414,15 @@ impl CsiControllerClient {
                     ));
                 }
                 let mut client = controller_client(self.channel()?);
-                match client.delete_volume(req.clone()).await {
+                let start = std::time::Instant::now();
+                let r = client.delete_volume(req.clone()).await;
+                crate::metrics::record_operation(
+                    &self.driver_name,
+                    "/csi.v1.Controller/DeleteVolume",
+                    r.as_ref().map(|_| ()),
+                    start.elapsed(),
+                );
+                match r {
                     Ok(_) => return Ok(()),
                     Err(s) => last = Some(ControllerError::Grpc(Box::new(s))),
                 }
@@ -404,7 +447,10 @@ impl CsiControllerClient {
         req: ControllerPublishVolumeRequest,
     ) -> Result<HashMap<String, String>, ControllerError> {
         let resp = self
-            .call(controller_client(self.channel()?).controller_publish_volume(req))
+            .call(
+                "/csi.v1.Controller/ControllerPublishVolume",
+                controller_client(self.channel()?).controller_publish_volume(req),
+            )
             .await?;
         Ok(resp.publish_context)
     }
@@ -415,9 +461,12 @@ impl CsiControllerClient {
         &self,
         req: ControllerUnpublishVolumeRequest,
     ) -> Result<(), ControllerError> {
-        self.call(controller_client(self.channel()?).controller_unpublish_volume(req))
-            .await
-            .map(|_| ())
+        self.call(
+            "/csi.v1.Controller/ControllerUnpublishVolume",
+            controller_client(self.channel()?).controller_unpublish_volume(req),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `GetCapacity` (external-provisioner `controller.go:1676-1684`'s
@@ -436,8 +485,11 @@ impl CsiControllerClient {
         &self,
         req: GetCapacityRequest,
     ) -> Result<crate::proto::GetCapacityResponse, ControllerError> {
-        self.call(controller_client(self.channel()?).get_capacity(req))
-            .await
+        self.call(
+            "/csi.v1.Controller/GetCapacity",
+            controller_client(self.channel()?).get_capacity(req),
+        )
+        .await
     }
 
     /// `CSIVolumeLister.ListVolumes` (external-attacher `pkg/attacher/lister.go:41-69`):
@@ -455,6 +507,7 @@ impl CsiControllerClient {
         loop {
             let resp = self
                 .call(
+                    "/csi.v1.Controller/ListVolumes",
                     controller_client(self.channel()?).list_volumes(ListVolumesRequest {
                         starting_token: token,
                         max_entries,
@@ -496,7 +549,10 @@ impl CsiControllerClient {
         }
         self.require_snapshot().await?;
         let resp = self
-            .call(controller_client(self.channel()?).create_snapshot(req))
+            .call(
+                "/csi.v1.Controller/CreateSnapshot",
+                controller_client(self.channel()?).create_snapshot(req),
+            )
             .await?;
         match resp.snapshot {
             Some(s) if !s.snapshot_id.is_empty() => Ok(s),
@@ -514,9 +570,12 @@ impl CsiControllerClient {
             ));
         }
         self.require_snapshot().await?;
-        self.call(controller_client(self.channel()?).delete_snapshot(req))
-            .await
-            .map(|_| ())
+        self.call(
+            "/csi.v1.Controller/DeleteSnapshot",
+            controller_client(self.channel()?).delete_snapshot(req),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `ControllerExpandVolume`, gated on the controller service and
@@ -545,8 +604,11 @@ impl CsiControllerClient {
                 "CSI driver does not support volume expansion: controller EXPAND_VOLUME capability is not reported".into(),
             ));
         }
-        self.call(controller_client(self.channel()?).controller_expand_volume(req))
-            .await
+        self.call(
+            "/csi.v1.Controller/ControllerExpandVolume",
+            controller_client(self.channel()?).controller_expand_volume(req),
+        )
+        .await
     }
 
     /// `ControllerModifyVolume` (CSI spec; csi.pb.go:2852), gated on the
@@ -576,9 +638,12 @@ impl CsiControllerClient {
                 "CSI driver does not support volume modification: controller MODIFY_VOLUME capability is not reported".into(),
             ));
         }
-        self.call(controller_client(self.channel()?).controller_modify_volume(req))
-            .await
-            .map(|_| ())
+        self.call(
+            "/csi.v1.Controller/ControllerModifyVolume",
+            controller_client(self.channel()?).controller_modify_volume(req),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `CreateVolumeGroupSnapshot` (external-snapshotter group snapshotter).
@@ -593,7 +658,10 @@ impl CsiControllerClient {
         }
         self.require_group_snapshot().await?;
         let resp = self
-            .call(group_controller_client(self.channel()?).create_volume_group_snapshot(req))
+            .call(
+                "/csi.v1.GroupController/CreateVolumeGroupSnapshot",
+                group_controller_client(self.channel()?).create_volume_group_snapshot(req),
+            )
             .await?;
         match resp.group_snapshot {
             Some(g) if !g.group_snapshot_id.is_empty() => Ok(g),
@@ -614,9 +682,12 @@ impl CsiControllerClient {
             ));
         }
         self.require_group_snapshot().await?;
-        self.call(group_controller_client(self.channel()?).delete_volume_group_snapshot(req))
-            .await
-            .map(|_| ())
+        self.call(
+            "/csi.v1.GroupController/DeleteVolumeGroupSnapshot",
+            group_controller_client(self.channel()?).delete_volume_group_snapshot(req),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `GetVolumeGroupSnapshot`.
@@ -631,7 +702,10 @@ impl CsiControllerClient {
         }
         self.require_group_snapshot().await?;
         let resp = self
-            .call(group_controller_client(self.channel()?).get_volume_group_snapshot(req))
+            .call(
+                "/csi.v1.GroupController/GetVolumeGroupSnapshot",
+                group_controller_client(self.channel()?).get_volume_group_snapshot(req),
+            )
             .await?;
         resp.group_snapshot.ok_or_else(|| {
             ControllerError::InvalidResponse(
@@ -654,6 +728,7 @@ impl CsiControllerClient {
         }
         let group = self
             .call(
+                "/csi.v1.GroupController/GroupControllerGetCapabilities",
                 group_controller_client(self.channel()?)
                     .group_controller_get_capabilities(GroupControllerGetCapabilitiesRequest {}),
             )
@@ -1165,6 +1240,74 @@ mod tests {
         let err = client.create_volume(create_req()).await.unwrap_err();
         assert_eq!(err.status().unwrap().code(), tonic::Code::ResourceExhausted);
         assert_eq!(err.provisioning_state(true), ProvisioningState::Reschedule);
+    }
+
+    /// Sample count of `csi_sidecar_operations_seconds` for one label set.
+    fn op_count(driver: &str, method: &str, code: &str) -> u64 {
+        crate::metrics::registry()
+            .gather()
+            .iter()
+            .filter(|f| f.name() == "csi_sidecar_operations_seconds")
+            .flat_map(|f| f.get_metric().iter())
+            .filter(|m| {
+                let l = |n: &str| {
+                    m.get_label()
+                        .iter()
+                        .find(|p| p.name() == n)
+                        .map(|p| p.value().to_string())
+                        .unwrap_or_default()
+                };
+                l("driver_name") == driver
+                    && l("method_name") == method
+                    && l("grpc_status_code") == code
+            })
+            .map(|m| m.get_histogram().get_sample_count())
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn operations_are_recorded_with_driver_method_and_code() {
+        let mut f = Fake::full();
+        f.create_code = Some(tonic::Code::ResourceExhausted);
+        let (_d, client, _rec) = start(f);
+        let client = client.with_driver_name("metrics.test.csi");
+        client.create_volume(create_req()).await.unwrap_err();
+        let m = "/csi.v1.Controller/CreateVolume";
+        assert_eq!(op_count("metrics.test.csi", m, "ResourceExhausted"), 1);
+        // The capability probe ran first and succeeded.
+        assert_eq!(
+            op_count(
+                "metrics.test.csi",
+                "/csi.v1.Identity/GetPluginCapabilities",
+                "OK"
+            ),
+            1
+        );
+        let text = crate::metrics::gather_text();
+        assert!(
+            text.contains("csi_sidecar_operations_seconds_bucket"),
+            "{text}"
+        );
+        assert!(text.contains("le=\"600\""), "{text}");
+    }
+
+    #[tokio::test]
+    async fn timeout_is_recorded_as_deadline_exceeded() {
+        let mut f = Fake::full();
+        f.delay = Duration::from_secs(5);
+        let (_d, client, _rec) = start(f);
+        let client = client
+            .with_driver_name("metrics.timeout.csi")
+            .with_timeout(Duration::from_millis(200));
+        client.create_volume(create_req()).await.unwrap_err();
+        assert_eq!(
+            op_count(
+                "metrics.timeout.csi",
+                "/csi.v1.Controller/CreateVolume",
+                "DeadlineExceeded"
+            ),
+            1
+        );
     }
 
     #[tokio::test]

@@ -2813,6 +2813,7 @@ name = "kubernetes-rs-csi"
 version = "0.1.0"
 dependencies = [
  "hyper-util",
+ "prometheus",
  "prost",
  "prost-types",
  "tempfile",

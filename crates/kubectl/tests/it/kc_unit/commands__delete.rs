@@ -510,64 +510,78 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
-    async fn test_execute_from_file_nonexistent_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let result = execute_from_file(&client, "/nonexistent/file.yaml", &opts).await;
-        assert!(result.is_err());
+    #[test]
+    fn document_target_requires_kind_metadata_and_name() {
+        let v = |y: &str| serde_yaml::from_str::<serde_yaml::Value>(y).unwrap();
+        assert!(document_target(&v("metadata:\n  name: test"))
+            .unwrap_err()
+            .to_string()
+            .contains("kind"));
+        assert!(document_target(&v("kind: Pod"))
+            .unwrap_err()
+            .to_string()
+            .contains("metadata"));
+        assert!(
+            document_target(&v("kind: Pod\nmetadata:\n  namespace: default"))
+                .unwrap_err()
+                .to_string()
+                .contains("name")
+        );
+        assert_eq!(
+            document_target(&v("kind: Pod\nmetadata:\n  name: a\n  namespace: n")).unwrap(),
+            ("Pod".into(), "a".into(), Some("n".into()))
+        );
     }
 
-    #[tokio::test]
-    async fn test_delete_resource_missing_kind_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value = serde_yaml::from_str::<serde_yaml::Value>("metadata:\n  name: test").unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("kind"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_resource_missing_metadata_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value = serde_yaml::from_str::<serde_yaml::Value>("kind: Pod").unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("metadata"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_resource_missing_name_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value =
-            serde_yaml::from_str::<serde_yaml::Value>("kind: Pod\nmetadata:\n  namespace: default")
-                .unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("name"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_resource_threads_opts_unreachable() {
-        // With a valid kind/name/namespace but an unreachable server, the file
-        // path now routes through the shared opts-aware core (which performs
-        // discovery), so it must return an error rather than succeed.
-        let client = make_test_client();
-        let mut opts = DeleteOptions {
-            force: true,
-            dry_run: true,
-            ..Default::default()
-        };
-        opts.resolve();
-        let value = serde_yaml::from_str::<serde_yaml::Value>(
-            "kind: ConfigMap\nmetadata:\n  name: cm1\n  namespace: default",
-        )
-        .unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
+    // builder.go visitorResult / visitByPaths / visitBySelector argument errors.
+    #[test]
+    fn validate_inputs_matches_the_builder() {
+        let err = |a: &DeleteArgs| validate_inputs(a).unwrap_err().to_string();
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.selector = Some("app=x".into());
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.field_selector = Some("status.phase=Failed".into());
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.all = true;
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods/nginx"), &[]);
+        a.selector = Some("app=x".into());
+        assert_eq!(
+            err(&a),
+            "selectors and the all flag cannot be used when passing resource/name arguments"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.file = Some("pod.yaml".into());
+        assert_eq!(
+            err(&a),
+            "when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well"
+        );
+        let mut a = dargs(Some("pods/nginx"), &[]);
+        a.file = Some("pod.yaml".into());
+        assert_eq!(
+            err(&a),
+            "resource/name arguments cannot be provided when a path is specified"
+        );
+        // Valid shapes.
+        let mut a = dargs(None, &[]);
+        a.file = Some("pod.yaml".into());
+        a.selector = Some("app=x".into());
+        assert!(validate_inputs(&a).is_ok());
+        let mut a = dargs(Some("pods"), &[]);
+        a.selector = Some("app=x".into());
+        assert!(validate_inputs(&a).is_ok());
+        assert!(validate_inputs(&dargs(Some("pods"), &["a", "b"])).is_ok());
     }
 
     #[tokio::test]

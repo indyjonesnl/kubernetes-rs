@@ -198,50 +198,22 @@ pub fn resource_type_to_kind(resource_type: &str) -> &str {
     }
 }
 
-pub async fn execute_from_file(client: &ApiClient, file: &str, opts: &DeleteOptions) -> Result<()> {
-    // Read + split the source into its YAML documents. Empty documents (e.g. a
-    // trailing `---`) are skipped by the shared helper.
-    let documents = crate::manifest::read_documents(file)?;
-
-    let mut deleted_count = 0;
-    for value in &documents {
-        delete_resource(client, value, opts).await?;
-        deleted_count += 1;
-    }
-
-    println!("Deleted {} resource(s) from file", deleted_count);
-    Ok(())
-}
-
-pub async fn delete_resource(
-    client: &ApiClient,
-    value: &serde_yaml::Value,
-    opts: &DeleteOptions,
-) -> Result<()> {
+/// `(kind, name, namespace)` of one `-f` document.
+pub fn document_target(value: &serde_yaml::Value) -> Result<(String, String, Option<String>)> {
     let kind = value
         .get("kind")
         .and_then(|k| k.as_str())
         .context("Missing 'kind' field")?;
-
     let metadata = value.get("metadata").context("Missing 'metadata' field")?;
     let name = metadata
         .get("name")
         .and_then(|n| n.as_str())
         .context("Missing 'name' in metadata")?;
-
-    let namespace = metadata.get("namespace").and_then(|n| n.as_str());
-
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(kind).ok_or_else(|| {
-        anyhow::anyhow!(
-            "error: the server doesn't have a resource type \"{}\"",
-            kind
-        )
-    })?;
-
-    // Reuse the shared opts-aware delete core so grace-period/force/cascade/
-    // dry-run/wait all apply, exactly like the named-resource path.
-    delete_single_resource_with_mapping(client, mapping, name, namespace, opts).await
+    let ns = metadata
+        .get("namespace")
+        .and_then(|n| n.as_str())
+        .map(String::from);
+    Ok((kind.to_string(), name.to_string(), ns))
 }
 
 pub async fn execute_with_selector(
@@ -500,6 +472,41 @@ pub fn split_type_args(a: &DeleteArgs) -> Result<Vec<(String, Option<String>)>> 
     Ok(out)
 }
 
+/// The argument-shape errors `Builder.visitorResult` raises before anything is
+/// visited (cli-runtime builder.go:861-901, `visitByPaths` :1122-1135,
+/// `visitBySelector` :903-913).
+pub fn validate_inputs(a: &DeleteArgs) -> Result<()> {
+    let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
+        || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
+    let is_tuple = a.resource_type.as_deref().is_some_and(|t| t.contains('/'));
+    let has_names = !is_tuple && !a.names.is_empty();
+    if a.file.is_some() {
+        if a.resource_type.is_some() && !is_tuple {
+            anyhow::bail!(
+                "when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well"
+            );
+        }
+        if has_names {
+            anyhow::bail!("name cannot be provided when a path is specified");
+        }
+        if is_tuple {
+            anyhow::bail!("resource/name arguments cannot be provided when a path is specified");
+        }
+        return Ok(());
+    }
+    if selector_given || a.all {
+        if has_names {
+            anyhow::bail!("name cannot be provided when a selector is specified");
+        }
+        if is_tuple {
+            anyhow::bail!(
+                "selectors and the all flag cannot be used when passing resource/name arguments"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `RunDelete` / `DeleteResult` for files, names, `--all`, `-l` and
 /// `--field-selector`.
 pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Result<()> {
@@ -507,14 +514,32 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     let mut opts = opts.clone();
     opts.ignore_not_found = effective_ignore_not_found(a);
 
-    if let Some(f) = &a.file {
-        return execute_from_file(client, f, &opts).await;
-    }
+    validate_inputs(a)?;
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
     let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
         || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
     let mut targets: Vec<(crate::discovery::ResourceMapping, Option<String>, String)> = Vec::new();
-    for (t, name) in split_type_args(a)? {
+    if let Some(f) = &a.file {
+        // `visitByPaths`: every document becomes a target of the same pipeline
+        // as names and selectors, so `--ignore-not-found`, `--timeout` and the
+        // UID-aware `--wait` apply to `-f` too. Selectors are ignored with
+        // paths (visitorResult returns visitByPaths first).
+        for value in crate::manifest::read_documents(f)? {
+            let (kind, name, ns) = document_target(&value)?;
+            let ns = ns.unwrap_or_else(|| a.namespace.clone());
+            let kind = kind.as_str();
+            let m = mapper.resolve(kind).ok_or_else(|| {
+                anyhow::anyhow!("the server doesn't have a resource type \"{kind}\"")
+            })?;
+            targets.push((m.clone(), Some(ns), name));
+        }
+    }
+    let type_args = if a.file.is_some() {
+        Vec::new()
+    } else {
+        split_type_args(a)?
+    };
+    for (t, name) in type_args {
         let m = mapper
             .resolve(&t)
             .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{t}\""))?;

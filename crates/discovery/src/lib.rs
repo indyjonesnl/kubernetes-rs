@@ -1207,6 +1207,161 @@ pub fn set_runtime_config(config: Option<resource_config::ResourceConfig>) {
     *RUNTIME_CONFIG.write().unwrap_or_else(|e| e.into_inner()) = config.map(std::sync::Arc::new);
 }
 
+/// `APIResourceConfigSource` gate for `group/version` (genericapiserver.go
+/// `InstallAPIGroups` / controlplane `InstallAPIs` only install enabled
+/// versions). `true` when no `--runtime-config` was given.
+pub fn runtime_config_serves_version(group: &str, version: &str) -> bool {
+    runtime_config().is_none_or(|c| !c.version_disabled(group, version))
+}
+
+/// Per-resource gate (`apiResourceConfigSource.ResourceEnabled` in each
+/// `RESTStorageProvider.NewRESTStorage`). `resource` is the plural name with
+/// any subresource suffix already stripped.
+pub fn runtime_config_serves_resource(group: &str, version: &str, resource: &str) -> bool {
+    runtime_config().is_none_or(|c| !c.resource_disabled(group, version, resource))
+}
+
+/// Gate for a request path: `/api/v1[/...]` or `/apis/<g>/<v>[/...]`, with the
+/// optional `watch/` and `namespaces/<ns>/` prefixes. Other paths, and
+/// versions this config does not track (CRDs, aggregated APIs), are served.
+pub fn runtime_config_serves_path(path: &str) -> bool {
+    runtime_config().is_none_or(|c| config_serves_path(&c, path))
+}
+
+fn config_serves_path(config: &resource_config::ResourceConfig, path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (group, version, rest) = match segs.as_slice() {
+        ["api", v, rest @ ..] => ("", *v, rest),
+        ["apis", g, v, rest @ ..] => (*g, *v, rest),
+        _ => return true,
+    };
+    if config.version_disabled(group, version) {
+        return false;
+    }
+    let rest = match rest {
+        ["watch", r @ ..] => r,
+        r => r,
+    };
+    let resource = match rest {
+        [] => return true,
+        ["namespaces", _, res, ..] => *res,
+        [res, ..] => *res,
+    };
+    !config.resource_disabled(group, version, resource)
+}
+
+/// `(group, version)` of a per-version discovery path: `/api/<v>` or
+/// `/apis/<group>/<v>` (trailing slash allowed), the paths served by the
+/// `APIResourceList` handlers.
+pub fn resource_list_path_gv(path: &str) -> Option<(&str, &str)> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        ["api", v] => Some(("", *v)),
+        ["apis", g, v] => Some((*g, *v)),
+        _ => None,
+    }
+}
+
+/// Drop the entries of a per-version `APIResourceList` that `--runtime-config`
+/// disables. Upstream never installs a disabled resource
+/// (`apiResourceConfigSource.ResourceEnabled` in each `NewRESTStorage`), so
+/// `APIGroupVersion.InstallREST` never lists it; subresources (`pods/log`) follow
+/// their parent. Returns `true` when the document changed.
+pub fn filter_resource_list(group: &str, version: &str, list: &mut serde_json::Value) -> bool {
+    match runtime_config() {
+        Some(config) => filter_resource_list_with(&config, group, version, list),
+        None => false,
+    }
+}
+
+fn filter_resource_list_with(
+    config: &resource_config::ResourceConfig,
+    group: &str,
+    version: &str,
+    list: &mut serde_json::Value,
+) -> bool {
+    let Some(resources) = list.get_mut("resources").and_then(|r| r.as_array_mut()) else {
+        return false;
+    };
+    let before = resources.len();
+    resources.retain(|r| {
+        r["name"].as_str().is_none_or(|n| {
+            let parent = n.split('/').next().unwrap_or(n);
+            !config.resource_disabled(group, version, parent)
+        })
+    });
+    resources.len() != before
+}
+
+/// Drop the `paths` of an OpenAPI document (v2 or a v3 group-version document)
+/// that `--runtime-config` disables: upstream builds the spec from the
+/// installed web services only, so a disabled version or resource has no path.
+pub fn filter_openapi_paths(doc: &mut serde_json::Value) {
+    let Some(config) = runtime_config() else {
+        return;
+    };
+    if let Some(paths) = doc.get_mut("paths").and_then(|p| p.as_object_mut()) {
+        paths.retain(|path, _| config_serves_path(&config, path));
+    }
+}
+
+#[cfg(test)]
+mod runtime_config_gate_tests {
+    use super::*;
+
+    #[test]
+    fn path_gate() {
+        let mut c = resource_config::ResourceConfig::new();
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        c.enable_versions(&[gv("", "v1"), gv("apps", "v1"), gv("batch", "v1")]);
+        c.disable_versions(&[gv("batch", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        assert!(config_serves_path(&c, "/api/v1/namespaces/a/pods"));
+        assert!(config_serves_path(&c, "/api/v1/namespaces"));
+        assert!(config_serves_path(&c, "/apis/apps/v1/deployments"));
+        assert!(!config_serves_path(
+            &c,
+            "/apis/apps/v1/namespaces/a/daemonsets/x/status"
+        ));
+        assert!(!config_serves_path(&c, "/apis/apps/v1/watch/daemonsets"));
+        assert!(!config_serves_path(&c, "/apis/batch/v1"));
+        assert!(!config_serves_path(&c, "/apis/batch/v1/jobs"));
+        assert!(config_serves_path(&c, "/apis/example.com/v1/things"));
+        assert!(config_serves_path(&c, "/healthz"));
+    }
+
+    #[test]
+    fn list_filter_drops_disabled_resources_and_their_subresources() {
+        let mut c = resource_config::ResourceConfig::new();
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        c.enable_versions(&[gv("apps", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        let mut list = serde_json::json!({"resources": [
+            {"name": "deployments"}, {"name": "daemonsets"}, {"name": "daemonsets/status"},
+            {"name": "deployments/scale"}]});
+        assert!(filter_resource_list_with(&c, "apps", "v1", &mut list));
+        let names: Vec<&str> = list["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["deployments", "deployments/scale"]);
+        assert!(!filter_resource_list_with(&c, "apps", "v1", &mut list));
+    }
+
+    #[test]
+    fn list_path_gv() {
+        assert_eq!(resource_list_path_gv("/api/v1"), Some(("", "v1")));
+        assert_eq!(
+            resource_list_path_gv("/apis/apps/v1/"),
+            Some(("apps", "v1"))
+        );
+        assert_eq!(resource_list_path_gv("/apis/apps/v1/deployments"), None);
+        assert_eq!(resource_list_path_gv("/apis/apps"), None);
+    }
+}
+
 fn runtime_config() -> Option<std::sync::Arc<resource_config::ResourceConfig>> {
     RUNTIME_CONFIG
         .read()
@@ -1336,6 +1491,21 @@ fn resources_at_emulation_version(
     version: &str,
     emulation: kubernetes_rs_common::feature_gates::Version,
 ) -> Vec<serde_json::Value> {
+    let mut entries = resources_at_emulation_version_unconfigured(group, version, emulation);
+    // `--runtime-config`: drop disabled resources from the aggregated lists.
+    entries.retain(|e| {
+        e["resource"]
+            .as_str()
+            .is_none_or(|n| runtime_config_serves_resource(group, version, n))
+    });
+    entries
+}
+
+fn resources_at_emulation_version_unconfigured(
+    group: &str,
+    version: &str,
+    emulation: kubernetes_rs_common::feature_gates::Version,
+) -> Vec<serde_json::Value> {
     let mut entries = get_aggregated_resources_for_group_unfiltered(group, version);
     let Some(served) = emulation_served_resources_at(group, emulation) else {
         return entries;
@@ -1381,6 +1551,7 @@ fn get_api_group_names() -> Vec<(&'static str, &'static str)> {
     raw_api_group_names()
         .into_iter()
         .filter(|(group, version)| served_at_emulation_version(group, version))
+        .filter(|(group, version)| runtime_config_serves_version(group, version))
         .collect()
 }
 

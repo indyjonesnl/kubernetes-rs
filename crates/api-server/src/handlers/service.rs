@@ -363,7 +363,11 @@ pub async fn list(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut services, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut services,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
@@ -458,7 +462,11 @@ pub async fn list_all_services(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut services, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut services,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store

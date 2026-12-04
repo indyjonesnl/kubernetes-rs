@@ -168,6 +168,13 @@ pub struct StorageListWatch<S: Storage + Send + Sync + 'static> {
     storage: Arc<S>,
     prefix: String,
     pending: std::sync::Mutex<Option<kubernetes_rs_storage::WatchStream>>,
+    /// The informer's field selector, applied to the object's JSON (e.g. the
+    /// pod informer's `status.phase!=Succeeded,status.phase!=Failed`).
+    filter: Option<fn(&serde_json::Value) -> bool>,
+    /// `namespace/name` of the objects the filter let through: a filtered
+    /// watch reports an object that stops matching as DELETED and never
+    /// reports one that never matched.
+    members: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl<S: Storage + Send + Sync + 'static> StorageListWatch<S> {
@@ -176,8 +183,30 @@ impl<S: Storage + Send + Sync + 'static> StorageListWatch<S> {
             storage,
             prefix,
             pending: std::sync::Mutex::new(None),
+            filter: None,
+            members: std::sync::Mutex::new(Default::default()),
         }
     }
+
+    /// Serve only the objects `filter` accepts, as a field-selector list+watch.
+    pub fn with_filter(mut self, filter: fn(&serde_json::Value) -> bool) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+}
+
+/// `newPodInformer`'s field selector (scheduler.go:651-656):
+/// `status.phase!=Succeeded,status.phase!=Failed`.
+pub(crate) fn non_terminal_pod_json(pod: &serde_json::Value) -> bool {
+    !matches!(
+        pod.pointer("/status/phase").and_then(|p| p.as_str()),
+        Some("Succeeded") | Some("Failed")
+    )
+}
+
+fn member_key(v: &serde_json::Value) -> String {
+    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).unwrap_or("");
+    format!("{}/{}", s("/metadata/namespace"), s("/metadata/name"))
 }
 
 #[async_trait::async_trait]
@@ -192,11 +221,22 @@ where
             .watch(&self.prefix)
             .await
             .map_err(|e| anyhow::anyhow!("watch {} failed: {e}", self.prefix))?;
-        let items = self
+        let mut items = self
             .storage
             .list::<T>(&self.prefix)
             .await
             .map_err(|e| anyhow::anyhow!("list {} failed: {e}", self.prefix))?;
+        if let Some(filter) = self.filter {
+            let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+            members.clear();
+            items.retain(|item| match serde_json::to_value(item) {
+                Ok(v) if filter(&v) => {
+                    members.insert(member_key(&v));
+                    true
+                }
+                _ => false,
+            });
+        }
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(watch);
         Ok((items, "0".to_string()))
     }
@@ -216,21 +256,51 @@ where
             .take()
             .ok_or_else(|| anyhow::anyhow!("watch {} closed; re-listing", self.prefix))?;
         Ok(stream
-            .map(|item| {
-                let ev = item.map_err(|e| anyhow::anyhow!("{e}"))?;
-                let (raw, wrap): (String, fn(T) -> Ev<T>) = match ev {
-                    StoreEv::Added(_, v) => (v, Ev::Added),
-                    StoreEv::Modified(_, v) => (v, Ev::Modified),
-                    // The previous value, which is what the store removes.
-                    StoreEv::Deleted(_, v) => (v, Ev::Deleted),
-                };
-                let value: serde_json::Value = serde_json::from_str(&raw)?;
-                let rv = value
-                    .pointer("/metadata/resourceVersion")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let obj: T = serde_json::from_value(value)?;
-                Ok((wrap(obj), rv))
+            .filter_map(move |item| async move {
+                let r = (|| -> anyhow::Result<Option<(Ev<T>, Option<String>)>> {
+                    let ev = item.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let (raw, deleted, added): (String, bool, bool) = match ev {
+                        StoreEv::Added(_, v) => (v, false, true),
+                        StoreEv::Modified(_, v) => (v, false, false),
+                        // The previous value, which is what the store removes.
+                        StoreEv::Deleted(_, v) => (v, true, false),
+                    };
+                    let value: serde_json::Value = serde_json::from_str(&raw)?;
+                    let rv = value
+                        .pointer("/metadata/resourceVersion")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    // Field-selector watch semantics (cacher: an object leaving
+                    // the selector is DELETED, one entering it is ADDED, one
+                    // that never matched is not reported).
+                    let kind = match self.filter {
+                        None if deleted => Ev::Deleted as fn(T) -> Ev<T>,
+                        None if added => Ev::Added,
+                        None => Ev::Modified,
+                        Some(filter) => {
+                            let key = member_key(&value);
+                            let mut members =
+                                self.members.lock().unwrap_or_else(|e| e.into_inner());
+                            let was = members.contains(&key);
+                            let matches = !deleted && filter(&value);
+                            match (was, matches) {
+                                (false, true) => {
+                                    members.insert(key);
+                                    Ev::Added
+                                }
+                                (true, true) => Ev::Modified,
+                                (true, false) => {
+                                    members.remove(&key);
+                                    Ev::Deleted
+                                }
+                                (false, false) => return Ok(None),
+                            }
+                        }
+                    };
+                    let obj: T = serde_json::from_value(value)?;
+                    Ok(Some((kind(obj), rv)))
+                })();
+                r.transpose()
             })
             .boxed())
     }
@@ -417,6 +487,69 @@ impl VolumeReflectors {
 type PodReflector = Arc<Reflector<Pod, fn(&Pod) -> String>>;
 type NodeReflector = Arc<Reflector<Node, fn(&Node) -> String>>;
 
+/// Storage-mode pod/node listers over one [`StorageListWatch`] each (#3794):
+/// the storage-mode counterpart of the api-server pods/nodes reflectors, so a
+/// scheduling cycle never re-lists the cluster. client-go builds both listers
+/// from the one shared informer factory (`cmd/kube-scheduler/app/server.go:271-285`),
+/// and the scheduler reads from the factories' caches (`nodeLister.List`,
+/// `podLister.Pods(ns).List`); storage mode has no api-server, so the list+watch
+/// source is the in-process store itself.
+pub struct StorageListers {
+    pub(crate) pods: PodReflector,
+    pub(crate) nodes: NodeReflector,
+}
+
+impl StorageListers {
+    /// Build the pods and nodes reflectors over the store. The same
+    /// list+watch pattern as the volume informers (`StorageListWatch`); the
+    /// scheduler's run loop starts them and `wait_for_cache_sync` before it
+    /// enters its first cycle.
+    pub fn for_storage<S: Storage + Send + Sync + 'static>(storage: &Arc<S>) -> Self {
+        use kubernetes_rs_storage::build_prefix;
+        Self {
+            pods: Arc::new(Reflector::new(
+                Arc::new(
+                    StorageListWatch::new(Arc::clone(storage), build_prefix("pods", None))
+                        .with_filter(non_terminal_pod_json),
+                ),
+                pod_store_key as fn(&Pod) -> String,
+            )),
+            nodes: Arc::new(Reflector::new(
+                Arc::new(StorageListWatch::new(
+                    Arc::clone(storage),
+                    build_prefix("nodes", None),
+                )),
+                node_store_key as fn(&Node) -> String,
+            )),
+        }
+    }
+
+    /// Start every reflector's list+watch loop.
+    pub fn spawn(&self) {
+        let pods = Arc::clone(&self.pods);
+        let nodes = Arc::clone(&self.nodes);
+        tokio::spawn(async move { pods.run().await });
+        tokio::spawn(async move { nodes.run().await });
+    }
+
+    pub async fn wait_for_cache_sync(&self) {
+        tokio::join!(
+            self.pods.wait_for_cache_sync(),
+            self.nodes.wait_for_cache_sync(),
+        );
+    }
+
+    /// The pods store's current contents (what the cycle reads from).
+    pub fn pods(&self) -> Vec<Pod> {
+        self.pods.store().items()
+    }
+
+    /// The nodes store's current contents (what the cycle reads from).
+    pub fn nodes(&self) -> Vec<Node> {
+        self.nodes.store().items()
+    }
+}
+
 impl ApiBackend {
     /// `cc.InformerFactory.WaitForCacheSync` (cmd/kube-scheduler/app/server.go:278):
     /// block until every informer the scheduler reads has completed its
@@ -445,7 +578,11 @@ impl ApiBackend {
     /// nodes reflectors over `/api/v1/pods` and `/api/v1/nodes`.
     pub fn new(client: Arc<ApiClient>) -> Self {
         use kubernetes_rs_client::reflector::ApiListWatch;
-        let pods_lw = Arc::new(ApiListWatch::new(Arc::clone(&client), "/api/v1/pods"));
+        // scheduler.go:651-656 `newPodInformer`: the informer's field selector.
+        let pods_lw = Arc::new(ApiListWatch::new(
+            Arc::clone(&client),
+            "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed",
+        ));
         let nodes_lw = Arc::new(ApiListWatch::new(Arc::clone(&client), "/api/v1/nodes"));
         let pods: PodReflector =
             Arc::new(Reflector::new(pods_lw, pod_store_key as fn(&Pod) -> String));
@@ -482,26 +619,35 @@ pub enum DataPlane<S: Storage + Send + Sync + 'static> {
 }
 
 impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
-    /// List every pod in the cluster. Storage: `list(/registry/pods)`. API:
-    /// snapshot of the pods reflector store.
-    pub async fn list_pods(&self) -> Result<Vec<Pod>> {
+    /// List every pod in the cluster. Storage (with informers running, #3794):
+    /// the pods reflector store snapshot. Storage (no informers, e.g. a cycle
+    /// driven directly): `list(/registry/pods)`. API: snapshot of the pods
+    /// reflector store.
+    pub async fn list_pods(&self, listers: Option<&StorageListers>) -> Result<Vec<Pod>> {
         match self {
-            DataPlane::Storage(s) => {
-                s.list(&kubernetes_rs_storage::build_prefix("pods", None))
-                    .await
-            }
+            DataPlane::Storage(s) => match listers {
+                Some(l) => Ok(l.pods()),
+                None => {
+                    s.list(&kubernetes_rs_storage::build_prefix("pods", None))
+                        .await
+                }
+            },
             DataPlane::Api(a) => Ok(a.pods.store().items()),
         }
     }
 
-    /// List every node. Storage: `list(/registry/nodes)`. API: nodes reflector
-    /// store snapshot.
-    pub async fn list_nodes(&self) -> Result<Vec<Node>> {
+    /// List every node. Storage (with informers running, #3794): the nodes
+    /// reflector store snapshot. Storage (no informers, e.g. a cycle driven
+    /// directly): `list(/registry/nodes)`. API: nodes reflector store snapshot.
+    pub async fn list_nodes(&self, listers: Option<&StorageListers>) -> Result<Vec<Node>> {
         match self {
-            DataPlane::Storage(s) => {
-                s.list(&kubernetes_rs_storage::build_prefix("nodes", None))
-                    .await
-            }
+            DataPlane::Storage(s) => match listers {
+                Some(l) => Ok(l.nodes()),
+                None => {
+                    s.list(&kubernetes_rs_storage::build_prefix("nodes", None))
+                        .await
+                }
+            },
             DataPlane::Api(a) => Ok(a.nodes.store().items()),
         }
     }
@@ -829,6 +975,27 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
             DataPlane::Api(a) => a
                 .client
                 .get_list("/apis/resource.k8s.io/v1/resourceslices")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
+    /// List every DeviceTaintRule (`resource.k8s.io/v1alpha3`, alpha).
+    pub async fn list_device_taint_rules<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix(
+                    "devicetaintrules",
+                    None,
+                ))
+                .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1alpha3/devicetaintrules")
                 .await
                 .map_err(get_err_to_common),
         }

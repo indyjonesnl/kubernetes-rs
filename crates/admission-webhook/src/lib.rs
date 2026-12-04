@@ -8,6 +8,7 @@ pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod rules_matcher;
 pub mod service_resolver;
+pub mod side_effects;
 pub mod transport;
 pub mod webhook_match;
 
@@ -120,6 +121,107 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// transport, timeout, decode or verification failure is not a `StatusError`
 /// to client-go, so the dispatcher builds `NewServiceUnavailable` (503)
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
+/// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
+/// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
+/// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
+fn response_gvk_mismatch(api_version: &str, kind: &str) -> Option<String> {
+    if api_version == "admission.k8s.io/v1" && kind == "AdmissionReview" {
+        return None;
+    }
+    // `schema.FromAPIVersionAndKind` ignores an apiVersion that
+    // `ParseGroupVersion` rejects (more than one `/`): an empty group/version.
+    let (group, version) = match api_version.matches('/').count() {
+        0 => ("", api_version),
+        1 => api_version.split_once('/').unwrap_or_default(),
+        _ => ("", ""),
+    };
+    Some(format!(
+        "expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got {group}/{version}, Kind={kind}"
+    ))
+}
+
+/// Port of `VerifyAdmissionResponse` for a v1 review
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/request/admissionreview.go:56-100)
+/// (the `PatchType` switch of `callAttrMutatingHook`, mutating/dispatcher.go:
+/// 352-365, runs later: see [`check_patch_type`]). A failed check is an `ErrCallingWebhook`
+/// (`failed calling webhook "<name>": ...`), so the failure policy applies.
+fn verify_admission_response(
+    webhook_name: &str,
+    request_uid: &str,
+    mutating: bool,
+    resp: &AdmissionReviewResponse,
+) -> std::result::Result<(), String> {
+    let calling = |reason: String| format!("failed calling webhook \"{webhook_name}\": {reason}");
+    if resp.uid != request_uid {
+        return Err(calling(format!(
+            "expected response.uid={request_uid:?}, got {:?}",
+            resp.uid
+        )));
+    }
+    let has_patch = resp.patch.as_deref().is_some_and(|p| !p.is_empty());
+    if mutating {
+        if has_patch && resp.patch_type.is_none() {
+            return Err(calling(
+                "webhook returned response.patch but not response.patchType".into(),
+            ));
+        }
+        if !has_patch && resp.patch_type.is_some() {
+            return Err(calling(
+                "webhook returned response.patchType but not response.patch".into(),
+            ));
+        }
+        if let Some(pt) = resp.patch_type.as_deref() {
+            if pt.is_empty() {
+                return Err(calling(format!(
+                    "webhook returned invalid response.patchType of {pt:?}"
+                )));
+            }
+        }
+    } else {
+        if has_patch {
+            return Err(calling(
+                "validating webhook may not return response.patch".into(),
+            ));
+        }
+        if resp.patch_type.is_some() {
+            return Err(calling(
+                "validating webhook may not return response.patchType".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The `PatchType` switch of `callAttrMutatingHook`
+/// (mutating/dispatcher.go:352-365): only reached for an allowed response
+/// whose patch decoded to at least one operation (:331-350), so a denied
+/// response or an empty patch never fails on its patch type.
+fn check_patch_type(
+    webhook_name: &str,
+    patch_type: Option<&str>,
+) -> std::result::Result<(), String> {
+    match patch_type {
+        Some("JSONPatch") => Ok(()),
+        other => Err(format!(
+            "failed calling webhook \"{webhook_name}\": unsupported patch type {:?}",
+            other.unwrap_or_default()
+        )),
+    }
+}
+
+/// The `CallFailure` of a response that fails [`verify_admission_response`].
+fn verify_call_result(
+    webhook_name: &str,
+    request_uid: &str,
+    mutating: bool,
+    result: std::result::Result<AdmissionReviewResponse, CallFailure>,
+) -> std::result::Result<AdmissionReviewResponse, CallFailure> {
+    let resp = result?;
+    verify_admission_response(webhook_name, request_uid, mutating, &resp)
+        .map_err(|e| CallFailure::from(kubernetes_rs_common::Error::Internal(e)))?;
+    Ok(resp)
+}
+
 #[derive(Debug)]
 struct CallFailure {
     error: kubernetes_rs_common::Error,
@@ -209,14 +311,14 @@ fn observe_webhook_patch_failure(
     name: &str,
     operation: &Operation,
     elapsed: Duration,
-    calling_webhook_error: bool,
+    calling_webhook_code: Option<i32>,
     ignore_client_call_failures: bool,
 ) {
     use admission_metrics::{
         observe_webhook, observe_webhook_rejection, WebhookRejectionErrorType, STEP_ADMIT,
     };
     let op = admission_metrics::operation_label(operation);
-    if calling_webhook_error {
+    if let Some(code) = calling_webhook_code {
         let rejected = !ignore_client_call_failures;
         if rejected {
             observe_webhook_rejection(
@@ -224,10 +326,10 @@ fn observe_webhook_patch_failure(
                 STEP_ADMIT,
                 op,
                 WebhookRejectionErrorType::CallingWebhookError,
-                503,
+                code,
             );
         }
-        observe_webhook(name, elapsed, rejected, operation, STEP_ADMIT, 503);
+        observe_webhook(name, elapsed, rejected, operation, STEP_ADMIT, code);
     } else {
         observe_webhook_internal_error(name, operation, STEP_ADMIT, elapsed);
     }
@@ -627,12 +729,12 @@ impl AdmissionWebhookClient {
                 let api_version = value
                     .get("apiVersion")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("admission.k8s.io/v1")
+                    .unwrap_or("")
                     .to_string();
                 let kind = value
                     .get("kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("AdmissionReview")
+                    .unwrap_or("")
                     .to_string();
                 let response_val = value.get("response");
                 let resp = response_val
@@ -652,6 +754,14 @@ impl AdmissionWebhookClient {
                 }
             }
         };
+
+        // request/admissionreview.go:46-62 `VerifyAdmissionResponse`: the
+        // response must be an admission.k8s.io/v1 AdmissionReview.
+        if let Some(got) =
+            response_gvk_mismatch(&review_response.api_version, &review_response.kind)
+        {
+            return Err(kubernetes_rs_common::Error::Network(got).into());
+        }
 
         review_response.response.ok_or_else(|| {
             kubernetes_rs_common::Error::Network(
@@ -826,9 +936,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // Webhooks must not be able to mutate or prevent deletion of webhook
         // configuration objects, otherwise a broken webhook could lock the cluster.
         // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
-        if gvr.resource == "validatingwebhookconfigurations"
-            || gvr.resource == "mutatingwebhookconfigurations"
-        {
+        if crate::webhook_match::is_exempt_admission_configuration_resource(gvk) {
             return Ok(AdmissionResponse::Allow);
         }
 
@@ -1175,11 +1283,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let call =
                     client.call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation);
                 // `wd.ValidatingWebhookTracker.Track(do)`
-                // (validating/dispatcher.go:298-301).
+                // (validating/dispatcher.go:298-301): only the call, not the
+                // `VerifyAdmissionResponse` that follows it (:303).
                 let result = match &trackers {
                     Some(wd) => wd.validating_webhook.track(call).await,
                     None => call.await,
                 };
+                let result = verify_call_result(&webhook_name, &uid, false, result);
                 // The metrics are observed in the per-webhook goroutine
                 // (validating/dispatcher.go:174-209), so every webhook of the
                 // request is counted, not only those before the first denial.
@@ -1203,13 +1313,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // Phase 3: Collect results. Any denial or Fail-policy error rejects the request.
         let results = futures::future::join_all(handles).await;
         let mut all_warnings = Vec::new();
+        // Upstream waits for every webhook goroutine, and each `callHook`
+        // records its warnings and audit annotations before returning
+        // (validating/dispatcher.go:233-244), so a denial or a Fail-policy
+        // error must not stop the side effects of the later results. Keep the
+        // first one and return it after all results are processed.
+        let mut first_outcome: Option<Result<AdmissionResponse>> = None;
 
         for (result, (meta_name, meta_policy)) in results.into_iter().zip(handle_meta) {
             let (webhook_name, failure_policy, _uid, call_result) = match result {
                 Ok(r) => r,
                 Err(e) => {
                     error!("Webhook task panicked: {}", e);
-                    validating_task_panic(&meta_name, &meta_policy, &e.to_string())?;
+                    if let Err(err) =
+                        validating_task_panic(&meta_name, &meta_policy, &e.to_string())
+                    {
+                        first_outcome.get_or_insert(Err(err));
+                    }
                     continue;
                 }
             };
@@ -1222,6 +1342,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     );
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // validating/dispatcher.go:233-236
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // validating/dispatcher.go:238-244
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
                         let reason = response
@@ -1235,7 +1363,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             })
                             .map(|m| m.to_string())
                             .unwrap_or_else(|| format!("Denied by webhook {}", webhook_name));
-                        return Ok(AdmissionResponse::Deny(reason));
+                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(reason)));
                     }
                 }
                 Err(e) => match failure_policy {
@@ -1250,7 +1378,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             "Webhook {} failed, failing closed (Fail): {}",
                             webhook_name, e
                         );
-                        return Err(e);
+                        first_outcome.get_or_insert(Err(e));
                     }
                 },
             }
@@ -1260,7 +1388,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             info!("Validating webhooks returned warnings: {:?}", all_warnings);
         }
 
-        Ok(AdmissionResponse::Allow)
+        first_outcome.unwrap_or(Ok(AdmissionResponse::Allow))
     }
 
     /// Run mutating webhooks for an admission request
@@ -1416,9 +1544,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
     ) -> Result<(AdmissionResponse, Option<Value>, bool)> {
         // K8s exempts webhook configuration objects from admission webhooks.
         // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
-        if gvr.resource == "validatingwebhookconfigurations"
-            || gvr.resource == "mutatingwebhookconfigurations"
-        {
+        if crate::webhook_match::is_exempt_admission_configuration_resource(gvk) {
             return Ok((AdmissionResponse::Allow, object, false));
         }
 
@@ -1707,6 +1833,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `wd.MutatingWebhookTracker.Track(do)`
                     // (mutating/dispatcher.go:298-301).
                     let started = std::time::Instant::now();
+                    let request_uid = review
+                        .request
+                        .as_ref()
+                        .map(|r| r.uid.clone())
+                        .unwrap_or_default();
                     let call = self.client.call_webhook_cancellable(
                         &resolved_url,
                         &review,
@@ -1714,10 +1845,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         ca_bundle,
                         current_request_cancellation(),
                     );
+                    // Only the call is tracked; `VerifyAdmissionResponse` runs
+                    // after `Track` returns (mutating/dispatcher.go:298-314).
                     let call_result = match latency_trackers_from_context() {
                         Some(wd) => wd.mutating_webhook.track(call).await,
                         None => call.await,
                     };
+                    let call_result =
+                        verify_call_result(&webhook.name, &request_uid, true, call_result);
                     let ignore_client_call_failures =
                         matches!(webhook.failure_policy, Some(FailurePolicy::Ignore));
                     // dispatcher.go:169-191: a failed or denied call is
@@ -1778,6 +1913,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // Collect warnings
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // mutating/dispatcher.go:333-336
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // mutating/dispatcher.go:338-345
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook.name, a);
                     }
 
                     // Check if request was denied
@@ -1804,7 +1947,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // internal error (mutating/dispatcher.go:327-358).
                     let patch_outcome: std::result::Result<
                         Vec<PatchOperation>,
-                        (kubernetes_rs_common::Error, bool),
+                        (kubernetes_rs_common::Error, Option<i32>),
                     > = (|| {
                         let Some(patch_base64) = &response.patch else {
                             return Ok(Vec::new());
@@ -1819,7 +1962,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                         "Failed to decode webhook patch: {}",
                                         e
                                     )),
-                                    true,
+                                    Some(503),
                                 )
                             })?;
 
@@ -1829,7 +1972,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed to parse webhook patch as UTF-8: {}",
                                     e
                                 )),
-                                true,
+                                Some(503),
                             )
                         })?;
 
@@ -1840,33 +1983,69 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                         "Failed to parse webhook patch as JSON: {}",
                                         e
                                     )),
-                                    true,
+                                    Some(503),
                                 )
                             })?;
+
+                        // `len(patchObj) == 0` returns before the patch type is
+                        // looked at (dispatcher.go:346-348).
+                        if patches.is_empty() {
+                            return Ok(patches);
+                        }
+                        // dispatcher.go:350-353: a non-empty patch with no object to
+                        // apply it to (e.g. DELETE) is an internal error, judged
+                        // before the patch type and not a calling-webhook failure.
+                        if object.is_none() {
+                            return Err((
+                                kubernetes_rs_common::Error::Internal(format!(
+                                    "admission webhook {:?} attempted to modify the object, \
+                                     which is not supported for this operation",
+                                    webhook.name
+                                )),
+                                None,
+                            ));
+                        }
+                        // `ToStatusErr(h.Name, result.Result)` (dispatcher.go:364):
+                        // the webhook's own code, at least 400, is what the metrics
+                        // report; the fail-closed request error is `NewInternalError`.
+                        let unsupported_code = response
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.code)
+                            .unwrap_or(0)
+                            .max(400);
+                        check_patch_type(&webhook.name, response.patch_type.as_deref()).map_err(
+                            |e| {
+                                (
+                                    kubernetes_rs_common::Error::Internal(e),
+                                    Some(unsupported_code),
+                                )
+                            },
+                        )?;
 
                         // Apply patches to object
                         if let Some(ref mut obj) = object {
                             for patch in &patches {
-                                apply_json_patch(obj, patch).map_err(|e| (e, false))?;
+                                apply_json_patch(obj, patch).map_err(|e| (e, None))?;
                             }
                         }
                         Ok(patches)
                     })();
                     let patches = match patch_outcome {
                         Ok(p) => p,
-                        Err((e, calling_webhook_error)) => {
+                        Err((e, calling_webhook_code)) => {
                             observe_webhook_patch_failure(
                                 &webhook.name,
                                 operation,
                                 started.elapsed(),
-                                calling_webhook_error,
+                                calling_webhook_code,
                                 ignore_client_call_failures,
                             );
                             // An undecodable patch is an `ErrCallingWebhook`
                             // (mutating/dispatcher.go:336-339), so Ignore fails
                             // open (:207-212); the reinvocation bookkeeping
                             // (:200-203) still runs.
-                            if calling_webhook_error && ignore_client_call_failures {
+                            if calling_webhook_code.is_some() && ignore_client_call_failures {
                                 warn!(
                                     "Failed calling webhook, failing open {}: {}",
                                     webhook.name, e
@@ -3212,7 +3391,9 @@ mod tests {
 
         let patch = PatchOperation {
             op: kubernetes_rs_common::admission::PatchOp::Replace,
-            path: "/".to_string(),
+            // evanphx/json-patch v4 patch.go replace: only `""` names the root;
+            // `"/"` is the empty-named key (RFC 6901).
+            path: "".to_string(),
             value: Some(new_obj.clone()),
             from: None,
         };
@@ -5669,10 +5850,21 @@ mod dispatcher_metrics_tests {
     /// A webhook server answering every POST with `status` and the canned
     /// review (`allowed`, optional denial `code`).
     async fn serve(status: u16, allowed: bool, code: Option<i32>) -> String {
+        serve_with(status, allowed, code, None, None).await
+    }
+
+    async fn serve_with(
+        status: u16,
+        allowed: bool,
+        code: Option<i32>,
+        warnings: Option<Vec<String>>,
+        audit_annotations: Option<std::collections::HashMap<String, String>>,
+    ) -> String {
         use axum::{http::StatusCode, routing::post, Json, Router};
         let app = Router::new().route(
             "/admit",
             post(move |Json(review): Json<AdmissionReview>| async move {
+                let (warnings, audit_annotations) = (warnings.clone(), audit_annotations.clone());
                 let uid = review.request.map(|r| r.uid).unwrap_or_default();
                 let resp = AdmissionReviewResponse {
                     uid,
@@ -5686,8 +5878,8 @@ mod dispatcher_metrics_tests {
                     }),
                     patch: None,
                     patch_type: None,
-                    audit_annotations: None,
-                    warnings: None,
+                    audit_annotations,
+                    warnings,
                 };
                 (
                     StatusCode::from_u16(status).unwrap(),
@@ -5744,28 +5936,40 @@ mod dispatcher_metrics_tests {
         url: &str,
         policy: FailurePolicy,
     ) -> Result<AdmissionResponse> {
+        run_validating_many(&[(name, url, policy)]).await
+    }
+
+    async fn run_validating_many(
+        hooks: &[(&str, &str, FailurePolicy)],
+    ) -> Result<AdmissionResponse> {
+        let name = hooks[0].0;
         let storage = Arc::new(MemoryStorage::new());
         let cfg = ValidatingWebhookConfiguration {
             api_version: "admissionregistration.k8s.io/v1".into(),
             kind: "ValidatingWebhookConfiguration".into(),
             metadata: kubernetes_rs_common::types::ObjectMeta::new(name),
-            webhooks: Some(vec![ValidatingWebhook {
-                name: name.into(),
-                client_config: WebhookClientConfig {
-                    url: Some(url.into()),
-                    service: None,
-                    ca_bundle: None,
-                },
-                rules: vec![rule()],
-                failure_policy: Some(policy),
-                match_policy: None,
-                namespace_selector: None,
-                object_selector: None,
-                side_effects: SideEffectClass::None,
-                timeout_seconds: Some(2),
-                admission_review_versions: vec!["v1".into()],
-                match_conditions: None,
-            }]),
+            webhooks: Some(
+                hooks
+                    .iter()
+                    .map(|(hname, url, policy)| ValidatingWebhook {
+                        name: (*hname).into(),
+                        client_config: WebhookClientConfig {
+                            url: Some((*url).into()),
+                            service: None,
+                            ca_bundle: None,
+                        },
+                        rules: vec![rule()],
+                        failure_policy: Some(policy.clone()),
+                        match_policy: None,
+                        namespace_selector: None,
+                        object_selector: None,
+                        side_effects: SideEffectClass::None,
+                        timeout_seconds: Some(2),
+                        admission_review_versions: vec!["v1".into()],
+                        match_conditions: None,
+                    })
+                    .collect(),
+            ),
         };
         storage
             .create(
@@ -5786,6 +5990,59 @@ mod dispatcher_metrics_tests {
                 &user(),
             )
             .await
+    }
+
+    /// validating/dispatcher.go:233-244: warnings and `<webhook>/<key>` audit
+    /// annotations of the response reach the request, allowed or denied.
+    #[tokio::test]
+    async fn validating_webhook_warnings_and_audit_annotations_are_reported() {
+        let ann = std::collections::HashMap::from([("k".to_string(), "v".to_string())]);
+        let url = serve_with(200, true, None, Some(vec!["watch out".into()]), Some(ann)).await;
+        let (res, fx) =
+            side_effects::collect(run_validating("fx.example.com", &url, FailurePolicy::Fail))
+                .await;
+        assert!(matches!(res.unwrap(), AdmissionResponse::Allow));
+        assert_eq!(fx.warnings, ["watch out"]);
+        assert_eq!(
+            fx.audit_annotations,
+            [("fx.example.com/k".to_string(), "v".to_string())]
+        );
+    }
+
+    /// validating/dispatcher.go:233-244 runs in every webhook goroutine, so a
+    /// denial (or Fail-policy error) must not drop the warnings and audit
+    /// annotations of the other completed webhooks.
+    #[tokio::test]
+    async fn validating_side_effects_survive_a_denial_and_an_error() {
+        let ann = |v: &str| std::collections::HashMap::from([("k".to_string(), v.to_string())]);
+        let deny = serve_with(
+            200,
+            false,
+            None,
+            Some(vec!["denier".into()]),
+            Some(ann("d")),
+        )
+        .await;
+        let ok = serve_with(200, true, None, Some(vec!["later".into()]), Some(ann("o"))).await;
+        let (res, fx) = side_effects::collect(run_validating_many(&[
+            ("a.example.com", &deny, FailurePolicy::Fail),
+            ("b.example.com", &ok, FailurePolicy::Fail),
+        ]))
+        .await;
+        assert!(matches!(res.unwrap(), AdmissionResponse::Deny(_)));
+        assert!(fx.warnings.contains(&"denier".to_string()));
+        assert!(fx.warnings.contains(&"later".to_string()));
+        assert_eq!(fx.audit_annotations.len(), 2);
+
+        // A failing (Fail policy) webhook first: the next one still reports.
+        let bad = serve_with(500, true, None, None, None).await;
+        let (res, fx) = side_effects::collect(run_validating_many(&[
+            ("a.example.com", &bad, FailurePolicy::Fail),
+            ("b.example.com", &ok, FailurePolicy::Fail),
+        ]))
+        .await;
+        assert!(res.is_err());
+        assert_eq!(fx.warnings, ["later"]);
     }
 
     async fn run_mutating(
@@ -6601,20 +6858,54 @@ mod dispatcher_failure_policy_tests {
 
     /// A webhook server that allows and answers with `patch` (as sent).
     async fn serve_patch(patch: &'static str) -> String {
+        serve_patch_with(patch, "JSONPatch", None).await
+    }
+
+    async fn serve_patch_with(
+        patch: &'static str,
+        patch_type: &'static str,
+        code: Option<i32>,
+    ) -> String {
         use axum::{routing::post, Json, Router};
         let app = Router::new().route(
             "/admit",
             post(move |Json(review): Json<AdmissionReview>| async move {
                 let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                let status = code.map(|c| AdmissionStatus {
+                    code: Some(c),
+                    ..Default::default()
+                });
                 Json(AdmissionReview::new_response(AdmissionReviewResponse {
                     uid,
                     allowed: true,
-                    status: None::<AdmissionStatus>,
+                    status,
                     patch: Some(patch.to_string()),
-                    patch_type: Some("JSONPatch".into()),
+                    patch_type: Some(patch_type.into()),
                     audit_annotations: None,
                     warnings: None,
                 }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+        format!("http://{addr}/admit")
+    }
+
+    /// Serve `body` with `UID` replaced by the request's uid, so only the
+    /// envelope under test is wrong.
+    async fn serve_raw(body: &'static str) -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/admit",
+            post(move |Json(review): Json<AdmissionReview>| async move {
+                let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body.replace("UID", &uid),
+                )
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6779,6 +7070,76 @@ mod dispatcher_failure_policy_tests {
         );
     }
 
+    /// mutating/dispatcher.go:364: an unsupported patch type is an
+    /// `ErrCallingWebhook` whose status is `ToStatusErr(h.Name, result.Result)`:
+    /// the webhook's own code, at least 400 and 400 when none (not the 503 of an
+    /// undecodable patch). Fail closes the request; Ignore fails open.
+    #[tokio::test]
+    async fn mutating_unsupported_patch_type_reports_to_status_err_code() {
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            None,
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-fail", Some(&url), FailurePolicy::Fail).await;
+        assert!(r.is_err());
+        assert_eq!(
+            rejection("fp-m-pt-fail", "admit", "calling_webhook_error", "400"),
+            1
+        );
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            Some(422),
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-422", Some(&url), FailurePolicy::Fail).await;
+        assert!(r.is_err());
+        assert_eq!(
+            rejection("fp-m-pt-422", "admit", "calling_webhook_error", "422"),
+            1
+        );
+        let url = serve_patch_with(
+            "W3sib3AiOiJhZGQiLCJwYXRoIjoiL21ldGFkYXRhL2xhYmVscyIsInZhbHVlIjp7fX1d",
+            "MergePatch",
+            None,
+        )
+        .await;
+        let r = run_mutating("fp-m-pt-ign", Some(&url), FailurePolicy::Ignore).await;
+        assert!(r.is_ok(), "Ignore must fail open: {r:?}");
+        assert_eq!(fail_open("fp-m-pt-ign", "admit"), 1);
+    }
+
+    /// admissionreview.go:58-62: a response that is not an
+    /// admission.k8s.io/v1 AdmissionReview (wrong or MISSING apiVersion/kind)
+    /// is an invalid response, so failurePolicy applies; nothing is defaulted.
+    #[tokio::test]
+    async fn response_gvk_is_verified_under_failure_policy() {
+        let bodies: [&'static str; 4] = [
+            r#"{"apiVersion":"admission.k8s.io/v1beta1","kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"apiVersion":"admission.k8s.io/v1","kind":"Other","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+            r#"{"apiVersion":"admission.k8s.io/v1","response":{"uid":"UID","allowed":true}}"#,
+        ];
+        let ok = serve_raw(
+            r#"{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","response":{"uid":"UID","allowed":true}}"#,
+        )
+        .await;
+        let r = run_mutating("fp-gvk-ok", Some(&ok), FailurePolicy::Fail).await;
+        assert!(r.is_ok(), "a correct envelope must be accepted: {r:?}");
+        for (i, body) in bodies.into_iter().enumerate() {
+            let url = serve_raw(body).await;
+            let name = format!("fp-gvk-{i}");
+            let r = run_mutating(&name, Some(&url), FailurePolicy::Fail).await;
+            assert!(r.is_err(), "case {i} must fail closed: {r:?}");
+            let ign = format!("fp-gvk-ign-{i}");
+            let r = run_mutating(&ign, Some(&url), FailurePolicy::Ignore).await;
+            assert!(r.is_ok(), "case {i} must fail open: {r:?}");
+            assert_eq!(fail_open(&ign, "admit"), 1);
+        }
+    }
+
     /// validating/dispatcher.go:263-266, mutating/dispatcher.go:262-265: an
     /// unbuildable client is an `ErrCallingWebhook` with
     /// `NewInternalError` (500), so it honours failurePolicy.
@@ -6853,5 +7214,74 @@ fn namespace_selector_target<'a>(
         Some(n) => Some(n),
         None if gvr.resource == "namespaces" => Some(name),
         None => None,
+    }
+}
+
+#[cfg(test)]
+mod verify_response_tests {
+    use super::*;
+
+    fn resp(uid: &str, patch: Option<&str>, pt: Option<&str>) -> AdmissionReviewResponse {
+        AdmissionReviewResponse {
+            uid: uid.into(),
+            allowed: true,
+            status: None,
+            patch: patch.map(Into::into),
+            patch_type: pt.map(Into::into),
+            audit_annotations: None,
+            warnings: None,
+        }
+    }
+
+    // request/admissionreview_test.go TestVerifyAdmissionResponse (v1 cases).
+    #[test]
+    fn verifies_uid_and_patch_fields() {
+        let v = |m, r: AdmissionReviewResponse| verify_admission_response("w", "u1", m, &r);
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1", "AdmissionReview"),
+            None
+        );
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1beta1", "AdmissionReview").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got admission.k8s.io/v1beta1, Kind=AdmissionReview")
+        );
+        assert_eq!(
+            response_gvk_mismatch("admission.k8s.io/v1/extra", "AdmissionReview").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=AdmissionReview")
+        );
+        assert_eq!(
+            response_gvk_mismatch("", "").as_deref(),
+            Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=")
+        );
+        assert!(v(true, resp("u1", None, None)).is_ok());
+        assert!(v(true, resp("u1", Some("e30="), Some("JSONPatch"))).is_ok());
+        assert!(v(false, resp("u1", None, None)).is_ok());
+        let e = v(true, resp("u2", None, None)).unwrap_err();
+        assert!(
+            e.contains("expected response.uid=\"u1\", got \"u2\""),
+            "{e}"
+        );
+        assert!(v(true, resp("u1", Some("e30="), None))
+            .unwrap_err()
+            .contains("response.patch but not response.patchType"));
+        assert!(v(true, resp("u1", None, Some("JSONPatch")))
+            .unwrap_err()
+            .contains("response.patchType but not response.patch"));
+        assert!(v(true, resp("u1", Some("e30="), Some("")))
+            .unwrap_err()
+            .contains("invalid response.patchType"));
+        // The patch type itself is only judged by the dispatcher, after the
+        // patch decoded to a non-empty operation list.
+        assert!(v(true, resp("u1", Some("e30="), Some("MergePatch"))).is_ok());
+        assert!(check_patch_type("w", Some("JSONPatch")).is_ok());
+        assert!(check_patch_type("w", Some("MergePatch"))
+            .unwrap_err()
+            .contains("unsupported patch type \"MergePatch\""));
+        assert!(v(false, resp("u1", Some("e30="), None))
+            .unwrap_err()
+            .contains("validating webhook may not return response.patch"));
+        assert!(v(false, resp("u1", None, Some("JSONPatch")))
+            .unwrap_err()
+            .contains("validating webhook may not return response.patchType"));
     }
 }

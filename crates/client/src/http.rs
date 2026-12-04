@@ -85,6 +85,57 @@ pub struct ApiClient {
     /// Exec credential plugin (`exec.roundTripper`, client-go
     /// plugin/pkg/client/auth/exec/exec.go:346).
     exec_auth: Option<Arc<crate::exec_auth::Authenticator>>,
+    /// The TLS trust settings the clients above were built with, so a client
+    /// presenting an exec plugin's certificate trusts the same servers.
+    base_tls: Arc<BaseTls>,
+    /// A static client certificate/key is configured (`HasCertAuth`): it takes
+    /// precedence over the exec plugin (`UpdateTransportConfig`, exec.go:312-321).
+    static_cert_auth: bool,
+    /// The clients built for the exec plugin's current client certificate
+    /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
+    exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
+}
+
+/// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA).
+struct BaseTls {
+    insecure_skip_tls_verify: bool,
+    ca_pem: Option<Vec<u8>>,
+}
+
+/// CRUD and stream clients presenting one exec-provided client certificate.
+/// Replacing them on rotation drops the old connection pools, which is
+/// `connTracker.CloseAll()` on a rotated certificate (exec.go:326-331).
+struct ExecIdentityClients {
+    /// Certificate chain followed by key, PEM: the identity they present.
+    identity_pem: String,
+    client: Client,
+    stream_client: Client,
+}
+
+/// A reqwest client: `with_tls`'s connect timeout and keepalive, the trust
+/// settings, an optional client identity and, for CRUD, a total timeout.
+fn build_reqwest_client(
+    tls: &BaseTls,
+    identity: Option<&reqwest::Identity>,
+    total_timeout: Option<std::time::Duration>,
+) -> Result<Client> {
+    let mut builder = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(60));
+    if tls.insecure_skip_tls_verify {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(ref ca) = tls.ca_pem {
+        let cert = reqwest::Certificate::from_pem(ca)
+            .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
+        builder = builder.add_root_certificate(cert);
+    }
+    if let Some(id) = identity {
+        builder = builder.identity(id.clone());
+    }
+    if let Some(t) = total_timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().context("Failed to build HTTP client")
 }
 
 #[derive(Debug)]
@@ -132,29 +183,321 @@ fn retry_after_seconds(response: &reqwest::Response) -> i32 {
         .unwrap_or(0)
 }
 
+/// What a failed response contributes besides its body: `Retry-After` and
+/// whether it is a text response (`isTextResponse`, rest/request.go:1364-1374).
+#[derive(Clone)]
+struct ErrorMeta {
+    retry_after: i32,
+    text_response: bool,
+    /// Whether `Negotiator.Decoder` yields a decoder for the response's media
+    /// type (`transformResponse`, rest/request.go): only then does
+    /// `Result.Error` try to decode a `Status` from the body.
+    status_decoder: Option<StatusDecoder>,
+    /// `mime.ParseMediaType` failure on a non-empty `Content-Type`:
+    /// `transformResponse` returns `NewInternalError(err)`.
+    content_type_error: Option<&'static str>,
+    /// `Request.resource` / `Request.resourceName` plus the content config's
+    /// group, parsed from the request path (see [`request_target`]).
+    target: RequestTarget,
+}
+
+/// The negotiated decoders this client can run on a `Status` body
+/// (`Negotiator.Decoder`: JSON and YAML serializers).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StatusDecoder {
+    Json,
+    Yaml,
+}
+
+/// The `qualifiedResource` and `name` that `newUnstructuredResponseError`
+/// (rest/request.go:1347-1356) hands to `NewGenericServerResponse`.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct RequestTarget {
+    group: String,
+    resource: String,
+    name: String,
+}
+
+impl RequestTarget {
+    /// `GroupResource.String()` (schema/group_resource.go): `resource` or
+    /// `resource.group`.
+    fn qualified_resource(&self) -> String {
+        if self.group.is_empty() {
+            self.resource.clone()
+        } else {
+            format!("{}.{}", self.resource, self.group)
+        }
+    }
+}
+
+/// Recover what `Request.Resource(..).Name(..)` carried from the URL path
+/// (`/api/v1/...` or `/apis/<group>/<version>/...`, an optional
+/// `namespaces/<ns>/` prefix, then `<resource>[/<name>[/<subresource>]]`).
+/// Paths that are not an API resource path yield an empty target, as a request
+/// with no `Resource()` does (`len(r.resource) == 0`).
+fn request_target(path: &str) -> RequestTarget {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let (group, rest) = match segs.as_slice() {
+        ["api", _version, rest @ ..] => (String::new(), rest),
+        ["apis", group, _version, rest @ ..] => ((*group).to_string(), rest),
+        _ => return RequestTarget::default(),
+    };
+    // `namespaces/<ns>/<resource>`; but `namespaces/<ns>[/status|finalize]`
+    // is the Namespace object itself.
+    let rest = match rest {
+        ["namespaces", _ns, sub, ..] if !matches!(*sub, "status" | "finalize") => &rest[2..],
+        _ => rest,
+    };
+    match rest {
+        [] | [""] => RequestTarget::default(),
+        [resource, tail @ ..] => RequestTarget {
+            group,
+            resource: (*resource).to_string(),
+            name: tail.first().map(|n| (*n).to_string()).unwrap_or_default(),
+        },
+    }
+}
+
+impl From<i32> for ErrorMeta {
+    /// A response without a `Content-Type` is a text response.
+    fn from(retry_after: i32) -> Self {
+        Self {
+            retry_after,
+            text_response: true,
+            status_decoder: Some(StatusDecoder::Json),
+            content_type_error: None,
+            target: RequestTarget::default(),
+        }
+    }
+}
+
+/// `isTextResponse`: no `Content-Type`, or a `text/*` media type.
+fn error_meta(response: &reqwest::Response) -> ErrorMeta {
+    let text_response = match response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+    {
+        None => response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none(),
+        Some("") => true,
+        Some(ct) => parse_media_type(ct)
+            .ok()
+            .is_some_and(|m| m.starts_with("text/")),
+    };
+    // `transformResponse`: an empty `Content-Type` falls back to the client's
+    // `application/json`; otherwise `ParseMediaType` failing is an internal
+    // error and the negotiator knows JSON and YAML (the decoders this client
+    // can run). Protobuf/CBOR bodies take the generic path.
+    let ct = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .map(|h| h.to_str().unwrap_or("\u{0}"));
+    let (status_decoder, content_type_error) = match ct {
+        None | Some("") => (Some(StatusDecoder::Json), None),
+        Some(ct) => match parse_media_type(ct) {
+            Err(e) => (None, Some(e)),
+            Ok(m) if m == "application/json" => (Some(StatusDecoder::Json), None),
+            Ok(m) if m == "application/yaml" => (Some(StatusDecoder::Yaml), None),
+            Ok(_) => (None, None),
+        },
+    };
+    ErrorMeta {
+        retry_after: retry_after_seconds(response),
+        text_response,
+        status_decoder,
+        content_type_error,
+        target: request_target(response.url().path()),
+    }
+}
+
+/// `mime.ParseMediaType` (Go `mime/mediatype.go`), as `isTextResponse`
+/// (rest/request.go:1363-1374) uses it: the lower-cased media type, or `None`
+/// where Go returns an error (malformed type or parameter, duplicate
+/// parameter). RFC 2231 continuation/charset decoding is not performed; it
+/// cannot change whether the media type parses, bar a duplicate name.
+fn parse_media_type(v: &str) -> Result<String, &'static str> {
+    fn is_space(c: char) -> bool {
+        c.is_whitespace()
+    }
+    fn is_token_char(c: char) -> bool {
+        c > ' ' && c < '\u{7f}' && !"()<>@,;:\\\"/[]?=".contains(c)
+    }
+    fn consume_token(v: &str) -> (&str, &str) {
+        let end = v.find(|c: char| !is_token_char(c)).unwrap_or(v.len());
+        v.split_at(end)
+    }
+    fn consume_value(v: &str) -> (Option<String>, &str) {
+        if v.is_empty() {
+            return (None, v);
+        }
+        if !v.starts_with('"') {
+            let (t, rest) = consume_token(v);
+            return (Some(t.to_string()), rest);
+        }
+        let mut buf = String::new();
+        let mut next_is_literal = false;
+        for (i, c) in v.char_indices().skip(1) {
+            if next_is_literal {
+                buf.push(c);
+                next_is_literal = false;
+            } else if c == '"' {
+                return (Some(buf), &v[i + 1..]);
+            } else if c == '\\' {
+                next_is_literal = true;
+            } else if c != '\r' && c != '\n' {
+                buf.push(c);
+            }
+        }
+        (None, v)
+    }
+    // `consumeMediaParam`: `(key, rest)`; `None` key on a malformed parameter.
+    fn consume_param(orig: &str) -> (Option<(String, String)>, &str) {
+        let v = orig.trim_start_matches(is_space);
+        let Some(v) = v.strip_prefix(';') else {
+            return (None, orig);
+        };
+        let v = v.trim_start_matches(is_space);
+        let (param, v) = consume_token(v);
+        if param.is_empty() {
+            return (None, orig);
+        }
+        let v = v.trim_start_matches(is_space);
+        let Some(v) = v.strip_prefix('=') else {
+            return (None, orig);
+        };
+        let v = v.trim_start_matches(is_space);
+        let (value, rest) = consume_value(v);
+        match value {
+            Some(val) if !(val.is_empty() && rest == v) => {
+                (Some((param.to_ascii_lowercase(), val)), rest)
+            }
+            _ => (None, orig),
+        }
+    }
+    let end = v.find(';').unwrap_or(v.len());
+    let (base, mut rest) = v.split_at(end);
+    // `checkMediaTypeDisposition`.
+    let base = base.trim_matches(is_space);
+    let (typ, after) = consume_token(base);
+    if typ.is_empty() {
+        return Err("mime: no media type");
+    }
+    if !after.is_empty() {
+        let sub = after
+            .strip_prefix('/')
+            .ok_or("mime: expected slash after first token")?;
+        let (subtype, trailing) = consume_token(sub);
+        if subtype.is_empty() {
+            return Err("mime: expected token after slash");
+        }
+        if !trailing.is_empty() {
+            return Err("mime: unexpected content after media subtype");
+        }
+    }
+    let mut seen = std::collections::HashMap::new();
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(is_space);
+        if rest.is_empty() {
+            break;
+        }
+        let (key, after) = consume_param(rest);
+        match key {
+            None => {
+                // "Ignore trailing semicolons."
+                if after.trim_matches(is_space) == ";" {
+                    break;
+                }
+                return Err("mime: invalid media parameter");
+            }
+            Some((k, val)) => {
+                // "Duplicate parameter names are incorrect, but we allow them
+                // if they are equal." (mediatype.go:178-181)
+                if seen.get(&k).is_some_and(|prev| *prev != val) {
+                    return Err("mime: duplicate parameter name");
+                }
+                seen.insert(k, val);
+            }
+        }
+        rest = after;
+    }
+    Ok(base.to_ascii_lowercase())
+}
+
+/// `StandardErrorMessage` for an `APIStatus` (kubectl cmd/util/helpers.go:
+/// 251-258): `Unauthorized` gets its own text, then `Error from server
+/// (<reason>): <msg>`, then `Error from server: <msg>` with no reason.
+fn standard_error_message(reason: &str, message: &str) -> String {
+    match reason {
+        "Unauthorized" => format!("error: You must be logged in to the server ({message})"),
+        "" => format!("Error from server: {message}"),
+        reason => format!("Error from server ({reason}): {message}"),
+    }
+}
+
+/// `maxUnstructuredResponseTextBytes` (rest/request.go:1306).
+const MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES: usize = 2048;
+
+/// The raw failure body (`io.ReadAll(resp.Body)`, rest/request.go): bytes, not
+/// charset-decoded text; `format_status_error` caps and converts them.
+async fn error_body(response: reqwest::Response) -> Vec<u8> {
+    response
+        .bytes()
+        .await
+        .map(|b| b.to_vec())
+        .unwrap_or_default()
+}
+
 fn format_status_error(
     status: reqwest::StatusCode,
     verb: &reqwest::Method,
-    body: &str,
-    retry_after: i32,
+    body: impl AsRef<[u8]>,
+    meta: impl Into<ErrorMeta>,
 ) -> anyhow::Error {
-    use crate::api_status::{generic_reason_for_code, ApiStatusError};
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+    let body = body.as_ref();
+    use crate::api_status::{generic_message_for_code, generic_reason_for_code, ApiStatusError};
+    let ErrorMeta {
+        retry_after,
+        text_response,
+        status_decoder,
+        content_type_error,
+        target,
+    } = meta.into();
+    // `NewInternalError(err)` (errors.go:387-397) for an unparseable
+    // `Content-Type` (rest/request.go `transformResponse`).
+    if let Some(e) = content_type_error {
+        return anyhow::Error::new(ApiStatusError {
+            code: 500,
+            reason: "InternalError".to_string(),
+            message: format!("Error from server (InternalError): Internal error occurred: {e}"),
+            retry_after_seconds: Some(0),
+            causes: vec![String::new()],
+            cause_messages: vec![e.to_string()],
+        });
+    }
+    let decoded = match status_decoder {
+        Some(StatusDecoder::Json) => serde_json::from_slice::<serde_json::Value>(body).ok(),
+        Some(StatusDecoder::Yaml) => serde_yaml::from_slice::<serde_json::Value>(body).ok(),
+        None => None,
+    };
+    if let Some(v) = decoded {
         if v.get("kind").and_then(|k| k.as_str()) == Some("Status")
             && v.get("status").and_then(|s| s.as_str()) == Some("Failure")
         {
             let reason = v.get("reason").and_then(|r| r.as_str()).unwrap_or("");
-            let message = v.get("message").and_then(|m| m.as_str()).unwrap_or(body);
+            let message = v
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned());
             let code = v
                 .get("code")
                 .and_then(|c| c.as_u64())
                 .and_then(|c| u16::try_from(c).ok())
                 .unwrap_or(0);
-            let text = if reason.is_empty() {
-                format!("Error from server: {message}")
-            } else {
-                format!("Error from server ({reason}): {message}")
-            };
+            let text = standard_error_message(reason, &message);
             let (causes, cause_messages) = crate::api_status::parse_causes(&v);
             return anyhow::Error::new(ApiStatusError {
                 code,
@@ -174,15 +517,39 @@ fn format_status_error(
             });
         }
     }
+    // `newUnstructuredResponseError` (rest/request.go:1337-1362): the body is
+    // capped, and is the server message only for a text response.
+    let server_message = if text_response {
+        // `string(body[:2048])`: Go converts raw bytes, invalid UTF-8 becomes
+        // U+FFFD on use; the cap applies to the bytes, not to decoded text.
+        let end = body.len().min(MAX_UNSTRUCTURED_RESPONSE_TEXT_BYTES);
+        String::from_utf8_lossy(&body[..end]).trim().to_string()
+    } else {
+        "unknown".to_string()
+    };
+    let reason = generic_reason_for_code(status.as_u16(), verb.as_str());
+    let mut message = generic_message_for_code(status.as_u16(), &server_message);
+    // errors.go:495-499: ` (<verb> <resource>[ <name>])` once a resource is known.
+    let verb_lower = verb.as_str().to_ascii_lowercase();
+    if !target.resource.is_empty() {
+        let qualified = target.qualified_resource();
+        message = if target.name.is_empty() {
+            format!("{message} ({verb_lower} {qualified})")
+        } else {
+            format!("{message} ({verb_lower} {qualified} {})", target.name)
+        };
+    }
     anyhow::Error::new(ApiStatusError {
         code: status.as_u16(),
-        reason: generic_reason_for_code(status.as_u16(), verb.as_str()).to_string(),
-        message: format!("request failed with status {status}: {body}"),
+        reason: reason.to_string(),
+        // `StandardErrorMessage` (kubectl cmd/util/helpers.go:254-257).
+        message: standard_error_message(reason, &message),
         // `NewGenericServerResponse` always sets Details, carrying the
         // `Retry-After` header (errors.go:511-523, request.go:1245-1246).
         retry_after_seconds: Some(retry_after),
-        causes: Vec::new(),
-        cause_messages: Vec::new(),
+        // `isUnexpectedResponse`: the `UnexpectedServerResponse` cause.
+        causes: vec!["UnexpectedServerResponse".to_string()],
+        cause_messages: vec![server_message],
     })
 }
 
@@ -271,24 +638,12 @@ impl ApiClient {
         // for long-lived watches. Both get a connect-timeout and TCP keepalive
         // so a dead connection surfaces as an error instead of hanging forever
         // (#1165).
+        let base_tls = Arc::new(BaseTls {
+            insecure_skip_tls_verify,
+            ca_pem,
+        });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
-            let mut builder = Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .tcp_keepalive(std::time::Duration::from_secs(60));
-            if insecure_skip_tls_verify {
-                builder = builder.danger_accept_invalid_certs(true);
-            } else if let Some(ref ca) = ca_pem {
-                let cert = reqwest::Certificate::from_pem(ca)
-                    .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
-                builder = builder.add_root_certificate(cert);
-            }
-            if let Some(ref id) = identity {
-                builder = builder.identity(id.clone());
-            }
-            if let Some(t) = total_timeout {
-                builder = builder.timeout(t);
-            }
-            builder.build().context("Failed to build HTTP client")
+            build_reqwest_client(&base_tls, identity.as_ref(), total_timeout)
         };
 
         let client = build_client(Some(std::time::Duration::from_secs(60)))?;
@@ -306,6 +661,9 @@ impl ApiClient {
             basic_auth: None,
             extra_headers: Vec::new(),
             exec_auth: None,
+            base_tls,
+            static_cert_auth: identity.is_some(),
+            exec_identity: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -383,6 +741,9 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            base_tls: self.base_tls.clone(),
+            static_cert_auth: self.static_cert_auth,
+            exec_identity: self.exec_identity.clone(),
         }
     }
 
@@ -433,6 +794,7 @@ impl ApiClient {
     async fn with_exec_creds(
         &self,
         request: reqwest::RequestBuilder,
+        stream: bool,
     ) -> Result<(
         reqwest::RequestBuilder,
         Option<Arc<crate::exec_auth::Credentials>>,
@@ -440,20 +802,27 @@ impl ApiClient {
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
+        // `HasTokenAuth() || HasBasicAuth() || HasCertAuth()`: explicitly
+        // configured credentials win and the exec transport is not installed
+        // at all (exec.go:312-321).
+        if self.static_cert_auth || self.token.is_some() || self.basic_auth.is_some() {
+            return Ok((request, None));
+        }
+        // `roundTripper.RoundTrip` (exec.go:346-366) leaves a request that
+        // already carries an `Authorization` header alone, but the TLS
+        // certificate callback is independent of it: the plugin still supplies
+        // the client certificate for the connection.
         let has_auth = request
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.headers().contains_key(reqwest::header::AUTHORIZATION))
             .unwrap_or(false);
-        if has_auth {
-            return Ok((request, None));
-        }
         let a = auth.clone();
         let creds = tokio::task::spawn_blocking(move || a.get_creds())
             .await
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?;
-        let request = if creds.token.is_empty() {
+        let request = if creds.token.is_empty() || has_auth {
             request
         } else {
             request.header(
@@ -461,7 +830,58 @@ impl ApiClient {
                 format!("Bearer {}", creds.token),
             )
         };
-        Ok((request, Some(creds)))
+        // `UpdateTransportConfig` (exec.go:176-214) presents the plugin's client
+        // certificate on the connection: send the request through a client
+        // whose identity is it.
+        let request = match &creds.cert {
+            Some(cert) => {
+                let client = self.exec_identity_client(cert, stream)?;
+                let built = request
+                    .build()
+                    .context("building request for the exec client certificate")?;
+                reqwest::RequestBuilder::from_parts(client, built)
+            }
+            None => request,
+        };
+        // No 401 refresh for a request that carried its own `Authorization`.
+        Ok((request, (!has_auth).then_some(creds)))
+    }
+
+    /// The client presenting `cert`. A changed certificate replaces the
+    /// clients, closing the old connections (`connTracker.CloseAll`, exec.go:326).
+    fn exec_identity_client(
+        &self,
+        cert: &crate::exec_auth::ClientCert,
+        stream: bool,
+    ) -> Result<Client> {
+        let mut identity_pem = cert.certificate_pem.clone();
+        if !identity_pem.ends_with('\n') {
+            identity_pem.push('\n');
+        }
+        identity_pem.push_str(&cert.key_pem);
+        let mut guard = self.exec_identity.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_none_or(|c| c.identity_pem != identity_pem)
+        {
+            let identity = reqwest::Identity::from_pem(identity_pem.as_bytes())
+                .context("building client identity from the exec plugin's certificate")?;
+            *guard = Some(ExecIdentityClients {
+                client: build_reqwest_client(
+                    &self.base_tls,
+                    Some(&identity),
+                    Some(std::time::Duration::from_secs(60)),
+                )?,
+                stream_client: build_reqwest_client(&self.base_tls, Some(&identity), None)?,
+                identity_pem,
+            });
+        }
+        let c = guard.as_ref().expect("just set");
+        Ok(if stream {
+            c.stream_client.clone()
+        } else {
+            c.client.clone()
+        })
     }
 
     /// `RoundTrip` (exec.go:376-381), response half: a 401 makes
@@ -520,6 +940,16 @@ impl ApiClient {
     /// updated after each, `Before`/`After` :195-279). The final error
     /// carries the previous attempt's error (`WrapPreviousError`).
     async fn send_retrying(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        self.send_retrying_on(request, false).await
+    }
+
+    /// [`Self::send_retrying`] for a request built on the stream client when
+    /// `stream` (no total timeout).
+    async fn send_retrying_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
         use crate::with_retry::{AttemptError, RetryResponse, WithRetry, Wrapped};
         use std::error::Error as _;
 
@@ -533,7 +963,7 @@ impl ApiClient {
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
-        let (request, exec_creds) = self.with_exec_creds(request).await?;
+        let (request, exec_creds) = self.with_exec_creds(request, stream).await?;
         let mut retry = WithRetry::new(MAX_RETRIES);
         let mut current = request;
         // `Before` for the first attempt (with_retry.go:206-212): a backoff
@@ -616,9 +1046,25 @@ impl ApiClient {
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, GetError> {
+        self.get_with_accept(path, "").await
+    }
+
+    /// Like [`get`](Self::get), but forwards an `Accept` header (e.g. the
+    /// `meta.k8s.io` Table negotiation for human-readable `kubectl get`).
+    /// The same typed `GetError` mapping applies: 404 →
+    /// `GetError::NotFound(ApiStatusError)`, other non-2xx →
+    /// `GetError::Other(...)`.
+    pub async fn get_with_accept<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        accept: &str,
+    ) -> Result<T, GetError> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self.client.get(&url);
+        if !accept.is_empty() {
+            request = request.header("Accept", accept);
+        }
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
@@ -631,8 +1077,8 @@ impl ApiClient {
         let status = response.status();
 
         if status == StatusCode::NOT_FOUND {
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             let err = format_status_error(status, &reqwest::Method::GET, &body, retry_after);
             return Err(match err.downcast::<crate::api_status::ApiStatusError>() {
                 Ok(status_err) => GetError::NotFound(status_err),
@@ -641,8 +1087,8 @@ impl ApiClient {
         }
 
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
                 &reqwest::Method::GET,
@@ -674,7 +1120,7 @@ impl ApiClient {
         request = self.with_auth(request);
 
         let response = self
-            .send_retrying(request)
+            .send_retrying_on(request, true)
             .await
             .map_err(|e| GetError::Other(anyhow::anyhow!("Failed to send GET request: {}", e)))?;
 
@@ -684,8 +1130,8 @@ impl ApiClient {
         // (rest/request.go:Watch, :1489-1511): a typed Status error, so
         // callers can match is_gone / is_forbidden / is_expired etc.
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
                 &reqwest::Method::GET,
@@ -729,8 +1175,8 @@ impl ApiClient {
 
         let status = response.status();
         if !status.is_success() {
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return (
                 status.as_u16(),
                 Err(format_status_error(
@@ -763,8 +1209,8 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::PUT,
@@ -784,6 +1230,20 @@ impl ApiClient {
         query_params: &[(String, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<StatusCode> {
+        self.delete_with_options_value(path, query_params, body)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// `delete_with_options` that also returns the decoded response body
+    /// (the deleted object, or a `Status`), as client-go's `Helper.
+    /// DeleteWithOptions` returns it; `kubectl delete --wait` reads the UID.
+    pub async fn delete_with_options_value(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
         let mut url = format!("{}{}", self.base_url, path);
 
         if !query_params.is_empty() {
@@ -813,8 +1273,8 @@ impl ApiClient {
         let status = response.status();
 
         if !status.is_success() && status != StatusCode::NOT_FOUND {
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::DELETE,
@@ -823,7 +1283,11 @@ impl ApiClient {
             ));
         }
 
-        Ok(status)
+        if !status.is_success() {
+            return Ok((status, None));
+        }
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.
@@ -867,8 +1331,8 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
+            let retry_after = error_meta(&response);
+            let body = error_body(response).await;
             return Err(format_status_error(
                 status,
                 &reqwest::Method::PATCH,
@@ -973,6 +1437,31 @@ impl ApiClient {
 mod tests {
     use super::*;
 
+    /// `mime.ParseMediaType` cases behind `isTextResponse` (rest/request.go:1363).
+    #[test]
+    fn parse_media_type_matches_go() {
+        let ok = |v: &str| parse_media_type(v).ok();
+        assert_eq!(ok("text/plain"), Some("text/plain".into()));
+        assert_eq!(ok("Text/Plain; charset=utf-8"), Some("text/plain".into()));
+        assert_eq!(ok("text/plain; charset=\"a b\""), Some("text/plain".into()));
+        assert_eq!(ok("text/plain;"), Some("text/plain".into()));
+        assert_eq!(ok("application/json"), Some("application/json".into()));
+        // `checkMediaTypeDisposition` (mime/mediatype.go:98-104) accepts a bare
+        // token (a Content-Disposition value) with no subtype.
+        assert_eq!(ok("application"), Some("application".into()));
+        // Malformed: unterminated quote, missing value, missing '=', bad
+        // subtype, duplicate parameter, empty.
+        assert_eq!(ok("text/plain; charset=\"unterminated"), None);
+        assert_eq!(ok("text/plain; charset"), None);
+        assert_eq!(ok("text/plain; charset="), None);
+        assert_eq!(ok("text/"), None);
+        assert_eq!(ok("text/plain/x"), None);
+        assert_eq!(ok("text/plain; a=1; a=2"), None);
+        // Equal duplicates are allowed (mediatype.go:178-181).
+        assert_eq!(ok("text/plain; a=1; a=1"), Some("text/plain".into()));
+        assert_eq!(ok(""), None);
+    }
+
     #[test]
     fn test_format_status_error_already_exists() {
         let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"AlreadyExists","message":"configmaps \"f5-cm\" already exists","code":409}"#;
@@ -1012,7 +1501,7 @@ mod tests {
         let err = format_status_error(StatusCode::BAD_GATEWAY, &reqwest::Method::POST, body, 0);
         assert_eq!(
             err.to_string(),
-            "request failed with status 502 Bad Gateway: plain text gateway error"
+            "Error from server (InternalError): an error on the server (\"plain text gateway error\") has prevented the request from succeeding"
         );
     }
 
@@ -1027,7 +1516,225 @@ mod tests {
         );
         assert_eq!(
             err.to_string(),
-            "request failed with status 503 Service Unavailable: <html>503</html>"
+            "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
+        );
+    }
+
+    /// `NewGenericServerResponse` (errors.go:437-493) + `StandardErrorMessage`
+    /// (kubectl helpers.go:254-257): a 404 without a decodable `Status`
+    /// renders like a decoded `NotFound` Status.
+    /// `NewGenericServerResponse` (errors.go:495-499): the unstructured error
+    /// carries ` (<verb> <resource>[ <name>])` from `Request.resource`/`Name`.
+    #[test]
+    fn generic_error_carries_request_resource_and_name() {
+        let t = request_target;
+        let tgt = |g: &str, r: &str, n: &str| RequestTarget {
+            group: g.into(),
+            resource: r.into(),
+            name: n.into(),
+        };
+        assert_eq!(
+            t("/api/v1/namespaces/default/pods/example"),
+            tgt("", "pods", "example")
+        );
+        assert_eq!(t("/api/v1/namespaces/default/pods"), tgt("", "pods", ""));
+        assert_eq!(t("/api/v1/namespaces/ns"), tgt("", "namespaces", "ns"));
+        assert_eq!(
+            t("/api/v1/namespaces/ns/finalize"),
+            tgt("", "namespaces", "ns")
+        );
+        assert_eq!(
+            t("/apis/apps/v1/namespaces/d/deployments/web/scale"),
+            tgt("apps", "deployments", "web")
+        );
+        assert_eq!(t("/healthz"), RequestTarget::default());
+        assert_eq!(t("/api/v1"), RequestTarget::default());
+
+        let meta = |path: &str| ErrorMeta {
+            retry_after: 0,
+            text_response: true,
+            status_decoder: Some(StatusDecoder::Json),
+            content_type_error: None,
+            target: request_target(path),
+        };
+        let err = format_status_error(
+            StatusCode::NOT_FOUND,
+            &reqwest::Method::GET,
+            "",
+            meta("/api/v1/namespaces/default/pods/example"),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): the server could not find the requested resource (get pods example)"
+        );
+        let err = format_status_error(
+            StatusCode::NOT_FOUND,
+            &reqwest::Method::GET,
+            "",
+            meta("/apis/apps/v1/namespaces/d/deployments"),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): the server could not find the requested resource (get deployments.apps)"
+        );
+    }
+
+    /// `string(body[:2048])`: the cap is on raw bytes and invalid UTF-8 is
+    /// lossy-converted, never charset-decoded.
+    #[test]
+    fn generic_error_body_is_raw_bytes_capped_then_lossy() {
+        let mut body = vec![0xE9u8; 10]; // Latin-1 "é" x10: invalid UTF-8
+        body.extend(std::iter::repeat_n(b'a', 3000));
+        let err = format_status_error(StatusCode::FORBIDDEN, &reqwest::Method::GET, &body, 0);
+        let want = String::from_utf8_lossy(&body[..2048]).trim().to_string();
+        assert!(err.to_string().contains(&want), "{err}");
+        assert!(err.to_string().contains('\u{FFFD}'));
+    }
+
+    /// `Result.Error` decodes a `Status` only when a decoder was negotiated
+    /// for the response's media type; a `text/plain` JSON body is generic.
+    #[test]
+    fn status_body_with_undecodable_content_type_is_generic() {
+        let body = r#"{"kind":"Status","status":"Failure","reason":"Forbidden","message":"nope","code":403}"#;
+        let meta = |decodable: bool| ErrorMeta {
+            retry_after: 0,
+            text_response: !decodable,
+            status_decoder: decodable.then_some(StatusDecoder::Json),
+            content_type_error: None,
+            target: RequestTarget::default(),
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            body,
+            meta(true),
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): nope");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            body,
+            meta(false),
+        );
+        // Generic 403 message is the (text) server message: the raw body.
+        assert!(err.to_string().ends_with(&format!("): {body}")), "{err}");
+    }
+
+    /// YAML `Status` bodies decode through the negotiated YAML serializer; an
+    /// unparseable `Content-Type` is `NewInternalError(mimeErr)`.
+    #[test]
+    fn status_yaml_and_bad_content_type() {
+        let yaml = "kind: Status\nstatus: Failure\nreason: Forbidden\nmessage: nope\ncode: 403\n";
+        let meta = |d, e| ErrorMeta {
+            retry_after: 0,
+            text_response: false,
+            status_decoder: d,
+            content_type_error: e,
+            target: RequestTarget::default(),
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            yaml,
+            meta(Some(StatusDecoder::Yaml), None),
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): nope");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "x",
+            meta(None, parse_media_type("text/plain; a=\"b").err()),
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (InternalError): Internal error occurred: mime: invalid media parameter"
+        );
+    }
+
+    /// `StandardErrorMessage`'s Unauthorized special case (helpers.go:252-253),
+    /// for both a decoded Status and a generic 401; the error stays typed.
+    #[test]
+    fn unauthorized_renders_you_must_be_logged_in() {
+        let typed = |e: &anyhow::Error| {
+            e.downcast_ref::<crate::api_status::ApiStatusError>()
+                .is_some_and(|s| s.code == 401 && s.reason == "Unauthorized")
+        };
+        let body = r#"{"kind":"Status","status":"Failure","reason":"Unauthorized","message":"Unauthorized","code":401}"#;
+        let err = format_status_error(StatusCode::UNAUTHORIZED, &reqwest::Method::GET, body, 0);
+        assert_eq!(
+            err.to_string(),
+            "error: You must be logged in to the server (Unauthorized)"
+        );
+        assert!(typed(&err));
+        let err = format_status_error(StatusCode::UNAUTHORIZED, &reqwest::Method::GET, "", 0);
+        assert_eq!(
+            err.to_string(),
+            "error: You must be logged in to the server (the server has asked for the client to provide credentials)"
+        );
+        assert!(typed(&err));
+    }
+
+    #[test]
+    fn generic_not_found_renders_like_standard_error_message() {
+        use crate::api_status::is_not_found;
+        for body in ["", "<html>not here</html>", "{\"kind\":\"Other\"}"] {
+            let err = format_status_error(StatusCode::NOT_FOUND, &reqwest::Method::GET, body, 0);
+            assert_eq!(
+                err.to_string(),
+                "Error from server (NotFound): the server could not find the requested resource",
+                "body {body:?}"
+            );
+            assert!(is_not_found(&err));
+        }
+        // A decoded Status keeps its own message.
+        let body = r#"{"kind":"Status","status":"Failure","reason":"NotFound","message":"pods \"x\" not found","code":404}"#;
+        let err = format_status_error(StatusCode::NOT_FOUND, &reqwest::Method::GET, body, 0);
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): pods \"x\" not found"
+        );
+    }
+
+    /// `newUnstructuredResponseError`: a non-text response carries "unknown"
+    /// as the server message, a text one its trimmed, capped body.
+    #[test]
+    fn generic_error_server_message_follows_response_type() {
+        let non_text = ErrorMeta {
+            retry_after: 0,
+            text_response: false,
+            status_decoder: None,
+            content_type_error: None,
+            target: RequestTarget::default(),
+        };
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "binary junk",
+            non_text,
+        );
+        assert_eq!(err.to_string(), "Error from server (Forbidden): unknown");
+        let err = format_status_error(
+            StatusCode::FORBIDDEN,
+            &reqwest::Method::GET,
+            "  forbidden by proxy \n",
+            0,
+        );
+        assert_eq!(
+            err.to_string(),
+            "Error from server (Forbidden): forbidden by proxy"
+        );
+        // An unknown code below 500 has no reason.
+        let err = format_status_error(StatusCode::IM_A_TEAPOT, &reqwest::Method::GET, "", 0);
+        assert_eq!(
+            err.to_string(),
+            "Error from server: the server responded with the status code 418 but did not return more information"
+        );
+        // The body is capped at 2048 bytes.
+        let long = "x".repeat(5000);
+        let err = format_status_error(StatusCode::FORBIDDEN, &reqwest::Method::GET, &long, 0);
+        assert_eq!(
+            err.to_string().len(),
+            "Error from server (Forbidden): ".len() + 2048
         );
     }
 

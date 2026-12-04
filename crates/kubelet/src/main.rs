@@ -244,6 +244,12 @@ struct Args {
     /// staticPodPath). Disabled when unset.
     #[arg(long, value_name = "DIR")]
     pod_manifest_path: Option<std::path::PathBuf>,
+
+    /// Comma-separated `key=value` label pairs to add to the node (upstream
+    /// `--node-labels`, options.go:110,300-301). Applied at registration,
+    /// overwriting the default labels.
+    #[arg(long, value_delimiter = ',', value_name = "key=value")]
+    node_labels: Vec<String>,
 }
 
 /// Parse `<signal>=<duration>,...` into a map. Empty/None → empty map.
@@ -344,6 +350,43 @@ fn apply_feature_gates(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Apply the config file's `featureGates` process-wide, then validate.
+/// Port of cmd/kubelet/app/server.go: `kubeletConfigFlagPrecedence`
+/// (:405-431) keeps flag gates over file gates, and
+/// `DefaultMutableFeatureGate.SetFromMap(kc.FeatureGates)` (:204, :615) runs
+/// before `ValidateKubeletServer`, which depends on the gates.
+fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
+    let mut config = KubeletConfiguration::parse_file(path)?;
+    let flag_keys: std::collections::HashSet<&str> = args
+        .feature_gates
+        .split(',')
+        .filter_map(|kv| kv.split_once('=').map(|(k, _)| k.trim()))
+        .collect();
+    let from_file: Vec<(String, bool)> = config
+        .feature_gates
+        .iter()
+        .flatten()
+        .filter(|(k, _)| !flag_keys.contains(k.as_str()))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    // The flag value already lives in the process gates; dropping the file's
+    // entry keeps validation's DeepCopy+SetFromMap from reverting it.
+    if let Some(m) = config.feature_gates.as_mut() {
+        m.retain(|k, _| !flag_keys.contains(k.as_str()));
+    }
+    kubernetes_rs_common::feature_gates::set_from_map(&from_file)
+        .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
+    config.validate()?;
+    Ok(config)
+}
+
+/// kubelet.go:1783: the query-aware /logs/ handler needs both the (process)
+/// gate and `enableSystemLogQuery`.
+fn system_log_query_enabled(config_file: Option<&KubeletConfiguration>) -> bool {
+    config::node_log_query_gate_enabled()
+        && config_file.is_some_and(|c| c.system_log_query_enabled())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cmd = <Args as clap::CommandFactory>::command();
@@ -363,7 +406,7 @@ async fn main() -> Result<()> {
     // Load configuration file if specified
     let config_file = if let Some(config_path) = &args.config {
         info!("Loading kubelet configuration from: {}", config_path);
-        Some(KubeletConfiguration::from_file(config_path)?)
+        Some(load_config_file(&args, config_path)?)
     } else {
         None
     };
@@ -413,6 +456,16 @@ async fn main() -> Result<()> {
     let crash_loop_backoff_max = config_file
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
+
+    // --node-labels (options.go:110,300-301): parse + validate, then thread
+    // into the kubelet for the initial node registration.
+    let node_labels = config::parse_node_labels(&args.node_labels)?;
+    config::validate_node_labels(&node_labels)?;
+    // registerWithTaints (types.go:883): applied at registration.
+    let register_with_taints = config_file
+        .as_ref()
+        .and_then(|c| c.register_with_taints.clone())
+        .unwrap_or_default();
 
     // Parse etcd endpoints
     let etcd_endpoints: Vec<String> = args
@@ -478,12 +531,7 @@ async fn main() -> Result<()> {
     let enable_system_log_handler = config_file
         .as_ref()
         .is_none_or(|c| c.system_log_handler_enabled());
-    // kubelet.go:1783: the query-aware /logs/ handler needs both the gate and
-    // enableSystemLogQuery.
-    let enable_system_log_query = config::node_log_query_gate_enabled()
-        && config_file
-            .as_ref()
-            .is_some_and(|c| c.system_log_query_enabled());
+    let enable_system_log_query = system_log_query_enabled(config_file.as_ref());
     // enableProfilingHandler / enableContentionProfiling / enableDebugFlagsHandler
     // (v1beta1 defaults.go:283-288): only honoured under enableDebuggingHandlers.
     let enable_profiling_handler = config_file
@@ -587,6 +635,7 @@ async fn main() -> Result<()> {
                 info!("Connecting to etcd: {:?}", runtime_config.etcd_endpoints);
                 StorageConfig::Etcd {
                     endpoints: runtime_config.etcd_endpoints.clone(),
+                    tls: None,
                 }
             }
         };
@@ -699,7 +748,18 @@ async fn main() -> Result<()> {
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
         .with_volume_stats_agg_period(volume_stats_agg_period)
-        .with_node_status_max_images(node_status_max_images),
+        .with_node_status_max_images(node_status_max_images)
+        .with_shutdown_grace_periods(
+            config_file.as_ref().and_then(|c| c.shutdown_grace_period),
+            config_file
+                .as_ref()
+                .and_then(|c| c.shutdown_grace_period_critical_pods),
+            config_file
+                .as_ref()
+                .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
+        )
+        .with_node_labels(node_labels)
+        .with_register_with_taints(register_with_taints),
     );
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);
@@ -891,6 +951,27 @@ mod feature_gates_flag_tests {
         assert!(Args::try_parse_from(["kubelet", "--node-name", "n"]).is_err());
     }
 
+    /// `--node-labels` (options.go:110) is a `ConfigurationMap`: the comma form
+    /// and the repeated flag both accumulate into the same label map.
+    #[test]
+    fn node_labels_flag_comma_and_repeated_forms_agree() {
+        let labels = |argv: &[&str]| {
+            let mut v = vec!["kubelet", "--hostname-override", "n"];
+            v.extend_from_slice(argv);
+            config::parse_node_labels(&Args::try_parse_from(v).unwrap().node_labels).unwrap()
+        };
+        let comma = labels(&["--node-labels=environment=production,region=eu"]);
+        let repeated = labels(&[
+            "--node-labels=environment=production",
+            "--node-labels=region=eu",
+        ]);
+        assert_eq!(comma, repeated);
+        assert_eq!(comma["environment"], "production");
+        assert_eq!(comma["region"], "eu");
+        // No `=`: empty value, as ConfigurationMap.Set.
+        assert_eq!(labels(&["--node-labels=dedicated"])["dedicated"], "");
+    }
+
     /// Upstream `--feature-gates` (component-base featuregate `Set`,
     /// feature_gate.go:340-359) is applied process-wide from the flag.
     #[test]
@@ -913,5 +994,63 @@ mod feature_gates_flag_tests {
                 .contains("unrecognized feature gate: fooBarBaz"),
             "{err}"
         );
+    }
+
+    fn write_cfg(yaml: &str) -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(yaml.as_bytes()).unwrap();
+        f
+    }
+
+    const LOG_QUERY_CFG: &str = "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfeatureGates:\n  NodeLogQuery: true\nenableSystemLogQuery: true\nenableSystemLogHandler: true\n";
+
+    /// A `featureGates` entry in the config file changes runtime behaviour,
+    /// not just validation: the /logs/ query handler reads the process gate.
+    #[test]
+    #[serial]
+    fn config_file_gate_reaches_runtime() {
+        reset_to_defaults();
+        let f = write_cfg(LOG_QUERY_CFG);
+        assert!(!system_log_query_enabled(None));
+        let cfg = load_config_file(
+            &parse("--feature-gates=StorageCapacityScoring=true"),
+            f.path().to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(config::node_log_query_gate_enabled());
+        assert!(system_log_query_enabled(Some(&cfg)));
+        reset_to_defaults();
+    }
+
+    /// kubeletConfigFlagPrecedence (server.go:405-431): a gate set by flag
+    /// wins over the same gate in the file.
+    #[test]
+    #[serial]
+    fn flag_gate_wins_over_config_file_gate() {
+        reset_to_defaults();
+        let f = write_cfg(LOG_QUERY_CFG);
+        let args = parse("--feature-gates=NodeLogQuery=false");
+        apply_feature_gates(&args).unwrap();
+        // Validation fails (query without the gate) because the flag won.
+        assert!(load_config_file(&args, f.path().to_str().unwrap()).is_err());
+        assert!(!config::node_log_query_gate_enabled());
+        reset_to_defaults();
+    }
+
+    /// A bad gate in the file is rejected at startup (server.go:615-618).
+    #[test]
+    #[serial]
+    fn config_file_bad_gate_is_rejected() {
+        reset_to_defaults();
+        let f = write_cfg("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfeatureGates:\n  NoSuchGate: true\n");
+        let err =
+            load_config_file(&parse("--feature-gates="), f.path().to_str().unwrap()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unrecognized feature gate: NoSuchGate"),
+            "{err}"
+        );
+        reset_to_defaults();
     }
 }

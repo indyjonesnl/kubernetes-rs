@@ -1,0 +1,11 @@
+{
+ "json/Pod/patch-empty-string#message": {
+  "rust": "EOF while parsing a value at line 1 column 0"
+ },
+ "json/Pod/patch-garbage#message": {
+  "rust": "expected ident at line 1 column 2"
+ },
+ "strategic/Pod/patch-garbage#message": {
+  "rust": "key must be a string at line 1 column 2"
+ }
+}

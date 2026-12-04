@@ -366,7 +366,9 @@ impl Parser<'_> {
         if tok != Token::Identifier {
             return Err(format!("found '{literal}', expected: identifier"));
         }
-        validate_label_key(&literal, &Path::default()).map_err(|e| e.to_string())?;
+        // selector.go:762 validates with the parser's path, a nil `*field.Path`
+        // here, which renders as `<nil>` (Path.String, path.go:92-95).
+        validate_label_key(&literal, &Path::nil()).map_err(|e| e.to_string())?;
         let (t, _) = self.lookahead(Values);
         if (t == Token::EndOfString || t == Token::Comma)
             && operator != Some(LabelOperator::DoesNotExist)

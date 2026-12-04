@@ -72,7 +72,7 @@ impl VolumePlugin for DownwardApiPlugin {
             // `GetNodeAllocatable` (`pkg/volume/plugins.go:397`) — this is the
             // only plugin that calls it, since only a `resourceFieldRef` needs
             // the node's allocatable to default an unset limit.
-            node_allocatable: self.host.get_node_allocatable().clone(),
+            node_allocatable: self.host.get_node_allocatable(),
         }))
     }
 

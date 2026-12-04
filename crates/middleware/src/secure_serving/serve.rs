@@ -21,11 +21,14 @@
 //!
 //! Deliberate reductions, each tracked in the issue: Go cipher suites that
 //! rustls does not implement (CBC, RC4, 3DES, RSA key exchange) and
-//! `VersionTLS10`/`VersionTLS11` are rejected with an error; SNI certificates,
-//! `--permit-port-sharing` and
-//! `--permit-address-sharing` are not offered.
+//! `VersionTLS10`/`VersionTLS11` are rejected with an error.
+//! SNI certificates are offered: the names map from
+//! [`super::sni`] is resolved per connection.
+//! `--permit-port-sharing` / `--permit-address-sharing` are offered
+//! (see [`super::options`]).
 
 use super::authn::CaContent;
+use super::sni::{NamedCertKey, NamedCertResolver};
 use crate::request_header::{FrontProxyConnection, RequestHeaderConfig};
 use axum::Extension;
 use axum::Router;
@@ -40,9 +43,11 @@ use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{watch, Notify};
 use tower::Layer;
 
 /// How often the serving certificate and the client CA hints are re-read.
@@ -253,6 +258,10 @@ pub struct SecureServingInfo {
     /// The union of every client CA (`ClientCA`): the TLS layer requests a
     /// client certificate and lists these as acceptable CAs.
     pub client_cas: Vec<Arc<CaContent>>,
+    /// SNI certificates (`SNICertKeys`): the serving path serves these per
+    /// client name. Empty means the SNI machinery is off and the serving
+    /// certificate is the only certificate.
+    pub sni_cert_keys: Vec<NamedCertKey>,
 }
 
 impl SecureServingInfo {
@@ -270,6 +279,10 @@ impl SecureServingInfo {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         if let Some(c) = &self.cert {
             c.fingerprint(&mut h);
+        }
+        for nck in &self.sni_cert_keys {
+            std::fs::read(&nck.cert_file).ok().hash(&mut h);
+            std::fs::read(&nck.key_file).ok().hash(&mut h);
         }
         for ca in &self.client_cas {
             ca.current_pem().hash(&mut h);
@@ -352,6 +365,7 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
         provider.cipher_suites = suites;
     }
     let algorithms = provider.signature_verification_algorithms;
+    let provider_for_certs = provider.clone();
     let versions: &[&'static rustls::SupportedProtocolVersion] = match info.min_tls_version {
         TlsVersion::Tls12 => &[&rustls::version::TLS12, &rustls::version::TLS13],
         TlsVersion::Tls13 => &[&rustls::version::TLS13],
@@ -377,14 +391,42 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
         }
         builder.with_client_cert_verifier(Arc::new(RequestClientCertVerifier { hints, algorithms }))
     };
-    let cert = info
-        .cert
-        .as_ref()
-        .ok_or_else(|| "no serving certificate configured".to_string())?;
-    let (certs, key) = cert.load()?;
-    let mut config = builder
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("invalid serving certificate: {e}"))?;
+    let mut config = if info.sni_cert_keys.is_empty() {
+        let cert = info
+            .cert
+            .as_ref()
+            .ok_or_else(|| "no serving certificate configured".to_string())?;
+        let (certs, key) = cert.load()?;
+        builder
+            .with_single_cert(certs, key)
+            .map_err(|e| format!("invalid serving certificate: {e}"))?
+    } else {
+        // `BuildNamedCertificates` (named_certificates.go): the serving
+        // certificate (when set) is the default, followed by the SNI
+        // certificates appended in order.
+        let mut default_cert = None;
+        if let Some(cert) = info.cert.as_ref() {
+            let (certs, key) = cert.load()?;
+            default_cert = Some(Arc::new(
+                rustls::sign::CertifiedKey::from_der(certs, key, &provider_for_certs)
+                    .map_err(|e| format!("invalid serving certificate: {e}"))?,
+            ));
+        }
+        let mut sni_certs = Vec::new();
+        for (i, nck) in info.sni_cert_keys.iter().enumerate() {
+            let (certs, key) = nck.load().map_err(|e| {
+                format!("unable to build named certificate map: invalid SNI cert keypair [{i}/{:?}]: {e}", nck.name())
+            })?;
+            let certified = rustls::sign::CertifiedKey::from_der(certs, key, &provider_for_certs)
+                .map_err(|e| {
+                    format!("unable to build named certificate map: invalid SNI cert keypair [{i}/{:?}]: {e}", nck.name())
+                })?;
+            sni_certs.push((nck.clone(), Arc::new(certified)));
+        }
+        let resolver = NamedCertResolver::build(default_cert, &sni_certs)
+            .map_err(|e| format!("unable to build named certificate map: {e}"))?;
+        builder.with_cert_resolver(Arc::new(resolver))
+    };
     // enable HTTP2 for go's 1.7 HTTP Server
     config.alpn_protocols = if info.disable_http2 {
         tracing::info!("Forcing use of http/1.1 only");
@@ -562,10 +604,325 @@ where
     }
 }
 
+/// Response extension that asks the server to end the HTTP/2 connection after
+/// this response: a GOAWAY, then the connection closes once its in-flight
+/// streams finish.
+///
+/// Go's http2 server turns a handler-set `Connection: close` response header
+/// into exactly that (`http2/server.go:2601-2609`: "respect Connection ==
+/// close to mean sending a GOAWAY and tearing down the TCP connection",
+/// `rws.conn.startGracefulShutdown()`), and the header never reaches the
+/// client. hyper does the opposite: `strip_connection_headers`
+/// (`proto/h2/mod.rs`) deletes `Connection` from an HTTP/2 message and the
+/// connection stays open, so a header cannot carry the intent here. The
+/// filters set this marker instead; [`CloseOnResponse`] turns it into
+/// `Connection::graceful_shutdown` (a GOAWAY) on the connection that served
+/// the response.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CloseConnection;
+
+/// Wraps the per-connection service: when a response carries
+/// [`CloseConnection`], signal the connection task to shut the connection
+/// down gracefully (the response itself is still delivered).
+#[derive(Clone)]
+struct CloseOnResponse<S> {
+    inner: S,
+    close: Arc<Notify>,
+}
+
+impl<S, B> tower::Service<axum::http::Request<B>> for CloseOnResponse<S>
+where
+    S: tower::Service<axum::http::Request<B>, Response = axum::response::Response>,
+    S::Future: Send + 'static,
+    S::Error: Send + 'static,
+{
+    type Response = axum::response::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: axum::http::Request<B>) -> Self::Future {
+        let fut = self.inner.call(req);
+        let close = self.close.clone();
+        Box::pin(async move {
+            let resp = fut.await?;
+            if resp.extensions().get::<CloseConnection>().is_some() {
+                // `notify_one` stores a permit, so a signal raised before the
+                // connection task starts waiting is not lost.
+                close.notify_one();
+            }
+            Ok(resp)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ShutdownState {
+    Running,
+    /// Stop accepting; connections drain (`http.Server.Shutdown`).
+    Graceful,
+    /// Drop every connection now (`http.Server.Close`).
+    Shutdown,
+}
+
+struct HandleInner {
+    state: watch::Sender<ShutdownState>,
+    listening: watch::Sender<Option<Option<std::net::SocketAddr>>>,
+    connections: AtomicUsize,
+}
+
+/// Control handle of a running secure server (`stoppedCh` / `listenerStoppedCh`):
+/// the same surface the `axum_server::Handle` it replaces offered. The accept
+/// loop is ours because a per-connection GOAWAY needs the hyper connection
+/// (`Connection::graceful_shutdown`), which `axum_server` only drives from its
+/// global handle.
+#[derive(Clone)]
+pub struct ServeHandle {
+    inner: Arc<HandleInner>,
+}
+
+impl Default for ServeHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServeHandle {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(HandleInner {
+                state: watch::channel(ShutdownState::Running).0,
+                listening: watch::channel(None).0,
+                connections: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    /// Connections currently being served.
+    pub fn connection_count(&self) -> usize {
+        self.inner.connections.load(Ordering::SeqCst)
+    }
+
+    /// Drop every connection immediately.
+    pub fn shutdown(&self) {
+        self.inner.state.send_replace(ShutdownState::Shutdown);
+    }
+
+    /// Stop accepting and let the connections drain; with a duration, drop
+    /// whatever is left after it.
+    pub fn graceful_shutdown(&self, duration: Option<Duration>) {
+        self.inner.state.send_if_modified(|s| {
+            let modified = *s == ShutdownState::Running;
+            if modified {
+                *s = ShutdownState::Graceful;
+            }
+            modified
+        });
+        if let Some(d) = duration {
+            let handle = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(d).await;
+                handle.shutdown();
+            });
+        }
+    }
+
+    /// The bound address once the server listens; `None` when it never did.
+    pub async fn listening(&self) -> Option<std::net::SocketAddr> {
+        let mut rx = self.inner.listening.subscribe();
+        loop {
+            if let Some(addr) = *rx.borrow_and_update() {
+                return addr;
+            }
+            if rx.changed().await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    fn notify_listening(&self, addr: Option<std::net::SocketAddr>) {
+        self.inner.listening.send_replace(Some(addr));
+    }
+
+    /// Resolves once the state is at least `at_least`.
+    async fn wait_state(&self, at_least: ShutdownState) {
+        let mut rx = self.inner.state.subscribe();
+        let _ = rx.wait_for(|s| *s >= at_least).await;
+    }
+
+    /// Registers a connection. Called by the accept loop BEFORE the connection
+    /// task is spawned (`axum_server` does the same), so a connection that was
+    /// accepted but not yet scheduled is still counted.
+    fn track_connection(&self) -> ConnectionGuard {
+        self.inner.connections.fetch_add(1, Ordering::SeqCst);
+        ConnectionGuard(self.inner.clone())
+    }
+}
+
+struct ConnectionGuard(Arc<HandleInner>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Handle on a running secure server (`stoppedCh` / `listenerStoppedCh`).
 pub struct ServerHandle {
-    pub handle: axum_server::Handle,
+    pub handle: ServeHandle,
     pub task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+/// One connection: TLS handshake, then hyper serves it until the peer closes,
+/// the server shuts down, or a response carries [`CloseConnection`] (GOAWAY).
+async fn serve_connection(
+    tcp: tokio::net::TcpStream,
+    handler: Router,
+    acceptor: PeerCertAcceptor,
+    builder: Arc<hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>>,
+    handle: ServeHandle,
+    _guard: ConnectionGuard,
+) {
+    let local_ip = tcp.local_addr().ok().map(|a| a.ip());
+    let close = Arc::new(Notify::new());
+    let service = CloseOnResponse {
+        inner: handler,
+        close: close.clone(),
+    };
+    // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
+    // destination IP for the certificate resolver during the handshake.
+    let handshake = acceptor.accept(tcp, service);
+    let accepted = match local_ip {
+        Some(ip) => super::sni::CONNECTION_LOCAL_IP.scope(ip, handshake).await,
+        None => handshake.await,
+    };
+    let Ok((stream, service)) = accepted else {
+        return;
+    };
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let conn = builder
+        .serve_connection_with_upgrades(io, hyper_util::service::TowerToHyperService::new(service));
+    tokio::pin!(conn);
+    let mut draining = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = handle.wait_state(ShutdownState::Shutdown) => return,
+            _ = handle.wait_state(ShutdownState::Graceful), if !draining => {
+                conn.as_mut().graceful_shutdown();
+                draining = true;
+            }
+            _ = close.notified(), if !draining => {
+                // GOAWAY, then the connection ends when its streams do.
+                conn.as_mut().graceful_shutdown();
+                draining = true;
+            }
+            _ = &mut conn => return,
+        }
+    }
+}
+
+/// What `FD.Accept` retries inside `net.Listener.Accept`, never surfacing it
+/// to `Serve` (internal/poll/fd_unix.go:616-628): `EINTR`, `EAGAIN` (after the
+/// poller wait) and `ECONNABORTED` ("a socket on the listen queue was closed
+/// before we Accept()ed it; it's a silly error, so try again").
+fn is_retried_inside_accept(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionAborted
+    )
+}
+
+/// An accept error `Serve` backs off on (net/http/server.go:3429,
+/// `ne.Temporary()`): `OpError.Temporary` (net/net.go:547-552) treats
+/// `ECONNRESET` and `ECONNABORTED` from `accept` as temporary, and
+/// `Errno.Temporary()` (syscall_unix.go) is `EINTR`, `EMFILE`, `ENFILE` or a
+/// timeout. `ECONNRESET` is not retried inside `Accept`, so it reaches this
+/// backoff. Linux errno values.
+fn is_temporary_accept_error(e: &io::Error) -> bool {
+    const EMFILE: i32 = 24;
+    const ENFILE: i32 = 23;
+    matches!(
+        e.kind(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
+    ) || matches!(e.raw_os_error(), Some(EMFILE) | Some(ENFILE))
+}
+
+/// The accept loop (`http.Server.Serve`, net/http/server.go:3420-3451): one
+/// task per connection, owned by a `JoinSet` so the server only finishes once
+/// every connection task has. A temporary accept error backs off
+/// exponentially (5ms doubling, capped at 1s, reset by a successful accept); a
+/// permanent one ends the loop and is returned to [`ServerHandle::task`].
+///
+/// Deliberate divergence from Go: on a permanent accept error `Serve` returns
+/// and leaves the accepted connections running as detached goroutines. Here the
+/// connection tasks are owned by this loop (a dropped `JoinSet` would abort
+/// them), so the error triggers a hard shutdown and a join, which keeps the
+/// server task bounded instead of leaving a broken listener's connections
+/// ownerless.
+async fn accept_loop(
+    listener: tokio::net::TcpListener,
+    handler: Router,
+    acceptor: PeerCertAcceptor,
+    builder: hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    handle: ServeHandle,
+) -> io::Result<()> {
+    const MAX_ACCEPT_DELAY: Duration = Duration::from_secs(1);
+    let builder = Arc::new(builder);
+    handle.notify_listening(listener.local_addr().ok());
+    let mut connections = tokio::task::JoinSet::new();
+    let mut temp_delay = Duration::ZERO;
+    let result = loop {
+        let tcp = tokio::select! {
+            biased;
+            _ = handle.wait_state(ShutdownState::Graceful) => break Ok(()),
+            // Reap finished connection tasks as we go.
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            r = listener.accept() => match r {
+                Ok((tcp, _addr)) => tcp,
+                Err(e) if is_retried_inside_accept(&e) => continue,
+                Err(e) if is_temporary_accept_error(&e) => {
+                    temp_delay = if temp_delay.is_zero() {
+                        Duration::from_millis(5)
+                    } else {
+                        (temp_delay * 2).min(MAX_ACCEPT_DELAY)
+                    };
+                    tracing::warn!("http: Accept error: {e}; retrying in {temp_delay:?}");
+                    tokio::time::sleep(temp_delay).await;
+                    continue;
+                }
+                Err(e) => break Err(e),
+            },
+        };
+        temp_delay = Duration::ZERO;
+        // Registered before the task exists: a connection accepted just before
+        // a shutdown signal is still counted and joined below.
+        let guard = handle.track_connection();
+        connections.spawn(serve_connection(
+            tcp,
+            handler.clone(),
+            acceptor.clone(),
+            builder.clone(),
+            handle.clone(),
+            guard,
+        ));
+    };
+    // Refuse new connections right away instead of leaving them queued.
+    drop(listener);
+    // Graceful: wait for the connections to drain. A hard shutdown (or an
+    // accept failure) makes every connection task return promptly, so this is
+    // bounded either way.
+    if result.is_err() {
+        handle.shutdown();
+    }
+    while connections.join_next().await.is_some() {}
+    result
 }
 
 /// `SecureServingInfo.Serve` (secure_serving.go:~ 150): serve `handler` over
@@ -578,26 +935,28 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
     info.listener
         .set_nonblocking(true)
         .map_err(|e| format!("unable to set the listener non-blocking: {e}"))?;
-    let handle = axum_server::Handle::new();
-    let mut server = axum_server::from_tcp(
+    let listener = tokio::net::TcpListener::from_std(
         info.listener
             .try_clone()
             .map_err(|e| format!("unable to clone the listener: {e}"))?,
     )
-    .acceptor(PeerCertAcceptor::new(rustls_config.clone()))
-    .handle(handle.clone());
+    .map_err(|e| format!("unable to use the listener: {e}"))?;
+    let handle = ServeHandle::new();
+    let mut builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     if !info.disable_http2 {
         let (streams, stream_window, connection_window) =
             http2_settings(info.http2_max_streams_per_connection);
-        server
-            .http_builder()
+        builder
             .http2()
             .max_concurrent_streams(streams)
             .initial_stream_window_size(stream_window)
             .max_frame_size(stream_window)
             .initial_connection_window_size(connection_window);
     }
+    let acceptor = PeerCertAcceptor::new(rustls_config.clone());
     let reload_config = rustls_config.clone();
+    let serve_handle = handle.clone();
     let task = tokio::spawn(async move {
         let reload = async move {
             let mut last = info.fingerprint();
@@ -618,9 +977,65 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
             }
         };
         tokio::select! {
-            r = server.serve(handler.into_make_service()) => r,
+            r = accept_loop(listener, handler, acceptor, builder, serve_handle) => r,
             _ = reload => Ok(()),
         }
     });
     Ok(ServerHandle { handle, task })
+}
+
+#[cfg(test)]
+mod accept_error_tests {
+    //! `http.Server.Serve` accept-error classification (net/http/server.go:3420-3451,
+    //! internal/poll/fd_unix.go:616-628, net/net.go:547-552).
+    use super::*;
+
+    fn kind(k: io::ErrorKind) -> io::Error {
+        io::Error::from(k)
+    }
+
+    #[test]
+    fn retried_inside_accept_is_immediate() {
+        for k in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionAborted,
+        ] {
+            assert!(is_retried_inside_accept(&kind(k)), "{k:?}");
+            assert!(!is_temporary_accept_error(&kind(k)), "{k:?} has no backoff");
+        }
+    }
+
+    #[test]
+    fn connection_reset_backs_off_instead_of_spinning() {
+        // ECONNRESET reaches `Serve`, which treats it as temporary.
+        let e = kind(io::ErrorKind::ConnectionReset);
+        assert!(!is_retried_inside_accept(&e));
+        assert!(is_temporary_accept_error(&e));
+    }
+
+    #[test]
+    fn fd_exhaustion_and_timeouts_back_off() {
+        for e in [
+            io::Error::from_raw_os_error(24), // EMFILE
+            io::Error::from_raw_os_error(23), // ENFILE
+            kind(io::ErrorKind::TimedOut),
+        ] {
+            assert!(is_temporary_accept_error(&e), "{e:?}");
+            assert!(!is_retried_inside_accept(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_permanent() {
+        for k in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::NotConnected,
+        ] {
+            let e = kind(k);
+            assert!(!is_retried_inside_accept(&e), "{k:?}");
+            assert!(!is_temporary_accept_error(&e), "{k:?}");
+        }
+    }
 }

@@ -551,6 +551,167 @@ mod tests {
         assert!(status.conditions.is_none() && status.accepted_names.is_none());
     }
 
+    /// CRD whose single version's schema carries `optionalOldSelf` at the
+    /// root, in nested properties, with `additionalProperties`, and in both
+    /// the single-schema and the JSON-schema-list forms of `items`.
+    fn crd_with_optional_old_self() -> CustomResourceDefinition {
+        crd(serde_json::json!({"spec": {
+            "group": "example.com",
+            "scope": "Namespaced",
+            "names": {"plural": "widgets", "kind": "Widget"},
+            "versions": [{"name": "v1", "served": true, "storage": true,
+                "schema": {"openAPIV3Schema": {
+                    "type": "object",
+                    "x-kubernetes-validations": [
+                        {"rule": "self.rule", "optionalOldSelf": true},
+                        {"rule": "self.no_optional"}
+                    ],
+                    "properties": {
+                        "sub": {
+                            "type": "object",
+                            "x-kubernetes-validations": [{"rule": "self.sub", "optionalOldSelf": true}],
+                            "additionalProperties": {
+                                "type": "object",
+                                "x-kubernetes-validations": [{"rule": "self.map", "optionalOldSelf": true}]
+                            },
+                            "properties": {
+                                "deep": {
+                                    "type": "object",
+                                    "x-kubernetes-validations": [{"rule": "self.deep", "optionalOldSelf": false}]
+                                }
+                            }
+                        }
+                    },
+                    "items": [
+                        {"type": "object", "x-kubernetes-validations": [{"rule": "self.item_a", "optionalOldSelf": true}]},
+                        {"type": "object", "x-kubernetes-validations": [{"rule": "self.item_b", "optionalOldSelf": false}]}
+                    ]
+                }}}]
+        }}))
+    }
+
+    fn schema_json(crd: &CustomResourceDefinition) -> serde_json::Value {
+        serde_json::to_value(
+            crd.spec.versions[0]
+                .schema
+                .as_ref()
+                .and_then(|s| s.open_apiv3_schema.as_ref())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// Drop the emulation version to 1.31 (where CRDValidationRatcheting is
+    /// Beta, not locked) and disable the gate — the upstream test pattern,
+    /// since at the 1.35 default the gate is GA and locked on (strategy.go:325).
+    fn disable_ratcheting_gate() {
+        use kubernetes_rs_common::feature_gates::{
+            reset_to_defaults, set_emulation_version, set_from_str, Version,
+        };
+        reset_to_defaults();
+        set_emulation_version(Version::major_minor(1, 31)).unwrap();
+        set_from_str("CRDValidationRatcheting=false").unwrap();
+    }
+
+    /// `PrepareForCreate` with the gate off drops `optionalOldSelf` everywhere
+    /// in the version schema (strategy.go:87 + :322-341).
+    #[test]
+    #[serial_test::serial]
+    fn prepare_for_create_drops_optional_old_self_when_gate_off() {
+        disable_ratcheting_gate();
+        let mut c = crd_with_optional_old_self();
+        Strategy.prepare_for_create(&ctx(), &mut c);
+        kubernetes_rs_common::feature_gates::reset_to_defaults();
+
+        let schema = schema_json(&c);
+        assert!(
+            !schema.to_string().contains("optionalOldSelf"),
+            "optionalOldSelf not dropped: {schema}"
+        );
+        // The rule without the field is left alone.
+        let rules = schema["x-kubernetes-validations"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[1]["rule"], "self.no_optional");
+    }
+
+    /// `PrepareForUpdate` with the gate off, when the stored CRD carried no
+    /// `optionalOldSelf`: the field is dropped from the new CRD (strategy.go:116).
+    /// The stored CRD is left untouched.
+    #[test]
+    #[serial_test::serial]
+    fn prepare_for_update_drops_optional_old_self_when_old_lacks_it() {
+        disable_ratcheting_gate();
+        let old = crd_with_schema(serde_json::json!({
+            "type": "object",
+            "x-kubernetes-validations": [{"rule": "self.rule"}]
+        }));
+        let old_json = serde_json::to_string(&old).unwrap();
+        let mut new = crd_with_optional_old_self();
+        Strategy.prepare_for_update(&ctx(), &mut new, &old);
+        kubernetes_rs_common::feature_gates::reset_to_defaults();
+
+        let schema = schema_json(&new);
+        assert!(
+            !schema.to_string().contains("optionalOldSelf"),
+            "optionalOldSelf not dropped: {schema}"
+        );
+        assert_eq!(serde_json::to_string(&old).unwrap(), old_json);
+    }
+
+    /// `PrepareForUpdate` with the gate off, when the stored CRD already uses
+    /// `optionalOldSelf` (including an explicit `false`): the field survives,
+    /// because `OptionalOldSelf != nil` is the upstream predicate (strategy.go:365).
+    #[test]
+    #[serial_test::serial]
+    fn prepare_for_update_keeps_optional_old_self_when_old_has_it() {
+        disable_ratcheting_gate();
+        let old = crd_with_optional_old_self();
+        let mut new = crd_with_optional_old_self();
+        Strategy.prepare_for_update(&ctx(), &mut new, &old);
+        kubernetes_rs_common::feature_gates::reset_to_defaults();
+
+        let schema = schema_json(&new);
+        assert!(
+            schema.to_string().contains("optionalOldSelf"),
+            "optionalOldSelf dropped despite stored CRD using it: {schema}"
+        );
+    }
+
+    /// A stored CRD carrying ONLY an explicit `optionalOldSelf: false` still
+    /// counts as "has the field": the update is not dropped.
+    #[test]
+    #[serial_test::serial]
+    fn prepare_for_update_keeps_explicit_false_optional_old_self() {
+        disable_ratcheting_gate();
+        let old = crd_with_schema(serde_json::json!({
+            "type": "object",
+            "x-kubernetes-validations": [{"rule": "self.rule", "optionalOldSelf": false}]
+        }));
+        let mut new = crd_with_optional_old_self();
+        Strategy.prepare_for_update(&ctx(), &mut new, &old);
+        kubernetes_rs_common::feature_gates::reset_to_defaults();
+
+        let schema = schema_json(&new);
+        assert!(
+            schema.to_string().contains("optionalOldSelf"),
+            "optionalOldSelf dropped despite stored CRD setting it to false: {schema}"
+        );
+    }
+
+    /// With the gate on (the 1.35 default, GA and locked), nothing is dropped.
+    #[test]
+    #[serial_test::serial]
+    fn prepare_for_create_keeps_optional_old_self_when_gate_on() {
+        let mut c = crd_with_optional_old_self();
+        Strategy.prepare_for_create(&ctx(), &mut c);
+
+        let schema = schema_json(&c);
+        assert!(
+            schema.to_string().contains("optionalOldSelf"),
+            "optionalOldSelf dropped with the gate on: {schema}"
+        );
+    }
+
     /// `PrepareForUpdate` (strategy.go:91-118): old status wins, a spec
     /// change bumps the generation, a new storage version is appended after
     /// the versions already stored.

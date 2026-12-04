@@ -363,6 +363,8 @@ pub struct DataPlaneBinderEnv<'a, S: kubernetes_rs_storage::Storage + Send + Syn
     pub data: &'a DataPlane<S>,
     /// Storage mode's running volume informers (API mode owns its own).
     pub(crate) volumes: Option<&'a crate::data_plane::VolumeReflectors>,
+    /// Storage mode's running node informer (`b.nodeLister`).
+    pub(crate) listers: Option<&'a crate::data_plane::StorageListers>,
     /// Namespace of the pod being bound (scopes the PVC listing).
     pub namespace: String,
 }
@@ -409,7 +411,13 @@ impl<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> BinderEnv
         });
     }
     async fn node(&self, name: &str) -> Result<Node, String> {
-        let nodes = self.data.list_nodes().await.map_err(|e| e.to_string())?;
+        // `b.nodeLister.Get(pod.Spec.NodeName)` (binder.go:604): the informer
+        // cache, not a fresh read.
+        let nodes = self
+            .data
+            .list_nodes(self.listers)
+            .await
+            .map_err(|e| e.to_string())?;
         nodes
             .into_iter()
             .find(|n| n.metadata.name == name)

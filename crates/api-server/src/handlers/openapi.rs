@@ -951,7 +951,7 @@ fn merge_aggregated_swagger(local: serde_json::Value) -> Result<serde_json::Valu
         .unwrap_or(local))
 }
 
-/// GET /openapi/v2 and /swagger.json
+/// GET /openapi/v2 (`/swagger.json` is no longer served: apiserver/pkg/server/routes/openapi.go:47 registers `/openapi/v2` only)
 /// Returns an OpenAPI v2 (Swagger) specification.
 ///
 /// Supports both protobuf and JSON Accept headers.

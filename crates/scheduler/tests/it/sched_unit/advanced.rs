@@ -586,6 +586,26 @@ mod tests {
         );
     }
 
+    /// `util.GetHostPorts` (pkg/scheduler/util/utils.go:183-215): of the init
+    /// containers only restartable (`restartPolicy: Always`) ones run for the
+    /// Pod's whole life, so only they claim host ports; regular init
+    /// containers are finished before the app containers start.
+    #[test]
+    fn test_host_ports_count_only_restartable_init_containers() {
+        let with_init = |policy: Option<&str>| {
+            let mut c = make_container_with_host_port(8080, "TCP", "");
+            c.restart_policy = policy.map(str::to_string);
+            let spec = kubernetes_rs_common::resources::PodSpec {
+                init_containers: Some(vec![c]),
+                ..Default::default()
+            };
+            Pod::new("p", spec)
+        };
+        assert!(collect_host_ports(&with_init(None)).is_empty());
+        assert!(collect_host_ports(&with_init(Some("OnFailure"))).is_empty());
+        assert_eq!(collect_host_ports(&with_init(Some("Always"))).len(), 1);
+    }
+
     #[test]
     fn test_host_port_conflict_same_port_same_protocol_same_ip() {
         let node = make_node("node-1", "2", "4Gi");
@@ -1459,5 +1479,137 @@ mod tests {
         .unwrap();
         let got = kubernetes_rs_scheduler::advanced::pod_request_amounts(&pod);
         assert_eq!(got.get("cpu"), Some(&2000));
+    }
+}
+
+/// `Toleration.ToleratesTaint` (staging/src/k8s.io/api/core/v1/toleration.go:52-77):
+/// an empty (or absent) effect and an empty (or absent) key match any,
+/// whatever the operator; an empty operator is `Equal`, and `Equal` compares
+/// the values with absent equal to empty. With `TaintTolerationComparisonOperators`
+/// off (the 1.35 default) `Gt`/`Lt` tolerate nothing.
+mod toleration_tolerates_taint {
+    use kubernetes_rs_common::resources::{Taint, Toleration};
+    use kubernetes_rs_scheduler::advanced::toleration_matches_taint;
+
+    fn taint(key: &str, value: Option<&str>, effect: &str) -> Taint {
+        Taint {
+            key: key.into(),
+            value: value.map(str::to_string),
+            effect: effect.into(),
+            time_added: None,
+        }
+    }
+
+    fn tol(
+        key: Option<&str>,
+        op: Option<&str>,
+        value: Option<&str>,
+        effect: Option<&str>,
+    ) -> Toleration {
+        Toleration {
+            key: key.map(str::to_string),
+            operator: op.map(str::to_string),
+            value: value.map(str::to_string),
+            effect: effect.map(str::to_string),
+            toleration_seconds: None,
+        }
+    }
+
+    #[test]
+    fn empty_effect_matches_every_effect() {
+        for e in [None, Some("")] {
+            let t = tol(Some("k"), Some("Exists"), None, e);
+            assert!(toleration_matches_taint(
+                &t,
+                &taint("k", None, "PreferNoSchedule")
+            ));
+            assert!(toleration_matches_taint(&t, &taint("k", None, "NoExecute")));
+        }
+    }
+
+    #[test]
+    fn a_set_effect_must_equal_the_taints() {
+        let t = tol(Some("k"), Some("Exists"), None, Some("NoSchedule"));
+        assert!(!toleration_matches_taint(
+            &t,
+            &taint("k", None, "NoExecute")
+        ));
+    }
+
+    #[test]
+    fn empty_key_matches_every_key_with_either_operator() {
+        for key in [None, Some("")] {
+            let exists = tol(key, Some("Exists"), None, None);
+            assert!(toleration_matches_taint(
+                &exists,
+                &taint("any", Some("v"), "NoSchedule")
+            ));
+            let equal = tol(key, Some("Equal"), Some("v"), None);
+            assert!(toleration_matches_taint(
+                &equal,
+                &taint("any", Some("v"), "NoSchedule")
+            ));
+            assert!(!toleration_matches_taint(
+                &equal,
+                &taint("any", Some("w"), "NoSchedule")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_set_key_must_equal_the_taints() {
+        let t = tol(Some("a"), Some("Exists"), None, None);
+        assert!(!toleration_matches_taint(
+            &t,
+            &taint("b", None, "NoSchedule")
+        ));
+    }
+
+    #[test]
+    fn equal_treats_an_absent_value_as_empty() {
+        for v in [None, Some("")] {
+            let t = tol(Some("k"), Some("Equal"), v, None);
+            assert!(toleration_matches_taint(
+                &t,
+                &taint("k", None, "NoSchedule")
+            ));
+            assert!(toleration_matches_taint(
+                &t,
+                &taint("k", Some(""), "NoSchedule")
+            ));
+            assert!(!toleration_matches_taint(
+                &t,
+                &taint("k", Some("x"), "NoSchedule")
+            ));
+        }
+    }
+
+    #[test]
+    fn an_empty_operator_is_equal() {
+        let t = tol(Some("k"), None, Some("v"), None);
+        assert!(toleration_matches_taint(
+            &t,
+            &taint("k", Some("v"), "NoSchedule")
+        ));
+        assert!(!toleration_matches_taint(
+            &t,
+            &taint("k", Some("w"), "NoSchedule")
+        ));
+    }
+
+    #[test]
+    fn exists_ignores_the_value_and_unknown_or_comparison_operators_tolerate_nothing() {
+        let t = tol(Some("k"), Some("Exists"), Some("ignored"), None);
+        assert!(toleration_matches_taint(
+            &t,
+            &taint("k", Some("v"), "NoSchedule")
+        ));
+        for op in ["Gt", "Lt", "Foo"] {
+            let t = tol(Some("k"), Some(op), Some("1"), None);
+            assert!(!toleration_matches_taint(
+                &t,
+                &taint("k", Some("5"), "NoSchedule")
+            ));
+        }
     }
 }

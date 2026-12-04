@@ -53,6 +53,9 @@ finds.
 |---|---|---|
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
+| scheduler framework plugins (node-local) | P1 | done (`scheduler/`, 321 cases, 5 bugs fixed; see its ORACLE.md for deferred plugins) |
+| scheduler preemption (victims, PDB, node pick, eligibility) | P1 | done (`preempt/`, 54 cases, no divergence) |
+| scheduler queue ordering (PrioritySort, activeQ) | P1 | done (`schedqueue/`, 28 cases, no divergence) |
 | selectable-fields (field label whitelist, `ToSelectableFields`) | P1 | done |
 | discovery documents (`/api`, `/apis`, group/version lists, aggregated v2; content only, static default registry, no negotiation/ETag/dynamic CRDs) | P1 | done (`discovery/`, 55 requests, 296 pinned divergences, issues #4992-#4996) |
 | REST storage (generic registry `Store`: create/update/delete/deleteCollection/get, `BeforeDelete`) | P0 | in PR (`reststorage/`, 400 scenarios / 1695 steps over real `Store` + embedded etcd3; 2 fixed, 58 steps pinned (error rendering, #4800); ConfigMap with a test strategy only: no list/watch, continue tokens, watch-cache reads, key validation or real per-resource strategies) |

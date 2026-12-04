@@ -19,7 +19,7 @@ pub mod topology;
 use futures::StreamExt;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_storage::api_storage::ApiStorage;
-use kubernetes_rs_storage::{Storage, StorageBackend, WorkQueue, RECONCILE_ALL_SENTINEL};
+use kubernetes_rs_storage::{Storage, StorageBackend};
 use proxy::KubeProxy;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -30,6 +30,12 @@ use tracing::{info, warn};
 pub struct KubeProxyConfig {
     pub node_name: String,
     pub sync_interval: u64,
+    /// `iptables.minSyncPeriod` in milliseconds (defaults.go:227, 1s): the
+    /// minimum time between two proxier syncs (`BoundedFrequencyRunner`).
+    pub min_sync_period_ms: u64,
+    /// `iptables.syncPeriod` in milliseconds (defaults.go:226, 30s): how soon
+    /// a failed sync is retried (`NewBoundedFrequencyRunner`'s retry interval).
+    pub sync_period_ms: u64,
     /// ClusterIP CIDR — must match the apiserver's
     /// `--service-cluster-ip-range`. Defaults to k8s' `10.96.0.0/12`.
     /// Used to scope POSTROUTING MASQUERADE so it doesn't fire on
@@ -72,6 +78,8 @@ impl Default for KubeProxyConfig {
         Self {
             node_name: String::new(),
             sync_interval: 1,
+            min_sync_period_ms: 1_000,
+            sync_period_ms: 30_000,
             cluster_cidr: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
@@ -324,29 +332,58 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
 
     let sync_interval = tokio::time::Duration::from_secs(config.sync_interval);
 
-    let queue = WorkQueue::new();
-
-    let worker_queue = queue.clone();
-    let worker_proxy = Arc::clone(&kube_proxy);
-    let worker_health = health.clone();
-    tokio::spawn(async move {
-        info!("Kube-proxy worker started");
-        while let Some(key) = worker_queue.get().await {
-            info!("Kube-proxy worker processing key: {}", key);
-            match worker_proxy.lock().await.sync().await {
-                Ok(()) => {
-                    // Updated only after successful dataplane sync (proxier.go:1521-1522).
-                    worker_health.updated("IPv4");
-                    worker_queue.forget(&key).await;
+    // `proxier.syncRunner` (iptables/proxier.go:313): governs calls to
+    // syncProxyRules. A failed sync is retried after `syncPeriod`; a full
+    // resync happens at least every `FullSyncPeriod` (proxyutil, 1h).
+    let sync_runner = {
+        let proxy = Arc::clone(&kube_proxy);
+        let health = health.clone();
+        let min = std::time::Duration::from_millis(config.min_sync_period_ms);
+        let retry = std::time::Duration::from_millis(config.sync_period_ms);
+        Arc::new(runner::BoundedFrequencyRunner::new(
+            "sync-runner",
+            move || {
+                let proxy = Arc::clone(&proxy);
+                let health = health.clone();
+                async move {
+                    match proxy.lock().await.sync().await {
+                        Ok(()) => {
+                            // Updated only after successful dataplane sync (proxier.go:1521-1522).
+                            health.updated("IPv4");
+                            Ok(())
+                        }
+                        Err(e) => {
+                            tracing::error!("sync error: {}", e);
+                            Err(e.to_string())
+                        }
+                    }
                 }
-                Err(e) => {
-                    tracing::error!("sync error: {}", e);
-                    worker_queue.requeue_rate_limited(key.clone()).await;
-                }
-            }
-            worker_queue.done(&key).await;
+            },
+            min,
+            retry.max(min),
+            FULL_SYNC_PERIOD,
+        ))
+    };
+    // `SyncLoop` (proxier.go:532-541): synthesize the "last change queued"
+    // time while the watches are syncing, then run the runner.
+    queue_sync_metrics();
+    {
+        let sync_runner = Arc::clone(&sync_runner);
+        tokio::spawn(async move {
+            info!("Kube-proxy sync runner started");
+            sync_runner.loop_(std::future::pending()).await;
+        });
+    }
+    // `Proxier.Sync` (proxier.go:523-529).
+    let request_sync = {
+        let sync_runner = Arc::clone(&sync_runner);
+        let health = health.clone();
+        move || {
+            health.queued_update("IPv4");
+            queue_sync_metrics();
+            sync_runner.run();
         }
-    });
+    };
 
     // SIGTERM is what `docker stop` (and Kubernetes pod termination) sends.
     // Without an explicit handler, tokio just lets the process get killed
@@ -356,7 +393,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
         .expect("install SIGTERM handler");
 
     loop {
-        queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+        sync_runner.run();
 
         // Watch services, endpoints, AND endpointslices for fast iptables updates.
         // K8s kube-proxy watches all three resource types to react immediately
@@ -413,15 +450,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            {
-                                health.queued_update("IPv4");
-                                serve_metrics::set_to_current_time(
-                                    &serve_metrics::kube_proxy_metrics()
-                                        .sync_proxy_rules_last_queued_timestamp
-                                        .with_label_values(&["IPv4"]),
-                                );
-                            }
-                            queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+                            request_sync();
                         }
                         Some(Err(e)) => {
                             tracing::warn!("Service watch error: {}, reconnecting", e);
@@ -437,15 +466,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            {
-                                health.queued_update("IPv4");
-                                serve_metrics::set_to_current_time(
-                                    &serve_metrics::kube_proxy_metrics()
-                                        .sync_proxy_rules_last_queued_timestamp
-                                        .with_label_values(&["IPv4"]),
-                                );
-                            }
-                            queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+                            request_sync();
                         }
                         Some(Err(e)) => {
                             tracing::warn!("Endpoints watch error: {}, reconnecting", e);
@@ -461,15 +482,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            {
-                                health.queued_update("IPv4");
-                                serve_metrics::set_to_current_time(
-                                    &serve_metrics::kube_proxy_metrics()
-                                        .sync_proxy_rules_last_queued_timestamp
-                                        .with_label_values(&["IPv4"]),
-                                );
-                            }
-                            queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+                            request_sync();
                         }
                         Some(Err(e)) => {
                             tracing::warn!("EndpointSlice watch error: {}, reconnecting", e);
@@ -485,15 +498,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            {
-                                health.queued_update("IPv4");
-                                serve_metrics::set_to_current_time(
-                                    &serve_metrics::kube_proxy_metrics()
-                                        .sync_proxy_rules_last_queued_timestamp
-                                        .with_label_values(&["IPv4"]),
-                                );
-                            }
-                            queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+                            request_sync();
                         }
                         Some(Err(e)) => {
                             tracing::warn!("Pod watch error: {}, reconnecting", e);
@@ -506,7 +511,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     }
                 }
                 _ = resync.tick() => {
-                    queue.add(RECONCILE_ALL_SENTINEL.into()).await;
+                    sync_runner.run();
                 }
                 _ = tokio::signal::ctrl_c() => {
                     info!("Received SIGINT — shutting down");
@@ -519,6 +524,20 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
             }
         }
     }
+}
+
+/// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go): the longest a proxier
+/// goes without a full resync.
+const FULL_SYNC_PERIOD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// `metrics.SyncProxyRulesLastQueuedTimestamp...SetToCurrentTime()`
+/// (iptables/proxier.go:527,539).
+fn queue_sync_metrics() {
+    serve_metrics::set_to_current_time(
+        &serve_metrics::kube_proxy_metrics()
+            .sync_proxy_rules_last_queued_timestamp
+            .with_label_values(&["IPv4"]),
+    );
 }
 
 fn check_iptables() -> anyhow::Result<()> {

@@ -223,8 +223,11 @@ async fn handlers_enqueue_only_live_jobs_that_need_cleanup() {
     c.on_job_event(&StoreEvent::Added(finished.clone())).await;
     assert_eq!(c.queue().len().await, 1);
     // Same key: the queue dedups.
-    c.on_job_event(&StoreEvent::Modified(finished.clone()))
-        .await;
+    c.on_job_event(&StoreEvent::Modified {
+        old: None,
+        new: finished.clone(),
+    })
+    .await;
     assert_eq!(c.queue().len().await, 1);
 
     let c = TTLAfterFinishedController::new(Arc::new(MemoryStorage::new()));
@@ -234,7 +237,11 @@ async fn handlers_enqueue_only_live_jobs_that_need_cleanup() {
         .await;
     let mut deleting = finished.clone();
     deleting.metadata.deletion_timestamp = Some(now);
-    c.on_job_event(&StoreEvent::Modified(deleting)).await;
+    c.on_job_event(&StoreEvent::Modified {
+        old: None,
+        new: deleting,
+    })
+    .await;
     c.on_job_event(&StoreEvent::Deleted(finished)).await;
     assert_eq!(c.queue().len().await, 0);
 }

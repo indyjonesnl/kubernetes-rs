@@ -83,6 +83,7 @@ mod sidecar_containers_test;
 mod static_pod_defaults_test;
 mod static_pods_test;
 mod status_idempotency_test;
+mod swap_wire_test;
 mod vol_unix_unit;
 mod volume_plugins_unit;
 mod volume_world;

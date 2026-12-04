@@ -525,6 +525,17 @@ fn apply_job_defaults_to_spec(spec: &mut kubernetes_rs_common::resources::JobSpe
             "TerminatingOrFailed".to_string()
         });
     }
+    // SetDefaults_PodFailurePolicyOnPodConditionsPattern
+    // (pkg/apis/batch/v1/defaults.go:91): status defaults to "True".
+    if let Some(pfp) = spec.pod_failure_policy.as_mut() {
+        for rule in pfp.rules.iter_mut() {
+            for pattern in rule.on_pod_conditions.iter_mut() {
+                if pattern.status.as_deref().is_none_or(str::is_empty) {
+                    pattern.status = Some("True".to_string());
+                }
+            }
+        }
+    }
     apply_pod_template_defaults(&mut spec.template);
 }
 

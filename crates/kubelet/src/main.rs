@@ -735,6 +735,8 @@ async fn main() -> Result<()> {
             kubernetes_rs_kubelet::kubelet::service_account_token_manager(&Default::default())?,
         )
         .await?
+        .with_image_pull_manager(&config_file.clone().unwrap_or_default())
+        .await?
         .with_hostname(&hostname)
         .with_resolv_conf(&args.resolv_conf)
         .with_pod_manifest_path(args.pod_manifest_path.clone())

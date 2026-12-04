@@ -53,6 +53,17 @@ pub enum Dial {
     Failed(String),
 }
 
+/// Which plugin's `AuthenticationInfoResolver` a call uses: each webhook plugin
+/// has its own `kubeConfigFile`; other callers (CRD conversion webhooks) use an
+/// empty resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Plugin {
+    #[default]
+    None,
+    Validating,
+    Mutating,
+}
+
 /// Where one webhook call goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookTarget {
@@ -61,6 +72,7 @@ pub struct WebhookTarget {
     /// Set when the config is a `clientConfig.service`.
     pub service: Option<ServiceRef>,
     pub dial: Dial,
+    pub plugin: Plugin,
 }
 
 impl WebhookTarget {
@@ -77,7 +89,18 @@ impl WebhookTarget {
             .split_once("://")
             .map_or(self.url.as_str(), |x| x.1);
         let authority = rest.split(['/', '?']).next().unwrap_or("");
-        authority.to_string()
+        // `u.Host` carries no userinfo (client.go:225).
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        // client.go:226-228: no port means the default https port.
+        let has_port = match host.strip_prefix('[') {
+            Some(v6) => v6.contains("]:"),
+            None => host.contains(':'),
+        };
+        if has_port {
+            host.to_string()
+        } else {
+            format!("{host}:443")
+        }
     }
 
     pub fn from_url(url: String) -> Self {
@@ -85,6 +108,7 @@ impl WebhookTarget {
             url,
             service: None,
             dial: Dial::Default,
+            plugin: Plugin::None,
         }
     }
 }
@@ -228,5 +252,26 @@ impl WebhookTransport for ReqwestTransport {
                 body: body.to_vec(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod credentials_key_tests {
+    use super::*;
+
+    /// client.go:225-228: `u.Host` (no userinfo), default port 443.
+    #[test]
+    fn url_key_has_no_userinfo_and_defaults_the_port() {
+        let k = |u: &str| WebhookTarget::from_url(u.into()).credentials_key();
+        assert_eq!(
+            k("https://user:pw@hook.example.com/x"),
+            "hook.example.com:443"
+        );
+        assert_eq!(
+            k("https://hook.example.com:8443/x?a=b"),
+            "hook.example.com:8443"
+        );
+        assert_eq!(k("https://[::1]/x"), "[::1]:443");
+        assert_eq!(k("https://[::1]:9/x"), "[::1]:9");
     }
 }

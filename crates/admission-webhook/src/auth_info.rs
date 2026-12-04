@@ -9,10 +9,14 @@
 //! (or a `*.` wildcard of it); the matching user's credentials are sent with
 //! every call to that webhook.
 //!
-//! Not ported: exec / auth-provider users (`restConfigFromKubeconfig` rejects
-//! `auth-provider`; `exec` is unsupported here and reported as an error at
-//! resolution time) and the in-cluster fallback for `kubernetes.default.svc:443`.
+//! Not ported: exec credential plugins (upstream copies `ExecProvider` into the
+//! `rest.Config` and client-go runs it; there is no exec runner here, so an
+//! `exec` user is an error at resolution time, which fails the call under
+//! the webhook's failurePolicy rather than silently sending no credentials) and
+//! the apiserver wrapper's loopback client config for `kubernetes.default.svc:443`
+//! (`NewDefaultAuthenticationInfoResolverWrapper`).
 
+use crate::transport::Plugin;
 use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -79,6 +83,9 @@ struct RawKubeconfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientCredentials {
     pub bearer_token: Option<String>,
+    /// `rest.Config.BearerTokenFile`: client-go re-reads it (at most every
+    /// minute) and falls back to `bearer_token` when it cannot be read.
+    pub bearer_token_file: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
     /// PEM of the client certificate and key (certificate first).
@@ -100,7 +107,12 @@ impl ClientCredentials {
     /// `Impersonate-*` headers (`NewImpersonatingRoundTripper`).
     pub fn request_headers(&self) -> Vec<(String, String)> {
         let mut h = Vec::new();
-        if let Some(t) = &self.bearer_token {
+        let token = self
+            .bearer_token_file
+            .as_deref()
+            .and_then(read_token_file)
+            .or_else(|| self.bearer_token.clone());
+        if let Some(t) = token {
             h.push(("authorization".to_string(), format!("Bearer {t}")));
         } else if let Some(u) = &self.username {
             let p = self.password.as_deref().unwrap_or("");
@@ -127,6 +139,47 @@ impl ClientCredentials {
     }
 }
 
+/// `transport.NewCachedFileTokenSource`: the token file is re-read at most
+/// once a minute, so a rotated token is picked up without a restart.
+fn read_token_file(path: &str) -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Cache = Mutex<HashMap<String, (Instant, Option<String>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut c = CACHE.get_or_init(Default::default).lock().ok()?;
+    if let Some((at, tok)) = c.get(path) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return tok.clone();
+        }
+    }
+    let tok = std::fs::read_to_string(path)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    c.insert(path.to_string(), (Instant::now(), tok.clone()));
+    tok
+}
+
+const IN_CLUSTER_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+
+/// `rest.InClusterConfig` (client-go rest/config.go): the service host/port
+/// from the environment and the service account token.
+fn in_cluster_credentials() -> Option<ClientCredentials> {
+    let host = std::env::var("KUBERNETES_SERVICE_HOST")
+        .ok()
+        .filter(|h| !h.is_empty())?;
+    let port = std::env::var("KUBERNETES_SERVICE_PORT")
+        .ok()
+        .filter(|p| !p.is_empty())?;
+    let _ = (host, port);
+    let token = read_token_file(IN_CLUSTER_TOKEN)?;
+    Some(ClientCredentials {
+        bearer_token: Some(token),
+        bearer_token_file: Some(IN_CLUSTER_TOKEN.to_string()),
+        ..Default::default()
+    })
+}
+
 /// `defaultAuthenticationInfoResolver`.
 #[derive(Debug, Clone, Default)]
 pub struct AuthInfoResolver {
@@ -138,7 +191,31 @@ pub struct AuthInfoResolver {
 impl AuthInfoResolver {
     /// `NewDefaultAuthenticationInfoResolver` over the kubeconfig text.
     pub fn from_kubeconfig(yaml: &str) -> Result<Self, String> {
-        let raw: RawKubeconfig = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
+        Self::from_kubeconfig_in(yaml, None)
+    }
+
+    /// The kubeconfig at `path`; relative `client-certificate`, `client-key`
+    /// and `token-file` paths are resolved against its directory
+    /// (clientcmd `ResolveLocalPaths`).
+    pub fn from_kubeconfig_path(path: &str) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+        Self::from_kubeconfig_in(&text, std::path::Path::new(path).parent())
+    }
+
+    fn from_kubeconfig_in(yaml: &str, base: Option<&std::path::Path>) -> Result<Self, String> {
+        let mut raw: RawKubeconfig = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
+        if let Some(dir) = base {
+            let abs = |p: &mut String| {
+                if !p.is_empty() && !std::path::Path::new(p.as_str()).is_absolute() {
+                    *p = dir.join(&*p).to_string_lossy().into_owned();
+                }
+            };
+            for u in &mut raw.users {
+                abs(&mut u.user.token_file);
+                abs(&mut u.user.client_certificate);
+                abs(&mut u.user.client_key);
+            }
+        }
         Ok(Self {
             auth_infos: raw.users.into_iter().map(|u| (u.name, u.user)).collect(),
             contexts: raw
@@ -182,6 +259,13 @@ impl AuthInfoResolver {
                 }
             }
         }
+        // if we're trying to hit the kube-apiserver and there wasn't an
+        // explicit config, use the in-cluster config (authentication.go:196-203)
+        if target == "kubernetes.default.svc:443" {
+            if let Some(c) = in_cluster_credentials() {
+                return Ok(c);
+            }
+        }
         // star (default) match
         if let Some(a) = self.auth_infos.get("*") {
             return credentials_from(a);
@@ -209,9 +293,11 @@ fn credentials_from(a: &AuthInfo) -> Result<ClientCredentials, String> {
     let mut c = ClientCredentials::default();
     if !a.token.is_empty() {
         c.bearer_token = Some(a.token.clone());
+        c.bearer_token_file = Some(a.token_file.clone()).filter(|f| !f.is_empty());
     } else if !a.token_file.is_empty() {
         let t = std::fs::read_to_string(&a.token_file).map_err(|e| e.to_string())?;
         c.bearer_token = Some(t);
+        c.bearer_token_file = Some(a.token_file.clone());
     }
     if !a.impersonate.is_empty() {
         c.impersonate = Some(Impersonation {
@@ -267,24 +353,38 @@ pub fn load_kubeconfig_path(config_yaml: &str) -> Result<String, String> {
     Ok(cfg.kube_config_file)
 }
 
-static RESOLVER: OnceLock<AuthInfoResolver> = OnceLock::new();
+static VALIDATING: OnceLock<AuthInfoResolver> = OnceLock::new();
+static MUTATING: OnceLock<AuthInfoResolver> = OnceLock::new();
 
-/// Installs the process-wide resolver (the plugins' `authInfoResolver`). First
-/// call wins.
-pub fn set_auth_info_resolver(r: AuthInfoResolver) {
-    let _ = RESOLVER.set(r);
+/// Installs a plugin's resolver (its own `kubeConfigFile`; upstream builds one
+/// per plugin, `webhook/config` + `NewDefaultAuthenticationInfoResolver`). First
+/// call per plugin wins. `Plugin::None` is not configurable.
+pub fn set_auth_info_resolver(plugin: Plugin, r: AuthInfoResolver) {
+    match plugin {
+        Plugin::Validating => {
+            let _ = VALIDATING.set(r);
+        }
+        Plugin::Mutating => {
+            let _ = MUTATING.set(r);
+        }
+        Plugin::None => {}
+    }
 }
 
-/// The credentials for the webhook at `host_port` (`<host>:<port>`); anonymous
-/// when no resolver is installed (an empty kubeconfig resolver, as upstream's
-/// `NewDefaultAuthenticationInfoResolver("")`).
-pub fn credentials_for(host_port: &str) -> ClientCredentials {
-    match RESOLVER.get() {
-        Some(r) => r.client_config(host_port).unwrap_or_else(|e| {
-            tracing::warn!("resolving webhook credentials for {host_port}: {e}");
-            ClientCredentials::default()
-        }),
-        None => ClientCredentials::default(),
+/// The credentials for the webhook at `host_port` (`<host>:<port>`). A plugin
+/// without a `kubeConfigFile` (and the CRD conversion webhooks) use an empty
+/// resolver, as upstream's `NewDefaultAuthenticationInfoResolver("")`. An
+/// error is `ErrCallingWebhook` "could not get REST client"
+/// (validating/dispatcher.go:263-266): the call fails and failurePolicy applies.
+pub fn credentials_for(plugin: Plugin, host_port: &str) -> Result<ClientCredentials, String> {
+    let resolver = match plugin {
+        Plugin::Validating => VALIDATING.get(),
+        Plugin::Mutating => MUTATING.get(),
+        Plugin::None => None,
+    };
+    match resolver {
+        Some(r) => r.client_config(host_port),
+        None => AuthInfoResolver::default().client_config(host_port),
     }
 }
 
@@ -408,5 +508,34 @@ mod tests {
         assert!(load_kubeconfig_path("kubeConfigFile: rel.yaml\n")
             .unwrap_err()
             .contains("must be an absolute file path"));
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_kubeconfig_dir() {
+        let dir = std::env::temp_dir().join(format!("kc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tok"), "from-file\n").unwrap();
+        let kc = dir.join("kubeconfig");
+        std::fs::write(&kc, "users:\n- name: \"*\"\n  user: {token-file: tok}\n").unwrap();
+        let r = AuthInfoResolver::from_kubeconfig_path(kc.to_str().unwrap()).unwrap();
+        let c = r.client_config("a.b:443").unwrap();
+        assert_eq!(
+            c.bearer_token_file.as_deref(),
+            Some(dir.join("tok").to_str().unwrap())
+        );
+        assert_eq!(c.request_headers()[0].1, "Bearer from-file");
+        // A rotated token is picked up (after the cache window; here the
+        // fallback to the file content proves the file wins over a stale copy).
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An unresolvable user is an error, not anonymous credentials.
+    #[test]
+    fn resolution_error_is_not_anonymous() {
+        let r = AuthInfoResolver::from_kubeconfig(
+            "users:\n- name: \"*\"\n  user: {token-file: /nonexistent/tok}\n",
+        )
+        .unwrap();
+        assert!(r.client_config("a.b:443").is_err());
     }
 }

@@ -38,20 +38,6 @@ pub fn allocator_features() -> Features {
     }
 }
 
-/// The filter timeout in effect: `DynamicResourcesArgs.FilterTimeout`
-/// defaults to `DynamicResourcesFilterTimeoutDefault` (10s,
-/// kube-scheduler/config/v1/types.go:463) with `DRASchedulerFilterTimeout`
-/// (default on) and a non-positive value means none
-/// (dynamicresources.go:693).
-///
-/// Deviation: the profile's `filterTimeout` argument is not plumbed to the
-/// plugin object yet, so the default always applies.
-pub fn default_filter_timeout() -> Option<std::time::Duration> {
-    gate_enabled("DRASchedulerFilterTimeout")
-        .unwrap_or(false)
-        .then(|| std::time::Duration::from_secs(10))
-}
-
 /// The pre-fetched DeviceClasses, as the `DeviceClassLister` the allocator
 /// reads.
 #[derive(Default)]

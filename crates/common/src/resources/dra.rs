@@ -351,6 +351,19 @@ pub struct AllocationResult {
         skip_serializing_if = "Option::is_none"
     )]
     pub node_selector: Option<NodeSelector>,
+
+    /// `AllocationResult.AllocationTimestamp` (types.go, set by the scheduler
+    /// in `bindClaim` when `DRADeviceBindingConditions` and
+    /// `DRAResourceClaimDeviceStatus` are on): when the allocation was
+    /// stored, the start of the binding-timeout window.
+    #[serde(
+        rename = "allocationTimestamp",
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::types::k8s_time::serialize",
+        deserialize_with = "crate::types::k8s_time::deserialize"
+    )]
+    pub allocation_timestamp: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

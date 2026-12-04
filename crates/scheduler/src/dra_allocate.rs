@@ -406,6 +406,7 @@ impl<'a> Allocator<'a> {
                     config: Vec::new(),
                 },
                 node_selector: None,
+                allocation_timestamp: None,
             };
             populate_configs(&run, claim_index, claim, &mut allocation);
 

@@ -291,6 +291,7 @@ mod tests {
                 config: vec![],
             },
             node_selector: None,
+            allocation_timestamp: None,
         });
         claim
     }

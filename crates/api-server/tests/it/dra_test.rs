@@ -138,6 +138,7 @@ fn test_resourceclaim_status() {
                     config: vec![],
                 },
                 node_selector: None,
+                allocation_timestamp: None,
             }),
             devices: vec![],
             reserved_for: vec![],

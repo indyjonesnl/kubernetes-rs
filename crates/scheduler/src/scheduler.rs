@@ -3141,6 +3141,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let mut candidates = non_violating;
         candidates.extend(violating);
 
+        // No candidate from `findCandidates`: "preemption is not helpful for
+        // scheduling" returns `NewPostFilterResultWithNominatedNode("")`
+        // (preemption.go:299-313), so the pod's stale nomination is cleared.
+        if candidates.is_empty() {
+            return PostFilterOutcome::ClearNomination;
+        }
+
         // `callExtenders` (preemption.go:371-428), between `findCandidates`
         // and `SelectCandidate` (:268-340). An error is an Error status from
         // PostFilter: no preemption and the nomination stays (`ModeNoop`).
@@ -3155,11 +3162,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             }
         };
 
-        // No candidate: "preemption is not helpful for scheduling" returns
-        // `NewPostFilterResultWithNominatedNode("")` (preemption.go:309-312), so
-        // the pod's stale nomination is cleared.
+        // `SelectCandidate` returns nil once the extenders emptied the list:
+        // `Preempt` returns `Unschedulable, "no candidate node for preemption"`
+        // with a nil result, so the nomination stays (preemption.go:321-325).
         let Some(chosen) = crate::advanced::pick_one_node_for_preemption(&candidates) else {
-            return PostFilterOutcome::ClearNomination;
+            return PostFilterOutcome::Wait;
         };
         match candidates.into_iter().find(|c| c.node_name == chosen) {
             Some(c) => PostFilterOutcome::Preempt(c.node_name, c.victims),

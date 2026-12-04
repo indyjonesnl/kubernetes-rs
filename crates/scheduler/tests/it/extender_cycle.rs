@@ -330,4 +330,41 @@ async fn extender_preemption_narrows_candidates() {
         .await
         .unwrap();
     assert_eq!(got.len(), 2);
+
+    // A node returned without victims (preemption.go:405-415): an error from
+    // a non-ignorable extender; dropped from the result by an ignorable one,
+    // which can leave no candidate at all.
+    let body = r#"{"NodeNameToMetaVictims":{"n1":{"Pods":[{"UID":"v1"}],"NumPDBViolations":0},"n2":{"Pods":[],"NumPDBViolations":0}}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    let err = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected at least one victim"));
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    c.url_prefix = url;
+    c.ignorable = true;
+    let s = scheduler(vec![c.clone()]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].node_name, "n1");
+
+    // Every node eliminated: an empty list (the caller then keeps the
+    // nomination, as `Preempt` returns a nil result, preemption.go:321-325).
+    let body = r#"{"NodeNameToMetaVictims":{}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    c.url_prefix = url;
+    c.ignorable = false;
+    let s = scheduler(vec![c]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert!(got.is_empty());
 }

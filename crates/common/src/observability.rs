@@ -292,31 +292,42 @@ pub fn register_resettable(hook: impl Fn() + Send + Sync + 'static) {
         .push(Box::new(hook));
 }
 
-/// A labelled `*Vec` metric: the only kind upstream's `Resettable` covers.
-pub trait ResettableVec {
-    fn reset_vec(&self);
+/// Hook for [`register_tracked`]: a labelled `*Vec` metric records its reset
+/// hook (the only kind upstream's `Resettable` covers); unlabelled counters,
+/// gauges and histograms do nothing, so they survive `DELETE /metrics`.
+pub trait TrackReset {
+    fn track_reset(&self) {}
 }
 
-impl<T: prometheus::core::MetricVecBuilder> ResettableVec for prometheus::core::MetricVec<T> {
-    fn reset_vec(&self) {
-        self.reset();
+impl<T: prometheus::core::MetricVecBuilder + 'static> TrackReset
+    for prometheus::core::MetricVec<T>
+{
+    fn track_reset(&self) {
+        let tracked = self.clone();
+        register_resettable(move || tracked.reset());
     }
 }
 
-/// `legacyregistry.MustRegister` for a labelled metric: registers `vec` in
-/// `registry` and tracks it for `DELETE /metrics`, as `kubeRegistry.Register`
-/// appends every `Resettable` to `kr.resettables`
-/// (component-base/metrics/registry.go:325-345). Use it for every `*Vec` put in
+impl<P: prometheus::core::Atomic> TrackReset for prometheus::core::GenericCounter<P> {}
+impl<P: prometheus::core::Atomic> TrackReset for prometheus::core::GenericGauge<P> {}
+impl TrackReset for prometheus::Histogram {}
+
+/// `legacyregistry.MustRegister`: registers `collector` in `registry` and, for
+/// a labelled metric, tracks its `Reset` for `DELETE /metrics`, as
+/// `kubeRegistry.Register` appends every `Resettable` to `kr.resettables`
+/// (component-base/metrics/registry.go:325-345). Use it for everything put in
 /// the process-global registry.
-pub fn register_vec<V>(registry: &Registry, vec: &V) -> prometheus::Result<()>
+pub fn register_tracked<C>(registry: &Registry, collector: &C) -> prometheus::Result<()>
 where
-    V: prometheus::core::Collector + ResettableVec + Clone + Send + Sync + 'static,
+    C: prometheus::core::Collector + TrackReset + Clone + 'static,
 {
-    registry.register(Box::new(vec.clone()))?;
-    let tracked = vec.clone();
-    register_resettable(move || tracked.reset_vec());
+    registry.register(Box::new(collector.clone()))?;
+    collector.track_reset();
     Ok(())
 }
+
+/// Alias kept for the labelled-metric call sites.
+pub use register_tracked as register_vec;
 
 fn reset_registered() {
     for hook in RESETTABLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {

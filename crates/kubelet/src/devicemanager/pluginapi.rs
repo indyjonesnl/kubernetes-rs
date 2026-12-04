@@ -17,5 +17,7 @@ pub const HEALTHY: &str = "Healthy";
 pub const UNHEALTHY: &str = "Unhealthy";
 /// `Version`: the API version supported by the kubelet.
 pub const VERSION: &str = "v1beta1";
+/// `SupportedVersions`: the API versions the kubelet accepts from device plugins.
+pub const SUPPORTED_VERSIONS: [&str; 1] = [VERSION];
 /// `KubeletPreStartContainerRPCTimeoutInSecs`: timeout for the PreStartContainer RPC.
 pub const KUBELET_PRE_START_CONTAINER_RPC_TIMEOUT_SECS: u64 = 30;

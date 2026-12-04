@@ -1,6 +1,8 @@
 //! Ports of `pkg/kubelet/apis/podresources/server_v1_test.go`:
 //! `TestListPodResourcesV1`, `TestListPodResourcesUsesOnlyActivePodsV1` and
-//! the restartable-init-container case of `TestListPodResourcesWithInitContainersV1`.
+//! the restartable-init-container case of `TestListPodResourcesWithInitContainersV1`,
+//! `TestGetPodResourcesV1`, `TestGetPodResourcesWithInitContainersV1`,
+//! `TestAllocatableResources`, plus a unix-socket round trip of the listener.
 
 use std::sync::Arc;
 
@@ -318,4 +320,298 @@ fn dynamic_resources_gate_and_empty_provider() {
     );
     let c = &srv.list().pod_resources[0].containers[0];
     assert!(c.devices.is_empty() && c.cpu_ids.is_empty() && c.memory.is_empty());
+}
+
+fn dev(name: &str, ids: &[&str], nodes: &[i64]) -> ContainerDevices {
+    ContainerDevices {
+        resource_name: name.into(),
+        device_ids: ids.iter().map(|s| s.to_string()).collect(),
+        topology: (!nodes.is_empty()).then(|| TopologyInfo {
+            nodes: nodes.iter().map(|&id| NumaNode { id }).collect(),
+        }),
+    }
+}
+
+fn get_req() -> GetPodResourcesRequest {
+    GetPodResourcesRequest {
+        pod_name: "pod-name".into(),
+        pod_namespace: "pod-namespace".into(),
+    }
+}
+
+fn simple_server(p: Vec<Arc<Pod>>, f: Fixed, options: PodResourcesOptions) -> PodResourcesServer {
+    server(
+        Pods {
+            pods: p.clone(),
+            active: p,
+        },
+        f,
+        options,
+    )
+}
+
+#[test]
+fn test_get_pod_resources_v1() {
+    // "pod not exist"
+    let srv = simple_server(vec![], Fixed::default(), PodResourcesOptions::default());
+    let err = srv.get(&get_req()).unwrap_err();
+    assert_eq!(
+        err.message(),
+        "pod pod-name in namespace pod-namespace not found"
+    );
+
+    // "pod without devices"
+    let p = pod(
+        "pod-name",
+        "pod-uid",
+        vec![],
+        vec![container("container-name", false)],
+    );
+    let srv = simple_server(
+        vec![p.clone()],
+        Fixed::default(),
+        PodResourcesOptions::default(),
+    );
+    assert_eq!(
+        srv.get(&get_req()).unwrap(),
+        GetPodResourcesResponse {
+            pod_resources: Some(PodResources {
+                name: "pod-name".into(),
+                namespace: "pod-namespace".into(),
+                containers: vec![ContainerResources {
+                    name: "container-name".into(),
+                    ..Default::default()
+                }],
+            }),
+        }
+    );
+
+    // "pod with devices"
+    let f = sample();
+    let srv = simple_server(vec![p], f.clone(), PodResourcesOptions::default());
+    let got = srv.get(&get_req()).unwrap().pod_resources.unwrap();
+    assert_eq!(got.containers.len(), 1);
+    let c = &got.containers[0];
+    assert_eq!(c.devices, f.devices);
+    assert_eq!(c.cpu_ids, f.cpus);
+    assert_eq!(c.memory, f.memory);
+    assert_eq!(c.dynamic_resources, f.dynamic);
+}
+
+#[test]
+fn get_disabled_by_feature_gate() {
+    let p = make_pod(1);
+    let srv = simple_server(
+        vec![p],
+        Fixed::default(),
+        PodResourcesOptions {
+            get: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        srv.get(&get_req()).unwrap_err().message(),
+        "PodResources API Get method disabled"
+    );
+}
+
+#[test]
+fn test_get_pod_resources_with_init_containers_v1() {
+    let p = pod(
+        "pod-name",
+        "pod-uid",
+        vec![container("plain-init", false), container("sidecar", true)],
+        vec![container("container-name", false)],
+    );
+    let srv = simple_server(vec![p], sample(), PodResourcesOptions::default());
+    let got: Vec<String> = srv
+        .get(&get_req())
+        .unwrap()
+        .pod_resources
+        .unwrap()
+        .containers
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    assert_eq!(got, vec!["sidecar", "container-name"]);
+}
+
+#[test]
+fn test_allocatable_resources() {
+    let all_devs = vec![
+        dev("resource", &["dev0"], &[0]),
+        dev("resource", &["dev1"], &[1]),
+        dev("resource-nt", &["devA"], &[]),
+        dev("resource-mm", &["devM0"], &[0]),
+        dev("resource-mm", &["devMM"], &[0, 1]),
+    ];
+    let all_cpus: Vec<i64> = (0..=16).collect();
+    let mem = |t: &str, size: u64, node: i64| ContainerMemory {
+        memory_type: t.into(),
+        size,
+        topology: numa(node),
+    };
+    let all_memory = vec![
+        mem("memory", 5368709120, 0),
+        mem("hugepages-2Mi", 1073741824, 0),
+        mem("memory", 5368709120, 1),
+        mem("hugepages-2Mi", 1073741824, 1),
+    ];
+
+    struct Alloc(AllocatableResourcesResponse);
+    impl DevicesProvider for Alloc {
+        fn update_allocated_devices(&self) {}
+        fn get_devices(&self, _: &str, _: &str) -> Vec<ContainerDevices> {
+            Vec::new()
+        }
+        fn get_allocatable_devices(&self) -> Vec<ContainerDevices> {
+            self.0.devices.clone()
+        }
+    }
+    impl CpusProvider for Alloc {
+        fn get_cpus(&self, _: &str, _: &str) -> Vec<i64> {
+            Vec::new()
+        }
+        fn get_allocatable_cpus(&self) -> Vec<i64> {
+            self.0.cpu_ids.clone()
+        }
+    }
+    impl MemoryProvider for Alloc {
+        fn get_memory(&self, _: &str, _: &str) -> Vec<ContainerMemory> {
+            Vec::new()
+        }
+        fn get_allocatable_memory(&self) -> Vec<ContainerMemory> {
+            self.0.memory.clone()
+        }
+    }
+
+    let cases = [
+        ("no devices, no CPUs", vec![], vec![], vec![]),
+        ("no devices, all CPUs", all_cpus.clone(), vec![], vec![]),
+        (
+            "no devices, no CPUs, all memory",
+            vec![],
+            vec![],
+            all_memory.clone(),
+        ),
+        (
+            "with devices, all CPUs",
+            all_cpus.clone(),
+            all_devs.clone(),
+            vec![],
+        ),
+        ("with devices, no CPUs", vec![], all_devs, vec![]),
+    ];
+    for (desc, cpu_ids, devices, memory) in cases {
+        let want = AllocatableResourcesResponse {
+            devices,
+            cpu_ids,
+            memory,
+        };
+        let a = Arc::new(Alloc(want.clone()));
+        let srv = PodResourcesServer::new(
+            PodResourcesProviders {
+                pods: Arc::new(Pods {
+                    pods: vec![],
+                    active: vec![],
+                }),
+                devices: a.clone(),
+                cpus: a.clone(),
+                memory: a,
+                dynamic_resources: Arc::new(EmptyProvider),
+            },
+            PodResourcesOptions::default(),
+        );
+        assert_eq!(srv.get_allocatable_resources(), want, "{desc}");
+    }
+}
+
+#[test]
+fn rate_limiter_allows_burst_then_rejects() {
+    let l = RateLimiter::new(DEFAULT_QPS, DEFAULT_BURST_TOKENS);
+    let allowed = (0..DEFAULT_BURST_TOKENS + 5).filter(|_| l.allow()).count();
+    // A burst of 10, plus at most a token or so refilled while looping.
+    assert!((10..=12).contains(&allowed), "allowed {allowed}");
+}
+
+#[test]
+fn socket_path_matches_local_endpoint() {
+    assert_eq!(
+        pod_resources_socket_path(std::path::Path::new("/var/lib/kubelet")),
+        std::path::PathBuf::from("/var/lib/kubelet/pod-resources/kubelet.sock")
+    );
+}
+
+#[tokio::test]
+async fn serves_over_unix_socket() {
+    use api::pod_resources_lister_client::PodResourcesListerClient;
+    use hyper_util::rt::TokioIo;
+    use tonic::transport::{Endpoint, Uri};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = pod_resources_socket_path(dir.path());
+    let p = pod(
+        "pod-name",
+        "pod-uid",
+        vec![],
+        vec![container("container-name", false)],
+    );
+    let f = Arc::new(sample());
+    let providers = PodResourcesProviders {
+        pods: Arc::new(Pods {
+            pods: vec![p.clone()],
+            active: vec![p],
+        }),
+        devices: f.clone(),
+        cpus: f.clone(),
+        memory: f.clone(),
+        dynamic_resources: f,
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let path = sock.clone();
+    let task = tokio::spawn(async move {
+        listen_and_serve_pod_resources(&path, providers, PodResourcesOptions::default(), async {
+            let _ = rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let connect_path = sock.clone();
+    let chan = Endpoint::try_from("http://[::]:50051")
+        .unwrap()
+        .connect_with_connector(tower::service_fn(move |_: Uri| {
+            let p = connect_path.clone();
+            async move {
+                Ok::<_, std::io::Error>(TokioIo::new(tokio::net::UnixStream::connect(p).await?))
+            }
+        }))
+        .await
+        .unwrap();
+    let mut client = PodResourcesListerClient::new(chan);
+    let listed = client
+        .list(ListPodResourcesRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.pod_resources.len(), 1);
+    let got = client.get(get_req()).await.unwrap().into_inner();
+    assert_eq!(got.pod_resources.unwrap().name, "pod-name");
+    let missing = client
+        .get(GetPodResourcesRequest {
+            pod_name: "nope".into(),
+            pod_namespace: "ns".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing.message(), "pod nope in namespace ns not found");
+
+    tx.send(()).unwrap();
+    task.await.unwrap();
 }

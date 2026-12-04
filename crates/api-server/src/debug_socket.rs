@@ -200,6 +200,10 @@ pub fn install_routes(
     router
         .route("/debug/flags", any(flags_index))
         .route("/debug/flags/", any(flags_index))
+        // `c.UnlistedHandlePrefix("/debug/flags/", f.Index)` (flags.go:43-44):
+        // every path below `/debug/flags/` that is not a registered flag
+        // (`/debug/flags/v`, matched first) serves the index.
+        .route("/debug/flags/*rest", any(flags_index))
         .route(
             DEBUG_FLAG_PATH,
             any(move |method: Method, body: Bytes| string_flag_put(setter.clone(), method, body)),

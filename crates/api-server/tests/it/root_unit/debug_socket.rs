@@ -88,6 +88,10 @@ mod tests {
         assert!(text.contains("<tr>v<br>"));
         let (s, _, _) = call(app.clone(), Method::GET, "/debug/flags/", "").await;
         assert_eq!(s, StatusCode::OK);
+        // The prefix handler: any other path below /debug/flags/ is the index.
+        let (s, _, text) = call(app.clone(), Method::GET, "/debug/flags/anything", "").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(text.contains("<tr>v<br>"));
         // GET on /debug/flags/v is not supported (only PUT).
         let (s, _, text) = call(app.clone(), Method::GET, "/debug/flags/v", "").await;
         assert_eq!(s, StatusCode::NOT_ACCEPTABLE);

@@ -148,15 +148,26 @@ fn wants_yaml(headers: &HeaderMap) -> bool {
     let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let mut clauses: Vec<(f32, &str)> = accept
+    // goautoneg.ParseAccept: media types compare case-insensitively here
+    // (RFC 9110 §8.3.1); a `q` that does not parse is 0 (`strconv.ParseFloat`
+    // returns 0 on a syntax error), i.e. the clause is not acceptable.
+    let mut clauses: Vec<(f32, String)> = accept
         .split(',')
         .map(|c| {
             let mut it = c.split(';');
-            let media = it.next().unwrap_or("").trim();
+            let media = it.next().unwrap_or("").trim().to_ascii_lowercase();
             let q = it
-                .filter_map(|p| p.trim().strip_prefix("q="))
-                .find_map(|q| q.trim().parse::<f32>().ok())
-                .unwrap_or(1.0);
+                .filter_map(|p| {
+                    let (k, v) = p.split_once('=')?;
+                    k.trim().eq_ignore_ascii_case("q").then(|| v.trim())
+                })
+                .next_back()
+                .map_or(1.0, |q| {
+                    q.parse::<f32>()
+                        .ok()
+                        .filter(|q| q.is_finite())
+                        .unwrap_or(0.0)
+                });
             (q, media)
         })
         .filter(|(q, _)| *q > 0.0)
@@ -164,7 +175,7 @@ fn wants_yaml(headers: &HeaderMap) -> bool {
     // Stable: equal q keeps the client's order.
     clauses.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_, media) in clauses {
-        match media {
+        match media.as_str() {
             "application/yaml" => return true,
             "application/json" | "application/*" | "*/*" => return false,
             _ => {}
@@ -176,16 +187,30 @@ fn wants_yaml(headers: &HeaderMap) -> bool {
 /// `WriteObjectNegotiated` for the plain discovery documents: JSON by default,
 /// YAML when asked for.
 fn plain_discovery_response<T: Serialize>(headers: &HeaderMap, obj: &T) -> Response {
-    let (content_type, body) = if wants_yaml(headers) {
-        (
-            "application/yaml",
-            serde_yaml::to_string(obj).unwrap_or_default().into_bytes(),
-        )
+    let encoded = if wants_yaml(headers) {
+        serde_yaml::to_string(obj)
+            .map(|y| ("application/yaml", y.into_bytes()))
+            .map_err(|e| e.to_string())
     } else {
-        (
-            "application/json",
-            serde_json::to_vec(obj).unwrap_or_default(),
-        )
+        serde_json::to_vec(obj)
+            .map(|j| ("application/json", j))
+            .map_err(|e| e.to_string())
+    };
+    let (content_type, body) = match encoded {
+        Ok(x) => x,
+        // An encoding failure is an InternalError Status, never an empty 200.
+        Err(e) => {
+            let status = kubernetes_rs_common::types::Status::failure(
+                format!("Internal error occurred: failed to encode the discovery document: {e}"),
+                "InternalError",
+                500,
+            );
+            return Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&status).unwrap_or_default()))
+                .unwrap();
+        }
     };
     Response::builder()
         .status(StatusCode::OK)
@@ -5617,6 +5642,46 @@ mod yaml_negotiation_tests {
         assert!(!wants_yaml(&h("*/*")));
         assert!(!wants_yaml(&HeaderMap::new()));
         assert!(!wants_yaml(&h("application/yaml;q=0")));
+        // Case-insensitive media types and q parameter name.
+        assert!(wants_yaml(&h("Application/YAML")));
+        assert!(wants_yaml(&h(
+            "application/yaml;Q=0.9, application/json;q=0.1"
+        )));
+        // An unparsable q is 0: the clause is not acceptable.
+        assert!(!wants_yaml(&h("application/yaml;q=abc")));
+        assert!(wants_yaml(&h("application/yaml;q=abc, application/yaml")));
+    }
+
+    /// Encoding failure is a 500 Status, not an empty 200.
+    #[test]
+    fn encoding_failure_is_a_500_status() {
+        struct Bad;
+        impl Serialize for Bad {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("boom"))
+            }
+        }
+        let resp = plain_discovery_response(&HeaderMap::new(), &Bad);
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn api_and_apis_are_served_as_yaml_on_request() {
+        let resp = get_core_api(h("application/yaml")).await;
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/yaml");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("kind: APIVersions"), "{text}");
+        let resp = get_core_api(h("application/json")).await;
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+        let resp = get_api_groups(None, h("application/yaml")).await;
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/yaml");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("kind: APIGroupList"));
     }
 
     #[tokio::test]

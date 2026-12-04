@@ -82,3 +82,63 @@ pub struct LeaseSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategy: Option<String>,
 }
+
+/// `OldestEmulationVersion` (`pkg/apis/coordination/types.go:32`): the only
+/// Kubernetes-defined `CoordinatedLeaseStrategy`.
+pub const OLDEST_EMULATION_VERSION: &str = "OldestEmulationVersion";
+
+/// LeaseCandidate defines a candidate for a Lease object. Candidates are
+/// created such that coordinated leader election will pick the best leader from
+/// the list of candidates (`coordination.k8s.io/v1beta1`, `types.go:101`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseCandidate {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+
+    #[serde(default)]
+    pub spec: LeaseCandidateSpec,
+}
+
+/// LeaseCandidateSpec is a specification of a LeaseCandidate (`types.go:109`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseCandidateSpec {
+    /// Name of the lease for which this candidate is contending. Immutable.
+    #[serde(default)]
+    pub lease_name: String,
+
+    /// Last time the server requested the candidate to renew (MicroTime).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        serialize_with = "crate::types::k8s_micro_time::serialize",
+        deserialize_with = "crate::types::k8s_micro_time::deserialize"
+    )]
+    pub ping_time: Option<DateTime<Utc>>,
+
+    /// Time the candidate was last updated (MicroTime).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        serialize_with = "crate::types::k8s_micro_time::serialize",
+        deserialize_with = "crate::types::k8s_micro_time::deserialize"
+    )]
+    pub renew_time: Option<DateTime<Utc>>,
+
+    /// Binary version, semver without leading `v`. Required.
+    #[serde(default)]
+    pub binary_version: String,
+
+    /// Emulation version, semver without leading `v`. Required when strategy is
+    /// `OldestEmulationVersion`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub emulation_version: String,
+
+    /// Strategy for picking the leader. Required.
+    #[serde(default)]
+    pub strategy: String,
+}

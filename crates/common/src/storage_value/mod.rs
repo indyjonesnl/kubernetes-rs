@@ -8,6 +8,7 @@
 //! - [`aes`]      -> `encrypt/aes/aes.go` (the AES-GCM half)
 //! - [`aescbc`]    -> `encrypt/aes/aes.go` (`NewCBCTransformer`)
 //! - [`secretbox`] -> `encrypt/secretbox/secretbox.go`
+//! - [`aes_extended_nonce`] -> `encrypt/aes/aes_extended_nonce.go` + `cache.go`
 //!
 //! Deliberate differences from Go (Rust has no ambient `context.Context`):
 //! the `ctx` parameter of every method is dropped. In upstream it only carries
@@ -16,6 +17,7 @@
 //! tracked deferrals), so the error log here has no request attributes.
 
 pub mod aes;
+pub mod aes_extended_nonce;
 pub mod aescbc;
 pub mod identity;
 pub mod secretbox;

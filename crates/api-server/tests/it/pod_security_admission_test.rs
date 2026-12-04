@@ -110,7 +110,12 @@ async fn assert_pod_rejected(router: TestApiServer, ns: &str, pod_body: &Value, 
 //   with `.spec.containers[*].securityContext.privileged == true`.
 // ---------------------------------------------------------------------------
 #[tokio::test]
+#[serial_test::serial]
 async fn psp_privileged_containers_blocked() {
+    // The cluster policy rejects `privileged: true` at validation (HTTP 422)
+    // before PSA admission runs; enable the capability so this test exercises
+    // the PSA rejection contract specifically.
+    let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
     let (router, _mem) = spawn_router();
     let ns = "psa-privileged";
     create_restricted_namespace(router.clone(), ns).await;
@@ -470,7 +475,11 @@ async fn psa_ephemeralcontainers_update_is_evaluated() {
 /// violation comes back as a `Warning:` header; an `audit`-only namespace
 /// admits it silently.
 #[tokio::test]
+#[serial_test::serial]
 async fn psa_warn_label_admits_with_warning_header() {
+    // Enable the capability so validation admits the privileged container and
+    // the warn/audit admission contract (not the cluster policy) is what fires.
+    let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
     let (router, _mem) = spawn_router();
     for (ns, mode) in [("psa-warn-ns", "warn"), ("psa-audit-ns", "audit")] {
         let (s, b) = send(

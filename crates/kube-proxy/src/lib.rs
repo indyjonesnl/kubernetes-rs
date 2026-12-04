@@ -8,12 +8,12 @@ pub mod linebuffer;
 pub mod localdetector;
 pub mod node_net;
 pub mod nodeport_addresses;
+pub mod platform;
 pub mod proxy;
 pub mod runner;
 pub mod serve_metrics;
 pub mod service_health;
 pub mod service_map;
-pub mod svc_maps;
 pub mod topology;
 
 use futures::StreamExt;
@@ -47,6 +47,10 @@ pub struct KubeProxyConfig {
     /// server listens; empty disables it. Defaults per
     /// [`serve_metrics::default_metrics_bind_address`].
     pub metrics_bind_address: String,
+    /// `EnableProfiling` (KubeProxyConfiguration.EnableProfiling, options.go
+    /// `--profiling`): install `/debug/pprof/` and `/debug/flags/v` on the
+    /// metrics server. Defaults to false.
+    pub enable_profiling: bool,
     /// `--nodeport-addresses` (KubeProxyConfiguration.NodePortAddresses): CIDRs
     /// of both families; empty means all local addresses.
     pub nodeport_addresses: Vec<String>,
@@ -72,6 +76,7 @@ impl Default for KubeProxyConfig {
             nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
             metrics_bind_address: serve_metrics::default_metrics_bind_address(""),
+            enable_profiling: false,
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
             detect_local_mode: String::new(),
@@ -232,7 +237,10 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // SyncLoop reports its initial update before it begins (proxier.go:533-535).
     health.updated("IPv4");
     // iptables/proxier.go:267 NewServiceHealthServer(nodeName, recorder,
-    // nodePortAddresses, healthzServer); no recorder yet.
+    // nodePortAddresses, healthzServer). The recorder comes from the shared
+    // storage recorder (server.go:234-235 builds the upstream one from the
+    // broadcaster); the in-process convention (kubelet image_gc_cri.rs)
+    // stamps the node name as the event source host.
     let health_node_ips = service_health::node_ips_for_health(
         &nodeport_addresses::NodePortAddresses::new(
             nodeport_addresses::IpFamily::IPv4,
@@ -240,10 +248,14 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         ),
         &nodeport_addresses::ProcNetworkInterfacer,
     );
+    let event_recorder = Arc::new(service_health::StorageEventRecorder::new(
+        Arc::clone(&storage),
+        service_health::KUBE_PROXY_COMPONENT,
+    ));
     kube_proxy.lock().await.set_service_health_server(Arc::new(
         service_health::new_std_service_health_server(
             &config.node_name,
-            None,
+            Some(event_recorder),
             health_node_ips,
             Arc::new(health.clone()),
         ),
@@ -255,6 +267,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         config.metrics_bind_address.clone(),
         "iptables",
         errors,
+        config.enable_profiling,
     );
 
     // ProxyServer.Run (server.go:626-631) waits for listener errors

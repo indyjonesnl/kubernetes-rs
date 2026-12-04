@@ -31,7 +31,9 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_storage::{Storage, WatchEvent};
 use serde::{de::DeserializeOwned, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, warn};
@@ -102,12 +104,20 @@ impl<T: Watched> ResourceEventHandler<T> {
     fn dispatch(&self, at: ActionType, old: Option<T>, new: Option<T>) {
         let evt = ClusterEvent::new(self.resource, at);
         debug!(event = %evt.label(), "resource event");
+        // buildEvtResHandler (eventhandlers.go:520-580): `start := time.Now()`
+        // ... `metrics.EventHandlingLatency.WithLabelValues(evt.Label())
+        // .Observe(metrics.SinceInSeconds(start))`.
+        let start = std::time::Instant::now();
         self.queue.move_all_to_active_or_backoff_queue(
             &evt,
             old.map(|o| Arc::new(o) as Arc<EventObject>),
             new.map(|n| Arc::new(n) as Arc<EventObject>),
             None,
         );
+        crate::metrics::metrics()
+            .event_handling_latency
+            .with_label_values(&[evt.label().as_str()])
+            .observe(start.elapsed().as_secs_f64());
     }
 
     /// `AddFunc` / `UpdateFunc`: the first sighting of a key is an add, later
@@ -175,6 +185,7 @@ async fn run_storage_feed<T: Watched, S: Storage + Send + Sync + 'static>(
     prefix: String,
     mut handler: ResourceEventHandler<T>,
     retry: Duration,
+    synced: Arc<AtomicBool>,
 ) {
     loop {
         // Watch first, then list: events between the two are replayed from
@@ -188,7 +199,11 @@ async fn run_storage_feed<T: Watched, S: Storage + Send + Sync + 'static>(
             }
         };
         match storage.list::<T>(&prefix).await {
-            Ok(items) => handler.resync(items),
+            Ok(items) => {
+                handler.resync(items);
+                // `HasSynced`: the initial list has been delivered to the handler.
+                synced.store(true, Ordering::SeqCst);
+            }
             Err(e) => warn!("scheduler: list {} failed: {}", prefix, e),
         }
         loop {
@@ -220,6 +235,7 @@ fn spawn_api_feed<T: Watched>(
     api: &crate::data_plane::ApiBackend,
     path: &'static str,
     mut handler: ResourceEventHandler<T>,
+    synced: Arc<AtomicBool>,
 ) {
     use kubernetes_rs_client::reflector::{ApiListWatch, Reflector, StoreEvent};
     let lw = Arc::new(ApiListWatch::new(Arc::clone(&api.client), path));
@@ -229,6 +245,10 @@ fn spawn_api_feed<T: Watched>(
     let runner = Arc::clone(&reflector);
     tokio::spawn(async move { runner.run().await });
     tokio::spawn(async move {
+        // `HasSynced`: the reflector's initial list is in the store (the
+        // informer delivers it to the handler as adds; see the note above).
+        reflector.wait_for_cache_sync().await;
+        synced.store(true, Ordering::SeqCst);
         loop {
             match sub.recv().await {
                 // The reflector's initial list does not emit, so a modify of a
@@ -257,21 +277,27 @@ fn start_feed<T: Watched, S: Storage + Send + Sync + 'static>(
     prefix: &str,
     path: &'static str,
     retry: Duration,
+    syncs: &RefCell<Vec<Arc<AtomicBool>>>,
     store: Option<StoreFn<T>>,
 ) {
     let Some(at) = gvk_map.get(&resource).copied() else {
         return;
     };
+    // `registeredHandlers` (eventhandlers.go:723): one registration per
+    // handler, each reporting `HasSynced`.
+    let synced = Arc::new(AtomicBool::new(false));
+    syncs.borrow_mut().push(Arc::clone(&synced));
     let mut handler = ResourceEventHandler::<T>::new(Arc::clone(queue), resource, at);
     handler.store = store;
     match data {
-        DataPlane::Api(api) => spawn_api_feed::<T>(api, path, handler),
+        DataPlane::Api(api) => spawn_api_feed::<T>(api, path, handler, synced),
         DataPlane::Storage(s) => {
             tokio::spawn(run_storage_feed::<T, S>(
                 Arc::clone(s),
                 kubernetes_rs_storage::build_prefix(prefix, None),
                 handler,
                 retry,
+                synced,
             ));
         }
     }
@@ -279,15 +305,18 @@ fn start_feed<T: Watched, S: Storage + Send + Sync + 'static>(
 
 /// The resource arms of `addAllEventHandlers`' `switch gvk`
 /// (`eventhandlers.go:581-710`): start a feed for each resource named in
-/// `gvk_map`.
+/// `gvk_map`. Returns the handler registrations' `HasSynced` flags
+/// (`sched.registeredHandlers`, `eventhandlers.go:723`) for
+/// [`wait_for_handlers_sync`].
 pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
     data: &DataPlane<S>,
     queue: &Arc<PriorityQueue>,
     gvk_map: &HashMap<EventResource, ActionType>,
     retry: Duration,
     claims: &ResourceClaimCache,
-) {
+) -> Vec<Arc<AtomicBool>> {
     use EventResource as R;
+    let syncs = RefCell::new(Vec::new());
     start_feed::<CSINode, S>(
         data,
         queue,
@@ -296,6 +325,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "csinodes",
         "/apis/storage.k8s.io/v1/csinodes",
         retry,
+        &syncs,
         None,
     );
     start_feed::<CSIDriver, S>(
@@ -306,6 +336,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "csidrivers",
         "/apis/storage.k8s.io/v1/csidrivers",
         retry,
+        &syncs,
         None,
     );
     start_feed::<CSIStorageCapacity, S>(
@@ -316,6 +347,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "csistoragecapacities",
         "/apis/storage.k8s.io/v1/csistoragecapacities",
         retry,
+        &syncs,
         None,
     );
     start_feed::<PersistentVolume, S>(
@@ -326,6 +358,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "persistentvolumes",
         "/api/v1/persistentvolumes",
         retry,
+        &syncs,
         None,
     );
     start_feed::<PersistentVolumeClaim, S>(
@@ -336,6 +369,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "persistentvolumeclaims",
         "/api/v1/persistentvolumeclaims",
         retry,
+        &syncs,
         None,
     );
     start_feed::<StorageClass, S>(
@@ -346,6 +380,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "storageclasses",
         "/apis/storage.k8s.io/v1/storageclasses",
         retry,
+        &syncs,
         None,
     );
     start_feed::<VolumeAttachment, S>(
@@ -356,6 +391,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "volumeattachments",
         "/apis/storage.k8s.io/v1/volumeattachments",
         retry,
+        &syncs,
         None,
     );
     // DynamicResourceAllocation is GA/on in 1.35 (`eventhandlers.go:638-668`).
@@ -367,6 +403,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "resourceclaims",
         "/apis/resource.k8s.io/v1/resourceclaims",
         retry,
+        &syncs,
         Some(Box::new({
             let claims = claims.clone();
             move |claim: &ResourceClaim, deleted| {
@@ -386,6 +423,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "resourceslices",
         "/apis/resource.k8s.io/v1/resourceslices",
         retry,
+        &syncs,
         None,
     );
     start_feed::<DeviceClass, S>(
@@ -396,6 +434,19 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "deviceclasses",
         "/apis/resource.k8s.io/v1/deviceclasses",
         retry,
+        &syncs,
         None,
     );
+    syncs.into_inner()
+}
+
+/// `syncedPollPeriod` (`eventhandlers.go:481`).
+const SYNCED_POLL_PERIOD: Duration = Duration::from_millis(100);
+
+/// `Scheduler.WaitForHandlersSync` (`eventhandlers.go:486-495`): poll every
+/// `syncedPollPeriod` until every registered handler `HasSynced`.
+pub async fn wait_for_handlers_sync(handlers: &[Arc<AtomicBool>]) {
+    while !handlers.iter().all(|h| h.load(Ordering::SeqCst)) {
+        tokio::time::sleep(SYNCED_POLL_PERIOD).await;
+    }
 }

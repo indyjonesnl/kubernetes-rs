@@ -128,6 +128,11 @@ pub struct SeenObjects {
     nodes: HashMap<String, Node>,
 }
 
+type ApiSubscriptions = (
+    tokio::sync::broadcast::Receiver<kubernetes_rs_client::reflector::StoreEvent<Pod>>,
+    tokio::sync::broadcast::Receiver<kubernetes_rs_client::reflector::StoreEvent<Node>>,
+);
+
 /// `utilfeature.DefaultFeatureGate.Enabled(features.OpportunisticBatching)`
 /// (Beta, on in 1.35).
 fn opportunistic_batching_enabled() -> bool {
@@ -238,6 +243,27 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// a cycle is driven directly, where the listers fall back to an
     /// in-process list. API mode keeps its reflectors in the `DataPlane`.
     pub(crate) storage_volumes: std::sync::OnceLock<Arc<crate::data_plane::VolumeReflectors>>,
+    /// The scheduling queue, built by [`Scheduler::start_informers`] together
+    /// with the event handlers and informers feeding it (`New` +
+    /// `InformerFactory.Start`, once per process).
+    informers: tokio::sync::OnceCell<Arc<PriorityQueue>>,
+    /// Read by `/readyz`'s `sched-handler-sync` check: set once
+    /// `WaitForHandlersSync` has returned (server.go:285-289,
+    /// `handlerSyncReadyCh`).
+    handlers_synced: Arc<std::sync::atomic::AtomicBool>,
+    /// The pod/node handlers' last-seen objects (`oldObj` for update/delete),
+    /// shared by [`Scheduler::start_informers`]' initial delivery and the
+    /// event loop in [`Scheduler::run`].
+    seen: tokio::sync::Mutex<SeenObjects>,
+    /// API mode: the pod/node subscriptions taken before the initial delivery
+    /// so no event falls between it and the event loop (the informer's
+    /// list-then-watch handoff). Taken by [`Scheduler::run`].
+    api_subs: std::sync::Mutex<Option<ApiSubscriptions>>,
+    /// Storage mode only: the pods/nodes informers (#3794), started by
+    /// [`Scheduler::run`]. Unset while a cycle is driven directly, where the
+    /// reads fall back to an in-process list. API mode keeps its reflectors
+    /// in the `DataPlane`.
+    pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
 }
@@ -270,6 +296,11 @@ impl Scheduler<StorageBackend> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            informers: tokio::sync::OnceCell::new(),
+            handlers_synced: Arc::default(),
+            seen: tokio::sync::Mutex::default(),
+            api_subs: std::sync::Mutex::new(None),
+            storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
         }
     }
@@ -307,6 +338,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             cache: crate::cache::SchedulerCache::default(),
             bindings: Arc::default(),
             storage_volumes: std::sync::OnceLock::new(),
+            informers: tokio::sync::OnceCell::new(),
+            handlers_synced: Arc::default(),
+            seen: tokio::sync::Mutex::default(),
+            api_subs: std::sync::Mutex::new(None),
+            storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
         }
     }
@@ -317,6 +353,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         self
     }
 
+    /// The storage-mode pods/nodes informers, once the run loop has
+    /// started them. `None` while a cycle is driven directly (tests), where
+    /// reads fall back to an in-process list.
+    fn storage_listers(&self) -> Option<&crate::data_plane::StorageListers> {
+        self.storage_listers.get().map(|l| l.as_ref())
+    }
+
     /// `hasExtenderFilters` (schedule_one.go).
     fn has_extender_filters(&self) -> bool {
         self.extenders.iter().any(|e| e.is_filter())
@@ -325,6 +368,43 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `hasScoring` (schedule_one.go): score plugins or a prioritizing extender.
     fn has_scoring(&self, fw: &crate::framework_runtime::Framework) -> bool {
         fw.has_score_plugins() || self.extenders.iter().any(|e| e.is_prioritizer())
+    }
+
+    /// `extendersBinding` (schedule_one.go): the first interested binder
+    /// extender binds the pod. `None` when no extender is a binder interested
+    /// in the pod (upstream's `bound == false`). An ignorable extender that
+    /// fails is skipped (schedule_one.go:1001-1004).
+    pub async fn extenders_binding(
+        &self,
+        pod: &Pod,
+        node_name: &str,
+    ) -> Option<anyhow::Result<()>> {
+        for extender in &self.extenders {
+            if !extender.is_binder() || !extender.is_interested(pod) {
+                continue;
+            }
+            let mut binding = kubernetes_rs_common::resources::Binding::new(
+                pod.metadata.name.clone(),
+                pod.metadata.namespace.clone().unwrap_or_default(),
+                kubernetes_rs_common::resources::binding::ObjectReference::new(node_name)
+                    .with_kind("Node"),
+            );
+            binding.metadata.uid = pod.metadata.uid.clone();
+            match extender.bind(&binding).await {
+                // `err != nil && extender.IsIgnorable()`: skip this extender
+                // and look for another binder (schedule_one.go:1001-1004).
+                Err(e) if extender.is_ignorable() => {
+                    tracing::info!(
+                        extender = %extender.name(),
+                        error = %e,
+                        "Skipping extender in bind as it returned error and has ignorable flag set"
+                    );
+                    continue;
+                }
+                result => return Some(result),
+            }
+        }
+        None
     }
 
     /// `findNodesThatPassExtenders` (schedule_one.go): extenders run in order,
@@ -517,8 +597,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 component: component.to_string(),
                 host: None,
             };
+            // `recorderImpl.makeEvent` (client-go/tools/events/event_recorder.go:91-108):
+            // action, reportingController and reportingInstance.
+            let details = kubernetes_rs_storage::EventDetails {
+                action: event_action(reason).map(str::to_string),
+                reporting_component: Some(component.to_string()),
+                reporting_instance: Some(reporting_instance(component)),
+            };
             if let Err(e) = recorder
-                .event(&involved, &source, event_type, reason, message)
+                .event_with_details(&involved, &source, event_type, reason, message, &details)
                 .await
             {
                 warn!(
@@ -535,6 +622,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     message,
                     event_type,
                     ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
+                    event_action(reason),
+                    &reporting_instance(component),
                 )
                 .await;
         }
@@ -574,6 +663,129 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
     }
 
+    /// `New` (scheduler.go:282-341) + `addAllEventHandlers` + the informer
+    /// factory's `Start`/`WaitForCacheSync` + `sched.WaitForHandlersSync`
+    /// (cmd/kube-scheduler/app/server.go:271-289). Runs once per process,
+    /// before leader election, as upstream does with the default
+    /// `DelayCacheUntilActive=false` (server.go:291-293): a standby replica
+    /// has synced caches and reports `/readyz` ready. Returns the scheduling
+    /// queue; later calls (and [`Scheduler::run`]) get the same one.
+    pub async fn start_informers(self: &Arc<Self>) -> Arc<PriorityQueue> {
+        let _ = self.weak_self.set(Arc::downgrade(self));
+        self.informers
+            .get_or_init(|| async {
+                // `New` (scheduler.go:282-341): the per-profile QueueingHintMap feeds
+                // the scheduling queue; PrioritySort is the only queue-sort plugin.
+                // The DynamicResources hints read claims through this lister, which the
+                // ResourceClaim feed keeps current.
+                let claim_cache = crate::queue::dra_hints::ResourceClaimCache::default();
+                let queueing_hint_map =
+                    hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
+                // `unionedGVKs` (scheduler.go:635-647) decides which resource
+                // handlers `addAllEventHandlers` installs below.
+                let gvk_map = crate::resource_events::unioned_gvks(&queueing_hint_map);
+                // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
+                // (scheduler.go:407); every profile agrees on it (validated in
+                // `Map::new_map`).
+                let queue = PriorityQueue::new(
+                    self.profiles
+                        .profiles()
+                        .next()
+                        .map(|p| p.framework.queue_sort_func())
+                        .unwrap_or_else(priority_sort_less),
+                    PriorityQueueOptions {
+                        queueing_hint_map,
+                        // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
+                        // stay out of activeQ.
+                        pre_enqueue_plugin_map:
+                            crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
+                                self.profiles.profiles(),
+                                Some(&self.preemption),
+                            ),
+                        // Upstream default (5m): pods rejected by the volume plugins
+                        // are requeued by the PV/PVC/StorageClass/CSI* events fed by
+                        // `add_resource_event_handlers`, not by a short flush.
+                        ..Default::default()
+                    },
+                );
+                let mut handlers = crate::resource_events::add_resource_event_handlers(
+                    &self.data,
+                    &queue,
+                    &gvk_map,
+                    self.interval,
+                    &claim_cache,
+                );
+                // `cc.InformerFactory.Start` + `WaitForCacheSync`
+                // (server.go:271-278), then the pod and node handlers'
+                // initial list: informers deliver it to the handlers as adds
+                // before they report `HasSynced`, so no scheduling cycle runs
+                // before the queue and the listers (notably NodeVolumeLimits')
+                // are populated.
+                let pods_synced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let nodes_synced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                handlers.push(Arc::clone(&pods_synced));
+                handlers.push(Arc::clone(&nodes_synced));
+                let mut seen = self.seen.lock().await;
+                match &self.data {
+                    DataPlane::Api(api) => {
+                        // Subscribe before the replay: events after the list
+                        // are buffered for `run`'s loop, not lost.
+                        let subs = (api.pods.subscribe(), api.nodes.subscribe());
+                        let pods = Arc::clone(&api.pods);
+                        let nodes = Arc::clone(&api.nodes);
+                        tokio::spawn(async move { pods.run().await });
+                        tokio::spawn(async move { nodes.run().await });
+                        api.volumes.spawn();
+                        api.wait_for_cache_sync().await;
+                        for p in api.pods.store().items() {
+                            self.on_pod_event(&queue, &mut seen, p);
+                        }
+                        for n in api.nodes.store().items() {
+                            self.on_node_event(&queue, &mut seen, n);
+                        }
+                        *self.api_subs.lock().unwrap() = Some(subs);
+                    }
+                    DataPlane::Storage(storage) => {
+                        let volumes =
+                            Arc::new(crate::data_plane::VolumeReflectors::for_storage(storage));
+                        volumes.spawn();
+                        volumes.wait_for_cache_sync().await;
+                        let _ = self.storage_volumes.set(volumes);
+                        // The pods/nodes informers (#3794): the same start +
+                        // WaitForCacheSync gate as the volume listers, so no
+                        // scheduling cycle reads a half-populated store.
+                        let listers =
+                            Arc::new(crate::data_plane::StorageListers::for_storage(storage));
+                        listers.spawn();
+                        listers.wait_for_cache_sync().await;
+                        let _ = self.storage_listers.set(listers);
+                        // The pod/node informers' initial list.
+                        self.resync(&queue, &mut seen).await;
+                    }
+                }
+                drop(seen);
+                pods_synced.store(true, std::sync::atomic::Ordering::SeqCst);
+                nodes_synced.store(true, std::sync::atomic::Ordering::SeqCst);
+                // `sched.WaitForHandlersSync(ctx)` then
+                // `close(handlerSyncReadyCh)` (server.go:284-289).
+                crate::resource_events::wait_for_handlers_sync(&handlers).await;
+                self.handlers_synced
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                info!("Handlers synced");
+                queue
+            })
+            .await
+            .clone()
+    }
+
+    /// Share the flag behind `/readyz`'s `sched-handler-sync` check
+    /// (`handlerSyncReadyCh`): [`Scheduler::start_informers`] sets it once the
+    /// handlers have synced.
+    pub fn with_handlers_synced(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.handlers_synced = flag;
+        self
+    }
+
     pub async fn run(self: Arc<Self>) -> kubernetes_rs_common::Result<()> {
         use futures::StreamExt;
 
@@ -607,47 +819,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             self.interval
         );
 
-        // `New` (scheduler.go:282-341): the per-profile QueueingHintMap feeds
-        // the scheduling queue; PrioritySort is the only queue-sort plugin.
-        // The DynamicResources hints read claims through this lister, which the
-        // ResourceClaim feed keeps current.
-        let claim_cache = crate::queue::dra_hints::ResourceClaimCache::default();
-        let queueing_hint_map =
-            hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
-        // `unionedGVKs` (scheduler.go:635-647) decides which resource
-        // handlers `addAllEventHandlers` installs below.
-        let gvk_map = crate::resource_events::unioned_gvks(&queueing_hint_map);
-        // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
-        // (scheduler.go:407); every profile agrees on it (validated in
-        // `Map::new_map`).
-        let queue = PriorityQueue::new(
-            self.profiles
-                .profiles()
-                .next()
-                .map(|p| p.framework.queue_sort_func())
-                .unwrap_or_else(priority_sort_less),
-            PriorityQueueOptions {
-                queueing_hint_map,
-                // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
-                // stay out of activeQ.
-                pre_enqueue_plugin_map:
-                    crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
-                        self.profiles.profiles(),
-                        Some(&self.preemption),
-                    ),
-                // Upstream default (5m): pods rejected by the volume plugins
-                // are requeued by the PV/PVC/StorageClass/CSI* events fed by
-                // `add_resource_event_handlers`, not by a short flush.
-                ..Default::default()
-            },
-        );
-        crate::resource_events::add_resource_event_handlers(
-            &self.data,
-            &queue,
-            &gvk_map,
-            self.interval,
-            &claim_cache,
-        );
+        let queue = self.start_informers().await;
         queue.run();
 
         let worker_queue = Arc::clone(&queue);
@@ -659,24 +831,17 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // The informer hands `addPod`/`updatePod`/`deletePod` both the old and
         // the new object; our watches deliver only the new one, so keep the
         // last-seen copy per key to supply `oldObj`.
-        let mut seen = SeenObjects::default();
+        let mut seen = self.seen.lock().await;
 
         // API mode: drive the queue from the pods/nodes reflectors instead of
         // a storage watch.
         if let DataPlane::Api(api) = &self.data {
-            let pods = Arc::clone(&api.pods);
-            let nodes = Arc::clone(&api.nodes);
-            tokio::spawn(async move { pods.run().await });
-            tokio::spawn(async move { nodes.run().await });
-            api.volumes.spawn();
-            // Upstream starts the informers, then WaitForCacheSync before
-            // `sched.Run` (cmd/kube-scheduler/app/server.go:271-285). Pods only
-            // enter the queue from the loop below, so no cycle runs before the
-            // listers (notably NodeVolumeLimits') are populated.
-            api.wait_for_cache_sync().await;
-
-            let mut pod_sub = api.pods.subscribe();
-            let mut node_sub = api.nodes.subscribe();
+            let (mut pod_sub, mut node_sub) = self
+                .api_subs
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| (api.pods.subscribe(), api.nodes.subscribe()));
             let mut resync = tokio::time::interval(self.interval);
             resync.tick().await; // consume the immediate first tick
             loop {
@@ -720,15 +885,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             DataPlane::Storage(s) => Arc::clone(s),
             DataPlane::Api(_) => unreachable!("API mode handled above"),
         };
-        // The informer factory's Start + WaitForCacheSync for the volume
-        // listers (cmd/kube-scheduler/app/server.go:271-285), over the
-        // in-process store.
-        {
-            let volumes = Arc::new(crate::data_plane::VolumeReflectors::for_storage(&storage));
-            volumes.spawn();
-            volumes.wait_for_cache_sync().await;
-            let _ = self.storage_volumes.set(volumes);
-        }
         loop {
             self.resync(&queue, &mut seen).await;
 
@@ -1089,7 +1245,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// also perform): replays adds/updates/deletes the watch may have missed,
     /// The queue's own ticker runs `flushUnschedulablePodsLeftover`.
     pub async fn resync(&self, queue: &PriorityQueue, seen: &mut SeenObjects) {
-        match self.data.list_pods().await {
+        match self.data.list_pods(self.storage_listers()).await {
             Ok(pods) => {
                 let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
                 for pod in pods {
@@ -1110,7 +1266,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             }
             Err(e) => error!("Failed to list pods for resync: {}", e),
         }
-        match self.data.list_nodes().await {
+        match self.data.list_nodes(self.storage_listers()).await {
             Ok(nodes) => {
                 let live: std::collections::HashSet<String> =
                     nodes.iter().map(|n| n.metadata.name.clone()).collect();
@@ -1301,7 +1457,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
 
         // Get nodes and all pods for scheduling context
-        let nodes: Vec<Node> = self.data.list_nodes().await?;
+        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
         if nodes.is_empty() {
             // `ErrNoNodesAvailable` (scheduler.go:70): not a
             // FitError, so no plugins are recorded and the pod backs off.
@@ -1321,7 +1477,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // Preemption needs these; a failure to list them must not stop
         // scheduling, so fall back to "no budgets" and log rather than bail.
         let pdbs = self.load_pod_disruption_budgets().await;
-        let mut all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let mut all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
         // Stamp resolved priority onto every in-memory pod from its
         // priorityClassName. Controller-created pods (ReplicaSet, etc.) never
         // get spec.priority set — controllers write straight to storage,
@@ -1503,7 +1659,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         debug!("Looking for pending pods to schedule");
 
         // Get all pods
-        let all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
 
         // Filter pending pods without a node assignment that are assigned to this scheduler
         let pending_pods: Vec<Pod> = all_pods
@@ -1546,7 +1702,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         debug!("Found {} pending pods to schedule", pending_pods.len());
 
         // Get all nodes
-        let nodes: Vec<Node> = self.data.list_nodes().await?;
+        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
 
         if nodes.is_empty() {
             warn!("No nodes available for scheduling");
@@ -1615,7 +1771,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let diagnosis: Diagnosis = match schedule_result {
                 Ok((true, _)) => {
                     // Pod bound — re-read all_pods so next pod sees updated state
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
                     continue;
                 }
                 Ok((false, d)) => d, // No node found, try preemption below
@@ -1668,8 +1828,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     // our architecture the RS controller may create replacement pods
                     // that steal the freed resources before the next scheduling cycle.
                     // To avoid this race, re-read cluster state and attempt binding now.
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
-                    let fresh_nodes: Vec<Node> = self.data.list_nodes().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
+                    let fresh_nodes: Vec<Node> = self
+                        .data
+                        .list_nodes(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
 
                     // Re-read the pod for fresh state
                     let pod_ns = pod.metadata.namespace.as_deref().unwrap_or("default");
@@ -1732,7 +1900,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
 
                     // Re-read all_pods after potential binding so next pod sees updated state
-                    all_pods = self.data.list_pods().await.unwrap_or_default();
+                    all_pods = self
+                        .data
+                        .list_pods(self.storage_listers())
+                        .await
+                        .unwrap_or_default();
                 } else {
                     warn!(
                         "No suitable node found for pod {} (even with preemption)",
@@ -1858,6 +2030,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -1959,6 +2132,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2017,9 +2191,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `bind` (schedule_one.go:978-990): `RunBindPlugins`, then
         // `finishBinding`. Anything but Success is a binding failure
         // (:332 `!status.IsSuccess()`), a Skip from every plugin included.
-        let status = fw
-            .run_bind_plugins(&cycle_state, pod, node_name, &handle)
-            .await;
+        // `bind` (schedule_one.go:978-990): "bound, err :=
+        // sched.extendersBinding(...); if bound { return AsStatus(err) }".
+        let status = match self.extenders_binding(pod, node_name).await {
+            Some(Ok(())) => crate::fwk::Status::success(),
+            Some(Err(e)) => crate::fwk::Status::from_error(e.to_string()),
+            None => {
+                fw.run_bind_plugins(&cycle_state, pod, node_name, &handle)
+                    .await
+            }
+        };
         // `finishBinding` (schedule_one.go:1011) runs whatever the status;
         // it is a no-op once the pod was forgotten.
         if let Err(e) = self.cache.finish_binding(&Self::with_node(pod, node_name)) {
@@ -2055,6 +2236,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+                listers: self.storage_listers(),
             };
             profile
                 .framework
@@ -2265,6 +2447,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -2913,6 +3096,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_timeout: profile_ref.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
+            listers: self.storage_listers(),
         };
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
@@ -3242,7 +3426,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ) -> kubernetes_rs_common::Result<bool> {
         let pod_name = victim.metadata.name.as_str();
         let victim_ns = victim.metadata.namespace.as_deref().unwrap_or("default");
-        let all_pods: Vec<Pod> = self.data.list_pods().await?;
+        let all_pods: Vec<Pod> = self.data.list_pods(self.storage_listers()).await?;
 
         for mut pod in all_pods {
             let pod_ns_matches =
@@ -3662,6 +3846,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     bind_poll: Duration,
     /// Storage mode's volume informers, once running.
     volumes: Option<&'a crate::data_plane::VolumeReflectors>,
+    /// Storage mode's pod/node informers (`nodeLister`), once running.
+    listers: Option<&'a crate::data_plane::StorageListers>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -3671,6 +3857,7 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
             binder: self.binder,
             data: self.data,
             volumes: self.volumes,
+            listers: self.listers,
             namespace: pod
                 .metadata
                 .namespace
@@ -3789,6 +3976,16 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
             .map_err(|e| e.to_string())
     }
 
+    async fn device_taint_rules(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
+    {
+        self.data
+            .list_device_taint_rules()
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn volume_binding_snapshot(
         &self,
         ns: &str,
@@ -3837,4 +4034,40 @@ pub enum PostFilterOutcome {
     /// `clearNominatedNode` (`ModeOverride`, ""): preemption cannot help, so
     /// the pod's `nominatedNodeName` is dropped.
     ClearNomination,
+}
+
+/// The `action` argument of the scheduler's `Eventf` calls: `Scheduled` ->
+/// "Binding" (schedule_one.go:1019), `FailedScheduling` -> "Scheduling"
+/// (:402, :1113), `Preempted` -> "Preempting" (preemption.go:216).
+fn event_action(reason: &str) -> Option<&'static str> {
+    match reason {
+        "Scheduled" => Some("Binding"),
+        "FailedScheduling" => Some("Scheduling"),
+        "Preempted" => Some("Preempting"),
+        _ => None,
+    }
+}
+
+/// `reportingInstance := reportingController + "-" + hostname`
+/// (client-go/tools/events/event_broadcaster.go:166); `os.Hostname()` errors
+/// give an empty hostname.
+fn reporting_instance(component: &str) -> String {
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_string())
+        .unwrap_or_default();
+    format!("{component}-{hostname}")
+}
+
+#[cfg(test)]
+mod event_action_tests {
+    use super::*;
+
+    #[test]
+    fn actions_match_upstream_eventf_calls() {
+        assert_eq!(event_action("Scheduled"), Some("Binding"));
+        assert_eq!(event_action("FailedScheduling"), Some("Scheduling"));
+        assert_eq!(event_action("Preempted"), Some("Preempting"));
+        assert_eq!(event_action("Other"), None);
+        assert!(reporting_instance("default-scheduler").starts_with("default-scheduler-"));
+    }
 }

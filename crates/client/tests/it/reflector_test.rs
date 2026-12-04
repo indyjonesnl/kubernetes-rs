@@ -566,6 +566,118 @@ async fn too_many_requests_on_watch_backs_off_and_rewatches_without_relist() {
     assert_eq!(r.store().get("a").unwrap().v, 2);
 }
 
+/// A 429 ERROR event as the FIRST watch event: `handleWatch` returns the
+/// error at once (reflector.go:909-911), so the `VeryShortWatchError` check
+/// (:987-990), which only runs when the stream ends, must not fire. The
+/// reflector backs off and re-watches from the same rv without re-listing.
+struct First429Lw {
+    list_calls: Mutex<usize>,
+    watch_calls: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for First429Lw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        *self.list_calls.lock().unwrap() += 1;
+        Ok((vec![ob("a", 1)], "5".into()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let n = {
+            let mut c = self.watch_calls.lock().unwrap();
+            c.push(rv);
+            c.len()
+        };
+        if n == 1 {
+            return Ok(Box::pin(futures::stream::iter(vec![Err(status(
+                429,
+                "TooManyRequests",
+            ))])));
+        }
+        Ok(Box::pin(futures::stream::pending()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_429_as_the_first_watch_event_retries_the_watch_without_relist() {
+    let lw = Arc::new(First429Lw {
+        list_calls: Mutex::new(0),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw.clone(), key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    h.abort();
+    assert_eq!(*lw.list_calls.lock().unwrap(), 1, "no re-list on 429");
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[Some("5".to_string()), Some("5".to_string())],
+        "one retry from the same rv"
+    );
+}
+
+/// `exponentialBackoffManagerImpl.getNextBackoff` (wait/backoff.go:390-397):
+/// a `Backoff()` more than the 2m reset duration after the previous one starts
+/// over at 800ms instead of continuing the doubling.
+struct BackoffResetLw {
+    calls: Mutex<Vec<tokio::time::Instant>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for BackoffResetLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        Ok((vec![ob("a", 1)], "5".into()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            c.push(tokio::time::Instant::now());
+            c.len()
+        };
+        match n {
+            // 429 on establish: backoffs of 800ms, 1.6s, 3.2s.
+            1..=3 => Err(status(429, "TooManyRequests")),
+            // A healthy watch of 130s (> the 2m reset), then a 429 event.
+            4 => Ok(Box::pin(futures::stream::once(async {
+                tokio::time::sleep(std::time::Duration::from_secs(130)).await;
+                Err(status(429, "TooManyRequests"))
+            }))),
+            _ => Ok(Box::pin(futures::stream::pending())),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_backoff_resets_after_the_reset_duration() {
+    use std::time::Duration;
+    let lw = Arc::new(BackoffResetLw {
+        calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw.clone(), key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    h.abort();
+    let calls = lw.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 5, "calls: {calls:?}");
+    let gap = |i: usize| calls[i + 1] - calls[i];
+    assert_eq!(gap(0), Duration::from_millis(800));
+    assert_eq!(gap(1), Duration::from_millis(1600));
+    assert_eq!(gap(2), Duration::from_millis(3200));
+    // 130s healthy watch, then the backoff starts over at 800ms (it would be
+    // 6.4s without the reset).
+    assert_eq!(
+        gap(3),
+        Duration::from_secs(130) + Duration::from_millis(800)
+    );
+}
+
 /// `setLastSyncResourceVersion(meta.GetResourceVersion())` runs for every
 /// event, so an object without a resourceVersion resets it to "".
 #[tokio::test]
@@ -578,4 +690,224 @@ async fn an_event_without_a_resource_version_clears_the_last_sync_rv() {
     let r = Reflector::new(lw, key);
     r.sync_once().await.unwrap();
     assert_eq!(r.last_sync_resource_version(), "");
+}
+
+/// Mock with a mutable list source so a test can rewrite the list between
+/// `sync_once` cycles — the re-list path.
+struct MutableListLw {
+    source: Arc<Mutex<(Vec<Obj>, String)>>,
+    watch_calls: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for MutableListLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        Ok(self.source.lock().unwrap().clone())
+    }
+    async fn watch<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        self.watch_calls.lock().unwrap().push(rv);
+        // A watch that lasts a second and then closes without events: a
+        // shorter one is a `VeryShortWatchError` (reflector.go:987-990). The
+        // tests run under paused time, so the second is virtual.
+        use futures::StreamExt as _;
+        Ok(Box::pin(
+            futures::stream::once(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            })
+            .filter_map(|_| async { None }),
+        ))
+    }
+}
+
+/// The initial list populates the store silently — the documented
+/// subscribe() contract — and the watch starts from the list rv.
+#[tokio::test(start_paused = true)]
+async fn initial_list_emits_no_events() {
+    let lw = Arc::new(MutableListLw {
+        source: Arc::new(Mutex::new((
+            vec![Obj {
+                name: "a".into(),
+                v: 1,
+            }],
+            "10".into(),
+        ))),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw.clone(), key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(r.store().get("a").is_some());
+    assert!(events.try_recv().is_err(), "initial list must stay silent");
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[Some("10".to_string())]
+    );
+}
+
+/// A re-list (held rv lost) diffs the old store against the new list and
+/// emits Added/Modified/Deleted for exactly the differences, carrying the
+/// last known object for deletions — mirroring upstream delta_fifo.go
+/// `Replace` (delta_fifo.go:555-615).
+#[tokio::test(start_paused = true)]
+async fn relist_emits_added_modified_and_deleted_for_the_diff() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "a".into(),
+                v: 1,
+            },
+            Obj {
+                name: "b".into(),
+                v: 1,
+            },
+            Obj {
+                name: "c".into(),
+                v: 1,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw.clone(), key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err(), "initial list stays silent");
+
+    {
+        let mut src = source.lock().unwrap();
+        *src = (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 2,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "d".into(),
+                    v: 1,
+                },
+            ],
+            "11".into(),
+        );
+    }
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    // Store reflects the new list.
+    assert_eq!(r.store().get("a").unwrap().v, 2);
+    assert!(r.store().get("c").is_none());
+
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Modified(o) if o.name == "a"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Modified(o) if o.name == "b"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::Added(o) if o.name == "d"
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        StoreEvent::DeletedFinalStateUnknown { key, obj: Some(o) } if key == "c" && o.v == 1
+    ));
+    assert!(events.try_recv().is_err(), "no extra events");
+
+    // The re-list resumed the watch from the new list rv.
+    assert_eq!(
+        lw.watch_calls.lock().unwrap().as_slice(),
+        &[Some("10".to_string()), Some("11".to_string())]
+    );
+}
+
+/// A re-list with no changes in the store emits Modified for the existing
+/// keys and nothing else — no spurious Added/Deleted.
+#[tokio::test(start_paused = true)]
+async fn relist_with_no_changes_emits_only_modified_events() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "a".into(),
+                v: 1,
+            },
+            Obj {
+                name: "b".into(),
+                v: 2,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err());
+
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    let mut names = vec![];
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            StoreEvent::Modified(o) => names.push(o.name.clone()),
+            _ => panic!("unexpected event variant"),
+        }
+    }
+    assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+    assert!(r.store().get("a").is_some());
+    assert!(r.store().get("b").is_some());
+}
+
+/// A re-list whose new list is empty emits Deleted for every stale key.
+#[tokio::test(start_paused = true)]
+async fn relist_to_empty_list_emits_deletions_for_all_stale_keys() {
+    let source = Arc::new(Mutex::new((
+        vec![
+            Obj {
+                name: "b".into(),
+                v: 1,
+            },
+            Obj {
+                name: "a".into(),
+                v: 2,
+            },
+        ],
+        "10".into(),
+    )));
+    let lw = Arc::new(MutableListLw {
+        source: source.clone(),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key);
+    let mut events = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(events.try_recv().is_err());
+
+    *source.lock().unwrap() = (vec![], "20".into());
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+
+    assert!(r.store().is_empty());
+    let mut names = vec![];
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            StoreEvent::DeletedFinalStateUnknown { key, .. } => names.push(key),
+            _ => panic!("unexpected event variant"),
+        }
+    }
+    assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
 }

@@ -227,4 +227,184 @@ mod tests {
             "cap-b"
         );
     }
+
+    fn pod(ns: &str, name: &str) -> Pod {
+        serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "namespace": ns, "uid": format!("{ns}-{name}-uid")},
+            "spec": {"containers": [{"name": "main", "image": "busybox"}]},
+            "status": {"phase": "Pending"}
+        }))
+        .unwrap()
+    }
+
+    fn node(name: &str) -> Node {
+        serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {"name": name, "uid": format!("{name}-uid")},
+            "status": {"capacity": {"cpu": "4", "pods": "110"},
+                       "allocatable": {"cpu": "4", "pods": "110"}}
+        }))
+        .unwrap()
+    }
+
+    /// The storage-mode pods/nodes informers (#3794), like the volume listers
+    /// (csi.go `pvLister` et al.): the initial list fills the stores, and
+    /// create/update/delete events reach them from the watch without a
+    /// per-cycle list.
+    #[tokio::test]
+    async fn storage_listers_follow_the_store() {
+        use kubernetes_rs_storage::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create("/registry/pods/default/p-a", &pod("default", "p-a"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/pods/default/p-b", &pod("default", "p-b"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/nodes/n-a", &node("n-a"))
+            .await
+            .unwrap();
+
+        let listers = StorageListers::for_storage(&storage);
+        listers.spawn();
+        listers.wait_for_cache_sync().await;
+
+        assert_eq!(listers.pods().len(), 2);
+        assert_eq!(listers.nodes().len(), 1);
+
+        // A new pod and node reach the stores from the watch.
+        storage
+            .create("/registry/pods/default/p-c", &pod("default", "p-c"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/nodes/n-b", &node("n-b"))
+            .await
+            .unwrap();
+        until(|| listers.pods().len() == 3).await;
+        until(|| listers.nodes().len() == 2).await;
+
+        // An update is reflected in the store.
+        let mut updated = pod("default", "p-a");
+        updated.metadata.labels = Some([("k".to_string(), "v".to_string())].into());
+        storage
+            .update("/registry/pods/default/p-a", &updated)
+            .await
+            .unwrap();
+        until(|| {
+            listers
+                .pods()
+                .iter()
+                .any(|p| p.metadata.name == "p-a" && p.metadata.labels.is_some())
+        })
+        .await;
+
+        // A delete is reflected in the store.
+        storage.delete("/registry/pods/default/p-b").await.unwrap();
+        until(|| listers.pods().iter().all(|p| p.metadata.name != "p-b")).await;
+        assert_eq!(listers.pods().len(), 2);
+    }
+
+    /// The read path behind the run loop: with the informers running, the
+    /// storage mode reads from the stores (the API-mode shape); with no
+    /// informers, it re-lists.
+    #[tokio::test]
+    async fn storage_listers_back_list_pods_and_list_nodes() {
+        use kubernetes_rs_storage::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create("/registry/pods/default/p-a", &pod("default", "p-a"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/nodes/n-a", &node("n-a"))
+            .await
+            .unwrap();
+
+        let data = DataPlane::Storage(storage.clone());
+
+        // No informers: the in-process list fallback.
+        assert_eq!(data.list_pods(None).await.unwrap().len(), 1);
+        assert_eq!(data.list_nodes(None).await.unwrap().len(), 1);
+
+        let listers = StorageListers::for_storage(&storage);
+        listers.spawn();
+        listers.wait_for_cache_sync().await;
+
+        // With the informers: the reflector stores serve the same reads.
+        assert_eq!(data.list_pods(Some(&listers)).await.unwrap().len(), 1);
+        assert_eq!(data.list_nodes(Some(&listers)).await.unwrap().len(), 1);
+
+        // A storage write is visible through both paths once the watch
+        // stream lands — the stores track the store, not a snapshot.
+        storage
+            .create("/registry/pods/default/p-b", &pod("default", "p-b"))
+            .await
+            .unwrap();
+        until(|| listers.pods().len() == 2).await;
+        assert_eq!(data.list_pods(Some(&listers)).await.unwrap().len(), 2);
+        assert_eq!(data.list_pods(None).await.unwrap().len(), 2);
+
+        // A delete is reflected through the store-backed read.
+        storage.delete("/registry/pods/default/p-b").await.unwrap();
+        until(|| listers.pods().len() == 1).await;
+        assert_eq!(data.list_pods(Some(&listers)).await.unwrap().len(), 1);
+        assert_eq!(data.list_pods(None).await.unwrap().len(), 1);
+    }
+
+    /// `newPodInformer` (scheduler.go:651-656): the pod informer carries the
+    /// field selector `status.phase!=Succeeded,status.phase!=Failed`, so a
+    /// terminal pod is never listed, and a pod that turns terminal leaves the
+    /// cache as a DELETED.
+    #[tokio::test]
+    async fn storage_pod_lister_excludes_terminal_pods() {
+        use kubernetes_rs_storage::MemoryStorage;
+        let with_phase = |name: &str, phase: &str| {
+            let mut p = pod("default", name);
+            p.status = Some(serde_json::from_value(json!({ "phase": phase })).unwrap());
+            p
+        };
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create("/registry/pods/default/run", &with_phase("run", "Running"))
+            .await
+            .unwrap();
+        storage
+            .create(
+                "/registry/pods/default/done",
+                &with_phase("done", "Succeeded"),
+            )
+            .await
+            .unwrap();
+
+        let listers = StorageListers::for_storage(&storage);
+        listers.spawn();
+        listers.wait_for_cache_sync().await;
+        let names = |l: &StorageListers| {
+            let mut n: Vec<_> = l.pods().into_iter().map(|p| p.metadata.name).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(&listers), vec!["run"], "terminal pod not listed");
+
+        // A watch event for a pod that never matched is not reported.
+        storage
+            .create("/registry/pods/default/bad", &with_phase("bad", "Failed"))
+            .await
+            .unwrap();
+        // A running pod turning Failed leaves the cache; a new one enters it.
+        storage
+            .update("/registry/pods/default/run", &with_phase("run", "Failed"))
+            .await
+            .unwrap();
+        storage
+            .create("/registry/pods/default/new", &with_phase("new", "Pending"))
+            .await
+            .unwrap();
+        until(|| names(&listers) == vec!["new"]).await;
+    }
 }

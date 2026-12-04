@@ -7,6 +7,10 @@
 # container, so job code cannot read it.
 set -uo pipefail
 N="${1:-3}"
+# Ephemeral x64 runners: 16 GiB per container, carrying the low + high RAM
+# tier labels so CI jobs pick them up by need (see .github/workflows/*.yml
+# and docs/CI.md). Override with RUNNER_LABELS to change this.
+RUNNER_LABELS="${RUNNER_LABELS:-kubernetes-rs,ci-ram-4gb,ci-ram-16gb}"
 REPO="${GITHUB_REPOSITORY:-indyjonesnl/kubernetes-rs}"
 IMAGE=kubernetes-rs-local-runner:latest
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,7 +25,7 @@ slot() {
     tok="$(gh api -X POST "repos/${REPO}/actions/runners/registration-token" --jq .token)" \
       || { echo "[slot $i] token mint failed; retry in 30s" >&2; sleep 30; continue; }
     docker run --rm --privileged --name "kubernetes-rs-runner-$i" \
-      -e GITHUB_REPOSITORY="$REPO" -e RUNNER_TOKEN="$tok" \
+      -e GITHUB_REPOSITORY="$REPO" -e RUNNER_TOKEN="$tok" -e RUNNER_LABELS="$RUNNER_LABELS" \
       -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE=20G \
       -v kubernetes-rs-sccache:/cache/sccache \
       -v "kubernetes-rs-runner-$i-docker:/var/lib/docker" \

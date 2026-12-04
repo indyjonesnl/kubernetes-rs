@@ -23,6 +23,12 @@ use crate::http::{ApiClient, GetError, KubernetesList};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
 
+/// `wait.NewExponentialBackoffManager(800*time.Millisecond, 30*time.Second,
+/// 2*time.Minute, 2.0, 1.0, ...)` (reflector.go:282).
+const WATCH_BACKOFF_INITIAL: Duration = Duration::from_millis(800);
+const WATCH_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const WATCH_BACKOFF_RESET: Duration = Duration::from_secs(120);
+
 /// One watch event paired with the resourceVersion observed on its object
 /// (`None` for an event whose object carries no `metadata.resourceVersion`).
 pub type WatchItem<T> = Result<(WatchEvent<T>, Option<String>)>;
@@ -124,8 +130,10 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
-    /// Next `backoffManager` delay for 429 / connection-refused watches.
-    backoff: RwLock<Duration>,
+    /// `backoffManager` state for 429 / connection-refused watches: the next
+    /// delay and `lastBackoffStart` (`exponentialBackoffManagerImpl`,
+    /// wait/backoff.go:390).
+    backoff: RwLock<(Duration, tokio::time::Instant)>,
     /// Emit the first list as `Added` events (an informer's `OnAdd`s). Off by
     /// default: existing consumers build their state from the store after
     /// `wait_for_cache_sync` and would count those objects twice.
@@ -149,7 +157,7 @@ where
             last_sync_rv: RwLock::new(String::new()),
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
-            backoff: RwLock::new(Duration::from_millis(800)),
+            backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
             announce_initial_list: AtomicBool::new(false),
         }
     }
@@ -285,12 +293,14 @@ where
                 Err(e) => return Err(e.context("reflector watch")),
             };
             let mut events = 0usize;
+            let mut too_many_requests = false;
             while let Some(item) = stream.next().await {
                 let (event, obj_rv) = match item {
                     Ok(v) => v,
                     Err(e) if is_too_many_requests(&e) => {
                         drop(stream);
                         self.watch_backoff().await;
+                        too_many_requests = true;
                         break;
                     }
                     Err(e) => return Err(e.context("reflector watch event")),
@@ -301,7 +311,11 @@ where
                 self.set_last_sync_resource_version(&obj_rv.unwrap_or_default());
                 events += 1;
             }
-            if events == 0 && start.elapsed() < Duration::from_secs(1) {
+            // A 429 ERROR event returns from `handleWatch` at once
+            // (`apierrors.FromObject(event.Object)`, reflector.go:909-911), so
+            // the short-watch check below, which only runs when the stream
+            // ends, never applies to it.
+            if !too_many_requests && events == 0 && start.elapsed() < Duration::from_secs(1) {
                 // handleWatch: `VeryShortWatchError` (reflector.go:987-990);
                 // ListAndWatch returns so the caller lists again.
                 return Err(anyhow::anyhow!(
@@ -314,12 +328,19 @@ where
     }
 
     /// `wait.NewExponentialBackoffManager(800ms, 30s, 2m, 2.0, 1.0)`
-    /// (reflector.go:282), without jitter.
+    /// (reflector.go:282), without jitter. `getNextBackoff`
+    /// (wait/backoff.go:390-397): a `Backoff()` more than the 2m reset
+    /// duration after the previous one starts again from the initial 800ms.
     async fn watch_backoff(&self) {
         let d = {
             let mut b = self.backoff.write().unwrap();
-            let cur = *b;
-            *b = (cur * 2).min(Duration::from_secs(30));
+            let now = tokio::time::Instant::now();
+            if now.duration_since(b.1) > WATCH_BACKOFF_RESET {
+                b.0 = WATCH_BACKOFF_INITIAL;
+            }
+            b.1 = now;
+            let cur = b.0;
+            b.0 = (cur * 2).min(WATCH_BACKOFF_MAX);
             cur
         };
         tokio::time::sleep(d).await;

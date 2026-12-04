@@ -12,6 +12,7 @@ pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod tokenfile;
 pub mod warning;
 
 use axum::{
@@ -342,6 +343,15 @@ static BOOTSTRAP_TOKEN_AUTHENTICATOR: std::sync::OnceLock<Arc<dyn BootstrapToken
 /// Add the bootstrap-token authenticator to the chain (set once at startup).
 pub fn set_bootstrap_token_authenticator(a: Arc<dyn BootstrapTokenAuthenticate>) {
     let _ = BOOTSTRAP_TOKEN_AUTHENTICATOR.set(a);
+}
+
+static TOKEN_FILE_AUTHENTICATOR: std::sync::OnceLock<Arc<tokenfile::TokenFileAuthenticator>> =
+    std::sync::OnceLock::new();
+
+/// Install the `--token-auth-file` authenticator (first token authenticator
+/// in the chain, `pkg/kubeapiserver/authenticator/config.go:134`).
+pub fn set_token_file_authenticator(a: Arc<tokenfile::TokenFileAuthenticator>) {
+    let _ = TOKEN_FILE_AUTHENTICATOR.set(a);
 }
 
 async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
@@ -1169,6 +1179,11 @@ pub async fn auth_middleware(
     // `union.New` collects an authenticator's error and moves on; if nothing
     // succeeds the errors fail the request (`union.NewFailOnError` with
     // anonymous, config.go:242-246), so an error is a 401, never anonymous.
+    // `--anonymous-auth` (authentication.go:359, :600): whether an
+    // unauthenticated request is allowed in as `system:anonymous`. Present
+    // in the request extensions (wired by the router); absent means the
+    // upstream default, anonymous enabled.
+    let anonymous_enabled = request.extensions().get::<bool>().copied().unwrap_or(true);
     let front_proxy = request
         .extensions()
         .get::<Option<request_header::FrontProxyConnection>>()
@@ -1244,16 +1259,38 @@ pub async fn auth_middleware(
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
         // Skip "Bearer "
 
-        // Try to validate as a service account token first
-        let sa_result = token_manager.authenticate_token_observed(token, None, &mut |c| {
-            observations.observe_legacy_token(&c.sub)
-        });
+        // Static token file (`--token-auth-file`): the first token
+        // authenticator (config.go:134), audience-agnostic, wrapped by the
+        // authenticated-group adder like the rest of the chain.
+        let file_user = TOKEN_FILE_AUTHENTICATOR
+            .get()
+            .and_then(|a| a.authenticate_token(token));
+
+        // A token-file hit ends the chain (union.New returns on the first ok);
+        // only a miss falls through to the service account authenticator.
+        let sa_result = if file_user.is_some() {
+            None
+        } else {
+            Some(
+                token_manager.authenticate_token_observed(token, None, &mut |c| {
+                    observations.observe_legacy_token(&c.sub)
+                }),
+            )
+        };
         // A token that passes `hasCorrectIssuer` but is then rejected makes
         // `AuthenticateToken` return an error (jwt.go:334-411), which
         // `recordAuthenticationMetrics` labels `error`; a token that is not
         // ours at all is `(nil, false, nil)`, labelled `failure`.
-        let sa_errored = sa_result.is_err() && token_manager.has_correct_issuer(token);
-        if let Ok((claims, matched)) = sa_result {
+        let sa_errored =
+            matches!(sa_result, Some(Err(_))) && token_manager.has_correct_issuer(token);
+        if let Some(user) = file_user {
+            debug!("Authenticated user (token file): {}", user.username);
+            // `WrapAudienceAgnosticToken` (authenticator/audagnostic.go:26-45):
+            // the response audiences are implicit ∩ target; WithAuthentication
+            // puts the API audiences in the context, so both are `api_audiences`.
+            matched_audiences = api_audiences.clone();
+            add_authenticated_group(user)
+        } else if let Some(Ok((claims, matched))) = sa_result {
             matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist
@@ -1304,10 +1341,22 @@ pub async fn auth_middleware(
             filter_latency::track_failed(&request);
             return Err(unauthorized(&request));
         }
-    } else {
+    } else if anonymous_enabled {
         // Anonymous user
         debug!("Anonymous request");
         UserInfo::anonymous()
+    } else {
+        // `--anonymous-auth=false`: no anonymous authenticator in the chain
+        // (config.go:242-246). Nothing authenticated, so the request fails —
+        // the same negotiated 401 as every other authentication failure.
+        // Upstream records this as `failure` (union.New returns err=nil,
+        // ok=false for an empty error list, NewAggregate([]) -> nil).
+        warn!("Rejecting unauthenticated request: anonymous auth is disabled");
+        record_failure(false);
+        {
+            filter_latency::track_failed(&request);
+            return Err(unauthorized(&request));
+        }
     };
     // `WithAuthentication` rejects a request whose response audiences do not
     // intersect the API audiences, even when the authenticator accepted it

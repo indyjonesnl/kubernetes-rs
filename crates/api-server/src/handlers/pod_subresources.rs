@@ -14,7 +14,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{ws::WebSocketUpgrade, Path, Query, Request, State},
+    extract::{ws::WebSocketUpgrade, Path, Request, State},
     http::{header, StatusCode, Uri},
     response::{IntoResponse, Response},
     Extension,
@@ -93,16 +93,30 @@ pub fn parse_exec_query(raw_query: &str) -> ExecQuery {
     let mut stdout = false;
     let mut stderr = false;
     let mut tty = false;
+    // `Convert_Slice_string_To_bool` (apimachinery runtime/conversion.go:83-95)
+    // reads only the FIRST value of a repeated key, so a later duplicate
+    // never overrides it. Same for `container` (`Convert_Slice_string_To_string`).
+    let mut seen = [false; 5];
+    let mut first = |slot: usize, flag: &mut bool, value: &str| {
+        if !seen[slot] {
+            seen[slot] = true;
+            *flag = kubernetes_rs_common::query::k8s_query_bool(value);
+        }
+    };
     for pair in raw_query.split('&') {
         if let Some((key, value)) = pair.split_once('=') {
             let value = percent_decode_str(value);
             match key {
                 "command" => command.push(value),
-                "container" => container = Some(value),
-                "stdin" => stdin = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "stdout" => stdout = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "stderr" => stderr = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "tty" => tty = kubernetes_rs_common::query::k8s_query_bool(&value),
+                "container" => {
+                    if container.is_none() {
+                        container = Some(value);
+                    }
+                }
+                "stdin" => first(0, &mut stdin, &value),
+                "stdout" => first(1, &mut stdout, &value),
+                "stderr" => first(2, &mut stderr, &value),
+                "tty" => first(3, &mut tty, &value),
                 _ => {}
             }
         }
@@ -115,24 +129,6 @@ pub fn parse_exec_query(raw_query: &str) -> ExecQuery {
         stderr,
         tty,
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AttachQuery {
-    /// Container to attach to
-    pub container: Option<String>,
-    /// Redirect stdin
-    #[serde(default)]
-    pub stdin: bool,
-    /// Redirect stdout
-    #[serde(default)]
-    pub stdout: bool,
-    /// Redirect stderr
-    #[serde(default)]
-    pub stderr: bool,
-    /// Use TTY
-    #[serde(default)]
-    pub tty: bool,
 }
 
 /// GET /api/v1/namespaces/{namespace}/pods/{name}/log
@@ -998,12 +994,13 @@ pub async fn attach(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
-    Query(query): Query<AttachQuery>,
     req: Request,
 ) -> Result<Response> {
     info!("Attaching to pod {}/{}", namespace, name);
 
     let raw_query = req.uri().query().unwrap_or("").to_string();
+    // `PodAttachOptions` come from the same query conversion as exec.
+    let query = parse_exec_query(&raw_query);
 
     // Save user info for webhook check before auth moves ownership
     let webhook_user_info = kubernetes_rs_common::admission::UserInfo {
@@ -1480,6 +1477,19 @@ mod stream_query_tests {
     /// `streamParams` (strategy.go:685-724): the kubelet query carries only
     /// `input/output/error/tty=1` and one `command` per element, whatever
     /// spelling the client used (`stdout=true` -> `output=1`).
+    /// `Convert_Slice_string_To_bool` reads the first value only.
+    #[test]
+    fn stream_options_use_first_repeated_value() {
+        let q = parse_exec_query(
+            "stdin=0&stdin=1&stdout=1&stdout=0&stderr=false&stderr=1&tty=0&tty=1&container=a&container=b",
+        );
+        assert!(!q.stdin);
+        assert!(q.stdout);
+        assert!(!q.stderr);
+        assert!(!q.tty);
+        assert_eq!(q.container.as_deref(), Some("a"));
+    }
+
     #[test]
     fn kubelet_query_is_rebuilt_from_parsed_options() {
         let q = parse_exec_query("command=ls&command=-la&stdout=true&stderr=yes&tty=1&stdin=false");

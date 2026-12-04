@@ -15,6 +15,22 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
+/// `/api` and `/apis` answer through `WriteObjectNegotiated`
+/// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
+/// `ServeHTTP`, root.go `rootAPIHandler.ServeHTTP`; the root and legacy codecs
+/// also carry the protobuf serializer for `APIVersions` / `APIGroupList`), so a
+/// client that negotiates `application/vnd.kubernetes.protobuf` gets the
+/// protobuf envelope. `/version` is not negotiated upstream
+/// (`routes/version.go` `WriteRawJSON`).
+async fn negotiate_discovery(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let headers = req.headers().clone();
+    let resp = next.run(req).await;
+    crate::endpoints::handlers::rest::negotiate(&headers, resp).await
+}
+
 /// Serve the `/apis` discovery document, then (for the aggregated
 /// `apidiscovery.k8s.io/v2` inline-resources format) inline each
 /// aggregated/extension API group's resources.
@@ -1022,8 +1038,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // K8s ref: aggregated discovery uses ETag + `public` (kept below);
     // everything else defaults to no-cache (WithCacheControl).
     let discovery_routes = Router::new()
-        .route("/api", get(handlers::discovery::get_core_api))
-        .route("/api/", get(handlers::discovery::get_core_api))
+        .route(
+            "/api",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
+        .route(
+            "/api/",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
         .route("/api/v1", get(handlers::discovery::get_core_resources))
         .route("/api/v1/", get(handlers::discovery::get_core_resources))
         .route(
@@ -1032,7 +1056,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/",
@@ -1040,7 +1065,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/:group/",
@@ -3294,4 +3320,53 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 .into_response()
         },
     ))
+}
+
+#[cfg(test)]
+mod discovery_negotiation_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn get(accept: &str) -> Response {
+        let app = Router::new().route(
+            "/api",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "kind": "APIVersions",
+                    "versions": ["v1"],
+                    "serverAddressByClientCIDRs": [{"clientCIDR": "0.0.0.0/0", "serverAddress": "10.0.0.1:6443"}]
+                }))
+            })
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
+        );
+        app.oneshot(
+            axum::http::Request::builder()
+                .uri("/api")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn api_versions_negotiates_protobuf() {
+        let resp = get("application/vnd.kubernetes.protobuf").await;
+        assert_eq!(
+            resp.headers()["content-type"],
+            "application/vnd.kubernetes.protobuf"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..4], b"k8s\0");
+    }
+
+    #[tokio::test]
+    async fn json_stays_json() {
+        let resp = get("application/json").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
+    }
 }

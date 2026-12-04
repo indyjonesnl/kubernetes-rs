@@ -370,6 +370,24 @@ fn is_attr_like(e: &IdedExpr) -> bool {
     }
 }
 
+/// The type identifiers every CEL environment declares
+/// (`checker/standard.go` `StandardTypes`: the `typeParamIdent`s).
+fn is_type_identifier(n: &str) -> bool {
+    matches!(
+        n,
+        "int"
+            | "uint"
+            | "double"
+            | "bool"
+            | "string"
+            | "bytes"
+            | "list"
+            | "map"
+            | "null_type"
+            | "type"
+    )
+}
+
 /// `overloads.IsTypeConversionFunction`.
 fn is_type_conversion(f: &str) -> bool {
     matches!(
@@ -503,6 +521,10 @@ impl Tracker<'_> {
         }
         match &e.expr {
             // `InterpretableAttribute`: `SelectAndIdentCost` per attribute.
+            // A standard type identifier (`int`, `string`, ...) is rewritten by
+            // the checker to a type constant, so it costs nothing
+            // (`checker/env.go` `typeIdent`s; `decorators.go` `decOptimize`).
+            Expr::Ident(n) if is_type_identifier(n) => resolve(ctx, e),
             Expr::Ident(_) => {
                 self.add(SELECT_AND_IDENT_COST)?;
                 resolve(ctx, e)

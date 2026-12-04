@@ -23,6 +23,7 @@ pub mod negotiated_error;
 pub mod node_graph_populator;
 pub mod request_scope;
 pub mod request_timeout;
+pub mod trace_provider;
 pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
 pub mod aggregated_discovery;

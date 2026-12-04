@@ -7292,19 +7292,37 @@ impl Kubelet {
         }
     }
 
-    /// The running containers of `pod` (regular and init), by name.
-    async fn running_container_names(&self, pod: &Pod) -> std::collections::HashSet<String> {
+    /// The running containers of `pod` (regular and init): their names, and
+    /// each one's runtime container ID (`kubeContainerStatus.ID`).
+    async fn running_containers(
+        &self,
+        pod: &Pod,
+    ) -> (
+        std::collections::HashSet<String>,
+        std::collections::HashMap<String, String>,
+    ) {
         let mut statuses = self.get_container_statuses(pod).await.unwrap_or_default();
         statuses.extend(
             self.get_init_container_statuses(pod)
                 .await
                 .unwrap_or_default(),
         );
-        statuses
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashMap::new();
+        for c in statuses
             .into_iter()
             .filter(|c| c.state.as_ref().is_some_and(|s| s.running.is_some()))
-            .map(|c| c.name)
-            .collect()
+        {
+            if let Some(id) = c.container_id.as_deref() {
+                // `<runtime>://<id>` -> the bare CRI container ID.
+                ids.insert(
+                    c.name.clone(),
+                    id.rsplit("://").next().unwrap_or(id).to_string(),
+                );
+            }
+            names.insert(c.name);
+        }
+        (names, ids)
     }
 
     /// The resize half of `syncPod` for a pod with allocated resources; see
@@ -7313,9 +7331,9 @@ impl Kubelet {
         if !self.resize.enabled() {
             return;
         }
-        let running = self.running_container_names(allocated_pod).await;
+        let (running, container_ids) = self.running_containers(allocated_pod).await;
         self.resize
-            .sync_pod_resize(allocated_pod, &running, &*self.runtime)
+            .sync_pod_resize(allocated_pod, &running, &container_ids, &*self.runtime)
             .await;
     }
 

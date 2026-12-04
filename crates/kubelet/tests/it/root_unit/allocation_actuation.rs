@@ -45,6 +45,7 @@ fn running(names: &[&str]) -> HashSet<String> {
 struct FakeRuntime {
     calls: Mutex<Vec<(String, ContainerResources)>>,
     fail: Mutex<bool>,
+    ids: Mutex<Vec<Option<String>>>,
     usage: Mutex<HashMap<String, u64>>,
 }
 
@@ -54,7 +55,12 @@ impl ContainerResizer for FakeRuntime {
         &self,
         _pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> Result<(), String> {
+        self.ids
+            .lock()
+            .unwrap()
+            .push(container_id.map(str::to_string));
         if *self.fail.lock().unwrap() {
             return Err("runtime said no".to_string());
         }
@@ -81,7 +87,9 @@ fn actuated_with(pod: &Pod) -> StateMemory {
 fn no_difference_means_no_actions() {
     let p = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&p);
-    assert!(compute_pod_resize_actions(&p, true, &running(&["a"]), &st).is_empty());
+    assert!(
+        compute_pod_resize_actions(&p, true, &running(&["a"]), &HashMap::new(), &st).is_empty()
+    );
 }
 
 #[test]
@@ -89,7 +97,7 @@ fn only_running_resizable_containers_are_considered() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "2", "2", "1Gi", "1Gi")]));
-    assert!(compute_pod_resize_actions(&new, true, &running(&[]), &st).is_empty());
+    assert!(compute_pod_resize_actions(&new, true, &running(&[]), &HashMap::new(), &st).is_empty());
     // A plain init container is not resizable even when running.
     let mut init = new.clone();
     init.spec.as_mut().unwrap().containers.clear();
@@ -97,7 +105,9 @@ fn only_running_resizable_containers_are_considered() {
         "i1", "2", "2", "1Gi", "1Gi",
     ))
     .unwrap()]);
-    assert!(compute_pod_resize_actions(&init, true, &running(&["i1"]), &st).is_empty());
+    assert!(
+        compute_pod_resize_actions(&init, true, &running(&["i1"]), &HashMap::new(), &st).is_empty()
+    );
 }
 
 #[test]
@@ -105,7 +115,9 @@ fn static_pods_and_disabled_scaling_get_no_actions() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "2", "2", "1Gi", "1Gi")]));
-    assert!(compute_pod_resize_actions(&new, false, &running(&["a"]), &st).is_empty());
+    assert!(
+        compute_pod_resize_actions(&new, false, &running(&["a"]), &HashMap::new(), &st).is_empty()
+    );
 }
 
 #[test]
@@ -113,7 +125,7 @@ fn cpu_increase_is_a_cpu_update_with_current_actuated_values() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "2", "2", "1Gi", "1Gi")]));
-    let a = compute_pod_resize_actions(&new, true, &running(&["a"]), &st);
+    let a = compute_pod_resize_actions(&new, true, &running(&["a"]), &HashMap::new(), &st);
     assert!(a.memory.is_empty() && a.restart.is_empty());
     assert_eq!(a.cpu.len(), 1);
     assert_eq!(a.cpu[0].desired.cpu_limit, 2000);
@@ -133,7 +145,7 @@ fn decreases_sort_before_increases() {
         c("up", "2", "2", "1Gi", "1Gi"),
         c("down", "1", "1", "1Gi", "1Gi")
     ]));
-    let a = compute_pod_resize_actions(&new, true, &running(&["up", "down"]), &st);
+    let a = compute_pod_resize_actions(&new, true, &running(&["up", "down"]), &HashMap::new(), &st);
     let names: Vec<_> = a.cpu.iter().map(|u| u.container.name.as_str()).collect();
     assert_eq!(names, ["down", "up"]);
 }
@@ -147,7 +159,7 @@ fn restart_container_policy_is_reported_not_updated() {
         json!({"resourceName": "memory", "restartPolicy": "RestartContainer"}),
     )
     .unwrap()]);
-    let a = compute_pod_resize_actions(&new, true, &running(&["a"]), &st);
+    let a = compute_pod_resize_actions(&new, true, &running(&["a"]), &HashMap::new(), &st);
     assert_eq!(a.restart, ["a"]);
     assert!(a.memory.is_empty());
 }
@@ -156,7 +168,7 @@ fn restart_container_policy_is_reported_not_updated() {
 fn missing_actuated_record_is_treated_as_zero() {
     let p = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = StateMemory::new(None);
-    let a = compute_pod_resize_actions(&p, true, &running(&["a"]), &st);
+    let a = compute_pod_resize_actions(&p, true, &running(&["a"]), &HashMap::new(), &st);
     assert_eq!(a.cpu.len(), 1);
     assert_eq!(a.memory.len(), 1);
 }
@@ -182,7 +194,8 @@ async fn memory_is_resized_before_cpu_and_actuated_follows_each_step() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "2", "2", "2Gi", "2Gi")]));
-    let mut actions = compute_pod_resize_actions(&new, true, &running(&["a"]), &st);
+    let mut actions =
+        compute_pod_resize_actions(&new, true, &running(&["a"]), &HashMap::new(), &st);
     let rt = FakeRuntime::default();
     do_pod_resize_action(&st, &rt, &new, &mut actions)
         .await
@@ -201,11 +214,31 @@ async fn memory_is_resized_before_cpu_and_actuated_follows_each_step() {
 }
 
 #[tokio::test]
+async fn the_runtime_is_given_the_container_id_of_the_pod_status() {
+    // doPodResizeAction passes kubeContainerStatus.ID (kuberuntime_manager.go
+    // :738, :1106): the exact container the status reports, never a lookup.
+    let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
+    let st = actuated_with(&old);
+    let new = pod_with(json!([c("a", "2", "2", "1Gi", "1Gi")]));
+    let ids = HashMap::from([("a".to_string(), "cid-live".to_string())]);
+    let mut actions = compute_pod_resize_actions(&new, true, &running(&["a"]), &ids, &st);
+    let rt = FakeRuntime::default();
+    do_pod_resize_action(&st, &rt, &new, &mut actions)
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.ids.lock().unwrap().clone(),
+        vec![Some("cid-live".to_string())]
+    );
+}
+
+#[tokio::test]
 async fn runtime_error_aborts_and_leaves_actuated_untouched() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "2", "2", "1Gi", "1Gi")]));
-    let mut actions = compute_pod_resize_actions(&new, true, &running(&["a"]), &st);
+    let mut actions =
+        compute_pod_resize_actions(&new, true, &running(&["a"]), &HashMap::new(), &st);
     let rt = FakeRuntime::default();
     *rt.fail.lock().unwrap() = true;
     let err = do_pod_resize_action(&st, &rt, &new, &mut actions)
@@ -222,7 +255,8 @@ async fn memory_limit_below_usage_is_refused_up_front() {
     let old = pod_with(json!([c("a", "1", "1", "2Gi", "2Gi")]));
     let st = actuated_with(&old);
     let new = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
-    let mut actions = compute_pod_resize_actions(&new, true, &running(&["a"]), &st);
+    let mut actions =
+        compute_pod_resize_actions(&new, true, &running(&["a"]), &HashMap::new(), &st);
     let rt = FakeRuntime::default();
     rt.usage.lock().unwrap().insert("a".into(), 1_500_000_000);
     let err = do_pod_resize_action(&st, &rt, &new, &mut actions)
@@ -298,12 +332,14 @@ async fn resize_is_applied_then_completed_on_the_next_sync() {
     let rt = FakeRuntime::default();
 
     // First sync: actions applied; the pod is still reported in progress.
-    f.lc.sync_pod_resize(&new, &running(&["a"]), &rt).await;
+    f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
+        .await;
     assert_eq!(rt.calls.lock().unwrap().len(), 1);
     assert!(f.sink.0.lock().unwrap().is_empty());
 
     // Next sync: actuated == allocated, so the resize completes.
-    f.lc.sync_pod_resize(&new, &running(&["a"]), &rt).await;
+    f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
+        .await;
     assert_eq!(rt.calls.lock().unwrap().len(), 1, "no second update");
     assert!(f.lc.conditions.get_pod_resize_conditions("u1").is_empty());
     assert_eq!(
@@ -321,8 +357,10 @@ async fn failed_resize_reports_error_once() {
     let rt = FakeRuntime::default();
     *rt.fail.lock().unwrap() = true;
 
-    f.lc.sync_pod_resize(&new, &running(&["a"]), &rt).await;
-    f.lc.sync_pod_resize(&new, &running(&["a"]), &rt).await;
+    f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
+        .await;
+    f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
+        .await;
 
     let conds = f.lc.conditions.get_pod_resize_conditions("u1");
     let ip = conds
@@ -344,7 +382,8 @@ async fn pod_without_resize_does_nothing() {
     let p = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     f.lc.init_actuated_if_new(&p);
     let rt = FakeRuntime::default();
-    f.lc.sync_pod_resize(&p, &running(&["a"]), &rt).await;
+    f.lc.sync_pod_resize(&p, &running(&["a"]), &HashMap::new(), &rt)
+        .await;
     assert!(rt.calls.lock().unwrap().is_empty());
     assert!(f.sink.0.lock().unwrap().is_empty());
 }

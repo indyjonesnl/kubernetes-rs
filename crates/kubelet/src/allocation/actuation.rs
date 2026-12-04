@@ -138,6 +138,9 @@ pub struct ContainerToUpdate {
     /// (`currentContainerResources: &currentResources` is a pointer upstream),
     /// so the cpu step sees the memory step's result.
     pub current: std::sync::Arc<std::sync::Mutex<ContainerResources>>,
+    /// `kubeContainerID` (:555, :738): the runtime ID of the container the
+    /// pod status reports, which `doPodResizeAction` hands to the runtime.
+    pub container_id: Option<String>,
 }
 
 impl ContainerToUpdate {
@@ -172,6 +175,7 @@ pub fn compute_pod_resize_actions(
     pod: &Pod,
     allowed: bool,
     running: &HashSet<String>,
+    container_ids: &HashMap<String, String>,
     actuated: &dyn State,
 ) -> ResizeActions {
     let mut changes = ResizeActions::default();
@@ -246,6 +250,7 @@ pub fn compute_pod_resize_actions(
             container: container.clone(),
             desired,
             current: std::sync::Arc::new(std::sync::Mutex::new(actuated_resources)),
+            container_id: container_ids.get(&container.name).cloned(),
         };
         // markContainerForUpdate: decreases are applied before increases
         // (a decrease is prepended, an increase appended).
@@ -366,6 +371,7 @@ pub trait ContainerResizer: Send + Sync {
         &self,
         pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> Result<(), String>;
     /// `PodCPUAndMemoryStats`: memory usage in bytes per container name.
     async fn container_memory_usage(&self, pod: &Pod) -> Result<HashMap<String, u64>, String>;
@@ -463,7 +469,7 @@ async fn update_pod_container_resources(
         // `updateContainerResources`: runtime first, the actuated record
         // only once the runtime accepted the values.
         resizer
-            .update_container_resources(&pod.metadata.uid, &container)
+            .update_container_resources(&pod.metadata.uid, &container, info.container_id.as_deref())
             .await?;
         set_actuated_container_resources(actuated, &pod.metadata.uid, &container)
             .map_err(|e| e.to_string())?;

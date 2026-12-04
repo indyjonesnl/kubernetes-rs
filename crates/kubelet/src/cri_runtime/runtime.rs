@@ -3383,10 +3383,18 @@ impl CriContainerRuntime {
         &self,
         pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> Result<()> {
         let Some(resources) = translate::linux_resources(container) else {
             return Ok(());
         };
+        // The exact container of the kubelet's runtime status
+        // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).
+        if let Some(id) = container_id {
+            let mut cri = self.cri.clone();
+            cri.update_container_resources(id, resources).await?;
+            return Ok(());
+        }
         let container_name = container.name.as_str();
         let mut cri = self.cri.clone();
         let filter = resize_container_filter(pod_uid, container_name);
@@ -4083,8 +4091,9 @@ impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
         &self,
         pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> std::result::Result<(), String> {
-        CriContainerRuntime::update_container_resources(self, pod_uid, container)
+        CriContainerRuntime::update_container_resources(self, pod_uid, container, container_id)
             .await
             .map_err(|e| e.to_string())
     }

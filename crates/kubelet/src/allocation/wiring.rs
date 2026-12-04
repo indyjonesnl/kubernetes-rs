@@ -9,7 +9,7 @@
 //! changed ([`PodDelta`]). [`ResizeLifecycle::handle_delta`] turns that
 //! delta into the upstream calls.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kubernetes_rs_common::quantity::Quantity;
@@ -185,6 +185,7 @@ impl ResizeLifecycle {
         &self,
         allocated_pod: &Pod,
         running: &HashSet<String>,
+        container_ids: &HashMap<String, String>,
         resizer: &dyn ContainerResizer,
     ) {
         if !self.gates.in_place_pod_vertical_scaling {
@@ -214,8 +215,13 @@ impl ResizeLifecycle {
         let (allowed, _, _) = self
             .manager
             .is_in_place_pod_vertical_scaling_allowed_for(allocated_pod);
-        let mut actions =
-            compute_pod_resize_actions(allocated_pod, allowed, running, self.actuated.as_ref());
+        let mut actions = compute_pod_resize_actions(
+            allocated_pod,
+            allowed,
+            running,
+            container_ids,
+            self.actuated.as_ref(),
+        );
         if actions.is_empty() {
             return;
         }

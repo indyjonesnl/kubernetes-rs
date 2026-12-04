@@ -14,10 +14,6 @@
 //!   (the in-cluster request-header lookup)
 //! * `server/dynamiccertificates/{dynamic_cafile_content.go,configmap_cafile_content.go}`
 //!
-//! Not offered (see the module docs of [`super::serve`]): `--tls-sni-cert-key`,
-//! `--http2-max-streams-per-connection`, `--permit-port-sharing`,
-//! `--permit-address-sharing`.
-//!
 //! Deliberate reduction: the in-cluster CA / request-header configmap is
 //! re-polled every [`CONFIGMAP_REFRESH_DURATION`] instead of being
 //! informer-driven.
@@ -28,6 +24,7 @@ use super::authn::{
 };
 use super::authz::{new_path_authorizer, DelegatingAuthorizerConfig};
 use super::serve::{tls_cipher_suites, tls_version, SecureServingInfo, ServingCert};
+use super::sni::{parse_named_cert_key, NamedCertKey};
 use super::webhook::{ApiClientReviewClient, Backoff, ReviewClient, ReviewError};
 use async_trait::async_trait;
 use kubernetes_rs_common::authz::{Authorizer, PrivilegedGroupAuthorizer, UnionAuthorizer};
@@ -82,6 +79,101 @@ pub struct SecureServingOptions {
     pub disable_http2_serving: bool,
     /// `HTTP2MaxStreamsPerConnection` (serving.go:71-73); 0 = the server default.
     pub http2_max_streams_per_connection: i32,
+    /// `TLSSniCertKey` (serving.go:62-72): SNI certificates. Empty means none.
+    pub sni_cert_keys: Vec<NamedCertKey>,
+    /// `PermitPortSharing` (serving.go:75-77): SO_REUSEPORT at bind.
+    pub permit_port_sharing: bool,
+    /// `PermitAddressSharing` (serving.go:79-80): SO_REUSEADDR at bind.
+    pub permit_address_sharing: bool,
+}
+
+/// `CreateListener` (serving.go:393-411) with `permitPortReuse` /
+/// `permitAddressReuse` (serving_unix.go:30-44): SO_REUSEPORT / SO_REUSEADDR are
+/// set before bind (upstream applies them via `net.ListenConfig.Control`). A
+/// failure to set the option is only logged, not fatal, matching upstream.
+#[cfg(unix)]
+fn bind_with_permits(
+    addr: std::net::SocketAddr,
+    permit_port_sharing: bool,
+    permit_address_sharing: bool,
+) -> Result<std::net::TcpListener, String> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+    let domain = if addr.is_ipv4() {
+        Domain::IPV4
+    } else {
+        Domain::IPV6
+    };
+    let socket = Socket::new(domain, Type::STREAM, None)
+        .map_err(|e| format!("failed to create listener: {e}"))?;
+    // `net.ListenConfig.Listen` -> `listenStream` first applies
+    // `setDefaultListenerSockopts` (SO_REUSEADDR on Linux, sockopt_linux.go)
+    // and only then runs the `Control` hooks below.
+    if let Err(e) = socket.set_reuse_address(true) {
+        return Err(format!("failed to create listener: {e}"));
+    }
+    if permit_port_sharing {
+        if let Err(e) = socket.set_reuse_port(true) {
+            tracing::warn!("failed to set SO_REUSEPORT on socket: {e}");
+        }
+    }
+    if permit_address_sharing {
+        if let Err(e) = socket.set_reuse_address(true) {
+            tracing::warn!("failed to set SO_REUSEADDR on socket: {e}");
+        }
+    }
+    socket
+        .bind(&SockAddr::from(addr))
+        .map_err(|e| format!("failed to create listener: {e}"))?;
+    socket
+        .listen(max_listener_backlog())
+        .map_err(|e| format!("failed to create listener: {e}"))?;
+    Ok(socket.into())
+}
+
+/// `syscall.SOMAXCONN` (0x80 on Linux and the BSDs): Go's fallback backlog.
+#[cfg(unix)]
+const SOMAXCONN: i32 = 0x80;
+
+/// `maxListenerBacklog` (net/sock_linux.go:34-60): the backlog Go's listeners
+/// use, read from `/proc/sys/net/core/somaxconn`, falling back to
+/// `syscall.SOMAXCONN` (128) when it cannot be read, is zero or is not a
+/// non-negative integer. `maxAckBacklog` only truncates values above 65535 on
+/// kernels older than 4.1, which are not supported targets.
+#[cfg(target_os = "linux")]
+pub fn max_listener_backlog() -> i32 {
+    let Ok(content) = std::fs::read_to_string("/proc/sys/net/core/somaxconn") else {
+        return SOMAXCONN;
+    };
+    match content
+        .split_whitespace()
+        .next()
+        .and_then(|f| f.parse::<u64>().ok())
+    {
+        Some(n) if n > 0 => n.min(i32::MAX as u64) as i32,
+        _ => SOMAXCONN,
+    }
+}
+
+/// `maxListenerBacklog` on the other Unixes (net/sock_bsd.go) reads a BSD
+/// sysctl (`kern.ipc.somaxconn`, `kern.ipc.soacceptqueue`, `kern.somaxconn`).
+/// kubernetes-rs targets Linux only (iptables kube-proxy, CRI/CNI hosts), so
+/// this build uses Go's fallback value, `syscall.SOMAXCONN`.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn max_listener_backlog() -> i32 {
+    SOMAXCONN
+}
+
+/// Upstream reports both flags as unsupported on Windows (serving_windows.go:27-39).
+#[cfg(not(unix))]
+fn bind_with_permits(
+    _addr: std::net::SocketAddr,
+    _permit_port_sharing: bool,
+    _permit_address_sharing: bool,
+) -> Result<std::net::TcpListener, String> {
+    Err(
+        "failed to create listener: port/address reuse is not supported on this platform"
+            .to_string(),
+    )
 }
 
 impl SecureServingOptions {
@@ -101,6 +193,9 @@ impl SecureServingOptions {
             min_tls_version: String::new(),
             disable_http2_serving: false,
             http2_max_streams_per_connection: 0,
+            sni_cert_keys: vec![],
+            permit_port_sharing: false,
+            permit_address_sharing: false,
         }
     }
 
@@ -137,8 +232,15 @@ impl SecureServingOptions {
         let listener = match self.listener.as_ref() {
             None => {
                 let addr = std::net::SocketAddr::new(self.bind_address, self.bind_port as u16);
-                let l = std::net::TcpListener::bind(addr)
-                    .map_err(|e| format!("failed to create listener: {e}"))?;
+                // `net.ListenConfig.Listen` always goes through `listenStream`
+                // (SO_REUSEADDR default, somaxconn backlog), with or without
+                // the sharing hooks, so every fresh listener uses this path.
+                let l = if cfg!(unix) || self.permit_port_sharing || self.permit_address_sharing {
+                    bind_with_permits(addr, self.permit_port_sharing, self.permit_address_sharing)?
+                } else {
+                    std::net::TcpListener::bind(addr)
+                        .map_err(|e| format!("failed to create listener: {e}"))?
+                };
                 self.bind_port = l
                     .local_addr()
                     .map_err(|e| format!("failed to create listener: {e}"))?
@@ -180,6 +282,21 @@ impl SecureServingOptions {
                 })
         };
 
+        // Keep the SNI pairs loadable up front: `NewDynamicSNIContentFromFiles`
+        // in `ApplyTo` reads every pair eagerly.
+        // `loadCertKeyPair` (dynamic_serving_content.go) runs `tls.X509KeyPair`,
+        // which also checks that the key belongs to the certificate.
+        for nck in &self.sni_cert_keys {
+            let (certs, key) = nck
+                .load()
+                .map_err(|e| format!("failed to load SNI cert and key: {e}"))?;
+            rustls::sign::CertifiedKey::from_der(
+                certs,
+                key,
+                &rustls::crypto::aws_lc_rs::default_provider(),
+            )
+            .map_err(|e| format!("failed to load SNI cert and key: tls: {e}"))?;
+        }
         let cipher_suites = if self.cipher_suites.is_empty() {
             vec![]
         } else {
@@ -194,6 +311,7 @@ impl SecureServingOptions {
             min_tls_version,
             disable_http2: self.disable_http2_serving,
             http2_max_streams_per_connection: self.http2_max_streams_per_connection,
+            sni_cert_keys: self.sni_cert_keys.clone(),
             client_cas: vec![],
         }))
     }
@@ -349,6 +467,19 @@ pub struct SecureServingFlags {
     )]
     pub http2_max_streams_per_connection: Option<i32>,
 
+    /// If true, SO_REUSEPORT will be used when binding the port, which allows
+    /// more than one instance to bind on the same address and port.
+    /// [default=false]
+    #[arg(long = "permit-port-sharing", num_args = 0..=1, default_missing_value = "true")]
+    pub permit_port_sharing: Option<bool>,
+
+    /// If true, SO_REUSEADDR will be used when binding the port. This allows
+    /// binding to wildcard IPs like 0.0.0.0 and specific IPs in parallel, and
+    /// it avoids waiting for the kernel to release sockets in TIME_WAIT state.
+    /// [default=false]
+    #[arg(long = "permit-address-sharing", num_args = 0..=1, default_missing_value = "true")]
+    pub permit_address_sharing: Option<bool>,
+
     /// The directory where the TLS certs are located. If --tls-cert-file and
     /// --tls-private-key-file are provided, this flag will be ignored.
     #[arg(long = "cert-dir")]
@@ -375,6 +506,19 @@ pub struct SecureServingFlags {
     /// VersionTLS11, VersionTLS12, VersionTLS13
     #[arg(long = "tls-min-version")]
     pub tls_min_version: Option<String>,
+
+    /// A pair of x509 certificate and private key file paths, optionally
+    /// suffixed with a list of domain patterns which are fully qualified
+    /// domain names, possibly with prefixed wildcard segments. The domain
+    /// patterns also allow IP addresses, but IPs should only be used if the
+    /// apiserver has visibility to the IP address requested by a client. If
+    /// no domain patterns are provided, the names of the certificate are
+    /// extracted. Non-wildcard matches trump over wildcard matches, explicit
+    /// domain patterns trump over extracted names. For multiple key/certificate
+    /// pairs, use the --tls-sni-cert-key multiple times. Examples:
+    /// "example.crt,example.key" or "foo.crt,foo.key:*.foo.com,foo.com".
+    #[arg(long = "tls-sni-cert-key", value_parser = parse_named_cert_key)]
+    pub sni_cert_keys: Vec<NamedCertKey>,
 }
 
 impl SecureServingFlags {
@@ -392,6 +536,12 @@ impl SecureServingFlags {
         if let Some(v) = self.http2_max_streams_per_connection {
             o.http2_max_streams_per_connection = v;
         }
+        if let Some(v) = self.permit_port_sharing {
+            o.permit_port_sharing = v;
+        }
+        if let Some(v) = self.permit_address_sharing {
+            o.permit_address_sharing = v;
+        }
         if let Some(v) = &self.cert_dir {
             o.server_cert.cert_directory = v.clone();
         }
@@ -406,6 +556,9 @@ impl SecureServingFlags {
         }
         if let Some(v) = &self.tls_min_version {
             o.min_tls_version = v.clone();
+        }
+        if !self.sni_cert_keys.is_empty() {
+            o.sni_cert_keys = self.sni_cert_keys.clone();
         }
     }
 }

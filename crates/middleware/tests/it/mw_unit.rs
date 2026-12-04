@@ -11,6 +11,7 @@ mod secure_serving__filters;
 mod secure_serving__http_logging;
 mod secure_serving__options;
 mod secure_serving__serve;
+mod secure_serving__sni;
 mod secure_serving__webhook;
 mod table;
 mod warning_recorder;

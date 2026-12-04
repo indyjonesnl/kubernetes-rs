@@ -48,6 +48,7 @@ tokio = { workspace = true, features = ["time", "net", "sync", "rt", "macros"] }
 tower = { workspace = true }
 http-body-util = "0.1"
 x509-parser = { workspace = true } # parse verified client-cert subject (CN→user / O→groups, #1129)
+socket2 = "0.6" # SO_REUSEPORT / SO_REUSEADDR at bind time (--permit-port-sharing / --permit-address-sharing)
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true } # capture the panic-path log line (http_logging_chain)

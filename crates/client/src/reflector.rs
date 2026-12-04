@@ -18,10 +18,16 @@ use futures::StreamExt;
 use serde::de::DeserializeOwned;
 use tokio::sync::broadcast;
 
-use crate::api_status::{is_expired_error, is_too_large_resource_version};
+use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
 use crate::http::{ApiClient, GetError, KubernetesList};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
+
+/// `wait.NewExponentialBackoffManager(800*time.Millisecond, 30*time.Second,
+/// 2*time.Minute, 2.0, 1.0, ...)` (reflector.go:282).
+const WATCH_BACKOFF_INITIAL: Duration = Duration::from_millis(800);
+const WATCH_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const WATCH_BACKOFF_RESET: Duration = Duration::from_secs(120);
 
 /// One watch event paired with the resourceVersion observed on its object
 /// (`None` for an event whose object carries no `metadata.resourceVersion`).
@@ -59,12 +65,29 @@ pub trait ListWatch<T>: Send + Sync {
     async fn watch<'a>(&'a self, rv: Option<String>) -> Result<BoxStream<'a, WatchItem<T>>>;
 }
 
-/// Store mutation emitted to subscribers (bookmarks are not emitted).
+/// Store mutation emitted to subscribers (bookmarks are not emitted): the
+/// informer handler callbacks `OnAdd` / `OnUpdate` / `OnDelete`.
 #[derive(Clone, Debug)]
 pub enum StoreEvent<T> {
     Added(T),
     Modified(T),
     Deleted(T),
+    /// `OnDelete(cache.DeletedFinalStateUnknown{Key, Obj})`
+    /// (delta_fifo.go:597): a re-list found the object gone, so the delete
+    /// was missed. `obj` is the last state the reflector knew, if any.
+    DeletedFinalStateUnknown {
+        key: String,
+        obj: Option<T>,
+    },
+}
+
+/// `isWatchErrorRetriable` (reflector.go:1093): connection refused or 429.
+fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
+    is_too_many_requests(err)
+        || err.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+        })
 }
 
 /// Read view over the reflector's keyed store. `get` clones.
@@ -107,6 +130,14 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
+    /// `backoffManager` state for 429 / connection-refused watches: the next
+    /// delay and `lastBackoffStart` (`exponentialBackoffManagerImpl`,
+    /// wait/backoff.go:390).
+    backoff: RwLock<(Duration, tokio::time::Instant)>,
+    /// Emit the first list as `Added` events (an informer's `OnAdd`s). Off by
+    /// default: existing consumers build their state from the store after
+    /// `wait_for_cache_sync` and would count those objects twice.
+    announce_initial_list: AtomicBool,
 }
 
 impl<T, K> Reflector<T, K>
@@ -126,7 +157,16 @@ where
             last_sync_rv: RwLock::new(String::new()),
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
+            backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
+            announce_initial_list: AtomicBool::new(false),
         }
+    }
+
+    /// Also emit the initial list as `Added` events, as a client-go informer
+    /// does (`processDeltas` -> `OnAdd`).
+    pub fn announcing_initial_list(self) -> Self {
+        self.announce_initial_list.store(true, Ordering::SeqCst);
+        self
     }
 
     /// `relistResourceVersion` (reflector.go:1014-1030).
@@ -159,6 +199,12 @@ where
         }
     }
 
+    /// `LastSyncResourceVersion` (reflector.go:995): the rv of the last list
+    /// or watch event ("" before the first list).
+    pub fn last_sync_resource_version(&self) -> String {
+        self.last_sync_rv.read().unwrap().clone()
+    }
+
     fn set_last_sync_resource_version(&self, rv: &str) {
         *self.last_sync_rv.write().unwrap() = rv.to_string();
     }
@@ -184,7 +230,8 @@ where
         }
     }
 
-    /// Subscribe to store mutations. Initial-list population does not emit;
+    /// Subscribe to store mutations. Initial-list population does not emit unless
+    /// [`Reflector::announcing_initial_list`];
     /// consumers needing the initial state read `store()` after the first
     /// sync.
     pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent<T>> {
@@ -225,53 +272,153 @@ where
     pub async fn sync_once(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
-            let mut store = self.store.write().unwrap();
-            store.clear();
-            for item in items {
-                store.insert((self.key_fn)(&item), item);
-            }
-            drop(store);
+            self.replace(items);
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);
         }
 
-        let rv = self.last_rv.read().unwrap().clone();
-        let mut stream = self.lw.watch(rv).await.context("reflector watch")?;
-        while let Some(item) = stream.next().await {
-            let (event, obj_rv) = item.context("reflector watch event")?;
-            match event {
-                WatchEvent::Added(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
-                    let _ = self.tx.send(StoreEvent::Added(obj));
+        // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
+        // after a 429 (establish or ERROR event) or a refused connection, with
+        // `backoffManager` (800ms..30s, factor 2), without re-listing.
+        loop {
+            let start = tokio::time::Instant::now();
+            let rv = Some(self.last_sync_resource_version());
+            let mut stream = match self.lw.watch(rv).await {
+                Ok(s) => s,
+                Err(e) if is_watch_error_retriable(&e) => {
+                    self.watch_backoff().await;
+                    continue;
                 }
-                WatchEvent::Modified(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
-                    let _ = self.tx.send(StoreEvent::Modified(obj));
-                }
-                WatchEvent::Deleted(obj) => {
-                    self.store.write().unwrap().remove(&(self.key_fn)(&obj));
-                    let _ = self.tx.send(StoreEvent::Deleted(obj));
-                }
-                // Bookmark: rv progress only — no store change, no emit.
-                WatchEvent::Bookmark(_) => {}
+                Err(e) => return Err(e.context("reflector watch")),
+            };
+            let mut events = 0usize;
+            let mut too_many_requests = false;
+            while let Some(item) = stream.next().await {
+                let (event, obj_rv) = match item {
+                    Ok(v) => v,
+                    Err(e) if is_too_many_requests(&e) => {
+                        drop(stream);
+                        self.watch_backoff().await;
+                        too_many_requests = true;
+                        break;
+                    }
+                    Err(e) => return Err(e.context("reflector watch event")),
+                };
+                self.apply_watch_event(event);
+                // `setLastSyncResourceVersion(meta.GetResourceVersion())` runs for
+                // every event, an empty rv included.
+                self.set_last_sync_resource_version(&obj_rv.unwrap_or_default());
+                events += 1;
             }
-            // Advance the held rv after every event so a reconnect resumes
-            // from the last thing we actually applied.
-            if let Some(rv) = &obj_rv {
-                self.set_last_sync_resource_version(rv);
+            // A 429 ERROR event returns from `handleWatch` at once
+            // (`apierrors.FromObject(event.Object)`, reflector.go:909-911), so
+            // the short-watch check below, which only runs when the stream
+            // ends, never applies to it.
+            if !too_many_requests && events == 0 && start.elapsed() < Duration::from_secs(1) {
+                // handleWatch: `VeryShortWatchError` (reflector.go:987-990);
+                // ListAndWatch returns so the caller lists again.
+                return Err(anyhow::anyhow!(
+                    "very short watch: unexpectedly closed watch without receiving any events"
+                ));
             }
-            if obj_rv.is_some() {
-                *self.last_rv.write().unwrap() = obj_rv;
+            // A 429 `break`s out with events possibly 0: re-watch, not an error.
+            return Ok(());
+        }
+    }
+
+    /// `wait.NewExponentialBackoffManager(800ms, 30s, 2m, 2.0, 1.0)`
+    /// (reflector.go:282), without jitter. `getNextBackoff`
+    /// (wait/backoff.go:390-397): a `Backoff()` more than the 2m reset
+    /// duration after the previous one starts again from the initial 800ms.
+    async fn watch_backoff(&self) {
+        let d = {
+            let mut b = self.backoff.write().unwrap();
+            let now = tokio::time::Instant::now();
+            if now.duration_since(b.1) > WATCH_BACKOFF_RESET {
+                b.0 = WATCH_BACKOFF_INITIAL;
+            }
+            b.1 = now;
+            let cur = b.0;
+            b.0 = (cur * 2).min(WATCH_BACKOFF_MAX);
+            cur
+        };
+        tokio::time::sleep(d).await;
+    }
+
+    /// `DeltaFIFO.Replace` + `processDeltas` (delta_fifo.go:555-630,
+    /// controller.go:581-613): `OnAdd` for a new key, `OnUpdate` for a known
+    /// one, `OnDelete(DeletedFinalStateUnknown)` for a known key missing from
+    /// the list (sorted by key; client-go iterates a map, unordered).
+    fn replace(&self, items: Vec<T>) {
+        let mut events = Vec::new();
+        {
+            let mut store = self.store.write().unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for item in items {
+                let key = (self.key_fn)(&item);
+                seen.insert(key.clone());
+                let existed = store.insert(key, item.clone()).is_some();
+                events.push(if existed {
+                    StoreEvent::Modified(item)
+                } else {
+                    StoreEvent::Added(item)
+                });
+            }
+            let mut gone: Vec<String> = store
+                .keys()
+                .filter(|k| !seen.contains(*k))
+                .cloned()
+                .collect();
+            gone.sort();
+            for key in gone {
+                let obj = store.remove(&key);
+                events.push(StoreEvent::DeletedFinalStateUnknown { key, obj });
             }
         }
-        Ok(())
+        if !self.synced.load(Ordering::SeqCst) && !self.announce_initial_list.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        for e in events {
+            let _ = self.tx.send(e);
+        }
+    }
+
+    /// `handleWatch` -> `DeltaFIFO.Add/Update/Delete` -> `processDeltas`
+    /// (reflector.go:954-975, delta_fifo.go:340-420, controller.go:581-613):
+    /// the handler is told `OnAdd` or `OnUpdate` by whether the key is already
+    /// known, NOT by the event type, and a delete of an unknown key is dropped
+    /// (`DeltaFIFO.Delete`: neither in the queue nor in `knownObjects`).
+    fn apply_watch_event(&self, event: WatchEvent<T>) {
+        match event {
+            WatchEvent::Added(obj) | WatchEvent::Modified(obj) => {
+                let existed = self
+                    .store
+                    .write()
+                    .unwrap()
+                    .insert((self.key_fn)(&obj), obj.clone())
+                    .is_some();
+                let _ = self.tx.send(if existed {
+                    StoreEvent::Modified(obj)
+                } else {
+                    StoreEvent::Added(obj)
+                });
+            }
+            WatchEvent::Deleted(obj) => {
+                let known = self
+                    .store
+                    .write()
+                    .unwrap()
+                    .remove(&(self.key_fn)(&obj))
+                    .is_some();
+                if known {
+                    let _ = self.tx.send(StoreEvent::Deleted(obj));
+                }
+            }
+            // Bookmark: rv progress only, no store change, no emit.
+            WatchEvent::Bookmark(_) => {}
+        }
     }
 
     /// Forget the held watch rv so the next [`Reflector::sync_once`] lists

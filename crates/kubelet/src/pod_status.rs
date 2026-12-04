@@ -37,6 +37,12 @@ pub fn pod_condition_by_kubelet(condition_type: &str) -> bool {
     POD_CONDITIONS_BY_KUBELET.contains(&condition_type)
 }
 
+/// `PodResizePending` / `PodResizeInProgress`: owned by the allocation
+/// manager's status half, not by the runtime-derived conditions.
+fn is_resize_condition_type(condition_type: &str) -> bool {
+    matches!(condition_type, "PodResizePending" | "PodResizeInProgress")
+}
+
 /// What the caller observed; the generator adds everything derived from the
 /// pod's prior status.
 pub struct ApiPodStatusInput {
@@ -48,7 +54,14 @@ pub struct ApiPodStatusInput {
     pub pod_ip: Option<String>,
     pub pod_ips: Option<Vec<PodIP>>,
     /// Kubelet-owned conditions (Initialized/Ready/ContainersReady/...).
+    /// `PodResizePending` / `PodResizeInProgress` are ignored here: they come
+    /// from [`ApiPodStatusInput::resize_conditions`].
     pub conditions: Vec<PodCondition>,
+    /// The status manager's resize conditions
+    /// (`determinePodResizeStatus`, kubelet_pods.go:1874-1885), appended
+    /// after the preserved non-kubelet conditions (:1963-1976). Empty when
+    /// InPlacePodVerticalScaling is off or the pod is terminal.
+    pub resize_conditions: Vec<PodCondition>,
     pub container_statuses: Option<Vec<ContainerStatus>>,
     pub init_container_statuses: Option<Vec<ContainerStatus>>,
     pub ephemeral_container_statuses: Option<Vec<ContainerStatus>>,
@@ -108,6 +121,7 @@ impl ApiPodStatusInput {
             host_ips: prior.and_then(|s| s.host_i_ps.clone()).or(host_ips),
             pod_ip: prior.and_then(|s| s.pod_ip.clone()),
             pod_ips: prior.and_then(|s| s.pod_i_ps.clone()),
+            resize_conditions: Vec::new(),
             conditions: prior
                 .and_then(|s| s.conditions.as_ref())
                 .map(|cs| {
@@ -132,17 +146,25 @@ impl ApiPodStatusInput {
 /// (pkg/kubelet/kubelet_pods.go:1889). The host-IP block is applied by the
 /// caller via `Kubelet::apply_host_ips_to_pod`.
 pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus {
-    generate_api_pod_status_with_resize(pod, input, &[], false)
+    generate_api_pod_status_inner(pod, input)
 }
 
 /// `generateAPIPodStatus` with the status manager's resize conditions
 /// (`determinePodResizeStatus`, kubelet_pods.go:1875) supplied by the caller.
 pub fn generate_api_pod_status_with_resize(
     pod: &Pod,
-    input: ApiPodStatusInput,
+    mut input: ApiPodStatusInput,
     resize_conditions: &[PodCondition],
     pod_is_terminal: bool,
 ) -> PodStatus {
+    // `determinePodResizeStatus` returns no conditions for a terminal pod.
+    if !pod_is_terminal {
+        input.resize_conditions = resize_conditions.to_vec();
+    }
+    generate_api_pod_status_inner(pod, input)
+}
+
+fn generate_api_pod_status_inner(pod: &Pod, input: ApiPodStatusInput) -> PodStatus {
     let api_phase = pod.status.as_ref().and_then(|s| s.phase.clone());
 
     // Three-way merge (kubelet_pods.go:1906-1917): upstream merges the status
@@ -175,14 +197,11 @@ pub fn generate_api_pod_status_with_resize(
     // when `CalculatePodConditionObservedGeneration` is 0 (the pod has no
     // generation, PodObservedGenerationTracking being GA and locked on).
     let generation = pod.metadata.generation.unwrap_or(0);
-    if !pod_is_terminal {
-        for c in resize_conditions {
-            let mut c = c.clone();
-            if generation == 0 {
-                c.observed_generation = None;
-            }
-            conditions.push(c);
+    for mut c in input.resize_conditions {
+        if generation == 0 {
+            c.observed_generation = None;
         }
+        conditions.push(c);
     }
     // Disruption conditions are already kept above: `DisruptionTarget` is not
     // kubelet-owned, so the copy at kubelet_pods.go:1986-1990 (replace in place
@@ -195,6 +214,9 @@ pub fn generate_api_pod_status_with_resize(
     // lastTransitionTime, which upstream's status manager stamps later.
     let mut scheduled_time = None;
     for mut c in input.conditions {
+        if is_resize_condition_type(&c.condition_type) {
+            continue;
+        }
         if c.condition_type == "PodScheduled" {
             scheduled_time = c.last_transition_time;
             continue;
@@ -262,6 +284,9 @@ pub fn generate_api_pod_status_with_resize(
         allocated_resources: prior.and_then(|s| s.allocated_resources.clone()),
         resource_claim_statuses: prior.and_then(|s| s.resource_claim_statuses.clone()),
         nominated_node_name: prior.and_then(|s| s.nominated_node_name.clone()),
+        resources: prior.and_then(|s| s.resources.clone()),
+        extended_resource_claim_status: prior
+            .and_then(|s| s.extended_resource_claim_status.clone()),
         host_ip: input.host_ip,
         host_i_ps: input.host_ips,
         pod_ip: input.pod_ip,
@@ -273,7 +298,6 @@ pub fn generate_api_pod_status_with_resize(
         observed_generation: pod.metadata.generation,
         qos_class: input.qos_class,
         start_time: Some(input.start_time),
-        ..Default::default()
     }
 }
 

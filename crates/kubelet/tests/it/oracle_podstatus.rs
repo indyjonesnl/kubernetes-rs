@@ -72,6 +72,7 @@ fn run(c: &Value) -> Value {
         qos_class: None,
         start_time: chrono::Utc::now(),
         should_evict: evict,
+        resize_conditions: Vec::new(),
     };
     let s = generate_api_pod_status_with_resize(
         &pod,

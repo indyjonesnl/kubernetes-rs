@@ -207,6 +207,40 @@ impl EndpointSliceCache {
     }
 }
 
+/// Full-snapshot `EndpointsMap` for a list of `EndpointSlice`s, mirroring
+/// the address-type gate in `EndpointsChangeTracker.EndpointSliceUpdate`:
+/// slices of another `address_type` are skipped, as are slices without the
+/// service-name label.
+pub fn endpoints_map_from_slices(
+    node_name: &str,
+    address_type: &str,
+    slices: &[EndpointSlice],
+) -> EndpointsMap {
+    let mut by_service: BTreeMap<NamespacedName, HashMap<String, SliceData>> = BTreeMap::new();
+    for slice in slices {
+        if slice.address_type != address_type {
+            continue;
+        }
+        let Ok((service_key, slice_key)) = cache_keys(slice) else {
+            continue;
+        };
+        by_service.entry(service_key).or_default().insert(
+            slice_key,
+            SliceData {
+                slice: slice.clone(),
+                remove: false,
+            },
+        );
+    }
+    let mut map = EndpointsMap::new();
+    for (service_key, data) in by_service {
+        for (spn, eps) in endpoints_map(node_name, true, &service_key, &data) {
+            map.insert(spn, eps);
+        }
+    }
+    map
+}
+
 /// `esDataChanged`.
 fn es_data_changed(tracker: &Tracker, slice_key: &str, data: &SliceData) -> bool {
     if let Some(pending) = tracker.pending.get(slice_key) {

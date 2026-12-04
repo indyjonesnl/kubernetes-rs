@@ -350,27 +350,7 @@ impl ServiceChangeTracker {
 
     /// `serviceToServiceMap`.
     fn service_to_service_map(&self, service: Option<&Service>) -> Option<ServicePortMap> {
-        let service = service?;
-        if should_skip_service(service) {
-            return None;
-        }
-        cluster_ip_for_family(service, self.ip_family)?;
-        let svc_name = NamespacedName {
-            namespace: service.metadata.namespace.clone().unwrap_or_default(),
-            name: service.metadata.name.clone(),
-        };
-        let mut map = ServicePortMap::new();
-        for port in &service.spec.ports {
-            let key = ServicePortName {
-                namespaced_name: svc_name.clone(),
-                port: port.name.clone().unwrap_or_default(),
-                protocol: port.protocol.clone(),
-            };
-            if let Some(info) = new_base_service_info(service, self.ip_family, port) {
-                map.insert(key, info);
-            }
-        }
-        Some(map)
+        service.and_then(|s| service_to_service_map(s, self.ip_family))
     }
 
     /// `ServicePortMap.Update(sct)`: apply and clear the pending changes.
@@ -403,4 +383,46 @@ impl ServiceChangeTracker {
     pub fn pending(&self) -> usize {
         self.items.len()
     }
+}
+
+/// `serviceToServiceMap` (servicechangetracker.go:148) over a single
+/// Service: `None` (a skipped or un-proxied Service) when the Service must
+/// not be in the map.
+fn service_to_service_map(service: &Service, family: IpFamily) -> Option<ServicePortMap> {
+    if should_skip_service(service) {
+        return None;
+    }
+    cluster_ip_for_family(service, family)?;
+    let svc_name = NamespacedName {
+        namespace: service.metadata.namespace.clone().unwrap_or_default(),
+        name: service.metadata.name.clone(),
+    };
+    let mut map = ServicePortMap::new();
+    for port in &service.spec.ports {
+        let key = ServicePortName {
+            namespaced_name: svc_name.clone(),
+            port: port.name.clone().unwrap_or_default(),
+            protocol: port.protocol.clone(),
+        };
+        if let Some(info) = new_base_service_info(service, family, port) {
+            map.insert(key, info);
+        }
+    }
+    Some(map)
+}
+
+/// Full-snapshot `ServicePortMap` for a list of Services (what the proxier
+/// computes on every sync, where the tracker upstream relies on watch
+/// events to accumulate). Services that upstream skips are absent; the map
+/// only contains proxied ports.
+pub fn service_port_map_from_services(services: &[Service], family: IpFamily) -> ServicePortMap {
+    let mut map = ServicePortMap::new();
+    for svc in services {
+        if let Some(svc_map) = service_to_service_map(svc, family) {
+            for (k, v) in svc_map {
+                map.insert(k, v);
+            }
+        }
+    }
+    map
 }

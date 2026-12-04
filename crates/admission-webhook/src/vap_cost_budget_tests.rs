@@ -272,9 +272,7 @@ fn composition_single_boolean_variable() {
 fn composition_list_and_map_variables() {
     let out = composited(
         &[("list", "[1, 2, 3, 4]")],
-        // upstream: `variables.list.sum() == 10`; the `sum()` list extension is
-        // not in this runtime (independent of composition).
-        "variables.list.size() == 4 && variables.list[3] == 4",
+        "variables.list.sum() == 10",
         BUDGET,
     )
     .unwrap();

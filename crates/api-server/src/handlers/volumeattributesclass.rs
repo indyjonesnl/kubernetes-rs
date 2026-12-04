@@ -188,7 +188,15 @@ pub async fn list_volumeattributesclasses(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut vacs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut vacs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storage.k8s.io",
+            "v1",
+            "VolumeAttributesClass",
+        ),
+    )?;
 
     let mut list = List::new("VolumeAttributesClassList", "storage.k8s.io/v1", vacs);
     list.metadata.resource_version = Some(

@@ -58,6 +58,14 @@ struct Args {
     #[arg(long, default_value = "1")]
     sync_interval: u64,
 
+    /// `iptables.minSyncPeriod` from `--config`, in milliseconds.
+    #[arg(skip)]
+    min_sync_period_ms: Option<u64>,
+
+    /// `iptables.syncPeriod` from `--config`, in milliseconds.
+    #[arg(skip)]
+    sync_period_ms: Option<u64>,
+
     /// ClusterIP CIDR — must match the apiserver's
     /// `--service-cluster-ip-range`. Used to scope the POSTROUTING
     /// MASQUERADE rule so it doesn't fire on non-cluster traffic.
@@ -162,7 +170,10 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     kpc::process_hostname_override(&mut cfg, &args.hostname_override)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let errs = kpc::validate(&kpc::convert_to_internal(&cfg), false);
+    let internal = kpc::convert_to_internal(&cfg);
+    args.min_sync_period_ms = Some((internal.min_sync_period.0 / 1_000_000).max(0) as u64);
+    args.sync_period_ms = Some((internal.sync_period.0 / 1_000_000).max(0) as u64);
+    let errs = kpc::validate(&internal, false);
     if !errs.is_empty() {
         let msgs: Vec<String> = errs
             .iter()
@@ -241,6 +252,8 @@ async fn main() -> Result<()> {
     let config = KubeProxyConfig {
         node_name: args.node_name.clone(),
         sync_interval: args.sync_interval,
+        min_sync_period_ms: args.min_sync_period_ms.unwrap_or(1_000),
+        sync_period_ms: args.sync_period_ms.unwrap_or(30_000),
         cluster_cidr: args.cluster_cidr.clone(),
         // Accept hyphen form (`30000-32767`) as a convenience — k8s and Go
         // flags use the hyphen, iptables wants the colon. Normalize here.

@@ -1,0 +1,379 @@
+//! `Accept` negotiation, a port of what the apiserver runs for every response:
+//!
+//! * `goautoneg.ParseAccept` (`github.com/munnerz/goautoneg/autoneg.go`):
+//!   split the header into clauses with a `q` and parameters, ordered by `q`
+//!   and then by specificity.
+//! * `NegotiateMediaTypeOptions` / `acceptMediaTypeOptions`
+//!   (`staging/src/k8s.io/apiserver/pkg/endpoints/handlers/negotiation/negotiate.go:119-275`):
+//!   the first clause that matches a served media type AND that the endpoint
+//!   accepts wins; a clause the endpoint refuses is skipped and the next one
+//!   is tried.
+//! * `RequestScope.AllowsMediaTypeTransform`
+//!   (`staging/src/k8s.io/apiserver/pkg/endpoints/handlers/rest.go:128-157`):
+//!   `as=Table` is served for `application/json` and `application/yaml` only,
+//!   `as=PartialObjectMetadata[List]` for every media type, and a conversion
+//!   must name the `meta.k8s.io` `v1` or `v1beta1` group version.
+//!
+//! One implementation, so `wants_table`, the response conversion and the 406
+//! decision can never disagree about which clause won.
+
+use std::collections::HashMap;
+
+/// One clause of an `Accept` header (`goautoneg.Accept`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcceptClause {
+    pub typ: String,
+    pub sub: String,
+    pub q: f64,
+    pub params: HashMap<String, String>,
+}
+
+/// `strings.TrimFunc(s, r == ' ')`.
+fn trim_space(s: &str) -> &str {
+    s.trim_matches(' ')
+}
+
+/// `nextSplitElement`: the text before the first `sep` and the rest after it.
+fn next_split(s: &str, sep: char) -> (&str, &str) {
+    match s.find(sep) {
+        Some(i) => (&s[..i], &s[i + sep.len_utf8()..]),
+        None => (s, ""),
+    }
+}
+
+/// `acceptSlice.Less` (autoneg.go:47-58), quirks included: it is not a strict
+/// weak ordering, so the sort below is the same insertion sort Go's
+/// `sort.Sort` runs for a header of this size.
+fn less(a: &AcceptClause, b: &AcceptClause) -> bool {
+    if a.q > b.q {
+        return true;
+    }
+    if a.typ != "*" && b.typ == "*" {
+        return true;
+    }
+    if a.sub != "*" && b.sub == "*" {
+        return true;
+    }
+    false
+}
+
+/// `goautoneg.ParseAccept`.
+pub fn parse_accept(header: &str) -> Vec<AcceptClause> {
+    let mut accept: Vec<AcceptClause> = Vec::new();
+    let mut remaining = header;
+    while !remaining.is_empty() {
+        let (part, rest) = next_split(remaining, ',');
+        remaining = rest;
+        let part = trim_space(part);
+
+        let mut a = AcceptClause {
+            typ: String::new(),
+            sub: String::new(),
+            q: 1.0,
+            params: HashMap::new(),
+        };
+        let (sp, mut remaining_part) = next_split(part, ';');
+        let (sp0, sp_remaining) = next_split(sp, '/');
+        a.typ = trim_space(sp0).to_string();
+        if sp_remaining.is_empty() {
+            if a.typ == "*" {
+                a.sub = "*".to_string();
+            } else {
+                continue;
+            }
+        } else {
+            let (sp1, sp_remaining) = next_split(sp_remaining, '/');
+            if !sp_remaining.is_empty() {
+                continue;
+            }
+            a.sub = trim_space(sp1).to_string();
+        }
+        if remaining_part.is_empty() {
+            accept.push(a);
+            continue;
+        }
+        while !remaining_part.is_empty() {
+            let (sp, rest) = next_split(remaining_part, ';');
+            remaining_part = rest;
+            let (sp0, sp_rem) = next_split(sp, '=');
+            if sp_rem.is_empty() {
+                continue;
+            }
+            let (sp1, sp_rem) = next_split(sp_rem, '=');
+            if !sp_rem.is_empty() {
+                continue;
+            }
+            let token = trim_space(sp0);
+            if token == "q" {
+                // `a.Q, _ = strconv.ParseFloat(sp1, 32)`: an unparsable q is 0.
+                a.q = sp1.parse::<f32>().map(f64::from).unwrap_or(0.0);
+            } else {
+                a.params
+                    .insert(token.to_string(), trim_space(sp1).to_string());
+            }
+        }
+        accept.push(a);
+    }
+    // Insertion sort with `less`, as `sort.Sort` does for fewer than 13 items.
+    for i in 1..accept.len() {
+        let mut j = i;
+        while j > 0 && less(&accept[j], &accept[j - 1]) {
+            accept.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+    accept
+}
+
+/// The wire format a served media type uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire {
+    Json,
+    Yaml,
+    Protobuf,
+}
+
+/// The media types the apiserver serves, in `SupportedMediaTypes()` order.
+const SERVED: [(&str, &str, Wire); 3] = [
+    ("application", "json", Wire::Json),
+    ("application", "yaml", Wire::Yaml),
+    ("application", "vnd.kubernetes.protobuf", Wire::Protobuf),
+];
+
+/// `options.Convert`: the `as`/`g`/`v` parameters of the winning clause.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Convert {
+    pub kind: String,
+    pub group: String,
+    pub version: String,
+}
+
+/// What `NegotiateMediaTypeOptions` returns that the middleware acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Negotiated {
+    pub wire: Wire,
+    pub convert: Option<Convert>,
+}
+
+/// `AllowsMediaTypeTransform` (rest.go:128-157) for an endpoint with a table
+/// convertor and no `StandardSerializers` restriction.
+fn allows_media_type_transform(
+    mime_type: &str,
+    mime_sub_type: &str,
+    convert: Option<&Convert>,
+) -> bool {
+    let Some(gvk) = convert else {
+        return true;
+    };
+    // `gvk.GroupVersion() == metav1beta1.SchemeGroupVersion || ... metav1.SchemeGroupVersion`.
+    if gvk.group != "meta.k8s.io" || !(gvk.version == "v1" || gvk.version == "v1beta1") {
+        return false;
+    }
+    match gvk.kind.as_str() {
+        "Table" => {
+            mime_type == "application" && (mime_sub_type == "json" || mime_sub_type == "yaml")
+        }
+        "PartialObjectMetadata" | "PartialObjectMetadataList" => true,
+        _ => false,
+    }
+}
+
+/// `acceptMediaTypeOptions` (negotiate.go:184-247): `Some` when the clause's
+/// parameters are acceptable for the served media type.
+fn accept_media_type_options(
+    params: &HashMap<String, String>,
+    served: (&str, &str, Wire),
+) -> Option<Option<Convert>> {
+    let mut convert: Option<Convert> = None;
+    for (k, v) in params {
+        match k.as_str() {
+            "as" => convert.get_or_insert_with(Convert::default).kind = v.clone(),
+            "g" => convert.get_or_insert_with(Convert::default).group = v.clone(),
+            "v" => convert.get_or_insert_with(Convert::default).version = v.clone(),
+            // `AllowsStreamSchema` is `s == "watch"` and only JSON and
+            // protobuf have a stream serializer.
+            "stream" if !v.is_empty() && (served.2 == Wire::Yaml || v != "watch") => return None,
+            // `AllowsServerVersion` is `version == scope.MetaGroupVersion.Version`.
+            "sv" if !v.is_empty() && v != "v1" => return None,
+            _ => {}
+        }
+    }
+    if !allows_media_type_transform(served.0, served.1, convert.as_ref()) {
+        return None;
+    }
+    Some(convert)
+}
+
+/// `NegotiateMediaTypeOptions` (negotiate.go:249-275). An empty header
+/// accepts the first served media type.
+pub fn negotiate(header: &str) -> Option<Negotiated> {
+    if header.is_empty() {
+        return Some(Negotiated {
+            wire: SERVED[0].2,
+            convert: None,
+        });
+    }
+    for clause in parse_accept(header) {
+        for served in SERVED {
+            let matches = (clause.typ == served.0 && clause.sub == served.1)
+                || (clause.typ == served.0 && clause.sub == "*")
+                || (clause.typ == "*" && clause.sub == "*");
+            if matches {
+                if let Some(convert) = accept_media_type_options(&clause.params, served) {
+                    return Some(Negotiated {
+                        wire: served.2,
+                        convert,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// True when the header has clauses, none is satisfiable, and every clause
+/// names a served media type (or a wildcard that covers one): the endpoint
+/// refused the transformation, which `NegotiateOutputMediaType` reports as
+/// `NewNotAcceptableError` (negotiate.go:51-56, errors.go:37-39). A header for
+/// a media type this server does not model at all is left to the handler.
+pub fn refused_transformation(header: &str) -> bool {
+    let clauses = parse_accept(header);
+    !clauses.is_empty()
+        && negotiate(header).is_none()
+        && clauses.iter().all(|c| {
+            SERVED.iter().any(|s| {
+                (c.typ == s.0 && (c.sub == s.1 || c.sub == "*")) || (c.typ == "*" && c.sub == "*")
+            })
+        })
+}
+
+/// The `application/json` + `as=Table` negotiation the LIST handlers branch on.
+pub fn wants_table(header: &str) -> bool {
+    negotiate(header)
+        .and_then(|n| n.convert)
+        .is_some_and(|c| c.kind == "Table")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KUBECTL: &str = "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json";
+
+    #[test]
+    fn kubectl_header_negotiates_a_table() {
+        let n = negotiate(KUBECTL).unwrap();
+        assert_eq!(n.wire, Wire::Json);
+        assert_eq!(n.convert.unwrap().kind, "Table");
+        assert!(wants_table(KUBECTL));
+    }
+
+    #[test]
+    fn yaml_table_is_negotiated_with_the_yaml_wire() {
+        let n = negotiate("application/yaml;as=Table;v=v1;g=meta.k8s.io").unwrap();
+        assert_eq!(n.wire, Wire::Yaml);
+        assert!(wants_table("application/yaml;as=Table;v=v1;g=meta.k8s.io"));
+    }
+
+    #[test]
+    fn a_conversion_needs_the_meta_group_version() {
+        // `GroupVersion() == meta.k8s.io/v1[beta1]` (rest.go:132-134).
+        assert!(negotiate("application/json;as=Table").is_none());
+        assert!(negotiate("application/json;as=Table;v=v1;g=other.io").is_none());
+        assert!(negotiate("application/json;as=Table;v=v2;g=meta.k8s.io").is_none());
+        assert!(negotiate("application/json;as=Table;v=v1beta1;g=meta.k8s.io").is_some());
+    }
+
+    #[test]
+    fn table_has_no_protobuf_form_so_the_next_clause_wins() {
+        let h = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1;g=meta.k8s.io";
+        let n = negotiate(h).unwrap();
+        assert_eq!(n.wire, Wire::Json);
+        assert_eq!(n.convert.unwrap().kind, "Table");
+    }
+
+    #[test]
+    fn protobuf_partial_object_metadata_is_served() {
+        let n = negotiate(
+            "application/vnd.kubernetes.protobuf;as=PartialObjectMetadata;v=v1;g=meta.k8s.io",
+        )
+        .unwrap();
+        assert_eq!(n.wire, Wire::Protobuf);
+    }
+
+    #[test]
+    fn only_protobuf_table_is_refused() {
+        let h = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io";
+        assert!(negotiate(h).is_none());
+        assert!(refused_transformation(h));
+        // A clause for a media type this server does not model is not a 406 here.
+        assert!(!refused_transformation("text/html"));
+        assert!(!refused_transformation(""));
+    }
+
+    #[test]
+    fn the_first_acceptable_clause_wins_not_the_first_as_parameter() {
+        // A plain `application/json` clause ahead of the Table one is
+        // satisfiable, so no conversion is requested (negotiate.go:262-274).
+        let h = "application/json,application/json;as=Table;v=v1;g=meta.k8s.io";
+        assert!(negotiate(h).unwrap().convert.is_none());
+        assert!(!wants_table(h));
+    }
+
+    #[test]
+    fn q_values_order_the_clauses() {
+        // goautoneg sorts by q: the q=0.9 Table clause is tried before the
+        // q=0.5 plain JSON one.
+        let h = "application/json;q=0.5,application/json;as=Table;v=v1;g=meta.k8s.io;q=0.9";
+        assert!(wants_table(h));
+        let h = "application/json;as=Table;v=v1;g=meta.k8s.io;q=0.5,application/json;q=0.9";
+        assert!(!wants_table(h));
+    }
+
+    #[test]
+    fn q_zero_is_not_excluded_upstream() {
+        // `ParseAccept` keeps the clause and `NegotiateMediaTypeOptions` never
+        // reads `Q`, so `q=0` still negotiates (autoneg.go, negotiate.go:262).
+        assert!(wants_table(
+            "application/json;as=Table;v=v1;g=meta.k8s.io;q=0"
+        ));
+    }
+
+    #[test]
+    fn wildcards_match_the_first_served_type() {
+        let n = negotiate("*/*;as=Table;v=v1;g=meta.k8s.io").unwrap();
+        assert_eq!(n.wire, Wire::Json);
+        let n = negotiate("application/*;as=PartialObjectMetadata;v=v1;g=meta.k8s.io").unwrap();
+        assert_eq!(n.wire, Wire::Json);
+    }
+
+    #[test]
+    fn the_media_type_is_matched_exactly() {
+        assert!(negotiate("application/jsonp;as=Table;v=v1;g=meta.k8s.io").is_none());
+        assert!(negotiate("application/yamlx").is_none());
+    }
+
+    #[test]
+    fn parse_accept_follows_goautoneg() {
+        // Clauses without a subtype are dropped unless `*`.
+        assert_eq!(parse_accept("json").len(), 0);
+        let c = parse_accept("*");
+        assert_eq!((c[0].typ.as_str(), c[0].sub.as_str()), ("*", "*"));
+        // A parameter without `=` or with two is skipped, `q` is not a param.
+        let c = parse_accept("application/json;x;a=b=c;q=0.3;k=v");
+        assert_eq!(c[0].params.len(), 1);
+        assert_eq!(c[0].params["k"], "v");
+        assert!((c[0].q - 0.3).abs() < 1e-6);
+        // An unparsable q is 0.
+        assert_eq!(parse_accept("application/json;q=abc")[0].q, 0.0);
+        // Three path parts: dropped.
+        assert_eq!(parse_accept("a/b/c").len(), 0);
+    }
+
+    #[test]
+    fn stream_parameter_follows_the_serializer() {
+        assert!(negotiate("application/json;stream=watch").is_some());
+        assert!(negotiate("application/yaml;stream=watch").is_none());
+        assert!(negotiate("application/json;stream=other").is_none());
+    }
+}

@@ -852,31 +852,12 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     Some(cells)
 }
 
-/// Whether the request negotiates a `Table`.
-///
-/// Port of `AllowsMediaTypeTransform` (`staging/src/k8s.io/apiserver/pkg/
-/// endpoints/handlers/rest.go:140-146`): `as=Table` is honoured only for
-/// `application/json` and `application/yaml` clauses ("Table does not generate
-/// to protobuf", `apimachinery/pkg/apis/meta/v1/types.go`); a protobuf clause is
-/// skipped, as `NegotiateMediaTypeOptions` skips a clause the endpoint does not
-/// allow. `*/*` is treated as JSON, as `parse_accept_as_target` does.
+/// Whether the request negotiates a `Table`: the first acceptable Accept
+/// clause carries `as=Table` with the `meta.k8s.io` `v1`/`v1beta1` group
+/// version (`NegotiateMediaTypeOptions`, negotiate.go:249-275, and
+/// `AllowsMediaTypeTransform`, rest.go:128-157), see [`crate::accept`].
 pub fn wants_table(accept_header: Option<&str>) -> bool {
-    let Some(accept) = accept_header else {
-        return false;
-    };
-    accept.split(',').any(|clause| {
-        let mut parts = clause.split(';');
-        // Exact type/subtype, as `AllowsMediaTypeTransform` compares the parsed
-        // `mimeType`/`mimeSubType` (rest.go:140-146), never a string prefix.
-        let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-        let allowed = matches!(
-            base.as_str(),
-            "application/json" | "application/yaml" | "*/*"
-        );
-        allowed
-            && parts
-                .any(|p| p.trim().strip_prefix("as=").map(|v| v.trim_matches('"')) == Some("Table"))
-    })
+    accept_header.is_some_and(crate::accept::wants_table)
 }
 
 // Trait implementations for common resource types

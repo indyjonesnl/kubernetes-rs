@@ -24,8 +24,12 @@ mod tests {
 
     #[test]
     fn test_wants_table() {
-        assert!(wants_table(Some("application/json;as=Table")));
-        assert!(wants_table(Some("application/json;as=Table;v=v1")));
+        assert!(wants_table(Some(
+            "application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
         assert!(!wants_table(Some("application/json")));
         assert!(!wants_table(None));
     }

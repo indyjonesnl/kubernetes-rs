@@ -218,6 +218,7 @@ mod job_handler_test;
 mod job_status_monotonic_counters_test;
 mod json_watch_event_objects_carry_gvk_test;
 mod json_watch_selectors_test;
+mod kube_proxy_podcidr_watch;
 mod kubelet_egress_dial_test;
 mod kubelet_serving_ca_test;
 mod lease_handler_test;

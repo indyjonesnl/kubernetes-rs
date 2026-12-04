@@ -2589,6 +2589,7 @@ dependencies = [
  "kubernetes-rs-controller-manager",
  "kubernetes-rs-cri",
  "kubernetes-rs-discovery",
+ "kubernetes-rs-kube-proxy",
  "kubernetes-rs-middleware",
  "kubernetes-rs-protobuf",
  "kubernetes-rs-storage",

@@ -102,6 +102,7 @@ prost-build = "0.13"
 [dev-dependencies]
 tempfile = "3"
 kubernetes-rs-controller-manager = { path = "../controller-manager" }
+kubernetes-rs-kube-proxy = { path = "../kube-proxy" }
 tokio-rustls = { workspace = true }
 tokio-test = "0.4"
 jsonwebtoken.workspace = true

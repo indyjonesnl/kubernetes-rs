@@ -229,7 +229,7 @@ async fn services_should_serve_basic_endpoint_from_pods() {
     let ipt = test_iptables();
     let rules = ipt.build_nat_rules(&[svc], &map, &[], "test-node").await;
 
-    assert!(rules.contains("10.96.0.10/32"), "rules: {}", rules);
+    assert!(rules.contains("-d 10.96.0.10 "), "rules: {}", rules);
     assert!(rules.contains("--dport 80"), "rules: {}", rules);
     assert!(
         rules.contains("--to-destination 10.244.0.5:8080"),
@@ -400,7 +400,7 @@ async fn services_with_no_endpoints_emit_no_dnat_rules() {
         rules
     );
     // But no DNAT rule pointing at 10.96.0.50
-    assert!(!rules.contains("10.96.0.50/32 -p tcp --dport 80 -j DNAT"));
+    assert!(!rules.contains("-d 10.96.0.50 "));
     assert!(rules.ends_with("COMMIT\n"));
 }
 
@@ -468,9 +468,12 @@ async fn services_should_expose_service_on_nodeport() {
         .build_nat_rules(&[svc], &map, &[], "test-node")
         .await;
     // ClusterIP rule
-    assert!(rules.contains("-A KUBERNETES_RS-SERVICES -d 10.96.0.70/32"));
+    assert!(rules.contains("-d 10.96.0.70 --dport"));
     // NodePort rule
-    assert!(rules.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30080"));
+    assert!(
+        rules.contains("-A KUBERNETES_RS-NODEPORTS ")
+            && rules.contains("-m tcp -p tcp --dport 30080 -j KUBE-EXT-")
+    );
     assert!(rules.contains("--to-destination 10.244.0.11:8080"));
 }
 
@@ -537,12 +540,12 @@ async fn services_should_complete_service_status_lifecycle() {
         .build_nat_rules(std::slice::from_ref(&svc), &map, &[], "test-node")
         .await;
     assert!(
-        rules_present.contains("-A KUBERNETES_RS-SERVICES -d 10.96.0.150/32"),
+        rules_present.contains("-d 10.96.0.150 --dport"),
         "ClusterIP DNAT rule must exist while LB Service is present:\n{}",
         rules_present
     );
     assert!(
-        rules_present.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30150"),
+        rules_present.contains("-m tcp -p tcp --dport 30150 -j KUBE-EXT-"),
         "NodePort DNAT rule must exist while LB Service is present:\n{}",
         rules_present
     );
@@ -592,8 +595,8 @@ async fn services_loadbalancer_programs_clusterip_and_nodeport() {
     let rules = test_iptables()
         .build_nat_rules(&[svc], &map, &[], "test-node")
         .await;
-    assert!(rules.contains("-A KUBERNETES_RS-SERVICES -d 10.96.0.100/32"));
-    assert!(rules.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30100"));
+    assert!(rules.contains("-d 10.96.0.100 --dport"));
+    assert!(rules.contains("-m tcp -p tcp --dport 30100 -j KUBE-EXT-"));
     assert!(rules.contains("--to-destination 10.244.2.2:8080"));
 }
 
@@ -632,7 +635,7 @@ async fn services_should_have_session_affinity_for_clusterip() {
     // Backends must always be reachable, with or without xt_recent.
     assert!(rules.contains("10.244.3.1:8080"), "{}", rules);
     assert!(rules.contains("10.244.3.2:8080"), "{}", rules);
-    assert!(rules.contains("-d 10.96.0.110/32"), "{}", rules);
+    assert!(rules.contains("-d 10.96.0.110 "), "{}", rules);
 }
 
 /// [sig-network] Services should be able to switch session affinity for
@@ -716,67 +719,42 @@ async fn services_should_switch_session_affinity_nodeport() {
         .build_nat_rules(&[svc_clientip], &map, &[], "test-node")
         .await;
 
-    // Sanity: both rule sets touch the NODEPORTS chain on the right dport.
+    // Sanity: both rule sets touch the NODEPORTS chain on the right dport
+    // (proxier.go:1121-1135: KUBE-NODEPORTS -> KUBE-EXT-*).
+    let nodeport_rule = "-m tcp -p tcp --dport 30130 -j KUBE-EXT-";
     assert!(
-        r_none.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30130"),
+        r_none.contains(nodeport_rule),
         "no-affinity rules missing NODEPORTS dport entry:\n{}",
         r_none
     );
     assert!(
-        r_aff.contains("--dport 30130"),
+        r_aff.contains(nodeport_rule),
         "affinity rules missing NODEPORTS dport entry:\n{}",
         r_aff
     );
 
-    // The two rule sets must differ — the affinity toggle must change the
-    // emitted iptables-restore blob.
+    // The two rule sets must differ.
     assert_ne!(
         r_none, r_aff,
         "affinity toggle must change emitted NodePort rules"
     );
 
-    // Affinity variant: SEP-chain references for both backends in the
-    // NODEPORTS chain, and per-endpoint --rcheck rules emitted BEFORE the
-    // probability fallback `-j KUBE-SEP-*` rules. iptables matches
-    // top-down, so the rcheck must precede the load-balancing fallback.
-    let sep_prefix = "KUBE-SEP-10960130-80";
-    assert!(
-        r_aff.contains(&format!("{}-0", sep_prefix)),
-        "affinity variant missing SEP chain for endpoint 0:\n{}",
-        r_aff
-    );
-    assert!(
-        r_aff.contains(&format!("{}-1", sep_prefix)),
-        "affinity variant missing SEP chain for endpoint 1:\n{}",
-        r_aff
-    );
+    // Affinity variant: per-endpoint --rcheck rules in the service chain
+    // precede the probabilistic jumps (iptables matches top-down), and the
+    // endpoint chains set the `recent` entry (proxier.go:1545-1586).
     let first_rcheck = r_aff
         .find("--rcheck")
         .expect("affinity variant must contain --rcheck rule");
     let first_fallback_jump = r_aff
-        .find(&format!(
-            "-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30130 -j {}-",
-            sep_prefix
-        ))
-        .or_else(|| r_aff.find("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30130 -m statistic"))
+        .find("-m statistic --mode random")
         .expect("affinity variant must contain probability fallback rule");
     assert!(
         first_rcheck < first_fallback_jump,
-        "--rcheck rule must appear before the probability fallback in the NODEPORTS chain:\n{}",
+        "--rcheck rule must appear before the probability fallback:\n{}",
         r_aff
     );
-
-    // Affinity variant must NOT emit a direct `-j DNAT --to-destination`
-    // line in the NODEPORTS chain — backends are reached via SEP chains.
-    for line in r_aff.lines() {
-        if line.contains("KUBERNETES_RS-NODEPORTS") && line.contains("--dport 30130") {
-            assert!(
-                !line.contains("-j DNAT"),
-                "affinity NODEPORTS chain must not contain direct DNAT:\n{}",
-                line
-            );
-        }
-    }
+    assert!(r_aff.contains("--set -m tcp -p tcp -j DNAT"), "{r_aff}");
+    assert!(!r_none.contains("recent"), "{r_none}");
 
     // Switching back to `None` must produce the same shape as the original
     // no-affinity rules (we round-trip through clone+build to confirm).
@@ -817,54 +795,45 @@ async fn services_should_have_session_affinity_for_nodeport() {
     );
     let map = endpointslice_map(&[slice]);
 
-    // `recent_available=true`: SEP chains must appear in the rule set.
+    // `recent_available=true`: affinity rules must appear in the rule set.
     let rules_with_recent = IptablesManager::for_testing(true)
         .build_nat_rules(std::slice::from_ref(&svc), &map, &[], "test-node")
         .await;
     assert!(
-        rules_with_recent.contains("KUBE-SEP-10960140-80-0"),
-        "recent_available=true must emit SEP chain 0:\n{}",
+        rules_with_recent.contains("KUBE-SEP-"),
+        "recent_available=true must emit SEP chains:\n{}",
         rules_with_recent
     );
     assert!(
-        rules_with_recent.contains("KUBE-SEP-10960140-80-1"),
-        "recent_available=true must emit SEP chain 1:\n{}",
-        rules_with_recent
-    );
-    assert!(
-        rules_with_recent.contains("--rcheck"),
+        rules_with_recent.contains("--rcheck --seconds 3600 --reap"),
         "recent_available=true must emit --rcheck affinity rules:\n{}",
         rules_with_recent
     );
 
-    // `recent_available=false`: direct-DNAT fallback. NodePort traffic is
-    // DNATed straight to the backends — no `KUBE-SEP-*` references in the
-    // NODEPORTS chain, but the same two backends must still be reachable.
+    // `recent_available=false`: no xt_recent, so no `recent` match may be
+    // emitted (iptables-restore would reject it), but the same two backends
+    // must still be reachable through the endpoint chains.
     let rules_no_recent = IptablesManager::for_testing(false)
         .build_nat_rules(&[svc], &map, &[], "test-node")
         .await;
-    for line in rules_no_recent.lines() {
-        if line.contains("KUBERNETES_RS-NODEPORTS") && line.contains("--dport 30140") {
-            assert!(
-                !line.contains("KUBE-SEP-"),
-                "recent_available=false NODEPORTS chain must not reference SEP chains:\n{}",
-                line
-            );
-        }
-    }
+    assert!(
+        !rules_no_recent.contains("recent"),
+        "recent_available=false must not emit recent matches:\n{}",
+        rules_no_recent
+    );
     assert!(
         rules_no_recent.contains("--to-destination 10.244.5.1:8080"),
-        "direct-DNAT fallback missing backend 1:\n{}",
+        "fallback missing backend 1:\n{}",
         rules_no_recent
     );
     assert!(
         rules_no_recent.contains("--to-destination 10.244.5.2:8080"),
-        "direct-DNAT fallback missing backend 2:\n{}",
+        "fallback missing backend 2:\n{}",
         rules_no_recent
     );
     assert!(
-        rules_no_recent.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30140"),
-        "direct-DNAT fallback missing NODEPORTS dport rule:\n{}",
+        rules_no_recent.contains("-m tcp -p tcp --dport 30140 -j KUBE-EXT-"),
+        "missing NODEPORTS dport rule:\n{}",
         rules_no_recent
     );
 }
@@ -1075,10 +1044,11 @@ async fn service_endpoints_local_rule_build_is_bounded() {
         ));
     }
     let map = endpointslice_map(&slices);
+    // Bound to a name so the manager's `Drop` (an iptables cleanup that
+    // spawns subprocesses) runs after the timed region, not inside it.
+    let ipt = test_iptables();
     let start = std::time::Instant::now();
-    let rules = test_iptables()
-        .build_nat_rules(&services, &map, &[], "test-node")
-        .await;
+    let rules = ipt.build_nat_rules(&services, &map, &[], "test-node").await;
     let elapsed = start.elapsed();
     assert!(elapsed.as_millis() < 500, "took {:?}", elapsed);
     // 50 services * 2 backends = 100 DNAT lines
@@ -1352,7 +1322,7 @@ async fn proxy_valid_responses_for_pod_and_service() {
     // ClusterIP DNAT must be in place — Service-proxy via the api-server
     // and Service-via-kube-proxy must agree on the (clusterIP, port) tuple.
     assert!(
-        rules.contains("10.96.0.230/32"),
+        rules.contains("-d 10.96.0.230 "),
         "rules missing ClusterIP match: {}",
         rules
     );

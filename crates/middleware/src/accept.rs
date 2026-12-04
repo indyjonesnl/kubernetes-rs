@@ -243,17 +243,24 @@ pub fn negotiate(header: &str) -> Option<Negotiated> {
     None
 }
 
-/// True when the header has clauses, none is satisfiable, and every clause
-/// names a served media type (or a wildcard that covers one): the endpoint
-/// refused the transformation, which `NegotiateOutputMediaType` reports as
-/// `NewNotAcceptableError` (negotiate.go:51-56, errors.go:37-39). A header for
-/// a media type this server does not model at all is left to the handler.
+/// True when no clause is satisfiable AND at least one clause asks for a
+/// transformation this middleware owns (`as=Table`, `as=PartialObjectMetadata`
+/// or `as=PartialObjectMetadataList`) on a served media type: the endpoint
+/// refused it, which `NegotiateOutputMediaType` reports as
+/// `NewNotAcceptableError` (negotiate.go:51-56, errors.go:37-39), whatever
+/// other (unknown) clauses the header carries. Other unsatisfiable headers
+/// (aggregated discovery `as=APIGroupDiscoveryList`, `text/plain` on raw
+/// endpoints) belong to their own handlers until per-endpoint negotiation
+/// exists (#5303, #5304).
 pub fn refused_transformation(header: &str) -> bool {
     let clauses = parse_accept(header);
     !clauses.is_empty()
         && negotiate(header).is_none()
-        && clauses.iter().all(|c| {
-            SERVED.iter().any(|s| {
+        && clauses.iter().any(|c| {
+            matches!(
+                c.params.get("as").map(String::as_str),
+                Some("Table" | "PartialObjectMetadata" | "PartialObjectMetadataList")
+            ) && SERVED.iter().any(|s| {
                 (c.typ == s.0 && (c.sub == s.1 || c.sub == "*")) || (c.typ == "*" && c.sub == "*")
             })
         })
@@ -318,8 +325,13 @@ mod tests {
         let h = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io";
         assert!(negotiate(h).is_none());
         assert!(refused_transformation(h));
+        // Unknown clauses do not hide a refused transformation (negotiate.go:262-275).
+        assert!(refused_transformation(&format!("{h},text/html")));
         // A clause for a media type this server does not model is not a 406 here.
         assert!(!refused_transformation("text/html"));
+        assert!(!refused_transformation(
+            "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
+        ));
         assert!(!refused_transformation(""));
     }
 

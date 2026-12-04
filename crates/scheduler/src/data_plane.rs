@@ -1178,6 +1178,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
     /// dedup); the scheduler owns that recorder, so `Storage` here is a no-op
     /// placeholder — the scheduler calls its own recorder directly in storage
     /// mode and only routes through here in API mode.
+    #[allow(clippy::too_many_arguments)]
     pub async fn emit_event_api(
         &self,
         component: &str,
@@ -1186,6 +1187,8 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         message: &str,
         event_type: EventType,
         involved: (&str, &str, &str, &str),
+        action: Option<&str>,
+        reporting_instance: &str,
     ) {
         if let DataPlane::Api(a) = self {
             let type_str = match event_type {
@@ -1193,7 +1196,15 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
                 EventType::Warning => "Warning",
             };
             a.new_recorder(component)
-                .event(ns, reason, message, type_str, involved)
+                .event_with_details(
+                    ns,
+                    reason,
+                    message,
+                    type_str,
+                    involved,
+                    action,
+                    Some(reporting_instance),
+                )
                 .await;
         }
     }

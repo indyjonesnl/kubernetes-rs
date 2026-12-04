@@ -25,8 +25,9 @@ order is compared separately (`...#order`). A resource, group or version that
 exists on one side only is one entry holding its flattened leaves. Error
 bodies are not compared (the errors oracle owns them), only the status.
 `serverAddress` in `serverAddressByClientCIDRs` is a placeholder in the
-fixture because it is where the test server listens; any non-empty Rust value
-is equivalent.
+fixture because it is where the test server listens. Only a valid `host:port`
+(IPv4, bracketed IPv6 or hostname) is normalised to the placeholder; an empty or
+free-text Rust value stays visible as a mismatch.
 
 ## Known divergences
 `known-divergences.json` pins every difference with the exact upstream and

@@ -137,17 +137,32 @@ pub enum StateError {
 /// `"(string)" + data` (pinned by the golden checksum in
 /// state_checkpoint_test.go `Test_stateCheckpoint_formatUpgraded`).
 pub fn checksum_of(data: &str) -> u64 {
+    fnv32a("(string)".bytes().chain(data.bytes()))
+}
+
+/// `fnv.New32a()` (`hash/fnv`) over `bytes`, widened like `getChecksum`.
+pub fn fnv32a(bytes: impl IntoIterator<Item = u8>) -> u64 {
     let mut h: u32 = 0x811c_9dc5;
-    for b in "(string)".bytes().chain(data.bytes()) {
+    for b in bytes {
         h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
     u64::from(h)
 }
 
+/// `checkpointmanager.Checkpoint`: what a [`CheckpointManager`] can persist.
+pub trait CheckpointItem {
+    /// `MarshalCheckpoint` (computes the checksum first).
+    fn marshal_checkpoint(&mut self) -> Result<Vec<u8>, StateError>;
+    /// `UnmarshalCheckpoint`.
+    fn unmarshal_checkpoint(&mut self, blob: &[u8]) -> Result<(), StateError>;
+    /// `VerifyChecksum`.
+    fn verify_checksum(&self) -> Result<(), StateError>;
+}
+
 /// `Checkpoint` (checkpoint.go): `data` is the serialized
 /// `PodResourceCheckpointInfo`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Checkpoint {
     data: String,
     checksum: u64,
@@ -160,8 +175,18 @@ impl Checkpoint {
         let checksum = checksum_of(&data);
         Ok(Self { data, checksum })
     }
+}
 
-    /// `VerifyChecksum`.
+impl CheckpointItem for Checkpoint {
+    fn marshal_checkpoint(&mut self) -> Result<Vec<u8>, StateError> {
+        serde_json::to_vec(self).map_err(StateError::Serialize)
+    }
+
+    fn unmarshal_checkpoint(&mut self, blob: &[u8]) -> Result<(), StateError> {
+        *self = serde_json::from_slice(blob).map_err(StateError::Deserialize)?;
+        Ok(())
+    }
+
     fn verify_checksum(&self) -> Result<(), StateError> {
         let actual = checksum_of(&self.data);
         if actual != self.checksum {
@@ -197,7 +222,7 @@ fn validate_key(key: &str) -> Result<(), StateError> {
 
 /// `FileStore` behind `checkpointmanager.CheckpointManager`.
 #[derive(Debug)]
-struct CheckpointManager {
+pub struct CheckpointManager {
     dir: PathBuf,
     mutex: Mutex<()>,
 }
@@ -206,7 +231,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl CheckpointManager {
     /// `NewCheckpointManager` / `NewFileStore`: `MkdirAll(path, 0755)`.
-    fn new(dir: &Path) -> Result<Self, StateError> {
+    pub fn new(dir: &Path) -> Result<Self, StateError> {
         fs::create_dir_all(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -215,10 +240,14 @@ impl CheckpointManager {
     }
 
     /// `CreateCheckpoint`: `writeFile` (temp file, write, fsync, rename).
-    fn create_checkpoint(&self, key: &str, cp: &Checkpoint) -> Result<(), StateError> {
+    pub fn create_checkpoint(
+        &self,
+        key: &str,
+        cp: &mut impl CheckpointItem,
+    ) -> Result<(), StateError> {
         let _g = self.mutex.lock().unwrap();
         validate_key(key)?;
-        let blob = serde_json::to_vec(cp).map_err(StateError::Serialize)?;
+        let blob = cp.marshal_checkpoint()?;
         fs::create_dir_all(&self.dir)?;
         let tmp = self.dir.join(format!(
             "{TMP_PREFIX}{}-{}",
@@ -240,6 +269,18 @@ impl CheckpointManager {
 
     /// `GetCheckpoint`: read, unmarshal, verify the checksum.
     fn get_checkpoint(&self, key: &str) -> Result<Checkpoint, StateError> {
+        let mut cp = Checkpoint::default();
+        self.get_checkpoint_into(key, &mut cp)?;
+        Ok(cp)
+    }
+
+    /// `GetCheckpoint(key, checkpoint)`: read, unmarshal into `cp`, verify
+    /// the checksum.
+    pub fn get_checkpoint_into(
+        &self,
+        key: &str,
+        cp: &mut impl CheckpointItem,
+    ) -> Result<(), StateError> {
         let _g = self.mutex.lock().unwrap();
         validate_key(key)?;
         let blob = match fs::read(self.dir.join(key)) {
@@ -249,9 +290,8 @@ impl CheckpointManager {
             }
             Err(e) => return Err(e.into()),
         };
-        let cp: Checkpoint = serde_json::from_slice(&blob).map_err(StateError::Deserialize)?;
-        cp.verify_checksum()?;
-        Ok(cp)
+        cp.unmarshal_checkpoint(&blob)?;
+        cp.verify_checksum()
     }
 }
 
@@ -396,7 +436,7 @@ impl StateCheckpoint {
 
     /// `storeState`: skipped when the content did not change.
     fn store_state(&self, inner: &mut CheckpointInner) -> Result<(), StateError> {
-        let cp = Checkpoint::new(&PodResourceCheckpointInfo {
+        let mut cp = Checkpoint::new(&PodResourceCheckpointInfo {
             entries: self.cache.get_pod_resource_info_map(),
         })?;
         if cp.checksum == inner.last_checksum {
@@ -404,7 +444,7 @@ impl StateCheckpoint {
             return Ok(());
         }
         self.checkpoint_manager
-            .create_checkpoint(&self.checkpoint_name, &cp)?;
+            .create_checkpoint(&self.checkpoint_name, &mut cp)?;
         inner.last_checksum = cp.checksum;
         Ok(())
     }

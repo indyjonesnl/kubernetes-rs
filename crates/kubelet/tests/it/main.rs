@@ -38,6 +38,7 @@ mod container_log_manager;
 mod coverage_qos;
 mod cri_translate_e2e;
 mod csi_fake;
+mod devicemanager_checkpoint;
 mod devicemanager_endpoint;
 mod devicemanager_server;
 mod dirs_unit;

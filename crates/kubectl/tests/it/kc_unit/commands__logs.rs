@@ -205,6 +205,25 @@ mod tests {
         assert!(!q("0s").unwrap().contains("sinceSeconds"));
     }
 
+    // util.ParseRFC3339 accepts RFC3339Nano and offsets (kubectl util.go:31-40), but
+    // PodLogOptions goes out as a query parameter through
+    // metav1.Time.MarshalQueryParameter = `t.UTC().Format(time.RFC3339)`
+    // (apimachinery meta/v1/time.go:203-211): whole seconds, UTC, `Z`.
+    #[test]
+    fn since_time_is_sent_as_utc_whole_seconds() {
+        let q = |t: &str| {
+            let mut a = args(&["pod"]);
+            a.since_time = Some(t.into());
+            log_query(&a, "c").unwrap()
+        };
+        assert!(q("2026-12-04T10:15:30.750Z").contains("sinceTime=2026-12-04T10%3A15%3A30Z"));
+        assert!(q("2026-12-04T10:15:30.123456789Z").contains("sinceTime=2026-12-04T10%3A15%3A30Z"));
+        assert!(q("2026-12-04T12:15:30+02:00").contains("sinceTime=2026-12-04T10%3A15%3A30Z"));
+        let mut a = args(&["pod"]);
+        a.since_time = Some("not-a-time".into());
+        assert!(log_query(&a, "c").is_err());
+    }
+
     // cli-runtime builder.go:911-913: a selector with a POD argument is refused.
     #[test]
     fn selector_with_positional_arguments_is_rejected() {

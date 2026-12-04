@@ -341,6 +341,13 @@ pub enum Feature {
     /// `images.imageManager.EnsureImageExists` and
     /// `credentialprovider.NewTrackedAuthConfig`.
     KubeletEnsureSecretPulledImages,
+
+    /// Upstream gate `CoordinatedLeaderElection` (1.31 Alpha, 1.33 Beta, off;
+    /// `staging/src/k8s.io/apiserver/pkg/features/kube_features.go:379-382`,
+    /// also registered in `pkg/features/kube_features.go:2021`). Gates the
+    /// `coordination.k8s.io/v1beta1` LeaseCandidate API and Lease
+    /// `spec.strategy` / `spec.preferredHolder`.
+    CoordinatedLeaderElection,
 }
 
 impl Feature {
@@ -426,6 +433,7 @@ impl Feature {
             Feature::RelaxedEnvironmentVariableValidation => 76,
             Feature::EnvFiles => 77,
             Feature::KubeletEnsureSecretPulledImages => 78,
+            Feature::CoordinatedLeaderElection => 79,
         }
     }
 
@@ -490,7 +498,8 @@ impl Feature {
             | Feature::ServiceAccountNodeAudienceRestriction
             | Feature::ImageVolume
             | Feature::EnvFiles
-            | Feature::KubeletEnsureSecretPulledImages => PreRelease::Beta,
+            | Feature::KubeletEnsureSecretPulledImages
+            | Feature::CoordinatedLeaderElection => PreRelease::Beta,
             Feature::NodeDeclaredFeatures
             | Feature::DRADeviceTaints
             | Feature::DRAPartitionableDevices
@@ -704,6 +713,8 @@ impl Feature {
             Feature::EnvFiles => true,
             // 1.35 Beta, on (pkg/features/kube_features.go:1434-1437)
             Feature::KubeletEnsureSecretPulledImages => true,
+            // 1.33 Beta, off (apiserver kube_features.go:379-382)
+            Feature::CoordinatedLeaderElection => false,
         }
     }
 }
@@ -799,6 +810,7 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::RelaxedEnvironmentVariableValidation,
     Feature::EnvFiles,
     Feature::KubeletEnsureSecretPulledImages,
+    Feature::CoordinatedLeaderElection,
 ];
 
 /// Total number of feature gates. Derived from [`ALL_FEATURES`].
@@ -892,6 +904,7 @@ static STATES: [AtomicBool; NUM_FEATURES] = [
     AtomicBool::new(Feature::RelaxedEnvironmentVariableValidation.default_enabled()),
     AtomicBool::new(Feature::EnvFiles.default_enabled()),
     AtomicBool::new(Feature::KubeletEnsureSecretPulledImages.default_enabled()),
+    AtomicBool::new(Feature::CoordinatedLeaderElection.default_enabled()),
 ];
 
 /// Returns whether `feature` is currently enabled in this process.

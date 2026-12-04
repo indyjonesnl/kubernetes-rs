@@ -124,6 +124,10 @@ jobs:
           prefix-key: "v1-rust"
           shared-key: "storage-contract"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Never touch ~/.cargo/bin: the persistent ARM64 runner keeps rustup,
+          # nextest and sccache there, and the post-step cleanup deleted them
+          # (every later job: "cargo: command not found").
+          cache-bin: "false"
 
       - name: cargo test --test storage_contract
         # `--test-threads=1` is mandatory, not tuning: the fixtures give every

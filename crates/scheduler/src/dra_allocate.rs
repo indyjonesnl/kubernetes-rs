@@ -29,6 +29,8 @@ use kubernetes_rs_common::resources::dra::DeviceAllocationMode;
 pub struct AllocateError {
     pub message: String,
     pub failed_allocation_on_node: bool,
+    /// `errors.Is(err, context.DeadlineExceeded)`: the filter timeout hit.
+    pub deadline_exceeded: bool,
 }
 
 impl std::fmt::Display for AllocateError {
@@ -42,6 +44,7 @@ impl From<String> for AllocateError {
         Self {
             message,
             failed_allocation_on_node: false,
+            deadline_exceeded: false,
         }
     }
 }
@@ -60,6 +63,13 @@ impl<'r> Run<'r> {
         mut r: DeviceIndices,
         allocate_sub_request: bool,
     ) -> Result<bool, String> {
+        if self
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            self.timed_out = true;
+            return Err("filter operation aborted: context deadline exceeded".to_string());
+        }
         let claims = self.claims_to_allocate;
         if r.claim_index >= claims.len() {
             // Done! Without scoring the first solution is used.
@@ -258,7 +268,22 @@ impl<'a> Allocator<'a> {
     where
         'a: 'r,
     {
+        self.allocate_with_timeout(node, claims, None)
+    }
+
+    /// `Allocate` with a deadline on its context: `allocateOne` aborts once it
+    /// has passed (:714-716) and the error says so.
+    pub fn allocate_with_timeout<'r>(
+        &'r self,
+        node: Option<&'r Node>,
+        claims: &'r [ResourceClaim],
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Option<Vec<AllocationResult>>, AllocateError>
+    where
+        'a: 'r,
+    {
         let mut run = Run::new(self, node, claims);
+        run.deadline = timeout.map(|t| std::time::Instant::now() + t);
 
         // This is where we sanity check that we can actually handle the claims
         // and their requests. For each claim we determine how many devices
@@ -335,7 +360,16 @@ impl<'a> Allocator<'a> {
 
         // All errors get created such that they can be returned by Allocate
         // without further wrapping.
-        let done = run.allocate_one(DeviceIndices::default(), false)?;
+        let done = match run.allocate_one(DeviceIndices::default(), false) {
+            Ok(done) => done,
+            Err(message) => {
+                return Err(AllocateError {
+                    message,
+                    failed_allocation_on_node: false,
+                    deadline_exceeded: run.timed_out,
+                })
+            }
+        };
         if !done {
             // If no devices could be allocated, but we found one or more
             // invalid pools, return an error here. We didn't do it during
@@ -347,6 +381,7 @@ impl<'a> Allocator<'a> {
                 return Err(AllocateError {
                     message: "invalid resource pools were encountered".to_string(),
                     failed_allocation_on_node: true,
+                    deadline_exceeded: false,
                 });
             }
             return Ok(None);
@@ -727,5 +762,51 @@ mod tests {
         )];
         let e = run_allocate(&slices, HashSet::new(), &claims, features()).unwrap_err();
         assert!(e.message.contains("exceeds the claim limit of 32"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    use crate::dra_allocator::DeviceClassLister;
+    use crate::dra_pools::Features;
+    use crate::dra_selectors::CelCache;
+    use kubernetes_rs_common::resources::dra::{DeviceClass, ResourceSlice};
+    use serde_json::json;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    struct One(Arc<DeviceClass>);
+    impl DeviceClassLister for One {
+        fn get(&self, _: &str) -> Result<Arc<DeviceClass>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn an_expired_deadline_aborts_the_search() {
+        let class: DeviceClass =
+            serde_json::from_value(json!({"metadata": {"name": "gpu"}, "spec": {}})).unwrap();
+        let slices: Vec<ResourceSlice> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "s"},
+            "spec": {"driver": "d", "allNodes": true,
+                "pool": {"name": "p", "generation": 1, "resourceSliceCount": 1},
+                "devices": [{"name": "a"}]}
+        }))
+        .unwrap()];
+        let claims: Vec<ResourceClaim> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "c", "namespace": "ns"},
+            "spec": {"devices": {"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]}}
+        }))
+        .unwrap()];
+        let cl = One(Arc::new(class));
+        let cel = CelCache::default();
+        let alloc = Allocator::new(Features::default(), HashSet::new(), &cl, &slices, &cel);
+        let e = alloc
+            .allocate_with_timeout(None, &claims, Some(std::time::Duration::ZERO))
+            .unwrap_err();
+        assert!(e.deadline_exceeded, "{e}");
+        // Without a deadline the same claim allocates.
+        assert!(alloc.allocate(None, &claims).unwrap().is_some());
     }
 }

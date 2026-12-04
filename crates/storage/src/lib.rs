@@ -1328,19 +1328,14 @@ impl StorageBackend {
 
     /// [`StorageBackend::new_with_etcd_compaction_interval`] plus the value
     /// transformers for encryption at rest (`--encryption-provider-config`).
-    /// Only the SQLite and Redis backends apply them; the etcd backend refuses
-    /// them rather than store plaintext the operator asked to encrypt.
+    /// The SQLite, Redis and etcd backends apply them at their read/write
+    /// boundary (`etcd3/store.go` `transformer.TransformToStorage` /
+    /// `TransformFromStorage`).
     pub async fn new_with_options(
         config: StorageConfig,
         etcd_compaction_interval: std::time::Duration,
         transformers: Option<transform::TransformerHandle>,
     ) -> Result<Self> {
-        if transformers.is_some() && matches!(config, StorageConfig::Etcd { .. }) {
-            return Err(Error::Storage(
-                "--encryption-provider-config is not supported with the etcd storage backend yet"
-                    .into(),
-            ));
-        }
         match config {
             StorageConfig::Etcd { endpoints } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
@@ -1348,6 +1343,10 @@ impl StorageBackend {
                     etcd_compaction_interval,
                 )
                 .await?;
+                let storage = match transformers {
+                    Some(handle) => storage.with_transformers(handle),
+                    None => storage,
+                };
                 Ok(StorageBackend::Etcd(storage))
             }
             #[cfg(feature = "sqlite")]

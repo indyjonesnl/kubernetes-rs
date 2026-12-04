@@ -18,6 +18,7 @@ mod admission_webhook_e2e_test;
 mod admissionregistration_store_test;
 mod aggregator_test;
 mod anonymous_auth_router_test;
+mod apf_debug_routes_test;
 mod apiservice_availability_probe_test;
 mod apiservice_delete_finalizers_test;
 mod apiservices_routing_test;

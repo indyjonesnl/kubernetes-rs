@@ -12,7 +12,7 @@
 //! `tabwriter.NewWriter(w, 8, 0, 1, ' ', 0)`: cells are joined with `",\t"`,
 //! and the tab-terminated columns are padded to `max(8, widest cell + 1)`.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -30,22 +30,19 @@ pub trait ApfDebug: Send + Sync {
     fn dump_queues(&self) -> String;
 }
 
-static APF_DEBUG: OnceLock<Arc<dyn ApfDebug>> = OnceLock::new();
-
-/// Make the dumps available; call before the router is built. Upstream
-/// installs the routes only when flow control is on
-/// (`c.FlowControl != nil`, `server/config.go` `installAPI`).
-pub fn set_apf_debug(d: Arc<dyn ApfDebug>) {
-    let _ = APF_DEBUG.set(d);
-}
-
 /// `cfgCtlr.Install(c)`: three `UnlistedHandleFunc` routes (here two). They
 /// live behind authn/authz like every non-resource URL.
-pub fn install<S>(router: axum::Router<S>) -> axum::Router<S>
+///
+/// Like upstream's `Install(c, pathRecorderMux)`, which takes the controller
+/// as an argument, the dump source is passed in (it lives on
+/// `ApiServerState::apf_debug`, not in a process-global) so two api-server
+/// instances never share state. `None` means flow control is off
+/// (`c.FlowControl == nil`, `server/config.go` `installAPI`): no routes.
+pub fn install<S>(router: axum::Router<S>, d: Option<Arc<dyn ApfDebug>>) -> axum::Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let Some(d) = APF_DEBUG.get().cloned() else {
+    let Some(d) = d else {
         return router;
     };
     install_with(router, d)

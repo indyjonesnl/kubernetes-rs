@@ -2997,7 +2997,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     protected_routes = crate::zpages::install(protected_routes);
     // `cfgCtlr.Install(c)` (apf_controller_debug.go:41): the APF dump routes,
     // present only when flow control is enabled.
-    protected_routes = crate::flow_control_debug::install(protected_routes);
+    protected_routes =
+        crate::flow_control_debug::install(protected_routes, state.apf_debug.clone());
 
     // Conditionally apply authentication middleware
     if skip_auth {

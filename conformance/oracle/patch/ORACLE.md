@@ -7,7 +7,7 @@ operation-count limit) and `strategicPatchObject`'s
 `strategicpatch.StrategicMergeMapPatch` against the versioned struct
 (client-go scheme), with the handler's error mapping
 (`NewBadRequest`, `NewGenericServerResponse(422)`, `interpretStrategicMergePatchError`).
-Patches are sent as raw text. Output per case: `{id, ok, result, status}`.
+Patches are sent as raw text, and the Rust side is given the same raw body, because json-patch.v4 `test` compares scalars by their raw bytes (`"\u0041lways"` is not `"Always"`, `8e1` is not `80`; `test-raw-*` cases). Output per case: `{id, ok, result, status}`.
 
 Rust: `crates/api-server/tests/it/oracle_patch.rs` runs
 `decode_patch_document` -> `apply_patch_with_schema` -> `patch_error` -> the

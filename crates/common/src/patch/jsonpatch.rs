@@ -190,7 +190,10 @@ fn find_object<'a>(root: &'a mut Value, path: &str) -> Option<(&'a mut Value, St
     Some((cur, decode_key(key)))
 }
 
-struct Op<'a>(Option<&'a Map<String, Value>>);
+/// One decoded operation, plus the raw JSON text of its `value` member when
+/// the request body is available (`Operation.value()` is a `lazyNode` over the
+/// raw bytes upstream, and `test` compares those bytes for scalars).
+struct Op<'a>(Option<&'a Map<String, Value>>, Option<&'a str>);
 
 impl Op<'_> {
     fn kind(&self) -> String {
@@ -224,10 +227,20 @@ impl Op<'_> {
     fn value(&self) -> Option<Value> {
         self.0.and_then(|m| m.get("value")).cloned()
     }
+
+    /// `value()` equals the document node `doc`: raw-bytes equality for
+    /// scalars when the request body is known, structural otherwise.
+    fn value_equals(&self, doc: &Value) -> bool {
+        match (self.1, self.value()) {
+            (Some(raw), Some(_)) => equal_raw(doc, raw),
+            (None, Some(w)) => equal(doc, &w),
+            _ => false,
+        }
+    }
 }
 
-/// Structural equality of `lazyNode.equal` for decoded documents. Scalars
-/// compare by their JSON text, as the library compares raw bytes.
+/// Structural equality of `lazyNode.equal` for two decoded documents (a
+/// value added earlier in the same patch has no raw text of its own here).
 fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
@@ -238,6 +251,171 @@ fn equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Object(_) | Value::Array(_), _) | (_, Value::Object(_) | Value::Array(_)) => false,
         _ => a == b,
+    }
+}
+
+/// `lazyNode.equal` (json-patch.v4 patch.go:182-190 and the `tryDoc` /
+/// `tryAry` recursion): objects and arrays compare structurally, a scalar
+/// compares the *compacted raw bytes* of both sides. The document side is the
+/// Go-marshaled object the apiserver feeds in (`go_marshal_scalar`); the patch
+/// side is the text of the request body, so `"\u0061"` is not `"a"` and `1e0`
+/// is not `1`.
+fn equal_raw(doc: &Value, raw: &str) -> bool {
+    let raw = raw.trim();
+    match raw.as_bytes().first() {
+        Some(b'{') => {
+            let (Value::Object(m), Some(members)) = (doc, rawjson::split_object(raw)) else {
+                return false;
+            };
+            m.len() == members.len()
+                && members
+                    .iter()
+                    .all(|(k, v)| m.get(k).is_some_and(|d| equal_raw(d, v)))
+        }
+        Some(b'[') => {
+            let (Value::Array(a), Some(items)) = (doc, rawjson::split_array(raw)) else {
+                return false;
+            };
+            a.len() == items.len() && a.iter().zip(&items).all(|(d, r)| equal_raw(d, r))
+        }
+        _ => match doc {
+            Value::Object(_) | Value::Array(_) => false,
+            scalar => rawjson::go_marshal_scalar(scalar) == raw,
+        },
+    }
+}
+
+/// Minimal raw-JSON helpers: splitting a container into the raw text of its
+/// members (the library's `lazyNode`s) and Go's `encoding/json` rendering of
+/// a scalar.
+mod rawjson {
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    /// The raw text of each top-level element of a JSON array.
+    pub fn split_array_str(raw: &str) -> Option<Vec<&str>> {
+        split_array(raw)
+    }
+
+    pub fn split_array(raw: &str) -> Option<Vec<&str>> {
+        let inner = raw.trim().strip_prefix('[')?.strip_suffix(']')?;
+        split_top_level(inner)
+    }
+
+    /// The raw member texts of a JSON object (a repeated key keeps the last
+    /// value, as the `map[string]*lazyNode` decode does).
+    pub fn split_object(raw: &str) -> Option<HashMap<String, &str>> {
+        let inner = raw.trim().strip_prefix('{')?.strip_suffix('}')?;
+        let mut out = HashMap::new();
+        for member in split_top_level(inner)? {
+            let colon = key_end(member)?;
+            let key: String = serde_json::from_str(member[..colon].trim()).ok()?;
+            out.insert(key, member[colon + 1..].trim());
+        }
+        Some(out)
+    }
+
+    /// The byte index of the `:` that follows the leading string key.
+    fn key_end(member: &str) -> Option<usize> {
+        let b = member.as_bytes();
+        let start = member.find('"')?;
+        let mut i = start + 1;
+        while i < b.len() {
+            match b[i] {
+                b'\\' => i += 2,
+                b'"' => return member[i + 1..].find(':').map(|c| i + 1 + c),
+                _ => i += 1,
+            }
+        }
+        None
+    }
+
+    /// Split on commas at nesting depth zero, outside strings.
+    fn split_top_level(inner: &str) -> Option<Vec<&str>> {
+        if inner.trim().is_empty() {
+            return Some(Vec::new());
+        }
+        let b = inner.as_bytes();
+        let (mut depth, mut start, mut i) = (0i32, 0usize, 0usize);
+        let mut out = Vec::new();
+        while i < b.len() {
+            match b[i] {
+                b'"' => {
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        if b[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                b',' if depth == 0 => {
+                    out.push(inner[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push(inner[start..].trim());
+        (depth == 0).then_some(out)
+    }
+
+    /// `encoding/json` marshal of a scalar: HTML-safe string escaping
+    /// (`<`, `>`, `&`, U+2028/9 as `\u00XX`), `strconv` float formatting.
+    pub fn go_marshal_scalar(v: &Value) -> String {
+        match v {
+            Value::Null => "null".to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+                (Some(i), _, _) => i.to_string(),
+                (_, Some(u), _) => u.to_string(),
+                (_, _, Some(f)) => go_float(f),
+                _ => n.to_string(),
+            },
+            Value::String(s) => go_string(s),
+            other => other.to_string(),
+        }
+    }
+
+    fn go_string(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\u{8}' => out.push_str("\\b"),
+                '\u{c}' => out.push_str("\\f"),
+                c if (c as u32) < 0x20
+                    || matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}') =>
+                {
+                    out.push_str(&format!("\\u{:04x}", c as u32))
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    /// `floatEncoder`: `'f'` unless the exponent is below -6 or at least 21,
+    /// then `'e'` with a single-digit exponent trimmed (`1e-07` -> `1e-7`).
+    fn go_float(f: f64) -> String {
+        let abs = f.abs();
+        if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
+            let e = format!("{f:e}");
+            let (mant, exp) = e.split_once('e').unwrap_or((&e, "0"));
+            let exp: i32 = exp.parse().unwrap_or(0);
+            format!("{mant}e{}{}", if exp < 0 { "-" } else { "+" }, exp.abs())
+        } else {
+            format!("{f}")
+        }
     }
 }
 
@@ -320,9 +498,10 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
             if path.is_empty() {
                 // `self.equal(op.value())` with no value dereferences nil in
                 // the library; a failed test is the closest outcome.
-                return match want {
-                    Some(w) if equal(doc, &w) => Ok(()),
-                    _ => Err(format!("testing value {path} failed: test failed")),
+                return if op.value_equals(doc) {
+                    Ok(())
+                } else {
+                    Err(format!("testing value {path} failed: test failed"))
                 };
             }
             let Some((con, key)) = find_object(doc, &path) else {
@@ -340,9 +519,10 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
                     _ => Err(failed()),
                 };
             }
-            match want {
-                Some(w) if equal(&val, &w) => Ok(()),
-                _ => Err(failed()),
+            if op.value_equals(&val) {
+                Ok(())
+            } else {
+                Err(failed())
             }
         }
         "copy" => {
@@ -370,15 +550,35 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
 /// `jsonpatch.DecodePatch` then `Patch.Apply`, with the operation-count
 /// check of the handler between them (patch.go:403-412).
 pub fn apply(original: &Value, patch: &Value, max_ops: usize) -> Result<Value, PatchError> {
+    apply_with_raw(original, patch, None, max_ops)
+}
+
+/// [`apply`] with the request body's raw text, so that `test` compares
+/// scalars by their raw bytes as the library does.
+pub fn apply_with_raw(
+    original: &Value,
+    patch: &Value,
+    raw_body: Option<&str>,
+    max_ops: usize,
+) -> Result<Value, PatchError> {
+    // The raw text of each operation's `value` member, aligned with `patch`.
+    let raw_values: Vec<Option<&str>> = match (patch, raw_body.and_then(rawjson::split_array_str)) {
+        (Value::Array(a), Some(items)) if items.len() == a.len() => items
+            .into_iter()
+            .map(|item| rawjson::split_object(item).and_then(|m| m.get("value").copied()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let raw_at = |i: usize| raw_values.get(i).copied().flatten();
     let ops: Vec<Op> = match patch {
         // `null` decodes to a nil Patch: no operations.
         Value::Null => Vec::new(),
         Value::Array(a) => {
             let mut v = Vec::with_capacity(a.len());
-            for o in a {
+            for (i, o) in a.iter().enumerate() {
                 match o {
-                    Value::Object(m) => v.push(Op(Some(m))),
-                    Value::Null => v.push(Op(None)),
+                    Value::Object(m) => v.push(Op(Some(m), raw_at(i))),
+                    Value::Null => v.push(Op(None, None)),
                     other => {
                         return Err(PatchError::DecodeFailed(format!(
                             "json: cannot unmarshal {} into Go value of type jsonpatch.Operation",

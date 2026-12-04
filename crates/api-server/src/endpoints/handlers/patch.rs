@@ -24,7 +24,7 @@ use super::rest::{
     retry_without_managed_fields_if_too_large, ApplyFn, RequestScope,
 };
 use crate::fieldmanager::manager_or_user_agent;
-use crate::patch::{apply_patch_with_schema, PatchSchema, PatchType};
+use crate::patch::{apply_patch_with_body, PatchSchema, PatchType};
 use crate::registry::generic;
 use crate::registry::rest::{
     conflict, ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
@@ -253,15 +253,20 @@ impl<T: Object> Patcher<'_, T> {
         // the stored one: strictness is judged there (patch.go:331-363).
         let mut versioned_patched: Option<Vec<u8>> = None;
         let patched = match self.scope.patch_conversion {
-            None => {
-                apply_patch_with_schema(&current_json, &patch, patch_type.clone(), schema.as_ref())
-                    .map_err(|e| patch_error(e, patch_type))?
-            }
+            None => apply_patch_with_body(
+                &current_json,
+                &patch,
+                Some(self.body),
+                patch_type.clone(),
+                schema.as_ref(),
+            )
+            .map_err(|e| patch_error(e, patch_type))?,
             Some(conversion) => {
                 let versioned = (conversion.to_request_version)(&current_json);
-                let patched = apply_patch_with_schema(
+                let patched = apply_patch_with_body(
                     &versioned,
                     &patch,
+                    Some(self.body),
                     patch_type.clone(),
                     schema.as_ref(),
                 )

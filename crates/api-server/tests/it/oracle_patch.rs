@@ -13,7 +13,7 @@
 
 use axum::response::IntoResponse;
 use kubernetes_rs_api_server::endpoints::handlers::patch::{decode_patch_document, patch_error};
-use kubernetes_rs_api_server::patch::{apply_patch_with_schema, PatchSchema, PatchType};
+use kubernetes_rs_api_server::patch::{apply_patch_with_body, PatchSchema, PatchType};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -66,7 +66,13 @@ async fn rust(c: &Value) -> (bool, Value) {
         c["version"].as_str().unwrap(),
         c["kind"].as_str().unwrap(),
     );
-    match apply_patch_with_schema(&c["original"], &patch, pt.clone(), schema.as_ref()) {
+    match apply_patch_with_body(
+        &c["original"],
+        &patch,
+        Some(body.as_bytes()),
+        pt.clone(),
+        schema.as_ref(),
+    ) {
         Ok(v) => (true, v),
         Err(e) => (false, status_of(patch_error(e, &pt)).await),
     }

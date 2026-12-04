@@ -188,6 +188,19 @@ pub fn apply_patch_with_schema(
     patch_type: PatchType,
     schema: Option<&PatchSchema>,
 ) -> Result<Value, PatchError> {
+    apply_patch_with_body(original, patch, None, patch_type, schema)
+}
+
+/// [`apply_patch_with_schema`] with the request body's raw text. A JSON patch
+/// `test` operation compares scalars by their raw bytes
+/// (json-patch.v4 `lazyNode.equal`), which the decoded `patch` has lost.
+pub fn apply_patch_with_body(
+    original: &Value,
+    patch: &Value,
+    raw_body: Option<&[u8]>,
+    patch_type: PatchType,
+    schema: Option<&PatchSchema>,
+) -> Result<Value, PatchError> {
     match patch_type {
         PatchType::JsonMergePatch => {
             // `jsonpatch.MergePatch` (json-patch v4 merge.go:127-133, :144-149):
@@ -198,7 +211,12 @@ pub fn apply_patch_with_schema(
             }
             apply_merge_patch(original, patch)
         }
-        PatchType::JsonPatch => apply_json_patch(original, patch),
+        PatchType::JsonPatch => jsonpatch::apply_with_raw(
+            original,
+            patch,
+            raw_body.and_then(|b| std::str::from_utf8(b).ok()),
+            MAX_JSON_PATCH_OPERATIONS,
+        ),
         PatchType::StrategicMergePatch => smp_merge_map(original, patch, schema),
     }
 }

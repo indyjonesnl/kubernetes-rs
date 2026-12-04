@@ -234,15 +234,11 @@ fn convert(ext: ExtConfiguration) -> EgressSelectorConfiguration {
     }
 }
 
-/// `serializer.NewCodecFactory(cfgScheme, serializer.EnableStrict).UniversalDecoder().Decode`
-/// (config.go:59-72). The yaml serializer converts YAML to JSON first, so an
-/// empty document reads as `null`; kind and apiVersion are required (json.go
-/// `Interpret`, kind first), the (group, version, kind) must be registered, and
-/// unknown or duplicate fields are a `strict decoding error`.
-fn decode(data: &[u8]) -> Result<EgressSelectorConfiguration, String> {
-    let text = String::from_utf8_lossy(data);
-    let doc: serde_yaml::Value = match serde_yaml::from_str(&text) {
-        Ok(d) => d,
+/// First half of the strict universal decoder: YAML to a generic document, a
+/// repeated key being a `strict decoding error` (`yaml.YAMLToJSONStrict`).
+pub(crate) fn parse_yaml_strict(text: &str) -> Result<serde_yaml::Value, String> {
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(d) => Ok(d),
         Err(e) => {
             // `yaml.YAMLToJSONStrict` (json.go:280) reports a repeated key as
             // `key "<k>" already set in map` inside a strictDecodingError.
@@ -268,9 +264,19 @@ fn decode(data: &[u8]) -> Result<EgressSelectorConfiguration, String> {
                     "strict decoding error: error converting YAML to JSON: yaml: unmarshal errors:\n  line {line}: key \"{key}\" already set in map"
                 ));
             }
-            return Err(format!("couldn't get version/kind; json parse error: {e}"));
+            Err(format!("couldn't get version/kind; json parse error: {e}"))
         }
-    };
+    }
+}
+
+/// `serializer.NewCodecFactory(cfgScheme, serializer.EnableStrict).UniversalDecoder().Decode`
+/// (config.go:59-72). The yaml serializer converts YAML to JSON first, so an
+/// empty document reads as `null`; kind and apiVersion are required (json.go
+/// `Interpret`, kind first), the (group, version, kind) must be registered, and
+/// unknown or duplicate fields are a `strict decoding error`.
+fn decode(data: &[u8]) -> Result<EgressSelectorConfiguration, String> {
+    let text = String::from_utf8_lossy(data);
+    let doc = parse_yaml_strict(&text)?;
     let (kind, api_version) = if doc.is_null() {
         ("".to_string(), "".to_string())
     } else {

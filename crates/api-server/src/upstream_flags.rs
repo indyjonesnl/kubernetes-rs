@@ -55,9 +55,11 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
-    /// `--tracing-config-file` (options/tracing.go:60): apiserver tracing
-    /// configuration. Read and validated at startup
-    /// ([`crate::tracing_config`]); span export is not implemented.
+    /// File with apiserver tracing configuration. Read and validated at
+    /// startup, but spans are not exported yet: validation only.
+    ///
+    /// Upstream `--tracing-config-file` (options/tracing.go:60), see
+    /// `crate::tracing_config`.
     #[arg(long)]
     pub tracing_config_file: Option<String>,
 

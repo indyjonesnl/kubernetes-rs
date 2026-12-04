@@ -15,6 +15,7 @@ pub mod cri_stats_provider;
 pub mod devicemanager;
 pub mod downward_api;
 pub mod dra;
+pub mod dra_plugin;
 pub mod events;
 pub mod eviction;
 pub mod eviction_notifier;

@@ -132,6 +132,40 @@ mod tests {
         assert!(parse_uint32("").is_err());
         assert!(parse_uint32("12a45").is_err());
         assert!(parse_uint32("4294967296").is_err());
+        // `strconv.ParseUint` has no sign handling ($GOROOT/src/strconv/atoi.go:
+        // "A sign prefix is not permitted"): `+4` and `-4` are invalid syntax.
+        assert_eq!(parse_uint32("4294967295").unwrap(), u32::MAX);
+        for bad in ["+4", "-4", " 4", "4 "] {
+            let e = parse_uint32(bad).unwrap_err();
+            assert!(e.ends_with("invalid syntax"), "{bad:?}: {e}");
+        }
+    }
+
+    /// The `/debug/flags/` body is byte-for-byte `indexTmpl` (flags.go:67-93)
+    /// for the single registered flag `v`; the expected text is the upstream
+    /// raw-string literals, copied.
+    #[tokio::test]
+    async fn flags_index_is_byte_identical_to_upstream() {
+        let app = install_routes(axum::Router::new(), echo_setter(), false);
+        let (s, _, b) = call(app, Method::GET, "/debug/flags/", "").await;
+        assert_eq!(s, StatusCode::OK);
+        let expected = r#"<html>
+<head>
+<title>/debug/flags/</title>
+</head>
+<body>
+/debug/flags/<br>
+<br>
+flags:<br>
+<table>
+<tr>v<br>
+</table>
+<br>
+full flags configurable<br>
+</body>
+</html>
+"#;
+        assert_eq!(b, expected);
     }
 
     #[test]

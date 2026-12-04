@@ -61,7 +61,9 @@ pub fn glog_setter(val: &str) -> Result<String, String> {
     Ok(format!("successfully set klog.logging.verbosity to {val}"))
 }
 
-/// `strconv.ParseUint(val, 10, 32)` including its error strings.
+/// `strconv.ParseUint(val, 10, 32)` including its error strings. Go's
+/// `ParseUint` takes no sign (`$GOROOT/src/strconv/atoi.go:70-72`: "A sign
+/// prefix is not permitted."), so `+4` is `invalid syntax`, exactly as here.
 pub fn parse_uint32(val: &str) -> Result<u32, String> {
     let syntax = || format!("strconv.ParseUint: parsing {val:?}: invalid syntax");
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
@@ -83,7 +85,9 @@ async fn string_flag_put(setter: StringFlagSetter, method: Method, body: Bytes) 
 }
 
 /// `DebugFlags.Index` (routes/flags.go:43-67): an HTML page listing the
-/// registered flags, escaped per flag. Only the `v` flag exists here.
+/// registered flags, escaped per flag. Only the `v` flag exists here. The
+/// upstream literals are multi-line raw strings, i.e. real newlines
+/// (`indexTmpl`, flags.go:67-93), which is what this const holds.
 const FLAGS_INDEX: &str = "<html>\n<head>\n<title>/debug/flags/</title>\n</head>\n<body>\n/debug/flags/<br>\n<br>\nflags:<br>\n<table>\n<tr>v<br>\n</table>\n<br>\nfull flags configurable<br>\n</body>\n</html>\n";
 
 async fn flags_index() -> Response {

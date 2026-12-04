@@ -55,7 +55,7 @@ finds.
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
 | selectable-fields (field label whitelist, `ToSelectableFields`) | P1 | done |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
-| API error responses (`metav1.Status`) | P0 | next |
+| API error responses (`metav1.Status`) | P0 | done (`api-errors/`, ~1,470 cases, 245 pinned live-helper divergences) |
 | API defaulting | P0 | next |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |

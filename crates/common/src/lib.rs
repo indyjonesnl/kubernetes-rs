@@ -1,5 +1,6 @@
 pub mod admission;
 pub mod affinity;
+pub mod api_errors;
 pub mod audit;
 pub mod audit_rotate;
 pub mod auth;

@@ -34,6 +34,23 @@ pub mod v1 {
     tonic::include_proto!("runtime.v1");
 }
 
+/// `AuthConfig` fields marked `[debug_redact = true]` upstream (api.proto:1624-1631).
+/// prost cannot honour that option, so `Debug` is written by hand (build.rs skips
+/// the derive): a `{:?}` or tracing field of a `PullImageRequest` must not leak
+/// registry credentials.
+impl std::fmt::Debug for v1::AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("auth", &"[REDACTED]")
+            .field("server_address", &self.server_address)
+            .field("identity_token", &"[REDACTED]")
+            .field("registry_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 use v1::image_service_client::ImageServiceClient;
 use v1::runtime_service_client::RuntimeServiceClient;
 
@@ -917,6 +934,29 @@ mod tests {
         assert_eq!(spec.annotations, ann);
         let empty = to_runtime_api_image_spec("img:1", "", &Default::default());
         assert!(empty.annotations.is_empty());
+    }
+
+    /// `debug_redact`: a `PullImageRequest` formatted with `{:?}` carries no
+    /// credential (api.proto:1624-1631).
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let req = v1::PullImageRequest {
+            auth: Some(v1::AuthConfig {
+                username: "alice".into(),
+                password: "hunter2".into(),
+                auth: "YWxpY2U6aHVudGVyMg==".into(),
+                server_address: "registry.example.com".into(),
+                identity_token: "idtok-secret".into(),
+                registry_token: "regtok-secret".into(),
+            }),
+            ..Default::default()
+        };
+        let s = format!("{req:?}");
+        for secret in ["hunter2", "YWxpY2U6", "idtok-secret", "regtok-secret"] {
+            assert!(!s.contains(secret), "{secret} leaked in {s}");
+        }
+        assert!(s.contains("alice") && s.contains("registry.example.com"));
+        assert!(s.contains("[REDACTED]"));
     }
 
     #[test]

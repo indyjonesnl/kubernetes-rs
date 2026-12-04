@@ -95,6 +95,20 @@ while todo:
         continue
     seen[n] = defs[n]
     todo.extend(refs(defs[n]))
+# v2 `paths` of the served group-versions (kube-openapi builder output:
+# every verb/subresource with x-kubernetes-action), plus the paths that are
+# not under a group-version (`/version/`, `/logs/`, `/api/`, `/apis/`, ...).
+swagger_paths = json.load(open(f"{k8s}/api/openapi-spec/swagger.json"))["paths"]
+def keep(p):
+    parts = p.strip("/").split("/")
+    if parts[0] == "api" and len(parts) >= 2:
+        return ("", parts[1]) in served
+    if parts[0] == "apis" and len(parts) >= 3:
+        return (parts[1], parts[2]) in served
+    return True
+with open(f"{out}/v2.paths.json", "w") as f:
+    json.dump({p: v for p, v in swagger_paths.items() if keep(p)}, f,
+              sort_keys=True, separators=(",", ":"))
 with open(f"{out}/v2.definitions.json", "w") as f:
     json.dump(seen, f, sort_keys=True, separators=(",", ":"))
 PY

@@ -1134,6 +1134,17 @@ fn openapi_path_served(path: &str) -> bool {
     crate::request_scope::runtime_config_serves_path(&format!("/{}", path.trim_matches('/')))
 }
 
+/// [`openapi_path_served`] for a v2 `paths` key (`/api/v1/...`,
+/// `/apis/<group>/<version>/...`, `/apis/<group>/`); other paths are served.
+fn v2_path_served(path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["apis", group] => openapi_path_served(&format!("apis/{group}")),
+        ["apis", group, version, ..] => openapi_path_served(&format!("apis/{group}/{version}")),
+        _ => true,
+    }
+}
+
 /// Parse the group and version from an OpenAPI v3 path.
 /// Examples:
 ///   "api/v1" -> ("", "v1")                    (core API)
@@ -1517,6 +1528,20 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             });
         if !unserved {
             definitions.insert(key.clone(), def.clone());
+        }
+    }
+
+    // Upstream's generated v2 `paths` (every verb and subresource with
+    // `x-kubernetes-action`; kube-openapi `pkg/builder` output published as
+    // api/openapi-spec/swagger.json) replace the hand-written ones of the
+    // built-in group versions, gated like the v3 documents
+    // ([`openapi_path_served`]). CRD paths are generated above and kept.
+    let upstream_paths: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../openapi/upstream/v1.35/v2.paths.json"))
+            .unwrap_or_default();
+    for (p, ops) in upstream_paths {
+        if v2_path_served(&p) {
+            paths.insert(p, ops);
         }
     }
 
@@ -2072,5 +2097,37 @@ mod gv_path_tests {
         assert!(paths["/apis/apps/v1/namespaces/{namespace}/widgets"]["get"].is_object());
         let list = &paths["/apis/apps/v1/namespaces/{namespace}/deployments"];
         assert_eq!(list["delete"]["x-kubernetes-action"], "deletecollection");
+    }
+}
+
+#[cfg(test)]
+mod v2_path_tests {
+    use super::*;
+
+    /// `/openapi/v2` carries upstream's operations for the built-in group
+    /// versions (swagger.json `paths`).
+    #[test]
+    fn v2_document_has_vendored_built_in_operations() {
+        let doc = build_swagger_spec_for_crds(&[]);
+        let paths = doc["paths"].as_object().unwrap();
+        let scale = &paths["/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale"];
+        assert_eq!(scale["get"]["x-kubernetes-action"], "get");
+        assert!(paths["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
+        assert!(paths.contains_key("/version/"));
+    }
+
+    #[test]
+    fn v2_path_gating_follows_openapi_path_served() {
+        assert!(v2_path_served("/api/v1/pods"));
+        assert!(v2_path_served("/version/"));
+        assert!(v2_path_served("/apis/apps/v1/deployments"));
+        let gated = kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::StorageVersionMigrator,
+        );
+        assert_eq!(
+            v2_path_served("/apis/storagemigration.k8s.io/v1beta1/storageversionmigrations"),
+            gated
+        );
+        assert_eq!(v2_path_served("/apis/storagemigration.k8s.io/"), gated);
     }
 }

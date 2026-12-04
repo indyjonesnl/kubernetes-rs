@@ -114,6 +114,17 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
     }
 }
 
+/// gRPC max receive message size, 16 MiB. Port of `maxMsgSize` in
+/// staging/src/k8s.io/cri-client/pkg/utils.go:25-27, applied as
+/// `grpc.MaxCallRecvMsgSize(maxMsgSize)` in remote_runtime.go:98 and
+/// remote_image.go:66 (tonic's default decode limit is 4 MiB).
+pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
+
+/// `minConnectionTimeout` (cri-client remote_runtime.go:62). With cri-client's
+/// backoff (100ms..3s) below it, grpc-go's per-attempt dial deadline
+/// `max(MinConnectTimeout, backoffFor)` (clientconn.go:1257-1272) is always 5s.
+pub const MIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
@@ -154,7 +165,21 @@ impl CriClient {
 
         // The URI is a placeholder required by Endpoint; the connector below
         // ignores its authority and always dials the fixed socket path.
-        let endpoint = Endpoint::try_from("http://[::]:50051").map_err(CriError::Endpoint)?;
+        // `minConnectionTimeout` (cri-client remote_runtime.go:59-62,108-118,
+        // `connParams.MinConnectTimeout`): a dial attempt is abandoned after 5s.
+        // grpc-go's `Backoff.BaseDelay`/`MaxDelay` (100ms/3s) also pace the
+        // redial schedule between failed attempts; tonic has no counterpart (a
+        // lazy channel redials when the next RPC drives it), so that part of
+        // the reconnect behaviour is a known parity gap, not an equivalent.
+        //
+        // Scope of the guarantee: tonic applies `connect_timeout` to the
+        // connector (the unix-socket dial), whereas grpc-go's deadline spans
+        // the whole transport attempt including the HTTP/2 handshake. A
+        // runtime that accepts the socket but never completes the handshake
+        // is therefore not bounded by this timeout (known parity gap).
+        let endpoint = Endpoint::try_from("http://[::]:50051")
+            .map_err(CriError::Endpoint)?
+            .connect_timeout(MIN_CONNECTION_TIMEOUT);
 
         // Lazy connection: like bollard's `Docker` handle, the socket is dialed
         // on the first RPC, not here — so the kubelet can construct the runtime
@@ -169,8 +194,9 @@ impl CriClient {
         }));
 
         Ok(Self {
-            runtime: RuntimeServiceClient::new(channel.clone()),
-            image: ImageServiceClient::new(channel),
+            runtime: RuntimeServiceClient::new(channel.clone())
+                .max_decoding_message_size(MAX_MSG_SIZE),
+            image: ImageServiceClient::new(channel).max_decoding_message_size(MAX_MSG_SIZE),
             socket,
             timeout: DEFAULT_RUNTIME_REQUEST_TIMEOUT,
         })
@@ -212,6 +238,48 @@ impl CriClient {
                 source: Box::new(source),
             })?;
         Ok(response.into_inner())
+    }
+
+    /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
+    /// global configuration, e.g. its cgroup driver.
+    pub async fn runtime_config(&mut self) -> Result<v1::RuntimeConfigResponse> {
+        let response = self
+            .runtime
+            .runtime_config(with_deadline(
+                v1::RuntimeConfigRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "RuntimeConfig",
+                source: Box::new(source),
+            })?;
+        Ok(response.into_inner())
+    }
+
+    /// Port of `getCgroupDriverFromCRI` (cmd/kubelet/app/server.go:1371-1417):
+    /// ask the runtime for its cgroup driver, retrying 3 times with a 2s sleep
+    /// on transient errors. `Ok(None)` means the kubelet config's `cgroupDriver`
+    /// stays in force (runtime lacks `RuntimeConfig`, or reports no Linux
+    /// config); an unknown driver is an error.
+    pub async fn cgroup_driver_from_cri(&mut self) -> Result<Option<CgroupDriverName>> {
+        let mut last_err = None;
+        for _ in 0..3 {
+            match self.runtime_config().await {
+                Ok(cfg) => return cgroup_driver_from_config(&cfg),
+                Err(CriError::Rpc { source, .. })
+                    if source.code() == tonic::Code::Unimplemented =>
+                {
+                    // CRI implementation doesn't support RuntimeConfig: fall back.
+                    return Ok(None);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        Err(last_err.expect("loop ran"))
     }
 
     // ---- Image lifecycle (ImageService) ------------------------------------
@@ -769,6 +837,41 @@ impl CriClient {
     }
 }
 
+/// The kubelet `cgroupDriver` values a runtime can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupDriverName {
+    Systemd,
+    Cgroupfs,
+}
+
+impl CgroupDriverName {
+    /// The `KubeletConfiguration.cgroupDriver` string.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Cgroupfs => "cgroupfs",
+        }
+    }
+}
+
+/// The mapping half of `getCgroupDriverFromCRI` (server.go:1396-1416).
+pub fn cgroup_driver_from_config(
+    cfg: &v1::RuntimeConfigResponse,
+) -> Result<Option<CgroupDriverName>> {
+    // A missing linux config must not default to systemd (server.go:1396-1399).
+    let Some(linux) = &cfg.linux else {
+        return Ok(None);
+    };
+    match v1::CgroupDriver::try_from(linux.cgroup_driver) {
+        Ok(v1::CgroupDriver::Systemd) => Ok(Some(CgroupDriverName::Systemd)),
+        Ok(v1::CgroupDriver::Cgroupfs) => Ok(Some(CgroupDriverName::Cgroupfs)),
+        Err(_) => Err(CriError::Invalid(format!(
+            "runtime returned an unknown cgroup driver {}",
+            linux.cgroup_driver
+        ))),
+    }
+}
+
 /// Strip a `unix://` (or `unix:`) scheme from a socket path, leaving a bare
 /// filesystem path for `UnixStream::connect`.
 fn normalize_socket_path(socket: &Path) -> PathBuf {
@@ -833,6 +936,11 @@ mod tests {
     }
 
     #[test]
+    fn upstream_connection_timeout() {
+        assert_eq!(MIN_CONNECTION_TIMEOUT, Duration::from_secs(5));
+    }
+
+    #[test]
     fn upstream_timeout_arithmetic() {
         let t = Duration::from_secs(120);
         assert_eq!(sandbox_timeout(t), Duration::from_secs(240));
@@ -886,6 +994,63 @@ mod tests {
             }
             other => panic!("expected deadline exceeded, got {other}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A >4 MiB ListImages response must decode (upstream raises the receive
+    /// limit to 16 MiB, cri-client/pkg/utils.go:25-27).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn accepts_response_larger_than_tonic_default() {
+        let dir = std::env::temp_dir().join(format!("cri-bigmsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        for i in 0..6 {
+            fake.add_image(&format!("{i}-{}", "x".repeat(1024 * 1024)));
+        }
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        let images = client.list_images().await.expect("large response decodes");
+        assert_eq!(images.len(), 6);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Port of the `getCgroupDriverFromCRI` mapping (server.go:1396-1416).
+    #[test]
+    fn cgroup_driver_mapping() {
+        let cfg = |d: i32| v1::RuntimeConfigResponse {
+            linux: Some(v1::LinuxRuntimeConfiguration { cgroup_driver: d }),
+        };
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Systemd as i32)).unwrap(),
+            Some(CgroupDriverName::Systemd)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Cgroupfs as i32)).unwrap(),
+            Some(CgroupDriverName::Cgroupfs)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&v1::RuntimeConfigResponse { linux: None }).unwrap(),
+            None
+        );
+        assert!(cgroup_driver_from_config(&cfg(42)).is_err());
+    }
+
+    /// A runtime without `RuntimeConfig` falls back to the kubelet config.
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn cgroup_driver_unimplemented_falls_back() {
+        let dir = std::env::temp_dir().join(format!("cri-cgdrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        assert_eq!(client.cgroup_driver_from_cri().await.unwrap(), None);
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

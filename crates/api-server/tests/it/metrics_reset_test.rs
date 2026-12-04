@@ -93,3 +93,37 @@ async fn delete_metrics_requires_authentication() {
     let (s, _) = call(&app, "DELETE").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
+
+/// A `*Vec` registered in the process-global registry through
+/// `register_vec` is reset by `DELETE /metrics`, as `kubeRegistry.Reset`
+/// resets every tracked `Resettable` (component-base/metrics/registry.go:395-402,
+/// registry_test.go `TestShowHiddenMetric`/reset tests); an unlabelled counter
+/// is not `Resettable` and survives.
+#[tokio::test]
+async fn delete_metrics_resets_process_global_vec_and_keeps_plain_counters() {
+    let (app, _metrics) = app(true, true, true);
+    let vec = prometheus::IntCounterVec::new(
+        prometheus::Opts::new("test_global_resettable_total", "test"),
+        &["l"],
+    )
+    .unwrap();
+    kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &vec)
+        .unwrap();
+    vec.with_label_values(&["x"]).inc();
+    let plain = prometheus::IntCounter::new("test_global_plain_total", "test").unwrap();
+    prometheus::default_registry()
+        .register(Box::new(plain.clone()))
+        .unwrap();
+    plain.inc();
+
+    let (_, b) = call(&app, "GET").await;
+    assert!(b.contains("test_global_resettable_total{l=\"x\"} 1"), "{b}");
+    let (s, _) = call(&app, "DELETE").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, b) = call(&app, "GET").await;
+    assert!(
+        !b.contains("test_global_resettable_total{l=\"x\"}"),
+        "global vec series survived reset: {b}"
+    );
+    assert!(b.contains("test_global_plain_total 1"), "{b}");
+}

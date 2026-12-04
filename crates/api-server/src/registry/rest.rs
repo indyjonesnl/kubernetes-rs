@@ -16,7 +16,7 @@ use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_common::validation::field::{ErrorList, Path};
 use kubernetes_rs_common::validation::objectmeta::{
-    validate_object_meta, validate_object_meta_update, validate_path_segment_name,
+    validate_object_meta_generic, validate_object_meta_update_generic, validate_path_segment_name,
 };
 use kubernetes_rs_common::{Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
@@ -462,11 +462,13 @@ pub async fn before_create<T: Object>(
         return Err(Error::Invalid(errs));
     }
 
+    // Apimachinery `ValidateObjectMetaAccessor` (create.go:129, update.go:88-101), not the
+    // core one: the core finalizer-name check runs in each core strategy's own validator.
     // "Do this *after* custom validation so that specific error messages are
     // shown whenever possible" (create.go:126-128). The name check here is
     // `path.ValidatePathSegmentName`, the loosest one; the strategy's own
     // validator has already applied the resource's real name rule.
-    let errs = validate_object_meta(
+    let errs = validate_object_meta_generic(
         obj.metadata(),
         strategy.namespace_scoped(),
         validate_path_segment_name,
@@ -487,8 +489,8 @@ pub async fn before_create<T: Object>(
 /// `validateCommonFields` (rest/update.go:88-101).
 fn validate_common_fields(meta: &ObjectMeta, old_meta: &ObjectMeta, namespaced: bool) -> ErrorList {
     let fld = Path::new("metadata");
-    let mut errs = validate_object_meta(meta, namespaced, validate_path_segment_name, &fld);
-    errs.extend(validate_object_meta_update(meta, old_meta, &fld));
+    let mut errs = validate_object_meta_generic(meta, namespaced, validate_path_segment_name, &fld);
+    errs.extend(validate_object_meta_update_generic(meta, old_meta, &fld));
     errs
 }
 

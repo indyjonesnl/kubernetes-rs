@@ -292,6 +292,32 @@ pub fn register_resettable(hook: impl Fn() + Send + Sync + 'static) {
         .push(Box::new(hook));
 }
 
+/// A labelled `*Vec` metric: the only kind upstream's `Resettable` covers.
+pub trait ResettableVec {
+    fn reset_vec(&self);
+}
+
+impl<T: prometheus::core::MetricVecBuilder> ResettableVec for prometheus::core::MetricVec<T> {
+    fn reset_vec(&self) {
+        self.reset();
+    }
+}
+
+/// `legacyregistry.MustRegister` for a labelled metric: registers `vec` in
+/// `registry` and tracks it for `DELETE /metrics`, as `kubeRegistry.Register`
+/// appends every `Resettable` to `kr.resettables`
+/// (component-base/metrics/registry.go:325-345). Use it for every `*Vec` put in
+/// the process-global registry.
+pub fn register_vec<V>(registry: &Registry, vec: &V) -> prometheus::Result<()>
+where
+    V: prometheus::core::Collector + ResettableVec + Clone + Send + Sync + 'static,
+{
+    registry.register(Box::new(vec.clone()))?;
+    let tracked = vec.clone();
+    register_resettable(move || tracked.reset_vec());
+    Ok(())
+}
+
 fn reset_registered() {
     for hook in RESETTABLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         hook();

@@ -243,7 +243,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut configmaps, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut configmaps,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )?;
 
     // Deterministic sort by name so `?continue` chains are stable
     // regardless of underlying storage iteration order.
@@ -315,7 +319,11 @@ pub async fn list_all_configmaps(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut configmaps, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut configmaps,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )?;
 
     // Cluster-scoped LIST sorts by (namespace, name) so paginated
     // chains across namespaces are deterministic.

@@ -55,6 +55,11 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--token-auth-file` (authentication.go): CSV of `token,user,uid[,groups]`
+    /// static bearer tokens (`tokenfile.NewCSV`).
+    #[arg(long)]
+    pub token_auth_file: Option<String>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].

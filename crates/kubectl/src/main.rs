@@ -96,11 +96,11 @@ enum Commands {
 
     /// Delete a resource
     Delete {
-        /// Resource type (pod, service, deployment, node, namespace)
+        /// Resource type (TYPE, TYPE/NAME or TYPE1,TYPE2)
         resource_type: Option<String>,
 
-        /// Resource name
-        name: Option<String>,
+        /// Resource name(s)
+        names: Vec<String>,
 
         /// Delete from file
         #[arg(short = 'f', long)]
@@ -114,16 +114,32 @@ enum Commands {
         #[arg(short = 'l', long)]
         selector: Option<String>,
 
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
         /// Delete all resources of the specified type
         #[arg(long)]
         all: bool,
+
+        /// If present, delete the requested resource(s) across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
+
+        /// Treat "resource not found" as a successful delete. Defaults to "true" when --all, -l or --field-selector is specified
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        ignore_not_found: Option<bool>,
+
+        /// Immediate shutdown (--grace-period=1)
+        #[arg(long)]
+        now: bool,
 
         /// Force deletion (grace-period=0 + cascade=Background)
         #[arg(long)]
         force: bool,
 
         /// Grace period in seconds before forceful termination
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         grace_period: Option<i64>,
 
         /// Cascade strategy: background, foreground, or orphan
@@ -134,9 +150,13 @@ enum Commands {
         #[arg(long)]
         dry_run: Option<String>,
 
-        /// Wait for resources to be fully deleted
-        #[arg(long)]
+        /// If true, wait for resources to be gone before returning
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = true)]
         wait: bool,
+
+        /// The length of time to wait before giving up on a delete, zero means determine a timeout from the size of the object
+        #[arg(long, default_value = "0s")]
+        timeout: String,
 
         /// Output format (only 'name' is supported: prints resource/name)
         #[arg(short = 'o', long)]
@@ -1254,63 +1274,50 @@ async fn main() -> Result<()> {
         }
         Commands::Delete {
             resource_type,
-            name,
+            names,
             file,
             namespace,
             selector,
+            field_selector,
             all,
+            all_namespaces,
+            ignore_not_found,
+            now,
             force,
             grace_period,
             cascade,
             dry_run,
             wait,
+            timeout,
             output,
         } => {
             let mut opts = commands::delete::DeleteOptions {
-                grace_period,
+                grace_period: commands::delete::DeleteOptions::complete_grace(
+                    now,
+                    force,
+                    grace_period,
+                )?,
                 force,
                 cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
                 dry_run: dry_run.as_deref() == Some("server"),
                 wait,
                 output,
+                ignore_not_found: false,
+                timeout: Some(commands::exec::parse_go_duration(&timeout)?),
             };
             opts.resolve();
-
-            if let Some(file_path) = file {
-                commands::delete::execute_from_file(&client, &file_path, &opts).await?;
-            } else if all {
-                if let Some(rt) = resource_type {
-                    commands::delete::execute_delete_all(
-                        &client,
-                        &rt,
-                        namespace.as_deref().unwrap_or(&default_namespace),
-                        &opts,
-                    )
-                    .await?;
-                } else {
-                    anyhow::bail!("Must provide resource type when using --all");
-                }
-            } else if let (Some(rt), Some(n)) = (resource_type.clone(), name) {
-                commands::delete::execute_enhanced(
-                    &client,
-                    &rt,
-                    &n,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else if let (Some(rt), Some(sel)) = (resource_type, selector) {
-                commands::delete::execute_with_selector(
-                    &client,
-                    &rt,
-                    &sel,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else {
-                anyhow::bail!("Must provide either resource type/name, file, or selector");
-            }
+            let args = commands::delete::DeleteArgs {
+                resource_type,
+                names,
+                file,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                all_namespaces,
+                selector,
+                field_selector,
+                all,
+                ignore_not_found,
+            };
+            commands::delete::run(&client, &args, &opts).await?;
         }
         Commands::Apply {
             file,

@@ -235,6 +235,10 @@ pub struct Run<'r> {
     /// a solution, and for which of the pod's claims (by index).
     pub allocating_devices: HashMap<DeviceId, HashSet<usize>>,
     pub result: Vec<Vec<InternalDeviceResult<'r>>>,
+    /// The `ctx` deadline of `Allocate` (`DRASchedulerFilterTimeout`).
+    pub deadline: Option<std::time::Instant>,
+    /// Set by `allocateOne` when it saw the deadline pass.
+    pub timed_out: bool,
 }
 
 impl<'r> Run<'r> {
@@ -255,6 +259,8 @@ impl<'r> Run<'r> {
             request_data: HashMap::new(),
             allocating_devices: HashMap::new(),
             result: vec![Vec::new(); claims.len()],
+            deadline: None,
+            timed_out: false,
         }
     }
 

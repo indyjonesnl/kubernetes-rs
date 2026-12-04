@@ -1554,12 +1554,14 @@ impl PreFilterPlugin for DynamicResources {
                     }
                 }
             }
-            Some(crate::dra_setup::AllocatorSetup::new(
+            let mut setup = crate::dra_setup::AllocatorSetup::new(
                 crate::dra_setup::allocator_features(),
                 allocated_devices,
                 classes,
                 slices.clone(),
-            ))
+            );
+            setup.filter_timeout = crate::dra_setup::default_filter_timeout();
+            Some(setup)
         } else {
             None
         };
@@ -1931,6 +1933,12 @@ impl FilterPlugin for DynamicResources {
                 .cloned()
                 .collect();
             match setup.allocate(node, &to_allocate) {
+                Err(e) if e.deadline_exceeded => {
+                    return Status::new(
+                        Code::Unschedulable,
+                        vec!["timed out trying to allocate devices".to_string()],
+                    );
+                }
                 Err(e) if e.failed_allocation_on_node => {
                     // Not a fatal error, allocation on other nodes may proceed.
                     return Status::new(Code::Unschedulable, vec![e.message]);

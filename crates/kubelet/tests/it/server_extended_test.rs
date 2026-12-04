@@ -303,3 +303,80 @@ async fn every_registered_path_is_served_with_debugging_handlers() {
 async fn every_registered_path_is_served_without_debugging_handlers() {
     assert_every_registered_path_is_served(false).await;
 }
+
+/// `(*handler).handleSummary` (`pkg/kubelet/server/stats/handler.go:140-166`):
+/// `only_cpu_and_memory` is honoured only as a single `true` value.
+#[test]
+fn only_cpu_and_memory_requires_exactly_one_true_value() {
+    use kubernetes_rs_kubelet::server::only_cpu_and_memory;
+    let f = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    assert!(only_cpu_and_memory(&f(&[("only_cpu_and_memory", "true")])));
+    assert!(!only_cpu_and_memory(&f(&[])));
+    assert!(!only_cpu_and_memory(&f(&[(
+        "only_cpu_and_memory",
+        "false"
+    )])));
+    assert!(!only_cpu_and_memory(&f(&[("only_cpu_and_memory", "1")])));
+    assert!(!only_cpu_and_memory(&f(&[
+        ("only_cpu_and_memory", "true"),
+        ("only_cpu_and_memory", "true")
+    ])));
+}
+
+#[tokio::test]
+async fn stats_summary_accepts_post_and_only_cpu_and_memory() {
+    let storage = Arc::new(StorageBackend::new_memory());
+    seed(&storage, &pod_on_node("a", "node-1", Some(Phase::Running))).await;
+    let app = read_only_router(server_state(storage, "node-1"));
+
+    // GET with the query parameter.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/stats/summary?only_cpu_and_memory=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // POST (both methods are registered upstream), parameter in the form body.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/stats/summary")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("only_cpu_and_memory=true"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["node"]["nodeName"], "node-1");
+    assert!(v["pods"][0].get("volume").is_none());
+
+    // ParseForm failure -> 500 "Internal Error: parse form failed: ...".
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/stats/summary?only_cpu_and_memory=%zz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&bytes).starts_with("Internal Error: parse form failed:"));
+}

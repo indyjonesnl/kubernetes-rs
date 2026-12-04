@@ -18,8 +18,10 @@
 //! The pull records on disk (`pullmanager/fs_pullrecords.go`) are in
 //! [`image_pull_manager`].
 //!
-//! Not ported: `KubeletEnsureSecretPulledImages` credential verification
-//! (the `pullmanager` policy and manager) and the parallel/serial puller limits (`puller.go`).
+//! The `pullmanager` wiring of `NewKubeGenericRuntimeManager` is
+//! [`image_pull_manager_core::new_main_kubelet_image_pull_manager`].
+//!
+//! Not ported: the parallel/serial puller limits (`puller.go`).
 
 // Declared here (not in lib.rs) to avoid a lib.rs edit collision; file is src/image_pull_manager.rs.
 #[path = "image_pull_manager.rs"]

@@ -589,6 +589,11 @@ pub trait Handle: Send + Sync {
     async fn bind_pod(&self, _pod: &Pod, _node_name: &str) -> Result<(), String> {
         Err("no cluster access".to_string())
     }
+
+    /// `EventRecorder().Eventf(pod, nil, type, reason, "Scheduling", msg)`
+    /// (the framework `Handle`'s recorder): a Normal event about `pod`.
+    /// Failures are logged, never propagated.
+    async fn record_normal_event(&self, _pod: &Pod, _reason: &str, _message: &str) {}
 }
 
 /// Why a ResourceClaim write failed: a conflict is retried

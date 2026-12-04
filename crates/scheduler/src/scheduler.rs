@@ -1901,6 +1901,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -2004,6 +2005,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2102,6 +2104,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
                 listers: self.storage_listers(),
+                recorder: self.recorder.as_ref(),
             };
             profile
                 .framework
@@ -2314,6 +2317,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -2964,6 +2968,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
@@ -3716,6 +3721,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     volumes: Option<&'a crate::data_plane::VolumeReflectors>,
     /// Storage mode's pod/node informers (`nodeLister`), once running.
     listers: Option<&'a crate::data_plane::StorageListers>,
+    /// The scheduler's event recorder (`None` in API mode).
+    recorder: Option<&'a EventRecorder<S>>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -3737,6 +3744,46 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
 
 #[async_trait::async_trait]
 impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, S> {
+    async fn record_normal_event(&self, pod: &Pod, reason: &str, message: &str) {
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let component = crate::profile::pod_scheduler_name(pod);
+        if let Some(recorder) = self.recorder {
+            let involved = ObjectReference {
+                kind: Some("Pod".to_string()),
+                namespace: Some(ns.to_string()),
+                name: Some(pod.metadata.name.clone()),
+                uid: Some(pod.metadata.uid.clone()),
+                api_version: Some("v1".to_string()),
+                resource_version: pod.metadata.resource_version.clone(),
+                field_path: None,
+            };
+            let source = EventSource {
+                component: component.to_string(),
+                host: None,
+            };
+            if let Err(e) = recorder
+                .event(&involved, &source, EventType::Normal, reason, message)
+                .await
+            {
+                warn!(
+                    "Failed to record {reason} event for pod {ns}/{}: {e}",
+                    pod.metadata.name
+                );
+            }
+        } else {
+            self.data
+                .emit_event_api(
+                    component,
+                    ns,
+                    reason,
+                    message,
+                    EventType::Normal,
+                    ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
+                )
+                .await;
+        }
+    }
+
     async fn update_resource_claim(
         &self,
         claim: &kubernetes_rs_common::resources::ResourceClaim,

@@ -1375,6 +1375,9 @@ pub struct DynamicResources {
     pub filter_timeout: Option<std::time::Duration>,
     /// `pl.bindingTimeout` (dynamicresources.go:142).
     pub binding_timeout: Option<std::time::Duration>,
+    /// The poll interval of `PreBind`'s wait for binding conditions
+    /// (`wait.PollUntilContextTimeout(ctx, 5*time.Second, ..)`, :1109).
+    pub binding_poll: std::time::Duration,
 }
 
 impl Default for DynamicResources {
@@ -1400,8 +1403,123 @@ impl DynamicResources {
         Self {
             filter_timeout: duration(a.filter_timeout),
             binding_timeout: duration(a.binding_timeout),
+            binding_poll: std::time::Duration::from_secs(5),
         }
     }
+
+    /// Both gates of `pl.fts.EnableDRADeviceBindingConditions &&
+    /// pl.fts.EnableDRAResourceClaimDeviceStatus` (dynamicresources.go:1093).
+    fn binding_conditions_enabled() -> bool {
+        use kubernetes_rs_common::feature_gates::{enabled, Feature};
+        enabled(Feature::DRADeviceBindingConditions)
+            && enabled(Feature::DRAResourceClaimDeviceStatus)
+    }
+
+    /// `isClaimTimeout` (dynamicresources.go:1318-1337): the binding timeout
+    /// of a claim whose allocation lists binding conditions has passed.
+    fn is_claim_timeout(&self, claim: &kubernetes_rs_common::resources::ResourceClaim) -> bool {
+        if !Self::binding_conditions_enabled() {
+            return false;
+        }
+        let Some(allocation) = claim.status.as_ref().and_then(|s| s.allocation.as_ref()) else {
+            return false;
+        };
+        let Some(stamp) = allocation.allocation_timestamp else {
+            return false;
+        };
+        let timeout = self.binding_timeout.unwrap_or_default();
+        allocation
+            .devices
+            .results
+            .iter()
+            .any(|r| !r.binding_conditions.is_empty())
+            && stamp + chrono::Duration::from_std(timeout).unwrap_or_default() < chrono::Utc::now()
+    }
+
+    /// `isPodReadyForBinding` (dynamicresources.go:1342-1362): refresh every
+    /// claim and check its binding conditions.
+    async fn is_pod_ready_for_binding(
+        &self,
+        s: &DynamicResourcesState,
+        handle: &dyn Handle,
+    ) -> Result<bool, String> {
+        for (index, claim) in s.claims.iter().enumerate() {
+            let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
+            let claim = handle
+                .resource_claim(ns, &claim.metadata.name)
+                .await
+                .map_err(|e| e.to_string())?;
+            s.updated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(index, claim.clone());
+            if !is_claim_ready_for_binding(&claim)? {
+                if self.is_claim_timeout(&claim) {
+                    return Err(format!("claim {} binding timeout", claim.metadata.name));
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// `isClaimReadyForBinding` (dynamicresources.go:1284-1316): true iff all
+/// binding conditions are true and no binding failure condition is, which
+/// includes the case of no binding conditions. A set failure condition is an
+/// error.
+fn is_claim_ready_for_binding(
+    claim: &kubernetes_rs_common::resources::ResourceClaim,
+) -> Result<bool, String> {
+    let Some(status) = claim.status.as_ref() else {
+        return Ok(false);
+    };
+    let Some(allocation) = status.allocation.as_ref() else {
+        return Ok(false);
+    };
+    for result in &allocation.devices.results {
+        if result.binding_conditions.is_empty() {
+            continue;
+        }
+        // getAllocatedDeviceStatus (:1406-1413)
+        let Some(device) = status.devices.iter().find(|d| {
+            d.device == result.device && d.driver == result.driver && d.pool == result.pool
+        }) else {
+            return Ok(false);
+        };
+        let find = |t: &str| device.conditions.iter().find(|c| c.condition_type == t);
+        for cond in &result.binding_failure_conditions {
+            if let Some(c) = find(cond).filter(|c| c.status == "True") {
+                return Err(format!(
+                    "claim {} binding failed: reason={}, message={:?}",
+                    claim.metadata.name,
+                    c.reason.as_deref().unwrap_or(""),
+                    c.message.as_deref().unwrap_or("")
+                ));
+            }
+        }
+        for cond in &result.binding_conditions {
+            if !find(cond).is_some_and(|c| c.status == "True") {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// `hasBindingConditions` (dynamicresources.go:1367-1381).
+fn has_binding_conditions(claims: &[kubernetes_rs_common::resources::ResourceClaim]) -> bool {
+    claims.iter().any(|c| {
+        c.status
+            .as_ref()
+            .and_then(|s| s.allocation.as_ref())
+            .is_some_and(|a| {
+                a.devices
+                    .results
+                    .iter()
+                    .any(|r| !r.binding_conditions.is_empty())
+            })
+    })
 }
 
 impl Plugin for DynamicResources {
@@ -1769,8 +1887,7 @@ impl PreBindPlugin for DynamicResources {
         }
     }
 
-    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244), without
-    /// allocation or device binding conditions: every claim that does not
+    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244): every claim that does not
     /// list the pod gets the pod appended to `status.reservedFor`.
     async fn pre_bind(
         &self,
@@ -1810,7 +1927,49 @@ impl PreBindPlugin for DynamicResources {
                 Err(e) => return Status::from_error(e),
             }
         }
-        Status::success()
+        if !Self::binding_conditions_enabled() {
+            // No binding conditions: the claim is reserved for the pod and
+            // the scheduler can proceed with binding.
+            return Status::success();
+        }
+        // We need to check if the device is attached to the node.
+        let current: Vec<_> = {
+            let updated = s.updated.lock().unwrap_or_else(|e| e.into_inner());
+            s.claims
+                .iter()
+                .enumerate()
+                .map(|(i, c)| updated.get(&i).unwrap_or(c).clone())
+                .collect()
+        };
+        if !has_binding_conditions(&current) {
+            return Status::success();
+        }
+        // We need to wait for the device to be attached to the node.
+        handle
+            .record_normal_event(
+                pod,
+                "BindingConditionsPending",
+                &format!("waiting for binding conditions for device on node {node_name}"),
+            )
+            .await;
+        // wait.PollUntilContextTimeout(ctx, interval, bindingTimeout, true, ..)
+        let poll = async {
+            loop {
+                match self.is_pod_ready_for_binding(s, handle).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => tokio::time::sleep(self.binding_poll).await,
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        match tokio::time::timeout(self.binding_timeout.unwrap_or_default(), poll).await {
+            Ok(Ok(())) => Status::success(),
+            Ok(Err(e)) => Status::from_error(e),
+            // Returning an error here causes another scheduling attempt. In
+            // that next attempt, PreFilter will detect the timeout or error
+            // and try to recover.
+            Err(_) => Status::from_error("device binding timeout".to_string()),
+        }
     }
 }
 
@@ -1896,6 +2055,13 @@ async fn bind_claim(
                 name: pod.metadata.name.clone(),
                 uid: pod.metadata.uid.clone(),
             });
+        if DynamicResources::binding_conditions_enabled() {
+            if let Some(a) = claim.status.as_mut().and_then(|s| s.allocation.as_mut()) {
+                if a.allocation_timestamp.is_none() {
+                    a.allocation_timestamp = Some(chrono::Utc::now());
+                }
+            }
+        }
         match handle.update_resource_claim_status(&claim).await {
             Ok(updated) => return Ok(updated),
             Err(ClaimWriteError::Conflict(m)) => last = m,

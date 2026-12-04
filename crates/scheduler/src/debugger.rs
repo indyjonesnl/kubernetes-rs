@@ -9,8 +9,10 @@
 //! (SIGUSR2). Tests mirror `comparer_test.go`.
 //!
 //! Deviation: this cache holds only the pod half of `cacheImpl` (no node
-//! map), so the node comparison is against the nodes the cache holds pods on
-//! and the node dump carries pods, not `Requested`/`Allocatable`.
+//! map), so the node comparison is against the nodes the cache holds pods on.
+//! `Deleted`, `Requested` and `Allocatable` of the node dump are derived from
+//! the node lister and the cached pods (`Requested` is the sum of the pods'
+//! requests, printed with `{:?}` where Go prints `%+v`).
 
 use crate::cache::SchedulerCache;
 use kubernetes_rs_common::resources::{Node, Pod};
@@ -92,8 +94,21 @@ pub fn dump_cache(cache: &SchedulerCache) -> BTreeMap<String, Vec<Pod>> {
     out
 }
 
-/// `CacheComparer.Compare` (comparer.go:40-70): log the mismatches.
-pub fn compare(nodes: &[Node], pods: &[Pod], cache: &SchedulerCache, pending: &[Pod]) {
+/// `CacheComparer.Compare` (comparer.go:40-70): log the mismatches. Listing
+/// failures are returned before anything is compared (`return err`, :47-55).
+pub fn compare(
+    nodes: &Result<Vec<Node>, String>,
+    pods: &Result<Vec<Pod>, String>,
+    cache: &SchedulerCache,
+    pending: &[Pod],
+) -> Result<(), String> {
+    let nodes = nodes.as_ref().map_err(|e| format!("list nodes: {e}"))?;
+    let pods = pods.as_ref().map_err(|e| format!("list pods: {e}"))?;
+    compare_lists(nodes, pods, cache, pending);
+    Ok(())
+}
+
+fn compare_lists(nodes: &[Node], pods: &[Pod], cache: &SchedulerCache, pending: &[Pod]) {
     tracing::debug!("Cache comparer started");
     let dump = dump_cache(cache);
     let cached_nodes: Vec<String> = dump.keys().filter(|n| !n.is_empty()).cloned().collect();
@@ -130,10 +145,20 @@ pub fn print_pod(p: &Pod) -> String {
 }
 
 /// `printNodeInfo` (dumper.go:70-87): `nominated` is
-/// `podQueue.NominatedPodsForNode(name)`.
-pub fn print_node_info(name: &str, pods: &[Pod], nominated: &[Pod]) -> String {
+/// `podQueue.NominatedPodsForNode(name)`; `node` is the node object, `None`
+/// when the cache still holds pods for a node that is gone (`Deleted`).
+pub fn print_node_info(name: &str, node: Option<&Node>, pods: &[Pod], nominated: &[Pod]) -> String {
+    use kubernetes_rs_common::quota::{add, pod_requests, ResourceList};
+    let requested = pods
+        .iter()
+        .fold(ResourceList::new(), |acc, p| add(&acc, &pod_requests(p)));
+    let allocatable = node
+        .and_then(|n| n.status.as_ref())
+        .and_then(|s| s.allocatable.as_ref())
+        .map(|a| a.iter().collect::<BTreeMap<_, _>>());
     let mut s = format!(
-        "Node name: {name}\nScheduled Pods(number: {}):\n",
+        "Node name: {name}\nDeleted: {}\nRequested Resources: {requested:?}\nAllocatable Resources:{allocatable:?}\nScheduled Pods(number: {}):\n",
+        node.is_none(),
         pods.len()
     );
     for p in pods {
@@ -151,15 +176,19 @@ pub fn print_node_info(name: &str, pods: &[Pod], nominated: &[Pod]) -> String {
 /// `DumpAll` (dumper.go:40-67): nodes then the scheduling queue, to the log.
 pub fn dump_all(
     cache: &SchedulerCache,
+    nodes: &[Node],
     nominated_for_node: impl Fn(&str) -> Vec<Pod>,
     pending: &[Pod],
     summary: &str,
 ) {
-    let nodes: Vec<String> = dump_cache(cache)
+    let dumped: Vec<String> = dump_cache(cache)
         .iter()
-        .map(|(name, pods)| print_node_info(name, pods, &nominated_for_node(name)))
+        .map(|(name, pods)| {
+            let node = nodes.iter().find(|n| &n.metadata.name == name);
+            print_node_info(name, node, pods, &nominated_for_node(name))
+        })
         .collect();
-    tracing::info!(nodes = %nodes.join("\n\n"), "Dump of cached NodeInfo");
+    tracing::info!(nodes = %dumped.join("\n\n"), "Dump of cached NodeInfo");
     let pod_data: String = pending.iter().map(print_pod).collect();
     tracing::info!(summary, pods = %pod_data, "Dump of scheduling queue");
 }
@@ -185,5 +214,48 @@ mod tests {
         for (actual, cached, m, r) in cases {
             assert_eq!(compare_strings(actual, cached), (m, r));
         }
+    }
+
+    fn pod(name: &str, node: &str, cpu: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "namespace": "ns", "uid": format!("u-{name}")},
+            "spec": {"nodeName": node, "containers": [{"name": "c",
+                "resources": {"requests": {"cpu": cpu}}}]}
+        }))
+        .unwrap()
+    }
+
+    // dumper.go:70-87: Deleted, Requested and Allocatable are part of the dump.
+    #[test]
+    fn node_dump_has_deleted_requested_and_allocatable() {
+        let node: Node = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "n1"},
+            "status": {"allocatable": {"cpu": "4"}}
+        }))
+        .unwrap();
+        let pods = [pod("a", "n1", "100m"), pod("b", "n1", "200m")];
+        let live = print_node_info("n1", Some(&node), &pods, &[]);
+        assert!(live.starts_with("Node name: n1\nDeleted: false\nRequested Resources: "));
+        assert!(
+            live.contains("Allocatable Resources:Some({\"cpu\": \"4\"})"),
+            "{live}"
+        );
+        assert!(live.contains("Scheduled Pods(number: 2):"));
+        assert!(live.contains("mantissa: 300, scale: -3"), "{live}");
+        let gone = print_node_info("n1", None, &pods, &[pods[0].clone()]);
+        assert!(gone.contains("Deleted: true"));
+        assert!(gone.contains("Nominated Pods(number: 1):"));
+    }
+
+    // comparer.go:47-55: a lister error aborts the comparison.
+    #[test]
+    fn a_list_error_is_returned_not_turned_into_redundant_pods() {
+        let cache = SchedulerCache::default();
+        cache.add_pod(&pod("cached", "n1", "1")).unwrap();
+        let err = compare(&Ok(vec![]), &Err("boom".into()), &cache, &[]).unwrap_err();
+        assert_eq!(err, "list pods: boom");
+        let err = compare(&Err("down".into()), &Ok(vec![]), &cache, &[]).unwrap_err();
+        assert_eq!(err, "list nodes: down");
+        assert!(compare(&Ok(vec![]), &Ok(vec![]), &cache, &[]).is_ok());
     }
 }

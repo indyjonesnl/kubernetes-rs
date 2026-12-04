@@ -189,6 +189,16 @@ fn has_nominated_node_name_changed(old_pod: &Pod, new_pod: &Pod) -> bool {
     !old.is_empty() && old != nn(new_pod)
 }
 
+/// Aborts the task when dropped: ties a background task to the future that
+/// started it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// All reads/writes flow through the data plane — either storage directly
     /// (all-in-one) or the api-server over HTTP (in-cluster static pod). See
@@ -665,38 +675,42 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         queue.run();
 
         // `CacheDebugger.ListenForSignal` (debugger.go:55-76; signal.go: SIGUSR2):
-        // compare the listers with the cache and dump both.
-        {
+        // compare the listers with the cache and dump both. Upstream stops on
+        // `ctx.Done()`; here the task is aborted when `run` returns or its
+        // future is dropped (the caller's cancellation).
+        let _debugger = {
             let this = Arc::clone(&self);
             let q = Arc::clone(&queue);
-            tokio::spawn(async move {
+            AbortOnDrop(tokio::spawn(async move {
                 let Ok(mut sig) =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())
                 else {
                     return;
                 };
                 while sig.recv().await.is_some() {
-                    let nodes = this
-                        .data
-                        .list_nodes(this.storage_listers())
-                        .await
-                        .unwrap_or_default();
-                    let pods = this
-                        .data
-                        .list_pods(this.storage_listers())
-                        .await
-                        .unwrap_or_default();
+                    let nodes = this.data.list_nodes(this.storage_listers()).await;
+                    let pods = this.data.list_pods(this.storage_listers()).await;
                     let (pending, summary) = q.pending_pods();
-                    crate::debugger::compare(&nodes, &pods, &this.cache, &pending);
+                    // The comparer's error is ignored by the signal handler
+                    // (`d.Comparer.Compare(logger)`), which dumps regardless.
+                    if let Err(e) = crate::debugger::compare(
+                        &nodes.as_ref().map(|n| n.clone()).map_err(|e| e.to_string()),
+                        &pods.as_ref().map(|p| p.clone()).map_err(|e| e.to_string()),
+                        &this.cache,
+                        &pending,
+                    ) {
+                        tracing::warn!(error = %e, "Cache comparer failed");
+                    }
                     crate::debugger::dump_all(
                         &this.cache,
+                        nodes.as_deref().unwrap_or_default(),
                         |n| q.nominated_pods_for_node(n),
                         &pending,
                         &summary,
                     );
                 }
-            });
-        }
+            }))
+        };
 
         let worker_queue = Arc::clone(&queue);
         let worker_self = Arc::clone(&self);
@@ -3916,4 +3930,25 @@ pub enum PostFilterOutcome {
     /// `clearNominatedNode` (`ModeOverride`, ""): preemption cannot help, so
     /// the pod's `nominatedNodeName` is dropped.
     ClearNomination,
+}
+
+#[cfg(test)]
+mod abort_on_drop_tests {
+    use super::AbortOnDrop;
+
+    /// The SIGUSR2 listener task ends with the `run` future that owns it
+    /// (`ListenForSignal` stops on `ctx.Done()`, debugger.go:60-62).
+    #[tokio::test]
+    async fn dropping_the_guard_cancels_the_task() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            // Held until the task is aborted; the sender is dropped with it.
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        });
+        let guard = AbortOnDrop(handle);
+        drop(guard);
+        // The task's sender is dropped on abort, which closes the channel.
+        assert!(rx.await.is_err());
+    }
 }

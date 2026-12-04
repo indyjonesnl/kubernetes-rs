@@ -3235,7 +3235,7 @@ pub fn validate_match_label_keys_and_mismatch_label_keys(
 
 /// Upstream `validation.IsConfigMapKey`: ≤253 chars, `[-._a-zA-Z0-9]+`, and not
 /// `.`/`..`/`..`-prefixed.
-fn is_config_map_key(value: &str) -> Vec<String> {
+pub(crate) fn is_config_map_key(value: &str) -> Vec<String> {
     let mut errs = Vec::new();
     if value.len() > 253 {
         errs.push("must be no more than 253 bytes".to_string());

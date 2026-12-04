@@ -7,10 +7,6 @@
 
 use crate::resources::coordination::Lease;
 use crate::validation::field::{Error, ErrorList, Path};
-use crate::validation::metav1::is_qualified_name;
-
-/// Built-in coordinated-lease strategies (`validLeaseStrategies`).
-const VALID_LEASE_STRATEGIES: [&str; 1] = ["OldestEmulationVersion"];
 
 /// Validate a `Lease` on create. Mirrors upstream `ValidateLeaseSpec`.
 pub fn validate_lease(lease: &Lease) -> ErrorList {
@@ -43,20 +39,12 @@ pub fn validate_lease(lease: &Lease) -> ErrorList {
         // `ValidateCoordinatedLeaseStrategy` is handed `spec.strategy` and
         // reports on its `Child("strategy")` (validation.go), so the path
         // upstream emits is `spec.strategy.strategy`.
-        let sp = spec_path.child("strategy").child("strategy");
-        // Single-segment names must be Kubernetes-defined; a "/"-qualified name
-        // must be a valid qualified name.
-        if strategy.contains('/') {
-            for msg in is_qualified_name(strategy) {
-                errs.push(Error::invalid(&sp, strategy.clone(), msg));
-            }
-        } else if !VALID_LEASE_STRATEGIES.contains(&strategy.as_str()) {
-            errs.push(Error::not_supported(
-                &sp,
-                strategy.clone(),
-                &VALID_LEASE_STRATEGIES,
-            ));
-        }
+        errs.extend(
+            crate::validation::leasecandidate::validate_coordinated_lease_strategy(
+                strategy,
+                &spec_path.child("strategy"),
+            ),
+        );
     }
 
     // preferredHolder may only be set when a strategy is defined.

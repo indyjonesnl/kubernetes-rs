@@ -6189,6 +6189,1791 @@
  },
  {
   "group": "",
+  "id": "json/Pod/test-seq-add-escaped-same",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-escaped-vs-plain",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"A\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-plain-vs-escaped",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":\"A\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-exp-same",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":8e1},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":8e1}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-exp-vs-int",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":8e1},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":80}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-replace-escaped-vs-plain",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"replace\",\"path\":\"/metadata/labels/a\",\"value\":\"\\u0062\"},{\"op\":\"test\",\"path\":\"/metadata/labels/a\",\"value\":\"b\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-replace-escaped-same",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"replace\",\"path\":\"/metadata/labels/a\",\"value\":\"\\u0062\"},{\"op\":\"test\",\"path\":\"/metadata/labels/a\",\"value\":\"\\u0062\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-object-same",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":{\"k\":\"\\u0041\"}},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":{ \"k\" : \"\\u0041\" }}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-object-vs-plain",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":{\"k\":\"\\u0041\"}},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":{\"k\":\"A\"}}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-array-same",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":[\"\\u0041\",8e1]},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":[\"\\u0041\",8e1]}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-add-array-vs-plain",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/n\",\"value\":[\"\\u0041\",8e1]},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":[\"A\",80]}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-copy-escaped",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/x\",\"value\":\"\\u0041\"},{\"op\":\"copy\",\"from\":\"/metadata/labels/x\",\"path\":\"/metadata/labels/n\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-copy-escaped-vs-plain",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/x\",\"value\":\"\\u0041\"},{\"op\":\"copy\",\"from\":\"/metadata/labels/x\",\"path\":\"/metadata/labels/n\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"A\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-move-escaped",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/x\",\"value\":\"\\u0041\"},{\"op\":\"move\",\"from\":\"/metadata/labels/x\",\"path\":\"/metadata/labels/n\"},{\"op\":\"test\",\"path\":\"/metadata/labels/n\",\"value\":\"\\u0041\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
+  "id": "json/Pod/test-seq-into-scalar",
+  "kind": "Pod",
+  "original": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "patch": "[{\"op\":\"add\",\"path\":\"/metadata/labels/x\",\"value\":\"v\"},{\"op\":\"add\",\"path\":\"/metadata/labels/x/y\",\"value\":\"w\"}]",
+  "type": "json",
+  "version": "v1"
+ },
+ {
+  "group": "",
   "id": "json/Pod/test-no-value",
   "kind": "Pod",
   "original": {

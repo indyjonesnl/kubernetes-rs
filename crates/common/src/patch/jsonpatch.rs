@@ -182,12 +182,69 @@ fn find_object<'a>(root: &'a mut Value, path: &str) -> Option<(&'a mut Value, St
             _ => return None,
         };
         // A null or scalar node cannot be a container.
-        if !matches!(next, Value::Object(_) | Value::Array(_)) {
+        if !matches!(next, Value::Object(_) | Value::Array(_)) || lazy_raw(next).is_some() {
             return None;
         }
         cur = next;
     }
     Some((cur, decode_key(key)))
+}
+
+/// Member name of a lazy scalar node: the document node a value inserted by
+/// `add`/`replace`/`copy`/`move` becomes. Upstream's `lazyNode` keeps the raw
+/// bytes of such a value, and a later `test` compares them
+/// (patch.go:182-190), so the raw text must survive until the patch is done.
+const LAZY_KEY: &str = "\u{1}raw";
+
+fn lazy_scalar(raw: &str) -> Value {
+    let mut m = Map::new();
+    m.insert(LAZY_KEY.to_string(), Value::String(raw.to_string()));
+    Value::Object(m)
+}
+
+/// The raw text of a lazy scalar node.
+fn lazy_raw(v: &Value) -> Option<&str> {
+    match v {
+        Value::Object(m) if m.len() == 1 => m.get(LAZY_KEY).and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// A raw JSON value as a document node: containers are split into their
+/// members, scalars keep their text; `null` is a nil node.
+fn lazy_from_raw(raw: &str) -> Value {
+    let raw = raw.trim();
+    match raw.as_bytes().first() {
+        Some(b'{') => match rawjson::split_object(raw) {
+            Some(members) => Value::Object(
+                members
+                    .into_iter()
+                    .map(|(k, v)| (k, lazy_from_raw(v)))
+                    .collect(),
+            ),
+            None => serde_json::from_str(raw).unwrap_or(Value::Null),
+        },
+        Some(b'[') => match rawjson::split_array(raw) {
+            Some(items) => Value::Array(items.into_iter().map(lazy_from_raw).collect()),
+            None => serde_json::from_str(raw).unwrap_or(Value::Null),
+        },
+        _ if raw == "null" => Value::Null,
+        _ => lazy_scalar(raw),
+    }
+}
+
+/// Decode the lazy scalar nodes back to plain values: the patched document
+/// the handler goes on with.
+fn finish(v: &mut Value) {
+    if let Some(raw) = lazy_raw(v) {
+        *v = serde_json::from_str(raw).unwrap_or(Value::Null);
+        return;
+    }
+    match v {
+        Value::Object(m) => m.values_mut().for_each(finish),
+        Value::Array(a) => a.iter_mut().for_each(finish),
+        _ => {}
+    }
 }
 
 /// One decoded operation, plus the raw JSON text of its `value` member when
@@ -228,6 +285,15 @@ impl Op<'_> {
         self.0.and_then(|m| m.get("value")).cloned()
     }
 
+    /// `value()` as a document node that keeps the raw text of its scalars
+    /// (see [`LAZY_KEY`]); the decoded value without a request body.
+    fn node_value(&self) -> Option<Value> {
+        match (self.1, self.value()) {
+            (Some(raw), Some(_)) => Some(lazy_from_raw(raw)),
+            (_, v) => v,
+        }
+    }
+
     /// `value()` equals the document node `doc`: raw-bytes equality for
     /// scalars when the request body is known, structural otherwise.
     fn value_equals(&self, doc: &Value) -> bool {
@@ -262,6 +328,12 @@ fn equal(a: &Value, b: &Value) -> bool {
 /// is not `1`.
 fn equal_raw(doc: &Value, raw: &str) -> bool {
     let raw = raw.trim();
+    // A node an earlier operation inserted still holds its raw bytes.
+    if let Some(have) = lazy_raw(doc) {
+        return !matches!(raw.as_bytes().first(), Some(b'{' | b'['))
+            && !raw.is_empty()
+            && have.trim() == raw;
+    }
     match raw.as_bytes().first() {
         Some(b'{') => {
             let (Value::Object(m), Some(members)) = (doc, rawjson::split_object(raw)) else {
@@ -430,7 +502,7 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
                     "add operation does not apply: doc is missing path: \"{path}\": missing value"
                 ));
             };
-            c_add(con, key, op.value().unwrap_or(Value::Null))
+            c_add(con, key, op.node_value().unwrap_or(Value::Null))
                 .map_err(|e| format!("error in add for path: '{path}': {e}"))
         }
         "remove" => {
@@ -453,7 +525,7 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
                         "replace operation value must be object or array: %!w(<nil>)".to_string(),
                     );
                 }
-                *doc = val;
+                *doc = op.node_value().unwrap_or(val);
                 return Ok(());
             }
             let Some((con, key)) = find_object(doc, &path) else {
@@ -466,7 +538,7 @@ fn apply_op(doc: &mut Value, op: &Op) -> Result<(), String> {
                     "replace operation does not apply: doc is missing key: {path}: missing value"
                 )
             })?;
-            c_set(con, key, op.value().unwrap_or(Value::Null))
+            c_set(con, key, op.node_value().unwrap_or(Value::Null))
                 .map_err(|e| format!("error in remove for path: '{path}': {e}"))
         }
         "move" => {
@@ -611,5 +683,6 @@ pub fn apply_with_raw(
     for op in &ops {
         apply_op(&mut doc, op).map_err(op_err)?;
     }
+    finish(&mut doc);
     Ok(doc)
 }

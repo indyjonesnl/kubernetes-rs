@@ -3669,6 +3669,935 @@
   }
  },
  {
+  "id": "json/Pod/test-seq-add-escaped-same",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": "A"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-escaped-vs-plain",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-plain-vs-escaped",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-exp-same",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": 80.0
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-exp-vs-int",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-replace-escaped-vs-plain",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-replace-escaped-same",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-object-same",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": {
+      "k": "A"
+     }
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-object-vs-plain",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-array-same",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": [
+      "A",
+      80.0
+     ]
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-add-array-vs-plain",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-copy-escaped",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": "A",
+     "x": "A"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-copy-escaped-vs-plain",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-move-escaped",
+  "ok": true,
+  "result": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "x": "y"
+    },
+    "finalizers": [
+     "f1",
+     "f2"
+    ],
+    "labels": {
+     "a": "b",
+     "c": "d",
+     "n": "A"
+    },
+    "name": "p",
+    "namespace": "default",
+    "ownerReferences": [
+     {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "name": "n",
+      "uid": "u1"
+     }
+    ]
+   },
+   "spec": {
+    "containers": [
+     {
+      "args": [
+       "x",
+       "y",
+       "z"
+      ],
+      "env": [
+       {
+        "name": "A",
+        "value": "1"
+       },
+       {
+        "name": "B",
+        "value": "2"
+       }
+      ],
+      "image": "busybox",
+      "name": "c1",
+      "ports": [
+       {
+        "containerPort": 80,
+        "protocol": "TCP"
+       },
+       {
+        "containerPort": 443,
+        "protocol": "TCP"
+       }
+      ],
+      "volumeMounts": [
+       {
+        "mountPath": "/a",
+        "name": "v1"
+       }
+      ]
+     },
+     {
+      "image": "nginx",
+      "name": "c2"
+     }
+    ],
+    "initContainers": [
+     {
+      "image": "busybox",
+      "name": "i1"
+     }
+    ],
+    "nodeSelector": {
+     "disk": "ssd"
+    },
+    "restartPolicy": "Always",
+    "tolerations": [
+     {
+      "key": "k",
+      "operator": "Exists"
+     }
+    ],
+    "volumes": [
+     {
+      "emptyDir": {},
+      "name": "v1"
+     },
+     {
+      "configMap": {
+       "name": "cm"
+      },
+      "name": "v2"
+     }
+    ]
+   },
+   "status": {
+    "conditions": [
+     {
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "status": "True",
+      "type": "Initialized"
+     }
+    ],
+    "phase": "Running"
+   }
+  }
+ },
+ {
+  "id": "json/Pod/test-seq-into-scalar",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {},
+   "kind": "Status",
+   "message": "the server rejected our request due to an error in our request",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ {
   "id": "json/Pod/test-no-value",
   "ok": false,
   "status": {

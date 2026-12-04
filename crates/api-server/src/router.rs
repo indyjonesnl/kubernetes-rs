@@ -3241,7 +3241,25 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         },
     ))
     .layer(TraceLayer::new_for_http())
-    .with_state(state)
+    .with_state(state.clone())
+    // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
+    // outside authentication; absent when `--cors-allowed-origins` is empty.
+    .layer(axum::middleware::from_fn_with_state(
+        state.cors.clone(),
+        |axum::extract::State(cors): axum::extract::State<
+            Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+        >,
+         req: axum::extract::Request,
+         next: axum::middleware::Next| async move {
+            match cors {
+                Some(cors) => {
+                    kubernetes_rs_middleware::cors::with_cors(axum::extract::State(cors), req, next)
+                        .await
+                }
+                None => next.run(req).await,
+            }
+        },
+    ))
     // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
     // shared by the route's AddWarningsHandler and every `AddWarning`; inside
     // the timeout filter, outside authentication.
@@ -3255,6 +3273,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     ))
     .layer(axum::middleware::from_fn(
         crate::middleware::capture_payload,
+    ))
+    // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent
+    // when `--strict-transport-security-directives` is empty.
+    .layer(axum::middleware::from_fn_with_state(
+        state.hsts.clone(),
+        |axum::extract::State(hsts): axum::extract::State<Option<Arc<axum::http::HeaderValue>>>,
+         req: axum::extract::Request,
+         next: axum::middleware::Next| async move {
+            kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
+        },
     ))
     // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
     // (#3159).

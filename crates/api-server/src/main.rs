@@ -1051,7 +1051,9 @@ async fn main() -> Result<()> {
             })
             .with_event_ttl(args.event_ttl)
             .with_prometheus_client(prometheus_client)
-            .with_anonymous_enabled(args.upstream.anonymous_enabled()),
+            .with_anonymous_enabled(args.upstream.anonymous_enabled())
+            .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
+            .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

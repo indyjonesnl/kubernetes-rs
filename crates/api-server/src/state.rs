@@ -32,6 +32,13 @@ pub struct ApiServerState {
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
     pub anonymous_enabled: bool,
+    /// `--cors-allowed-origins` (`WithCORS`, server/config.go:1056): `None`
+    /// when no origin pattern is configured ("no CORS support is installed").
+    pub cors: Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+    /// `--strict-transport-security-directives` (`WithHSTS`,
+    /// server/config.go:1076): the `Strict-Transport-Security` value, `None`
+    /// when no directive is configured.
+    pub hsts: Option<Arc<axum::http::HeaderValue>>,
     /// The ClusterIP allocator of the primary (IPv4) family: IPAddress
     /// objects out of the ServiceCIDRs.
     pub cluster_ip_allocators: Arc<ClusterIpAllocators<StorageBackend>>,
@@ -131,6 +138,8 @@ impl ApiServerState {
             metrics,
             skip_auth,
             anonymous_enabled: true,
+            cors: None,
+            hsts: None,
             cluster_ip_allocators,
             node_port_allocator,
             node_port_registry,
@@ -151,6 +160,19 @@ impl ApiServerState {
     /// `false` rejects them with 401.
     pub fn with_anonymous_enabled(mut self, enabled: bool) -> Self {
         self.anonymous_enabled = enabled;
+        self
+    }
+
+    /// Install `WithCORS` for `--cors-allowed-origins` (`None`: no filter).
+    pub fn with_cors(mut self, cors: Option<kubernetes_rs_middleware::cors::Cors>) -> Self {
+        self.cors = cors.map(Arc::new);
+        self
+    }
+
+    /// Install `WithHSTS` for `--strict-transport-security-directives`
+    /// (`None`: no filter).
+    pub fn with_hsts(mut self, hsts: Option<axum::http::HeaderValue>) -> Self {
+        self.hsts = hsts.map(Arc::new);
         self
     }
 

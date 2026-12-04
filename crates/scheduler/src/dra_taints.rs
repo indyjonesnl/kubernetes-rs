@@ -12,27 +12,45 @@
 //! it, so both stay faithful copies of the same upstream function.
 
 use kubernetes_rs_common::resources::dra::{
-    Device, DeviceTaint, DeviceToleration, TolerationOperator,
+    Device, DeviceTaint, DeviceTaintEffect, DeviceToleration, TolerationOperator,
 };
 
 /// `resourceclaim.ToleratesTaint`: empty effect matches every taint effect, an
 /// empty key matches every key, `Exists` matches every value and an empty
 /// operator means `Equal`.
 pub fn tolerates_taint(toleration: &DeviceToleration, taint: &DeviceTaint) -> bool {
-    // `toleration.Effect != "" && toleration.Effect != taint.Effect`.
-    if toleration.effect.is_some() && toleration.effect != taint.effect {
+    // `toleration.Effect != "" && toleration.Effect != taint.Effect`: the Go
+    // field is a plain string, so an explicit "" (decoded as `Unknown("")`)
+    // is the same wildcard as an absent effect.
+    let want = effect_str(&toleration.effect);
+    if !want.is_empty() && want != effect_str(&taint.effect) {
         return false;
     }
     if !toleration.key.is_empty() && toleration.key != taint.key {
         return false;
     }
     match &toleration.operator {
-        None | Some(TolerationOperator::Equal) => {
-            toleration.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
-        }
+        // `case "", DeviceTolerationOpEqual`: an explicit "" is Equal too.
+        None | Some(TolerationOperator::Equal) => equal_values(toleration, taint),
+        Some(TolerationOperator::Unknown(o)) if o.is_empty() => equal_values(toleration, taint),
         Some(TolerationOperator::Exists) => true,
         Some(TolerationOperator::Unknown(_)) => false,
     }
+}
+
+/// The Go effect string: "" when absent.
+fn effect_str(e: &Option<DeviceTaintEffect>) -> &str {
+    match e {
+        None => "",
+        Some(DeviceTaintEffect::None) => "None",
+        Some(DeviceTaintEffect::NoSchedule) => "NoSchedule",
+        Some(DeviceTaintEffect::NoExecute) => "NoExecute",
+        Some(DeviceTaintEffect::Unknown(s)) => s,
+    }
+}
+
+fn equal_values(toleration: &DeviceToleration, taint: &DeviceTaint) -> bool {
+    toleration.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
 }
 
 /// `taintTolerated` (allocator_stable.go:1116-1124): some toleration of the
@@ -115,5 +133,22 @@ mod tests {
             &tol(json!({"key": "z", "operator": "Exists"})),
             &taint
         ));
+    }
+
+    /// The Go fields are plain strings: an explicit "" effect is the wildcard
+    /// (`toleration.Effect != ""`, devicetoleration.go:44) and an explicit ""
+    /// operator is `Equal` (`case "", ...`, :52).
+    #[test]
+    fn explicit_empty_strings_behave_like_absent_ones() {
+        let taint: DeviceTaint =
+            serde_json::from_value(json!({"key": "k", "effect": "NoSchedule"})).unwrap();
+        let wild = tol(json!({"key": "k", "operator": "Exists", "effect": ""}));
+        assert_eq!(wild.effect, Some(DeviceTaintEffect::Unknown(String::new())));
+        assert!(tolerates_taint(&wild, &taint));
+        let equal = tol(json!({"key": "k", "operator": "", "effect": ""}));
+        assert!(tolerates_taint(&equal, &taint));
+        // A real effect still has to match.
+        let other = tol(json!({"key": "k", "operator": "Exists", "effect": "NoExecute"}));
+        assert!(!tolerates_taint(&other, &taint));
     }
 }

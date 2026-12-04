@@ -276,6 +276,17 @@ impl FakeCri {
         self.state.lock().unwrap().stop_container_error = None;
     }
 
+    /// Seed a fully specified sandbox (upstream `FakePodSandbox` with its
+    /// `Metadata`, `CreatedAt` and `State`).
+    pub fn add_pod_sandbox(&self, sandbox: v1::PodSandbox) {
+        self.state.lock().unwrap().sandboxes.push(sandbox);
+    }
+
+    /// Seed a fully specified container (upstream `FakeContainer`).
+    pub fn add_full_container(&self, container: v1::Container) {
+        self.state.lock().unwrap().containers.push(container);
+    }
+
     /// Seed a `SANDBOX_READY` sandbox with the given labels (a stale sandbox
     /// next to the one `RunPodSandbox` made for the same pod UID).
     pub fn add_sandbox(&self, id: &str, labels: &[(&str, &str)]) {

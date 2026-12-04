@@ -382,6 +382,23 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     }
     let only_cpu_and_memory = only_cpu_and_memory(&form);
 
+    // `criStatsProvider.listPodStats` with `PodAndContainerStatsFromCRI`
+    // (`cri_stats_provider.go:163-190`): pod stats strictly from
+    // `ListPodSandboxStats`, with the volume stats attached as
+    // `makePodStorageStats` does (not for `only_cpu_and_memory`). `None`
+    // (gate off, or `Unimplemented`) keeps the storage-derived zero counters below.
+    if let Some(summary) = cri_pod_summaries(&state, !only_cpu_and_memory).await {
+        return Json(json!({
+            "node": {
+                "nodeName": state.node_name,
+                "cpu": { "usageNanoCores": 0u64 },
+                "memory": { "workingSetBytes": 0u64 },
+            },
+            "pods": summary,
+        }))
+        .into_response();
+    }
+
     let pods = match pods_for_node(&state.storage, &state.node_name).await {
         Ok(list) => list.items,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -428,6 +445,43 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
         "pods": pod_summaries,
     }))
     .into_response()
+}
+
+/// Pod summaries from CRI sandbox stats, or `None` when they are not
+/// available strictly from CRI (see [`crate::cri_stats_provider::list_pod_stats`]).
+/// A CRI error is logged and also yields `None`, so the endpoint keeps
+/// answering from the legacy path.
+async fn cri_pod_summaries(
+    state: &ServerState,
+    with_volume: bool,
+) -> Option<Vec<serde_json::Value>> {
+    let kubelet = state.kubelet.as_ref()?;
+    let from_cri = kubernetes_rs_common::feature_gates::gate_enabled("PodAndContainerStatsFromCRI")
+        .unwrap_or(false);
+    let mut cri = kubelet.runtime.cri_client();
+    let pods = match crate::cri_stats_provider::list_pod_stats(&mut cri, from_cri).await {
+        Ok(pods) => pods?,
+        Err(e) => {
+            tracing::warn!("failed to list pod stats from CRI: {e}");
+            return None;
+        }
+    };
+    let analyzer = kubelet.resource_analyzer.get();
+    Some(
+        pods.into_iter()
+            .map(|p| {
+                let volume = analyzer
+                    .filter(|_| with_volume)
+                    .and_then(|a| a.get_pod_volume_stats(&p.pod_ref.uid))
+                    .map(|v| v.all());
+                let mut summary = json!(p);
+                if let Some(volume) = volume {
+                    summary["volume"] = json!(volume);
+                }
+                summary
+            })
+            .collect(),
+    )
 }
 
 /// Build the router fragment containing the read-only kubelet routes.

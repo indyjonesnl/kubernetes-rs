@@ -284,6 +284,46 @@ fn validate_url(url: &str, path: &str) -> Vec<String> {
     errs
 }
 
+/// `compileClaimsCELExpression`/`compileUserCELExpression` (validation.go:625-640):
+/// the expression must compile.
+fn compile_error(expr: &str, path: &str) -> Option<String> {
+    kubernetes_rs_common::cel_struct::compile(expr)
+        .err()
+        .map(|e| invalid(path, expr, &format!("compilation failed: {e}")))
+}
+
+/// `usesEmailClaim` / `usesEmailVerifiedClaim` (validation.go:443-532): a
+/// `claims.<name>` or `claims["<name>"]` selection in the expression.
+fn uses_claim(expr: &str, name: &str) -> bool {
+    let dot = format!("claims.{name}");
+    let mut from = 0;
+    while let Some(i) = expr[from..].find(&dot) {
+        let end = from + i + dot.len();
+        let next = expr[end..].chars().next();
+        if !next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return true;
+        }
+        from = end;
+    }
+    expr.contains(&format!("claims[\"{name}\"]")) || expr.contains(&format!("claims['{name}']"))
+}
+
+/// `IsDomainPrefixedPath` (apimachinery validation.go:96-118), minus the
+/// DNS-1123 / path character-class detail beyond the structure.
+fn domain_prefixed_path_error(key: &str, path: &str) -> Option<String> {
+    if key.is_empty() {
+        return Some(required(path, ""));
+    }
+    match key.split_once('/') {
+        Some((d, p)) if !d.is_empty() && !p.is_empty() => None,
+        _ => Some(invalid(
+            path,
+            key,
+            "must be a domain-prefixed path (such as \"acme.io/foo\")",
+        )),
+    }
+}
+
 fn is_kubernetes_domain_prefix(key: &str) -> bool {
     let prefix = key.split_once('/').map(|(d, _)| d).unwrap_or("");
     prefix == "kubernetes.io"
@@ -312,6 +352,7 @@ fn validate_prefixed(
                 "may not be specified when expression is set",
             ));
         }
+        errs.extend(compile_error(&m.expression, &format!("{path}.expression")));
     } else if !m.claim.is_empty() && m.prefix.is_none() {
         errs.push(required(
             &format!("{path}.prefix"),
@@ -323,9 +364,8 @@ fn validate_prefixed(
 
 /// `ValidateAuthenticationConfiguration` (validation.go:47-93) with the
 /// `StructuredAuthenticationConfiguration` gate on (GA in 1.35). CEL
-/// expressions are checked structurally (claim vs expression, duplicates,
-/// required fields) but not compiled, and `claimMappings.extra` is left to the
-/// CEL slice.
+/// expressions are compiled (not type-checked: result types are checked when
+/// evaluated).
 pub fn validate_authentication_configuration(c: &AuthenticationConfiguration) -> Vec<String> {
     let mut errs = vec![];
     if c.jwt.len() > 64 {
@@ -460,6 +500,7 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
                 continue;
             }
             seen_exprs.push(&r.expression);
+            errs.extend(compile_error(&r.expression, &format!("{rp}.expression")));
         }
     }
 
@@ -483,8 +524,16 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
             "claim and expression can't both be set",
         ));
     }
+    if uid.claim.is_empty() && !uid.expression.is_empty() {
+        errs.extend(compile_error(
+            &uid.expression,
+            &format!("{mp}.uid.expression"),
+        ));
+    }
+    let mut seen_extra: Vec<&str> = vec![];
     for (i, e) in a.claim_mappings.extra.iter().enumerate() {
         let xp = format!("{mp}.extra[{i}]");
+        errs.extend(domain_prefixed_path_error(&e.key, &format!("{xp}.key")));
         if e.key != e.key.to_lowercase() {
             errs.push(invalid(&format!("{xp}.key"), &e.key, "must be lowercase"));
         }
@@ -493,6 +542,39 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
                 &format!("{xp}.key"),
                 &e.key,
                 "k8s.io, kubernetes.io and their subdomains are reserved for Kubernetes use",
+            ));
+        }
+        if seen_extra.contains(&e.key.as_str()) {
+            errs.push(duplicate(&format!("{xp}.key"), &e.key));
+            continue;
+        }
+        seen_extra.push(&e.key);
+        if e.value_expression.is_empty() {
+            errs.push(required(&format!("{xp}.valueExpression"), ""));
+            continue;
+        }
+        errs.extend(compile_error(
+            &e.value_expression,
+            &format!("{xp}.valueExpression"),
+        ));
+    }
+
+    // validateClaimMappings (:412-422): claims.email needs claims.email_verified
+    let uname = &a.claim_mappings.username.expression;
+    if uses_claim(uname, "email") {
+        let verified = uses_claim(uname, "email_verified")
+            || a.claim_mappings
+                .extra
+                .iter()
+                .any(|e| uses_claim(&e.value_expression, "email_verified"))
+            || a.claim_validation_rules
+                .iter()
+                .any(|r| uses_claim(&r.expression, "email_verified"));
+        if !verified {
+            errs.push(invalid(
+                &format!("{mp}.username.expression"),
+                uname,
+                "claims.email_verified must be used in claimMappings.username.expression or claimMappings.extra[*].valueExpression or claimValidationRules[*].expression when claims.email is used in claimMappings.username.expression",
             ));
         }
     }
@@ -510,6 +592,7 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
             continue;
         }
         seen.push(&r.expression);
+        errs.extend(compile_error(&r.expression, &format!("{rp}.expression")));
     }
     errs
 }

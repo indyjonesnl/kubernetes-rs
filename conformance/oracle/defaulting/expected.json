@@ -2297,6 +2297,168 @@
   "ok": true
  },
  {
+  "id": "resourcequota/round",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1m",
+     "memory": "1536Mi"
+    }
+   },
+   "status": {
+    "hard": {
+     "cpu": "1001m"
+    },
+    "used": {
+     "cpu": "1m"
+    }
+   }
+  },
+  "ok": true
+ },
+ {
+  "id": "limitrange/round",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "LimitRange",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "limits": [
+     {
+      "default": {
+       "cpu": "1m"
+      },
+      "defaultRequest": {
+       "cpu": "1m"
+      },
+      "max": {
+       "cpu": "1001m"
+      },
+      "maxLimitRequestRatio": {
+       "cpu": "1001m"
+      },
+      "min": {
+       "cpu": "1m"
+      },
+      "type": "Container"
+     },
+     {
+      "max": {
+       "memory": "500m"
+      },
+      "type": "Pod"
+     }
+    ]
+   }
+  },
+  "ok": true
+ },
+ {
+  "id": "node/round",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {},
+   "status": {
+    "allocatable": {
+     "cpu": "1001m"
+    },
+    "capacity": {
+     "cpu": "1m"
+    },
+    "daemonEndpoints": {
+     "kubeletEndpoint": {
+      "Port": 0
+     }
+    },
+    "nodeInfo": {
+     "architecture": "",
+     "bootID": "",
+     "containerRuntimeVersion": "",
+     "kernelVersion": "",
+     "kubeProxyVersion": "",
+     "kubeletVersion": "",
+     "machineID": "",
+     "operatingSystem": "",
+     "osImage": "",
+     "systemUUID": ""
+    }
+   }
+  },
+  "ok": true
+ },
+ {
+  "id": "pv/round",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "capacity": {
+     "storage": "1m"
+    },
+    "hostPath": {
+     "path": "/x",
+     "type": ""
+    },
+    "persistentVolumeReclaimPolicy": "Retain",
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  },
+  "ok": true
+ },
+ {
+  "id": "pvc/round",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "resources": {
+     "limits": {
+      "storage": "1001m"
+     },
+     "requests": {
+      "storage": "1m"
+     }
+    },
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "allocatedResources": {
+     "storage": "1m"
+    },
+    "capacity": {
+     "storage": "1m"
+    },
+    "phase": "Pending"
+   }
+  },
+  "ok": true
+ },
+ {
   "id": "deployment/minimal",
   "object": {
    "apiVersion": "apps/v1",

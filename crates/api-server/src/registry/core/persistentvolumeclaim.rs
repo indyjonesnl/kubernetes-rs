@@ -34,7 +34,13 @@ pub fn convert_to_internal(pvc: &mut PersistentVolumeClaim) {
     crate::handlers::defaults::apply_pvc_spec_defaults(&mut pvc.spec);
     // `PersistentVolumeClaimPhase` has no empty value: a missing phase
     // decodes as `Pending` already.
-    pvc.status.get_or_insert_with(Default::default);
+    // SetObjectDefaults_PersistentVolumeClaim (zz_generated.defaults.go:184-191).
+    let d = crate::handlers::defaults::default_resource_list;
+    d(&mut pvc.spec.resources.limits);
+    d(&mut pvc.spec.resources.requests);
+    let status = pvc.status.get_or_insert_with(Default::default);
+    d(&mut status.capacity);
+    d(&mut status.allocated_resources);
 }
 
 /// `DropDisabledFields` (util.go:37-58). VolumeAttributesClass and

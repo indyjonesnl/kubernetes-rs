@@ -135,6 +135,12 @@ add("secret/minimal", "v1", "Secret", {})
 add("configmap/minimal", "v1", "ConfigMap", {})
 add("sa/minimal", "v1", "ServiceAccount", {})
 add("resourcequota/minimal", "v1", "ResourceQuota", {"spec": {"hard": {"pods": "1"}}})
+# SetDefaults_ResourceList rounds every quantity up to milli scale (RoundUp(-3)).
+add("resourcequota/round", "v1", "ResourceQuota", {"spec": {"hard": {"cpu": "0.0001", "memory": "1.5Gi"}}, "status": {"hard": {"cpu": "1.0005"}, "used": {"cpu": "0.0004"}}})
+add("limitrange/round", "v1", "LimitRange", {"spec": {"limits": [{"type": "Container", "max": {"cpu": "1.0005"}, "min": {"cpu": "0.0001"}, "default": {"cpu": "0.0003"}, "defaultRequest": {"cpu": "0.0002"}, "maxLimitRequestRatio": {"cpu": "1.0001"}}, {"type": "Pod", "max": {"memory": "0.5"}}]}})
+add("node/round", "v1", "Node", {"spec": {}, "status": {"capacity": {"cpu": "0.0001"}, "allocatable": {"cpu": "1.0005"}}})
+add("pv/round", "v1", "PersistentVolume", {"spec": {"capacity": {"storage": "0.0001"}, "hostPath": {"path": "/x"}}})
+add("pvc/round", "v1", "PersistentVolumeClaim", {"spec": {"resources": {"requests": {"storage": "0.0001"}, "limits": {"storage": "1.0005"}}}, "status": {"capacity": {"storage": "0.0002"}, "allocatedResources": {"storage": "0.0003"}}})
 
 for api in ("apps/v1",):
     add("deployment/minimal", api, "Deployment", {"spec": {"selector": SEL, "template": tmpl(podspec())}})

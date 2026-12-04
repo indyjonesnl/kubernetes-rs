@@ -1680,6 +1680,148 @@
   }
  },
  {
+  "apiVersion": "v1",
+  "id": "resourcequota/round",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.0001",
+     "memory": "1.5Gi"
+    }
+   },
+   "status": {
+    "hard": {
+     "cpu": "1.0005"
+    },
+    "used": {
+     "cpu": "0.0004"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "limitrange/round",
+  "kind": "LimitRange",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "LimitRange",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "limits": [
+     {
+      "default": {
+       "cpu": "0.0003"
+      },
+      "defaultRequest": {
+       "cpu": "0.0002"
+      },
+      "max": {
+       "cpu": "1.0005"
+      },
+      "maxLimitRequestRatio": {
+       "cpu": "1.0001"
+      },
+      "min": {
+       "cpu": "0.0001"
+      },
+      "type": "Container"
+     },
+     {
+      "max": {
+       "memory": "0.5"
+      },
+      "type": "Pod"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "node/round",
+  "kind": "Node",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {},
+   "status": {
+    "allocatable": {
+     "cpu": "1.0005"
+    },
+    "capacity": {
+     "cpu": "0.0001"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "pv/round",
+  "kind": "PersistentVolume",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "capacity": {
+     "storage": "0.0001"
+    },
+    "hostPath": {
+     "path": "/x"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "pvc/round",
+  "kind": "PersistentVolumeClaim",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "resources": {
+     "limits": {
+      "storage": "1.0005"
+     },
+     "requests": {
+      "storage": "0.0001"
+     }
+    }
+   },
+   "status": {
+    "allocatedResources": {
+     "storage": "0.0003"
+    },
+    "capacity": {
+     "storage": "0.0002"
+    }
+   }
+  }
+ },
+ {
   "apiVersion": "apps/v1",
   "id": "deployment/minimal",
   "kind": "Deployment",

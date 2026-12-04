@@ -5,7 +5,7 @@
 //! points under `registry/`). See `conformance/oracle/defaulting/ORACLE.md`.
 //!
 //! Comparison is on canonical JSON (see `canon`): nulls, `false`, `""`, `{}`,
-//! `[]` and `status` are dropped on both sides, so an explicit-empty versus
+//! `[]` are dropped on both sides, so an explicit-empty versus
 //! omitted difference is NOT detected here.
 //!
 //! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
@@ -24,17 +24,12 @@ fn read(name: &str) -> Value {
 }
 
 /// Drop nulls, `false`, `""`, empty objects and empty arrays (post-order),
-/// and `status`. Go `omitempty` drops the zero scalar, Rust may emit it.
+/// Go `omitempty` drops the zero scalar, Rust may emit it.
 fn canon(v: &Value) -> Value {
     match v {
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, x) in m {
-                // Go emits non-pointer `status: {...}` zero values; status
-                // is never defaulted at decode.
-                if k == "status" {
-                    continue;
-                }
                 let c = canon(x);
                 if !is_empty(&c) {
                     out.insert(k.clone(), c);
@@ -93,6 +88,11 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
             res::LimitRange,
             r::core::limitrange::convert_to_internal
         ),
+        ("v1", "ResourceQuota") => conv!(
+            obj,
+            res::ResourceQuota,
+            r::core::resourcequota::convert_to_internal
+        ),
         ("v1", "Namespace") => conv!(obj, res::Namespace, r::core::namespace::convert_to_internal),
         ("v1", "Node") => conv!(obj, res::Node, r::core::node::convert_to_internal),
         ("v1", "Endpoints") => conv!(obj, res::Endpoints, r::core::endpoint::convert_to_internal),
@@ -143,7 +143,7 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
             r::discovery::endpointslice::convert_to_internal
         ),
         // Kinds with no decode-time defaulting upstream and none in Rust.
-        ("v1", "ConfigMap" | "ServiceAccount" | "ResourceQuota")
+        ("v1", "ConfigMap" | "ServiceAccount")
         | ("networking.k8s.io/v1", "Ingress")
         | ("policy/v1", "PodDisruptionBudget") => Ok(obj.clone()),
         _ => Err(format!("no Rust defaulting wired for {api} {kind}")),

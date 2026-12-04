@@ -206,9 +206,16 @@ fn default_field_selector(fr: &mut kubernetes_rs_common::resources::pod::ObjectF
 /// (`val.RoundUp(-3)`). A value that needs no rounding keeps its string, as
 /// upstream's `RoundUp` only clears the cached string when it changes.
 pub fn default_resource_list(list: &mut Option<std::collections::HashMap<String, String>>) {
+    if let Some(list) = list.as_mut() {
+        default_resource_map(list);
+    }
+}
+
+/// [`default_resource_list`] for a non-optional ResourceList (a Go map field
+/// without a pointer, e.g. `PersistentVolumeSpec.Capacity`).
+pub fn default_resource_map(list: &mut std::collections::HashMap<String, String>) {
     use kubernetes_rs_common::quantity::Quantity;
     const MILLI_SCALE: i32 = -3;
-    let Some(list) = list.as_mut() else { return };
     for value in list.values_mut() {
         let Ok(mut q) = Quantity::parse(value) else {
             continue;
@@ -696,9 +703,24 @@ pub fn apply_pvc_spec_defaults(
 /// then from `min`.
 pub fn apply_limit_range_defaults(lr: &mut kubernetes_rs_common::resources::LimitRange) {
     for item in &mut lr.spec.limits {
-        if item.item_type != "Container" {
-            continue;
+        if item.item_type == "Container" {
+            apply_limit_range_container_defaults(item);
         }
+        // SetObjectDefaults_LimitRange (zz_generated.defaults.go:90-100):
+        // the ResourceList rounding runs for every item, after
+        // SetDefaults_LimitRangeItem.
+        default_resource_list(&mut item.max);
+        default_resource_list(&mut item.min);
+        default_resource_list(&mut item.default);
+        default_resource_list(&mut item.default_request);
+        default_resource_list(&mut item.max_limit_request_ratio);
+    }
+}
+
+fn apply_limit_range_container_defaults(
+    item: &mut kubernetes_rs_common::resources::LimitRangeItem,
+) {
+    {
         let default = item.default.get_or_insert_with(Default::default);
         for (key, value) in item.max.iter().flatten() {
             default.entry(key.clone()).or_insert_with(|| value.clone());

@@ -52,6 +52,8 @@ pub fn convert_to_internal(pv: &mut PersistentVolume) {
 
     // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:137-181)
     pv.spec.more_sources.apply_defaults();
+    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:136).
+    crate::handlers::defaults::default_resource_map(&mut pv.spec.capacity);
 }
 
 /// `GetWarningsForPersistentVolume` (pkg/api/persistentvolume/util.go:40-110).

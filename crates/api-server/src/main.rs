@@ -232,6 +232,35 @@ struct Args {
     )]
     request_timeout: std::time::Duration,
 
+    /// `--shutdown-delay-duration` (server/options/server_run_options.go:387,
+    /// default 0 from `NewConfig`, config.go:449): the time to keep serving
+    /// normally (with `/readyz` failing) after termination starts. A Go
+    /// duration in nanoseconds; negative values are rejected by
+    /// [`validate_shutdown_options`] as upstream `Validate` does.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_delay_duration: i64,
+
+    /// `--shutdown-send-retry-after` (server_run_options.go:392): keep listening
+    /// until in-flight non-long-running requests drain, rejecting new ones with
+    /// `Retry-After` and `Connection: close`.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+    shutdown_send_retry_after: bool,
+
+    /// `--shutdown-watch-termination-grace-period` (server_run_options.go:397):
+    /// the maximum time to wait for active watches to drain during shutdown.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_watch_termination_grace_period: i64,
+
     /// `--max-requests-inflight` (server/config.go:443): the limit on
     /// concurrent read-only requests when APF is off (`WithMaxInFlightLimit`),
     /// and with `--max-mutating-requests-inflight` the server concurrency limit
@@ -566,42 +595,61 @@ async fn install_audit_from_flags(
     Ok(buffered)
 }
 
-/// Flush the buffered audit backends when the process is told to stop.
+/// Flush the buffered audit backends once the requests in flight have drained.
 ///
-/// Upstream runs each backend with the server's stop channel and calls
-/// `Shutdown` once it closes (pkg/server/config.go `AuditBackend.Run` post-start
-/// hook, plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
-/// sent and in-flight deliveries awaited before the process exits. This
-/// server has no graceful-shutdown path, so SIGTERM/SIGINT flush the backends
-/// and then exit; a second signal exits at once.
-fn spawn_audit_shutdown(
-    buffered: Vec<std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>>,
+/// Upstream runs each backend with `drainedCh.Signaled()` (genericapiserver.go
+/// `s.AuditBackend.Run(drainedCh.Signaled())`) and calls `Shutdown` once it
+/// closes (plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
+/// sent and in-flight deliveries awaited before the process exits.
+async fn flush_audit_backends(
+    buffered: &[std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>],
 ) {
     if buffered.is_empty() {
         return;
     }
+    info!("Shutting down audit backends");
+    for b in buffered {
+        b.shutdown().await;
+    }
+}
+
+/// `SetupSignalContext` (apiserver/pkg/server/signal.go): the first
+/// SIGTERM/SIGINT signals `stop` (starting the graceful termination), a second
+/// one exits the process at once.
+fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        return;
+    };
     tokio::spawn(async move {
-        use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut int)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-        ) else {
-            return;
-        };
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        info!("Shutting down audit backends");
-        let flush = async {
-            for b in &buffered {
-                b.shutdown().await;
-            }
-        };
-        tokio::select! {
-            _ = flush => {}
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-        }
-        std::process::exit(0);
+        info!("Received termination signal, starting graceful shutdown");
+        stop.signal();
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        std::process::exit(1);
     });
+}
+
+/// `ServerRunOptions.Validate` for the shutdown options
+/// (server/options/server_run_options.go:220-226).
+fn validate_shutdown_options(args: &Args) -> Result<()> {
+    let mut errs = Vec::new();
+    if args.shutdown_delay_duration < 0 {
+        errs.push("--shutdown-delay-duration can not be negative value");
+    }
+    if args.shutdown_watch_termination_grace_period < 0 {
+        errs.push(
+            "shutdown-watch-termination-grace-period, if provided, can not be a negative value",
+        );
+    }
+    match errs.as_slice() {
+        [] => Ok(()),
+        [e] => anyhow::bail!("{e}"),
+        many => anyhow::bail!("[{}]", many.join(", ")),
+    }
 }
 
 /// Apply `--emulated-version`, `--min-compatibility-version` and
@@ -636,6 +684,7 @@ async fn main() -> Result<()> {
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
     args.upstream.validate()?;
+    validate_shutdown_options(&args)?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.
     if let Some(policy) = args.upstream.tls_policy().map_err(|e| anyhow::anyhow!(e))? {
@@ -784,7 +833,6 @@ async fn main() -> Result<()> {
     }
 
     let audit_buffered = install_audit_from_flags(&args).await?;
-    spawn_audit_shutdown(audit_buffered);
 
     info!(
         "Starting kubernetes-rs API Server {}",
@@ -1065,6 +1113,39 @@ async fn main() -> Result<()> {
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
 
+    // `RunWithContext`'s [graceful-termination] sequence
+    // (server/genericapiserver.go:525-700), started on SIGTERM/SIGINT.
+    let shutdown_cfg = kubernetes_rs_api_server::lifecycle::ShutdownConfig::from_flags(
+        args.shutdown_delay_duration,
+        args.shutdown_send_retry_after,
+        args.shutdown_watch_termination_grace_period,
+        args.request_timeout,
+    );
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
+    let listener_stopped =
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
+    let lifecycle = kubernetes_rs_api_server::lifecycle::lifecycle();
+    let (stop_http_server, termination) =
+        lifecycle.graceful_termination(&shutdown_cfg, stop.clone(), listener_stopped.clone());
+    let drained = lifecycle.signals.in_flight_requests_drained.clone();
+    let termination = tokio::spawn(async move {
+        termination.await;
+        drained.signaled().await;
+        flush_audit_backends(&audit_buffered).await;
+    });
+    spawn_stop_signal_handler(stop);
+    let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
+    // `stopHTTPServerCtx`: the HTTP server stops listening (and drains
+    // connections for `shutdownTimeout`) when this signal fires.
+    let server_handle = axum_server::Handle::new();
+    {
+        let (handle, stop_http) = (server_handle.clone(), stop_http_server.clone());
+        tokio::spawn(async move {
+            stop_http.signaled().await;
+            handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+        });
+    }
+
     // Start server (with or without TLS)
     if args.tls {
         info!("TLS enabled - starting HTTPS server");
@@ -1148,6 +1229,7 @@ async fn main() -> Result<()> {
             let mut server = axum_server::bind(addr).acceptor(acceptor);
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         } else {
@@ -1155,6 +1237,7 @@ async fn main() -> Result<()> {
                 axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         }
@@ -1162,9 +1245,15 @@ async fn main() -> Result<()> {
         info!("TLS disabled - starting HTTP server (not recommended for production)");
         info!("API Server listening on {}", args.bind_address);
         let listener = tokio::net::TcpListener::bind(&args.bind_address).await?;
-        axum::serve(listener, kubernetes_rs_api_server::serve_service(app)).await?;
+        axum::serve(listener, kubernetes_rs_api_server::serve_service(app))
+            .with_graceful_shutdown(async move { stop_http_server.signaled().await })
+            .await?;
     }
 
+    // The listener is closed and its connections drained: signal
+    // `HTTPServerStoppedListening` and wait for the audit backends to flush.
+    listener_stopped.signal();
+    let _ = termination.await;
     Ok(())
 }
 
@@ -1172,6 +1261,43 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
     use kubernetes_rs_common::feature_gates::{self, Feature};
+
+    /// Shutdown flags (server_run_options.go:387-399): defaults, parsing and
+    /// `Validate`.
+    #[test]
+    fn shutdown_flags() {
+        let a = |extra: &[&str]| {
+            let mut v = vec!["api-server"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v).unwrap()
+        };
+        let d = a(&[]);
+        assert_eq!(d.shutdown_delay_duration, 0);
+        assert!(!d.shutdown_send_retry_after);
+        assert_eq!(d.shutdown_watch_termination_grace_period, 0);
+        assert!(validate_shutdown_options(&d).is_ok());
+        let s = a(&[
+            "--shutdown-delay-duration=70s",
+            "--shutdown-send-retry-after",
+            "--shutdown-watch-termination-grace-period=1m",
+        ]);
+        assert_eq!(s.shutdown_delay_duration, 70_000_000_000);
+        assert!(s.shutdown_send_retry_after);
+        assert_eq!(s.shutdown_watch_termination_grace_period, 60_000_000_000);
+        assert!(!a(&["--shutdown-send-retry-after=false"]).shutdown_send_retry_after);
+        let e = validate_shutdown_options(&a(&["--shutdown-delay-duration=-1s"])).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--shutdown-delay-duration can not be negative value"
+        );
+        let e = validate_shutdown_options(&a(&[
+            "--shutdown-delay-duration=-1s",
+            "--shutdown-watch-termination-grace-period=-2s",
+        ]))
+        .unwrap_err();
+        assert!(e.to_string().starts_with("[--shutdown-delay-duration"));
+        assert!(Args::try_parse_from(["api-server", "--shutdown-delay-duration=abc"]).is_err());
+    }
 
     /// `--etcd-compaction-interval` (server/options/etcd.go:193): default
     /// `DefaultCompactInterval` (5m), a Go duration, `0` disables.

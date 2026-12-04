@@ -218,3 +218,24 @@ fn invalid_flags_are_rejected() {
             .is_err()
     );
 }
+
+// go-oidc verify.go:288-294: `nbf` with a one minute leeway, on the
+// jsonwebtoken (non-ES512) path too.
+#[tokio::test]
+async fn nbf_in_the_future_is_rejected_within_leeway_accepted() {
+    let (a, key, kid) = authn(opts(|_| {}));
+    let mut c = base();
+    c["nbf"] = json!(now() + 3600);
+    let e = a
+        .authenticate_token(&token(&key, &kid, Algorithm::RS256, c))
+        .await
+        .unwrap_err();
+    assert!(e.contains("before the nbf (not before) time: "), "{e}");
+    let mut c = base();
+    c["nbf"] = json!(now() + 30);
+    assert!(a
+        .authenticate_token(&token(&key, &kid, Algorithm::RS256, c))
+        .await
+        .unwrap()
+        .is_some());
+}

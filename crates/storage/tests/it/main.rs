@@ -8,6 +8,7 @@
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
 mod apply_direct_backend_fieldmanager;
+mod etcd_encryption_test;
 mod etcd_unix_socket;
 mod event_bus_integration;
 mod patch_status_direct_backend;

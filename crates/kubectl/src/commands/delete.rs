@@ -81,11 +81,13 @@ impl DeleteOptions {
         force: bool,
         grace_period: Option<i64>,
     ) -> Result<Option<i64>> {
+        // `if o.GracePeriod != -1` (delete.go:187): any explicit value, even a
+        // negative one other than -1, conflicts with --now.
+        if now && grace_period.is_some_and(|g| g != -1) {
+            anyhow::bail!("--now and --grace-period cannot be specified together");
+        }
         let mut gp = grace_period.filter(|g| *g >= 0);
         if now {
-            if gp.is_some() {
-                anyhow::bail!("--now and --grace-period cannot be specified together");
-            }
             gp = Some(1);
         }
         // `--grace-period=0` becomes 1 unless --force bypasses it.
@@ -487,8 +489,9 @@ pub fn split_type_args(a: &DeleteArgs) -> Result<Vec<(String, Option<String>)>> 
             out.push((t.to_string(), None));
         }
     } else {
+        // `visitByName` (cli-runtime builder.go:1074-1076).
         if first.contains(',') {
-            anyhow::bail!("when passing multiple resource types, you can't specify resource names");
+            anyhow::bail!("you must specify only one resource");
         }
         for n in &a.names {
             out.push((first.to_string(), Some(n.clone())));
@@ -549,11 +552,11 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
         return Ok(());
     }
     let mut found = 0;
-    let mut deleted: Vec<String> = Vec::new();
+    let mut deleted: Vec<(String, Option<String>)> = Vec::new();
     for (m, ns, name) in &targets {
-        if let Some(path) = delete_one(client, m, name, ns.as_deref(), &opts).await? {
+        if let Some(d) = delete_one(client, m, name, ns.as_deref(), &opts).await? {
             found += 1;
-            deleted.push(path);
+            deleted.push(d);
         }
     }
     if found == 0 {
@@ -565,8 +568,21 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
             .timeout
             .filter(|d| !d.is_zero())
             .unwrap_or(std::time::Duration::from_secs(168 * 3600));
-        for path in &deleted {
-            wait_for_deletion_within(client, path, timeout).await?;
+        // One `WaitOptions.RunWait` over every deleted object: the timeout is
+        // a single budget, and Forbidden / MethodNotSupported while waiting do
+        // not fail the command (delete.go:458-478).
+        let deadline = std::time::Instant::now() + timeout;
+        for (path, uid) in &deleted {
+            match wait_for_deletion_until(client, path, uid.as_deref(), deadline).await {
+                Ok(()) => {}
+                Err(e)
+                    if kubernetes_rs_client::api_status::is_forbidden(&e)
+                        || kubernetes_rs_client::api_status::is_method_not_supported(&e) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
     Ok(())
@@ -580,12 +596,19 @@ async fn delete_one(
     name: &str,
     namespace: Option<&str>,
     opts: &DeleteOptions,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Option<String>)>> {
     let query = build_query_string(opts);
     let body = opts.delete_body();
-    let status = crate::ops::delete_value(client, mapping, namespace, name, &query, body.as_ref())
-        .await
-        .with_context(|| format!("Failed to delete {} {}", mapping.singular, name))?;
+    let (status, response) = crate::ops::delete_value_with_response(
+        client,
+        mapping,
+        namespace,
+        name,
+        &query,
+        body.as_ref(),
+    )
+    .await
+    .with_context(|| format!("Failed to delete {} {}", mapping.singular, name))?;
     if status == reqwest::StatusCode::NOT_FOUND {
         if opts.ignore_not_found {
             return Ok(None);
@@ -598,30 +621,42 @@ async fn delete_one(
     } else {
         None
     };
-    Ok(Some(crate::ops::build_path(
-        mapping,
-        ns.as_deref(),
-        Some(name),
+    // `uidMap[resourceLocation] = metadata.uid` from the delete response.
+    let uid = response
+        .as_ref()
+        .and_then(|r| r.pointer("/metadata/uid"))
+        .and_then(|u| u.as_str())
+        .map(String::from);
+    Ok(Some((
+        crate::ops::build_path(mapping, ns.as_deref(), Some(name)),
+        uid,
     )))
 }
 
-/// `--wait` poll with the `--timeout` budget; the error text is
-/// `wait.ErrorInterrupted` extended with the resource (delete.go IsDeleted).
-async fn wait_for_deletion_within(
+/// `IsDeleted` (kubectl/pkg/cmd/wait/delete.go:40-67): done when the object is
+/// gone (NotFound) or its UID differs from the deleted one (it was replaced).
+/// Waits until `deadline`; the error text is `wait.ErrorInterrupted` extended
+/// with the resource.
+async fn wait_for_deletion_until(
     client: &ApiClient,
     api_path: &str,
-    timeout: std::time::Duration,
+    uid: Option<&str>,
+    deadline: std::time::Instant,
 ) -> Result<()> {
-    let start = std::time::Instant::now();
     loop {
-        if !client
-            .resource_exists(api_path)
-            .await
-            .context("Failed polling resource for deletion")?
-        {
-            return Ok(());
+        match client.get::<serde_json::Value>(api_path).await {
+            Err(kubernetes_rs_client::http::GetError::NotFound(_)) => return Ok(()),
+            Err(kubernetes_rs_client::http::GetError::Other(e)) => return Err(e),
+            Ok(obj) => {
+                let current = obj.pointer("/metadata/uid").and_then(|u| u.as_str());
+                if let (Some(want), Some(got)) = (uid, current) {
+                    if want != got {
+                        return Ok(());
+                    }
+                }
+            }
         }
-        if start.elapsed() >= timeout {
+        if std::time::Instant::now() >= deadline {
             let tail = api_path.rsplit('/').take(2).collect::<Vec<_>>();
             anyhow::bail!(
                 "timed out waiting for the condition on {}/{}",

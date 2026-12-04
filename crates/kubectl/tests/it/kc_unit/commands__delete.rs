@@ -728,6 +728,14 @@ mod tests {
 
     #[test]
     fn split_type_args_forms() {
+        // visitByName (cli-runtime builder.go:1074-1076): several resource
+        // types cannot take names.
+        assert!(
+            split_type_args(&dargs(Some("pod,service"), &["baz", "foo"]))
+                .unwrap_err()
+                .to_string()
+                .contains("you must specify only one resource")
+        );
         let r = split_type_args(&dargs(Some("pods"), &["a", "b"])).unwrap();
         assert_eq!(
             r,

@@ -1230,6 +1230,20 @@ impl ApiClient {
         query_params: &[(String, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<StatusCode> {
+        self.delete_with_options_value(path, query_params, body)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// `delete_with_options` that also returns the decoded response body
+    /// (the deleted object, or a `Status`), as client-go's `Helper.
+    /// DeleteWithOptions` returns it; `kubectl delete --wait` reads the UID.
+    pub async fn delete_with_options_value(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
         let mut url = format!("{}{}", self.base_url, path);
 
         if !query_params.is_empty() {
@@ -1269,7 +1283,11 @@ impl ApiClient {
             ));
         }
 
-        Ok(status)
+        if !status.is_success() {
+            return Ok((status, None));
+        }
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.

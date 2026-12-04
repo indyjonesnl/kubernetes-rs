@@ -1050,6 +1050,8 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
+            .with_profiling_enabled(args.upstream.profiling_enabled())
+            .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
             .with_prometheus_client(prometheus_client)
             .with_anonymous_enabled(args.upstream.anonymous_enabled())
             .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)

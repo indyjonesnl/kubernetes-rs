@@ -140,7 +140,7 @@ static RESOURCE_CLAIM_CREATE: LazyLock<prometheus::IntCounterVec> = LazyLock::ne
         &["status", "admin_access"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
     c
 });
 

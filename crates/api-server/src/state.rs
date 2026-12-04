@@ -32,6 +32,12 @@ pub struct ApiServerState {
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
     pub anonymous_enabled: bool,
+    /// `--profiling`: whether the `/debug/pprof` and `/debug/flags` routes
+    /// are installed (`--profiling=false` leaves them absent). Defaults to
+    /// upstream's default (`EnableProfiling: true`, config.go:440).
+    pub profiling_enabled: bool,
+    /// `--contention-profiling` (config.go:440 has no default; `false`).
+    pub contention_profiling_enabled: bool,
     /// `--cors-allowed-origins` (`WithCORS`, server/config.go:1056): `None`
     /// when no origin pattern is configured ("no CORS support is installed").
     pub cors: Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
@@ -138,6 +144,8 @@ impl ApiServerState {
             metrics,
             skip_auth,
             anonymous_enabled: true,
+            profiling_enabled: true,
+            contention_profiling_enabled: false,
             cors: None,
             hsts: None,
             cluster_ip_allocators,
@@ -216,6 +224,19 @@ impl ApiServerState {
     /// Set `--event-ttl`, in seconds; `0` keeps events forever.
     pub fn with_event_ttl(mut self, seconds: u64) -> Self {
         self.event_ttl = seconds;
+        self
+    }
+
+    /// Set `--profiling` (`--profiling=false` disables the
+    /// `/debug/pprof` and `/debug/flags` routes).
+    pub fn with_profiling_enabled(mut self, enabled: bool) -> Self {
+        self.profiling_enabled = enabled;
+        self
+    }
+
+    /// Set `--contention-profiling` (`EnableContentionProfiling`).
+    pub fn with_contention_profiling_enabled(mut self, enabled: bool) -> Self {
+        self.contention_profiling_enabled = enabled;
         self
     }
 

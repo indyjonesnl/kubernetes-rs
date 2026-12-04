@@ -6,7 +6,8 @@
 
 use kubernetes_rs_cri::v1;
 use kubernetes_rs_kubelet::userns::{
-    default_kubelet_mappings, parse_get_sub_ids_output, UserNsPodsManager, UsernsManager,
+    default_kubelet_mappings, parse_get_sub_ids_output, KubeletUsernsHost, UserNsPodsManager,
+    UsernsManager,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -398,4 +399,91 @@ fn userns_manager_get_sub_ids_output() {
         default_kubelet_mappings(65536),
         (65536, 4294967296u64.wrapping_sub(65536) as u32)
     );
+}
+
+// ---- KubeletUsernsHost (Kubelet.HandlerSupportsUserNamespaces et al.) ----
+
+fn host_with_handlers(root: &std::path::Path, handlers: &[(&str, bool)]) -> KubeletUsernsHost {
+    use kubernetes_rs_kubelet::runtime_state::*;
+    let state = Arc::new(RuntimeState::new(MAX_WAIT_FOR_CONTAINER_RUNTIME));
+    state.update_from_status(Ok(v1::StatusResponse {
+        status: Some(v1::RuntimeStatus {
+            conditions: vec![v1::RuntimeCondition {
+                r#type: RUNTIME_READY.into(),
+                status: true,
+                ..Default::default()
+            }],
+        }),
+        runtime_handlers: handlers
+            .iter()
+            .map(|(n, u)| v1::RuntimeHandler {
+                name: n.to_string(),
+                features: Some(v1::RuntimeHandlerFeatures {
+                    user_namespaces: *u,
+                    ..Default::default()
+                }),
+            })
+            .collect(),
+        ..Default::default()
+    }));
+    KubeletUsernsHost {
+        root_dir: root.to_string_lossy().into_owned(),
+        runtime_state: state,
+        max_pods: TEST_MAX_PODS,
+    }
+}
+
+#[test]
+fn kubelet_host_handler_supports_user_namespaces() {
+    let dir = tempfile::tempdir().unwrap();
+    // No handlers reported: old runtime, not supported.
+    let h = host_with_handlers(dir.path(), &[]);
+    assert_eq!(h.handler_supports_user_namespaces(""), Ok(false));
+    let h = host_with_handlers(dir.path(), &[("", true), ("plain", false)]);
+    assert_eq!(h.handler_supports_user_namespaces(""), Ok(true));
+    assert_eq!(h.handler_supports_user_namespaces("plain"), Ok(false));
+    assert!(h
+        .handler_supports_user_namespaces("nope")
+        .unwrap_err()
+        .contains("is not known"));
+}
+
+/// `TestNamespacesForPod`'s userns cases through the Kubelet's own host:
+/// hostUsers=false maps the pod's own range, an unsupported handler fails,
+/// and the allocation is freed by `release`.
+#[test]
+fn kubelet_host_drives_sandbox_user_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let pods = kubernetes_rs_kubelet::pod_dirs::get_pod_dir(&dir.path().to_string_lossy(), "uid1");
+    std::fs::create_dir_all(&pods).unwrap();
+    let host = Arc::new(host_with_handlers(
+        dir.path(),
+        &[("", true), ("plain", false)],
+    ));
+    let m = UsernsManager::make(host, None, true).unwrap().unwrap();
+
+    let ns = m
+        .get_or_create_user_namespace_mappings(Some(("uid1", Some(false))), "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(ns.mode, v1::NamespaceMode::Pod as i32);
+    assert_eq!(ns.uids.len(), 1);
+    assert_eq!(ns.uids[0].container_id, 0);
+    assert_eq!(ns.uids[0].length, 65536);
+    assert_eq!(ns.uids, ns.gids);
+    assert!(m.pod_allocated("uid1"));
+
+    let node = m
+        .get_or_create_user_namespace_mappings(Some(("uid2", Some(true))), "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(node.mode, v1::NamespaceMode::Node as i32);
+
+    let err = m
+        .get_or_create_user_namespace_mappings(Some(("uid1", Some(false))), "plain")
+        .unwrap_err();
+    assert!(err.contains("does not support user namespaces"), "{err}");
+
+    m.release("uid1");
+    assert!(!m.pod_allocated("uid1"));
 }

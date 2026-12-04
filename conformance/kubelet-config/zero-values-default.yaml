@@ -1,0 +1,7 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+containerLogMaxWorkers: 0
+containerLogMaxFiles: 0
+containerLogMonitorInterval: 0s
+imageGCHighThresholdPercent: 0
+imageGCLowThresholdPercent: 0

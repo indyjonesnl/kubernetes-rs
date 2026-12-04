@@ -1,10 +1,12 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
 mod allocation_manager;
+mod allocation_resize;
 mod allocation_state;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;
+mod config_k3;
 mod credentialprovider;
 mod credentialprovider_plugin;
 mod downward_api;
@@ -24,8 +26,10 @@ mod image_pull_metrics;
 mod image_pull_policies;
 mod image_pull_policy_verify;
 mod kubelet;
+mod kubelet_config_oracle;
 mod labels;
 mod lifecycle;
+mod machine_metrics;
 mod node_ip;
 mod node_log_query;
 mod node_status;
@@ -52,6 +56,7 @@ mod sync_locks;
 mod sync_loop_monitor;
 mod sysctl;
 mod token_manager;
+mod topology;
 mod userns;
 mod volume_ownership;
 mod volumes;

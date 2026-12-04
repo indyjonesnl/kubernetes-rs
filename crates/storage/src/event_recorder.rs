@@ -74,6 +74,54 @@ pub fn process_event_ttl() -> u64 {
 /// Records Kubernetes events on behalf of a component, routing each emission
 /// through a shared [`EventCorrelator`] before writing to `storage`.
 ///
+/// Optional `events.k8s.io/v1` metadata stamped on a freshly created event:
+/// the `action` argument of client-go's `EventRecorder.Eventf`, and the
+/// recorder's `reportingController` / `reportingInstance`
+/// (`recorderImpl.makeEvent`, client-go/tools/events/event_recorder.go).
+#[derive(Debug, Clone, Default)]
+pub struct EventDetails {
+    pub action: Option<String>,
+    pub reporting_component: Option<String>,
+    pub reporting_instance: Option<String>,
+}
+
+impl EventDetails {
+    /// A stable short hash of the isomorphic-event identity that the base
+    /// storage name (`object.reason.uid`) does not carry: `(type, source
+    /// component/host, action, reportingController, reportingInstance)`,
+    /// i.e. the remaining fields of client-go's `getKey`
+    /// (events/event_broadcaster.go) and `EventAggregatorByReasonFunc`.
+    /// `None` when no details were given.
+    fn identity_suffix(&self, source: &EventSource, event_type: &EventType) -> Option<String> {
+        if self.action.is_none()
+            && self.reporting_component.is_none()
+            && self.reporting_instance.is_none()
+        {
+            return None;
+        }
+        // FNV-1a (32-bit): stable across Rust versions, unlike `DefaultHasher`.
+        let mut h: u32 = 0x811c_9dc5;
+        let type_str = match event_type {
+            EventType::Normal => "Normal",
+            EventType::Warning => "Warning",
+        };
+        for part in [
+            type_str,
+            source.component.as_str(),
+            source.host.as_deref().unwrap_or(""),
+            self.action.as_deref().unwrap_or(""),
+            self.reporting_component.as_deref().unwrap_or(""),
+            self.reporting_instance.as_deref().unwrap_or(""),
+        ] {
+            for b in part.bytes().chain(std::iter::once(0u8)) {
+                h ^= u32::from(b);
+                h = h.wrapping_mul(0x0100_0193);
+            }
+        }
+        Some(format!("{h:08x}"))
+    }
+}
+
 /// Cheap to `clone` for sharing across tasks — the correlator state lives behind
 /// an `Arc<Mutex<..>>` so all clones share one spam-filter / aggregation
 /// timeline (matching upstream where one broadcaster fronts one correlator).
@@ -133,8 +181,30 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         reason: &str,
         message: &str,
     ) -> Result<()> {
+        self.event_with_details(
+            involved,
+            source,
+            event_type,
+            reason,
+            message,
+            &EventDetails::default(),
+        )
+        .await
+    }
+
+    /// [`Self::event`] plus the `events.k8s.io/v1` action and reporting
+    /// identity, persisted on the created event.
+    pub async fn event_with_details(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+        details: &EventDetails,
+    ) -> Result<()> {
         let correlator_event =
-            build_correlator_event(involved, source, &event_type, reason, message);
+            build_correlator_event(involved, source, &event_type, reason, message, details);
 
         // Lock only for the synchronous correlate call; drop before any await.
         let result = {
@@ -158,7 +228,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             .event
             .expect("a non-skipped correlation always yields an event");
 
-        self.persist(involved, source, event_type, &correlated)
+        self.persist(involved, source, event_type, &correlated, details)
             .await
     }
 
@@ -170,12 +240,20 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         source: &EventSource,
         event_type: EventType,
         correlated: &CorrelatorEvent,
+        details: &EventDetails,
     ) -> Result<()> {
         let namespace = involved.namespace.as_deref().unwrap_or("default");
         // Stable, message-independent name (object.reason.uid) — identical to
         // the key the controller-manager already uses, so emissions from any
         // component de-duplicate against the same stored object.
-        let name = Event::generate_name(involved, &correlated.reason);
+        let mut name = Event::generate_name(involved, &correlated.reason);
+        // Upstream's isomorphic-event identity (`getKey`, client-go
+        // events/event_broadcaster.go) includes action, reportingController and
+        // reportingInstance, so events from different reporters stay distinct.
+        // Events recorded without details keep the shared name above.
+        if let Some(suffix) = details.identity_suffix(source, &event_type) {
+            name = format!("{name}.{suffix}");
+        }
         let key = format!("/registry/events/{}/{}", namespace, name);
 
         if let Ok(mut existing) = self.storage.get::<Event>(&key).await {
@@ -207,6 +285,9 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             event_type,
         );
         event.source = source.clone();
+        event.action = details.action.clone();
+        event.reporting_component = details.reporting_component.clone();
+        event.reporting_instance = details.reporting_instance.clone();
         event.count = correlated.count.max(1);
         event.first_timestamp = Some(correlated.first_timestamp);
         event.last_timestamp = Some(correlated.last_timestamp);
@@ -225,6 +306,7 @@ fn build_correlator_event(
     event_type: &EventType,
     reason: &str,
     message: &str,
+    details: &EventDetails,
 ) -> CorrelatorEvent {
     let now = chrono::Utc::now();
     CorrelatorEvent {
@@ -249,8 +331,14 @@ fn build_correlator_event(
             EventType::Normal => CorrelatorEventType::Normal,
             EventType::Warning => CorrelatorEventType::Warning,
         },
-        reporting_controller: source.component.clone(),
-        reporting_instance: source.host.clone().unwrap_or_default(),
+        reporting_controller: details
+            .reporting_component
+            .clone()
+            .unwrap_or_else(|| source.component.clone()),
+        reporting_instance: details
+            .reporting_instance
+            .clone()
+            .unwrap_or_else(|| source.host.clone().unwrap_or_default()),
         count: 1,
         first_timestamp: now,
         last_timestamp: now,

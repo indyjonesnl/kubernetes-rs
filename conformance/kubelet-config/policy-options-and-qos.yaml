@@ -1,0 +1,12 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cpuManagerPolicyOptions:
+  full-pcpus-only: "true"
+topologyManagerPolicyOptions:
+  prefer-closest-numa-nodes: "true"
+qosReserved:
+  memory: 50%
+kubeletCgroups: /kubelet
+systemReservedCgroup: /system
+kubeReservedCgroup: /kube
+reservedSystemCPUs: "0,2-3"

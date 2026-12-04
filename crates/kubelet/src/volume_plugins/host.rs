@@ -66,7 +66,7 @@ pub trait VolumeHost: Send + Sync {
     /// the map already in hand (the kubelet already tracks it), so there is
     /// no lookup and therefore no error path — `Result<_, Error>` would have
     /// nothing to return but `Ok`.
-    fn get_node_allocatable(&self) -> &HashMap<String, String>;
+    fn get_node_allocatable(&self) -> HashMap<String, String>;
 
     /// `GetNodeName` (`plugins.go:413`, `pkg/kubelet/volume_host.go:294-296`:
     /// `kvh.kubelet.nodeName`). The CSI attacher/mounter read it instead of
@@ -131,7 +131,7 @@ pub struct KubeletVolumeHost {
     token_manager: TokenManager,
     /// `kubeletVolumeHost.tokenManager` (`volume_host.go`).
     sa_token_manager: Arc<crate::token_manager::Manager>,
-    node_allocatable: HashMap<String, String>,
+    node_allocatable: crate::machine_info::SharedAllocatable,
     pod_certificate_manager: Option<Arc<dyn crate::podcertificate::Manager>>,
     csi_driver_lister: Option<CsiDriverLister>,
     mounter: Mounter,
@@ -143,6 +143,17 @@ pub struct KubeletVolumeHost {
 }
 
 impl KubeletVolumeHost {
+    /// Read node allocatable from `handle`, which the kubelet refreshes on
+    /// every node-status sync, instead of the construction-time map.
+    #[must_use]
+    pub fn with_shared_node_allocatable(
+        mut self,
+        handle: crate::machine_info::SharedAllocatable,
+    ) -> Self {
+        self.node_allocatable = handle;
+        self
+    }
+
     pub fn new(
         volumes_base_path: String,
         storage: Option<Arc<StorageBackend>>,
@@ -156,7 +167,7 @@ impl KubeletVolumeHost {
             ),
             storage,
             token_manager,
-            node_allocatable,
+            node_allocatable: crate::machine_info::shared_allocatable(node_allocatable),
             pod_certificate_manager: None,
             csi_driver_lister: None,
             // `hostutil.NewHostUtil()` (`volume_host.go`).
@@ -306,8 +317,11 @@ impl VolumeHost for KubeletVolumeHost {
         &self.sa_token_manager
     }
 
-    fn get_node_allocatable(&self) -> &HashMap<String, String> {
-        &self.node_allocatable
+    fn get_node_allocatable(&self) -> HashMap<String, String> {
+        self.node_allocatable
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn get_volumes_base_path(&self) -> &str {

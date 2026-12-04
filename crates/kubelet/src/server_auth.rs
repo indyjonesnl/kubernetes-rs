@@ -243,9 +243,9 @@ impl DelegatedMetrics {
 
     fn register(&self) {
         let r = prometheus::default_registry();
-        r.register(Box::new(self.request_total.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &self.request_total)
             .expect("delegated request counter registered once");
-        r.register(Box::new(self.request_latency.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &self.request_latency)
             .expect("delegated request duration registered once");
     }
 }
@@ -986,6 +986,8 @@ impl RequestAuthenticator for X509Authenticator {
         let Some((leaf, rest)) = chain.split_first() else {
             return Ok(None);
         };
+        // x509.go:183-184: observed before `Verify`, whatever its verdict.
+        kubernetes_rs_middleware::observe_client_cert_expiration(chain);
         let leaf_der = CertificateDer::from(leaf.as_slice());
         let intermediates: Vec<CertificateDer<'_>> = rest
             .iter()

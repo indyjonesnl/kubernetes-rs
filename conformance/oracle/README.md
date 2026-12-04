@@ -66,6 +66,7 @@ finds.
 | CRD OpenAPI v2/v3 kind + List schemas (`BuildOpenAPIV2/V3`) | P1 | schema layer done (`crdopenapi/`, 191 cases); paths/operations pending (#4830) |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
 | Aggregator, OpenAPI, CEL | P2 | not started |
+| kube-aggregator: APIService strategy/validation, availability sync, resolvers, sort order, autoregister | P2 | done for those pieces (`aggregator/`, 305 cases); proxy routing, `/apis` handlers, OpenAPI aggregation not covered |
 
 Go oracle vs Kubernetes conformance: the oracle shows one Rust function behaves
 like its Go counterpart; Hydrophone/Sonobuoy show the cluster behaves correctly

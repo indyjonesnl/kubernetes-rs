@@ -13,6 +13,7 @@ mod authz_rbac_node;
 mod cel_checker_shadow;
 mod cel_crd_cost;
 mod cel_crd_cost_goldens;
+mod cel_ext_runtime;
 mod cel_list_type;
 mod cel_lists;
 mod cel_mutation_types;
@@ -124,5 +125,9 @@ mod networking_store_ingress_validation;
 
 mod field_selector_escape;
 mod networking_store_policy_class_validation;
+mod oracle_crd;
+mod oracle_crdratchet;
+mod oracle_crdvalidate;
+mod oracle_selectable_fields;
 mod oracle_selectors;
 mod wait_backoff;

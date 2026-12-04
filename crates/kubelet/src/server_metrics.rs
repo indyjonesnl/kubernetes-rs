@@ -98,15 +98,17 @@ static REGISTER_METRICS: Once = Once::new();
 pub fn register() {
     REGISTER_METRICS.call_once(|| {
         let r = prometheus::default_registry();
-        r.register(Box::new(HTTP_REQUESTS.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &*HTTP_REQUESTS)
             .expect("http requests counter registered once");
-        r.register(Box::new(HTTP_REQUESTS_DURATION.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &*HTTP_REQUESTS_DURATION)
             .expect("http requests duration registered once");
-        r.register(Box::new(HTTP_INFLIGHT_REQUESTS.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &*HTTP_INFLIGHT_REQUESTS)
             .expect("http inflight gauge registered once");
-        prometheus::default_registry()
-            .register(Box::new(VOLUME_STAT_CAL_DURATION.clone()))
-            .expect("volume stat histogram registered once");
+        kubernetes_rs_common::observability::register_vec(
+            prometheus::default_registry(),
+            &*VOLUME_STAT_CAL_DURATION,
+        )
+        .expect("volume stat histogram registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

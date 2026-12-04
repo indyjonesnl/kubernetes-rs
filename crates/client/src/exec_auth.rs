@@ -33,7 +33,7 @@ const V1: &str = "client.authentication.k8s.io/v1";
 const V1BETA1: &str = "client.authentication.k8s.io/v1beta1";
 
 /// `api.ExecEnvVar`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecEnvVar {
     pub name: String,
     pub value: String,
@@ -48,7 +48,7 @@ pub struct AllowlistEntry {
 
 /// `api.PluginPolicy`: `"" | "AllowAll" | "DenyAll" | "Allowlist"`.
 /// `allowlist: None` is a nil Go slice (distinct from an empty one).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginPolicy {
     #[serde(default)]
@@ -58,7 +58,7 @@ pub struct PluginPolicy {
 }
 
 /// `api.ExecConfig` (client-go/tools/clientcmd/api/types.go).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecConfig {
     #[serde(default)]

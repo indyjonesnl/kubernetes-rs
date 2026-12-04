@@ -571,6 +571,9 @@ pub struct CriContainerRuntime {
     /// (`serializeImagePulls` defaults to true), shared across clones so the
     /// limit holds across every pod sync.
     pub image_puller: crate::image_manager::image_puller::ImagePuller,
+    /// `throttleImagePulling` (`images/helpers.go:32`): token bucket guarding
+    /// `PullImage`; `None` when `registryPullQPS` is 0.
+    pub image_pull_throttle: Option<Arc<crate::image_manager::image_pull_throttle::PullThrottle>>,
 }
 
 /// The `kubecontainer.ImageService` of one pull: binds the image spec,
@@ -645,6 +648,7 @@ impl CriContainerRuntime {
             image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
             swap_environment: None,
             pod_cgroup_parent: None,
+            image_pull_throttle: None,
         })
     }
 
@@ -1314,6 +1318,12 @@ impl CriContainerRuntime {
         sandbox_cfg: Option<&v1::PodSandboxConfig>,
         creds_cell: &PullCredsCell,
     ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
+        // `throttledImageService.PullImage` (`images/helpers.go:47-52`).
+        if let Some(t) = &self.image_pull_throttle {
+            if !t.try_accept() {
+                anyhow::bail!("pull QPS exceeded");
+            }
+        }
         let creds = self
             .pull_credentials(creds_cell, pod, &spec.image)
             .await?

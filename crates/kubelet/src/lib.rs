@@ -10,6 +10,7 @@ pub mod credentialprovider;
 pub mod credentialprovider_plugin;
 pub mod cri_runtime;
 pub mod downward_api;
+pub mod dra_plugin;
 pub mod events;
 pub mod eviction;
 pub mod flowcontrol;

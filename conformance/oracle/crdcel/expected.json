@@ -792,7 +792,7 @@
  },
  {
   "errors": [
-   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType638155819.()'\n | self.size() > 5\n | .........^"
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType566325699.()'\n | self.size() > 5\n | .........^"
   ],
   "id": "fn-preserve",
   "ok": true,
@@ -3154,6 +3154,101 @@
   "id": "url-36",
   "ok": true,
   "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "allof-only-root-fail",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "allof-only-nested-prop-fail",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: a<b in allOf"
+  ],
+  "id": "allof-with-gate-root-fail",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "allof-with-gate-root-ok",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: a<b in allOf"
+  ],
+  "id": "allof-with-gate-root-fail-update",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root.spec: Invalid value: a<b in allOf"
+  ],
+  "id": "allof-with-gate-nested-prop-fail",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root[1]: Invalid value: a<b in allOf"
+  ],
+  "id": "allof-with-gate-array-item-fail",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root[k]: Invalid value: a<b in allOf"
+  ],
+  "id": "allof-with-gate-map-value-fail",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: no decrease"
+  ],
+  "id": "allof-with-gate-transition-fail",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: first",
+   "root: Invalid value: second"
+  ],
+  "id": "allof-two-branches",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: allof",
+   "root: Invalid value: own"
+  ],
+  "id": "allof-plus-own-rule",
+  "ok": true,
+  "remainingBudget": 9999994,
   "warnings": []
  },
  {

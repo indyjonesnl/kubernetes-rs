@@ -27,6 +27,14 @@ fn rust_result(case: &Value) -> Value {
     let schema: JSONSchemaProps = serde_json::from_value(case["schema"].clone()).unwrap();
     let budget = case["budget"].as_i64().unwrap_or(RUNTIME_CEL_COST_BUDGET);
     let old = case.get("oldObject");
+    // `NewValidator` is nil without rules (`hasXValidations`): nothing runs and
+    // nothing is charged (oracle.go). The gate does not look at `allOf`.
+    if !kubernetes_rs_api_server::handlers::cel_validation::schema_has_rules(&schema) {
+        return json!({
+            "id": id, "ok": true, "errors": [], "warnings": [],
+            "remainingBudget": budget,
+        });
+    }
     let r = validate_cel_expressions(&schema, "root", &case["object"], old, budget);
     json!({
         "id": id, "ok": true, "errors": r.errors, "warnings": r.warnings,

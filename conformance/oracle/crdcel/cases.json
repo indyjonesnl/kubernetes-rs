@@ -8173,6 +8173,414 @@
    }
   },
   {
+   "id": "allof-only-root-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-only-nested-prop-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "allOf": [
+       {
+        "x-kubernetes-validations": [
+         {
+          "rule": "self.a < self.b",
+          "message": "a<b in allOf"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-root-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-root-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-root-fail-update",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "oldObject": {
+    "a": 1,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-nested-prop-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "true",
+        "message": "gate"
+       }
+      ],
+      "allOf": [
+       {
+        "x-kubernetes-validations": [
+         {
+          "rule": "self.a < self.b",
+          "message": "a<b in allOf"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-array-item-fail",
+   "schema": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "type": "integer"
+      },
+      "b": {
+       "type": "integer"
+      }
+     },
+     "x-kubernetes-validations": [
+      {
+       "rule": "true",
+       "message": "gate"
+      }
+     ],
+     "allOf": [
+      {
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.a < self.b",
+         "message": "a<b in allOf"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "object": [
+    {
+     "a": 1,
+     "b": 2
+    },
+    {
+     "a": 3,
+     "b": 2
+    }
+   ]
+  },
+  {
+   "id": "allof-with-gate-map-value-fail",
+   "schema": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "type": "integer"
+      },
+      "b": {
+       "type": "integer"
+      }
+     },
+     "x-kubernetes-validations": [
+      {
+       "rule": "true",
+       "message": "gate"
+      }
+     ],
+     "allOf": [
+      {
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.a < self.b",
+         "message": "a<b in allOf"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "object": {
+    "k": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-transition-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a >= oldSelf.a",
+        "message": "no decrease"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   },
+   "oldObject": {
+    "a": 5
+   },
+   "root": true
+  },
+  {
+   "id": "allof-two-branches",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > 10",
+        "message": "first"
+       }
+      ]
+     },
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.b > 10",
+        "message": "second"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 1
+   },
+   "root": true
+  },
+  {
+   "id": "allof-plus-own-rule",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 10",
+      "message": "own"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.b > 10",
+        "message": "allof"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 1
+   },
+   "root": true
+  },
+  {
    "id": "compile-error",
    "schema": {
     "type": "object",

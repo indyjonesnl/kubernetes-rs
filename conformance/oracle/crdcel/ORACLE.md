@@ -53,6 +53,18 @@ re-derivation and is now a port of `parseQuantityString`/`ParseQuantity`
 identifier (`int`, `string`, ...) is a checker-folded constant and costs 0
 (`type(x) == int`).
 
+## allOf (added after review)
+`NewValidator` is gated by `hasXValidations` (validation.go:896-917), which does
+not look at `allOf`: a schema whose only rules sit under `allOf` gets no
+validator and those rules never run (`allof-only-*`, upstream 1.35 quirk,
+pinned by the oracle). With a rule elsewhere the validator exists and
+`Validator.validate` evaluates every `AllOfValidators` entry (:322-335) against
+the parent node (`validator(nestedToStructural(&allOf), nodeSchema, ...)`,
+:155-158): the node's type decides the reported bad value (omitted for
+object/array) and types `self` (`allof-with-gate-*`, `allof-two-branches`,
+`allof-plus-own-rule`). Rust: `CelWalk::validate_all_of`. Known gap: rules on
+properties/items declared *inside* an allOf entry use the entry's own typing.
+
 ## Pinned divergences (12, `known-divergences.json`)
 - Static checking: upstream compiles every rule against the schema type and
   reports `rule compile error: compilation failed: ...`; the Rust CEL has no

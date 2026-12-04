@@ -263,6 +263,31 @@ for i, (rule, u) in enumerate([
 ]):
     add(f"url-{i}", obj({"u": STR}, [V(rule)]), {"u": u})
 
+# allOf: upstream builds AllOfValidators (validation.go:153-163) and evaluates
+# them in Validator.validate (:322-335), BUT NewValidator is gated by
+# hasXValidations (:896-917), which does not look at allOf. Rules only under
+# allOf therefore never run (the *-only cases); with a rule elsewhere the
+# validator exists and allOf rules run (the *-with-gate cases).
+AO = {"allOf": [{"x-kubernetes-validations": [V("self.a < self.b", message="a<b in allOf")]}]}
+GATE = [V("true", message="gate")]
+S_AO = obj({"a": INT, "b": INT}, None, **AO)
+S_AOG = obj({"a": INT, "b": INT}, GATE, **AO)
+add("allof-only-root-fail", S_AO, {"a": 3, "b": 2}, root=True)
+add("allof-only-nested-prop-fail", obj({"spec": S_AO}), {"spec": {"a": 3, "b": 2}})
+add("allof-with-gate-root-fail", S_AOG, {"a": 3, "b": 2}, root=True)
+add("allof-with-gate-root-ok", S_AOG, {"a": 1, "b": 2}, root=True)
+add("allof-with-gate-root-fail-update", S_AOG, {"a": 3, "b": 2}, {"a": 1, "b": 2}, root=True)
+add("allof-with-gate-nested-prop-fail", obj({"spec": S_AOG}), {"spec": {"a": 3, "b": 2}})
+add("allof-with-gate-array-item-fail", {"type": "array", "items": S_AOG}, [{"a": 1, "b": 2}, {"a": 3, "b": 2}])
+add("allof-with-gate-map-value-fail", {"type": "object", "additionalProperties": S_AOG}, {"k": {"a": 3, "b": 2}})
+add("allof-with-gate-transition-fail", obj({"a": INT}, GATE, allOf=[{"x-kubernetes-validations": [V("self.a >= oldSelf.a", message="no decrease")]}]),
+    {"a": 1}, {"a": 5}, root=True)
+add("allof-two-branches", obj({"a": INT, "b": INT}, GATE, allOf=[
+    {"x-kubernetes-validations": [V("self.a > 10", message="first")]},
+    {"x-kubernetes-validations": [V("self.b > 10", message="second")]}]), {"a": 1, "b": 1}, root=True)
+add("allof-plus-own-rule", obj({"a": INT, "b": INT}, [V("self.a > 10", message="own")],
+    allOf=[{"x-kubernetes-validations": [V("self.b > 10", message="allof")]}]), {"a": 1, "b": 1}, root=True)
+
 # compile errors surfaced at validate time
 add("compile-error", obj({"a": INT}, [V("self.a >> 2")]), {"a": 1})
 add("compile-type-error", obj({"a": INT}, [V("self.a == 'x'")]), {"a": 1})

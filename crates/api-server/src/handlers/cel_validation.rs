@@ -320,7 +320,10 @@ fn collect_rules_recursive(
 
 /// Whether `schema` or anything the evaluator walks beneath it (`properties`,
 /// `additionalProperties`, `items`) carries a rule: upstream's
-/// `cel.NewValidator(...) != nil`, which is nil for a schema without rules.
+/// `cel.NewValidator(...) != nil`, i.e. `hasXValidations` (validation.go:896-917).
+/// That gate does NOT look at `allOf`: a schema whose only rules sit under
+/// `allOf` gets no validator at all (they are evaluated only when another rule
+/// elsewhere makes the validator exist; see `CelWalk::validate`).
 pub fn schema_has_rules(schema: &JSONSchemaProps) -> bool {
     use kubernetes_rs_common::resources::crd::{JSONSchemaPropsOrArray, JSONSchemaPropsOrBool};
     if schema
@@ -1557,7 +1560,7 @@ impl CelWalk {
         if obj.is_null() {
             return budget;
         }
-        let mut budget = self.expressions(schema, path, obj, old, ro, budget);
+        let mut budget = self.expressions(schema, schema, path, obj, old, ro, budget);
         if budget < 0 {
             return budget;
         }
@@ -1567,7 +1570,7 @@ impl CelWalk {
                 cur: None,
                 nearest: ro.nearest,
             };
-            budget = self.validate(sub, path, obj, old, sub_ro, budget);
+            budget = self.validate_all_of(schema, sub, path, obj, old, sub_ro, budget);
             if budget < 0 {
                 return budget;
             }
@@ -1575,6 +1578,49 @@ impl CelWalk {
         match obj {
             serde_json::Value::Array(_) => self.array(schema, path, obj, old, ro, budget),
             serde_json::Value::Object(_) => self.map(schema, path, obj, old, ro, budget),
+            _ => budget,
+        }
+    }
+
+    /// An `allOf` entry's `Validator.validate`: its rules run against the
+    /// parent node (`validator(nestedToStructural(&allOf), nodeSchema, ...)`,
+    /// validation.go:155-158), so the node's type decides the reported bad
+    /// value and the node types `self`. Nested `allOf` entries keep the same
+    /// node. Children of the entry itself are walked with the entry as both
+    /// schemas (a simplification: upstream pairs each child's validation
+    /// schema with the node's child; rules on properties/items declared *inside*
+    /// an `allOf` entry see the entry's own typing).
+    #[allow(clippy::too_many_arguments)]
+    fn validate_all_of<'a>(
+        &mut self,
+        node: &'a JSONSchemaProps,
+        entry: &'a JSONSchemaProps,
+        path: &FieldPath,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        ro: Ratchet<'a>,
+        budget: i64,
+    ) -> i64 {
+        if obj.is_null() {
+            return budget;
+        }
+        let mut budget = self.expressions(node, entry, path, obj, old, ro, budget);
+        if budget < 0 {
+            return budget;
+        }
+        for sub in entry.all_of.iter().flatten() {
+            let sub_ro = Ratchet {
+                cur: None,
+                nearest: ro.nearest,
+            };
+            budget = self.validate_all_of(node, sub, path, obj, old, sub_ro, budget);
+            if budget < 0 {
+                return budget;
+            }
+        }
+        match obj {
+            serde_json::Value::Array(_) => self.array(entry, path, obj, old, ro, budget),
+            serde_json::Value::Object(_) => self.map(entry, path, obj, old, ro, budget),
             _ => budget,
         }
     }
@@ -1664,16 +1710,26 @@ impl CelWalk {
     }
 
     /// `validateExpressions`.
+    ///
+    /// `schema` is the node (`nodeSchema`: type, typing of `self`, `fieldPath`
+    /// base); `rules_from` is the schema whose `x-kubernetes-validations` run
+    /// (`validationSchema`). They are the same node except for `allOf` entries
+    /// (`validator(nestedToStructural(&allOf), nodeSchema, ...)`, validation.go:155-158).
+    #[allow(clippy::too_many_arguments)]
     fn expressions(
         &mut self,
         schema: &JSONSchemaProps,
+        rules_from: &JSONSchemaProps,
         path: &FieldPath,
         obj: &serde_json::Value,
         old: Option<&serde_json::Value>,
         ro: Ratchet<'_>,
         mut budget: i64,
     ) -> i64 {
-        let rules = schema.x_kubernetes_validations.as_deref().unwrap_or(&[]);
+        let rules = rules_from
+            .x_kubernetes_validations
+            .as_deref()
+            .unwrap_or(&[]);
         if rules.is_empty() {
             return budget;
         }

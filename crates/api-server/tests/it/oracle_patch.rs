@@ -85,12 +85,14 @@ async fn patch_matches_upstream() {
     let known = known.as_object().cloned().unwrap_or_default();
     let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
-    for (c, x) in cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(expected.as_array().unwrap())
-    {
+    let cases = cases.as_array().unwrap();
+    let expected = expected.as_array().unwrap();
+    assert_eq!(
+        cases.len(),
+        expected.len(),
+        "oracle case count differs from expected output"
+    );
+    for (c, x) in cases.iter().zip(expected) {
         let id = c["id"].as_str().unwrap();
         assert_eq!(x["id"], c["id"]);
         assert!(x["error"].is_null(), "oracle error: {}", x["error"]);

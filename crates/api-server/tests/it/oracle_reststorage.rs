@@ -209,8 +209,8 @@ fn resolve_refs(v: &Value, rec: &[Recorded]) -> Value {
 
 fn build_object(spec: &Value) -> ConfigMap {
     let mut m = Map::new();
-    m.insert("apiVersion".into(), json!("v1"));
-    m.insert("kind".into(), json!("ConfigMap"));
+    // No apiVersion/kind: the Go oracle builds `api.ConfigMap` without TypeMeta
+    // and the Store must resolve the Kind from the type, as upstream does.
     m.insert(
         "metadata".into(),
         spec.get("metadata").cloned().unwrap_or_else(|| json!({})),

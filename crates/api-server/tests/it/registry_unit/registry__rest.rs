@@ -347,6 +347,36 @@ mod tests {
         );
     }
 
+    /// `objectMetaAndKind` resolves the Kind from the concrete type, not from
+    /// `TypeMeta.Kind`, so an object with an empty TypeMeta still conflicts as
+    /// `ConfigMap`, never as the plural `configmaps`.
+    #[test]
+    fn before_delete_conflict_names_kind_without_type_meta() {
+        let mut obj = cm("a");
+        obj.type_meta = Default::default();
+        obj.metadata.uid = "real".to_string();
+        let mut opts = DeleteOptions {
+            preconditions: Some(Preconditions {
+                uid: Some("stale".to_string()),
+                resource_version: None,
+            }),
+            ..zero_delete_options()
+        };
+        let err = before_delete(
+            &PlainDelete,
+            &gr(),
+            &RequestContext::new(Some("ns")),
+            &mut obj,
+            &mut opts,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Operation cannot be fulfilled on ConfigMap \"a\""),
+            "{err}"
+        );
+    }
+
     /// delete.go:81: `NewInvalid(meta.k8s.io DeleteOptions, "", errs)`.
     #[test]
     fn before_delete_invalid_options_is_new_invalid() {

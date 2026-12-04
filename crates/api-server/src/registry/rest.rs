@@ -428,14 +428,26 @@ pub fn with_group_kind<T: Object>(err: Error, group: &str, obj: &T) -> Error {
 // BeforeCreate / BeforeUpdate
 // ---------------------------------------------------------------------------
 
-/// The object's own `kind`, which upstream's `objectMetaAndKind`
-/// (rest/meta.go) reads from `typer.ObjectKinds(obj)`; `None` for an object
-/// that serializes without one.
+/// The object's Kind. Upstream's `objectMetaAndKind` (rest/meta.go) takes it
+/// from `typer.ObjectKinds(obj)`, i.e. from the concrete Go type, so it does
+/// not depend on `TypeMeta.Kind` being populated. The Rust equivalent of that
+/// type lookup is the struct name, which is the Kind for every typed resource
+/// here. A populated `TypeMeta.Kind` wins, which is what schemaless objects
+/// (CRs held as `serde_json::Value`) need; `None` when neither identifies one.
 fn object_kind<T: Object>(obj: &T) -> Option<String> {
-    serde_json::to_value(obj)
+    let serialized = serde_json::to_value(obj)
         .ok()
         .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(str::to_string)))
-        .filter(|k| !k.is_empty())
+        .filter(|k| !k.is_empty());
+    serialized.or_else(|| {
+        let full = std::any::type_name::<T>();
+        let tail = full.rsplit("::").next().unwrap_or(full);
+        // Not a Kind: generic containers for schemaless objects.
+        (!matches!(tail, "Value" | "Map" | "DynamicObject" | "Unstructured")
+            && tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && tail.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| tail.to_string())
+    })
 }
 
 /// `BeforeCreate` (rest/create.go:95-140).

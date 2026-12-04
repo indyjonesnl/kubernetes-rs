@@ -260,6 +260,7 @@ mod node_restriction_test;
 mod openapi_discovery_test;
 mod openapi_v3_proto_test;
 mod openapi_v3_root_hash;
+mod oracle_admission;
 mod oracle_aggregator;
 mod oracle_api_errors;
 mod oracle_crdcel;

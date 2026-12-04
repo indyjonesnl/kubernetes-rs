@@ -3,6 +3,7 @@
 mod allocation_manager;
 mod allocation_resize;
 mod allocation_state;
+mod allocation_wiring;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;

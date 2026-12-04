@@ -473,6 +473,9 @@ type HostIpFields = (
     Option<Vec<kubernetes_rs_common::resources::pod::HostIP>>,
 );
 
+/// `podWorkers`' per-pod wake channels, keyed by pod name.
+pub type PodWorkerSenders = Arc<Mutex<HashMap<String, mpsc::Sender<()>>>>;
+
 pub struct Kubelet {
     pub node_name: String,
     /// `Kubelet.hostname` (kubelet.go:1137): `nodeutil.GetHostname(
@@ -489,6 +492,10 @@ pub struct Kubelet {
     pub pod_certificate_issuing: Option<Arc<crate::podcertificate::IssuingManager<StorageBackend>>>,
     /// `kubelet.podManager` as the pod certificate manager reads it.
     pub pod_cache: Arc<crate::podcertificate::wiring::PodCache>,
+    /// `kubelet.allocationManager` and the resize half of
+    /// `kubelet.statusManager` (kubelet.go:693, :1239), with the pod-change
+    /// hooks the sync loop feeds from `pod_cache`'s delta.
+    pub resize: crate::allocation::wiring::ResizeLifecycle,
     pub runtime: Arc<CriContainerRuntime>,
     /// `containerRuntimeVersion` reported in NodeStatus, resolved once at startup
     /// from the CRI Version RPC (`<runtime_name>://<runtime_version>`), not a
@@ -513,7 +520,7 @@ pub struct Kubelet {
     pub node_event_recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
     pub sync_interval: Duration,
     /// Filesystem path used for `statvfs` when computing nodefs eviction stats.
-    /// Defaults to `/var/lib/kubelet` when not provided.
+    /// Also the `--root-dir` the allocation checkpoint lives under.
     pub eviction_root_dir: PathBuf,
     pub eviction_manager: Mutex<EvictionManager>,
     /// The shared `realImageGCManager` (`kubelet.imageManager`), set once the
@@ -561,7 +568,7 @@ pub struct Kubelet {
     /// Per-pod worker signal channels. K8s uses one goroutine per pod.
     /// When a watch event arrives for a pod, we signal its channel to
     /// trigger an immediate reconciliation without a full sync_loop.
-    pub pod_workers: Arc<Mutex<HashMap<String, mpsc::Sender<()>>>>,
+    pub pod_workers: PodWorkerSenders,
     /// `kl.syncLoopMonitor` (`kubelet.go:1435`): when the main loop last
     /// entered / left an iteration. Backs [`Kubelet::sync_loop_health_check`].
     pub sync_loop_monitor: crate::sync_loop_monitor::SyncLoopMonitor,
@@ -1026,6 +1033,9 @@ pub struct RunningBranchInput {
     pub all_ready: bool,
     pub pod_ip: Option<String>,
     pub pod_ips: Option<Vec<PodIP>>,
+    /// `determinePodResizeStatus` (kubelet_pods.go:1875): the resize
+    /// conditions the allocation lifecycle currently holds for the pod.
+    pub resize_conditions: Vec<PodCondition>,
     pub now: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1095,7 +1105,7 @@ impl Kubelet {
             cluster_domain,
             network,
             kubernetes_service_host,
-            PathBuf::from("/var/lib/kubelet"),
+            Self::scratch_root_dir(),
             EvictionManager::new(),
             10250,
             Vec::new(),
@@ -1104,6 +1114,20 @@ impl Kubelet {
             service_account_token_manager(&Default::default())?,
         )
         .await
+    }
+
+    /// A fresh, process-unique `--root-dir` for [`Kubelet::new`]. That
+    /// constructor has no root-dir argument and is not used by the kubelet
+    /// binary (which goes through [`Kubelet::new_with_eviction`] with the real
+    /// `--root-dir`); the allocation manager checkpoints under the root, which
+    /// must be writable, so it cannot default to `/var/lib/kubelet` here.
+    fn scratch_root_dir() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "kubernetes-rs-kubelet-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
     }
 
     /// Construct a Kubelet with an explicit eviction-root path (for statvfs)
@@ -1238,6 +1262,18 @@ impl Kubelet {
         crate::eviction::log_statvfs_path(&eviction_root_dir);
 
         let node_event_recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        let pod_workers: PodWorkerSenders = Arc::new(Mutex::new(HashMap::new()));
+        let resize = crate::allocation::wiring::build_resize_lifecycle(
+            crate::allocation::wiring::ResizeWiring {
+                root_dir: eviction_root_dir.clone(),
+                node_allocatable: node_allocatable.read().unwrap().clone(),
+                pod_cache: pod_cache.clone(),
+                storage: storage.clone(),
+                pod_workers: pod_workers.clone(),
+                pods_synced: pods_synced.clone(),
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("initializing the allocation manager: {e}"))?;
         let kubelet = Self {
             hostname: node_name.clone(),
             node_name,
@@ -1245,6 +1281,7 @@ impl Kubelet {
             pod_certificate_manager,
             pod_certificate_issuing,
             pod_cache,
+            resize,
             runtime: Arc::new(runtime),
             container_runtime_version,
             node_capacity_info,
@@ -1265,7 +1302,7 @@ impl Kubelet {
             pod_sync_locks: Arc::new(crate::sync_locks::SyncLocks::new()),
             restart_backoff: Mutex::new(HashMap::new()),
             recently_deleted: Arc::new(Mutex::new(HashMap::new())),
-            pod_workers: Arc::new(Mutex::new(HashMap::new())),
+            pod_workers,
             sync_loop_monitor: Default::default(),
             crash_loop_backoff_max: new_crash_loop_backoff(
                 crate::config::KubeletConfiguration::default_max_container_restart_period(None),
@@ -1808,6 +1845,16 @@ impl Kubelet {
         // `kl.dnsConfigurer.CheckLimitsForResolvConf` at syncLoop start
         // (`kubelet.go:2524-2526`).
         self.runtime.check_limits_for_resolv_conf().await;
+
+        // `go allocationManager.Run(ctx)` (kubelet.go:1831-1833).
+        if self.resize.manager.in_place_pod_vertical_scaling_enabled() {
+            tokio::spawn(
+                self.resize
+                    .manager
+                    .clone()
+                    .run(crate::podcertificate::tokio_util_cancel::Token::new()),
+            );
+        }
 
         // `go podCertificateManager.Run(ctx)` (`kubelet.go:967`). The kubelet
         // runs for the life of the process, so the token is never cancelled.
@@ -3134,6 +3181,10 @@ impl Kubelet {
         // that arrived on / left the node (kubelet.go:2729, :2948).
         self.pod_cache
             .reconcile(&node_pods, self.pod_certificate_manager.as_ref());
+        // The allocation manager's side of `HandlePodAdditions` /
+        // `HandlePodUpdates` / `HandlePodRemoves` (kubelet.go:2761-2830, :2973),
+        // for every change the list above and the pod watch fed the cache.
+        self.resize.handle_delta(&self.pod_cache.take_delta()).await;
 
         // Ensure per-pod workers exist for all assigned pods and signal them.
         // K8s ref: pkg/kubelet/pod_workers.go — podWorkerLoop (long-lived)
@@ -3208,6 +3259,13 @@ impl Kubelet {
         // here: `cleanupOrphanedPodDirs` itself refuses to remove a pod
         // directory with a mounted volume (`kubelet_volumes.go:169`).
         self.runtime.cleanup_orphaned_pod_dirs(&live_pod_uids);
+
+        // `kl.allocationManager.RemoveOrphanedPods(allPodsByUID)` in
+        // `HandlePodCleanups` (pkg/kubelet/kubelet_pods.go:1291), right after
+        // `removeOrphanedPodStatuses`: drop the checkpointed allocation of
+        // every UID that is no longer known (a pod deleted while the kubelet
+        // was down), so it stops counting against admission and resize.
+        self.resize.remove_orphans(&live_pod_uids);
 
         // Garbage-collect terminal pods (Succeeded/Failed) from storage.
         // K8s has a terminated-pod-gc-threshold (default 12500) and the kubelet
@@ -4085,9 +4143,10 @@ impl Kubelet {
                                 cs
                             })
                         };
-                        failed_pod.status = Some(crate::pod_status::generate_api_pod_status(
+                        failed_pod.status = Some(self.generate_api_pod_status(
                             pod,
                             crate::pod_status::ApiPodStatusInput {
+                                resize_conditions: Vec::new(),
                                 phase: Phase::Failed,
                                 message: None,
                                 reason: None,
@@ -4098,9 +4157,8 @@ impl Kubelet {
                                 conditions: Self::failed_pod_conditions(),
                                 container_statuses: not_ready(&status.container_statuses),
                                 init_container_statuses: not_ready(&status.init_container_statuses),
-                                ephemeral_container_statuses: status
-                                    .ephemeral_container_statuses
-                                    .clone(),
+                                ephemeral_container_statuses:
+                                    status.ephemeral_container_statuses.clone(),
                                 qos_class: status.qos_class.clone(),
                                 start_time: preserved_start_time(
                                     status.start_time,
@@ -4224,6 +4282,8 @@ impl Kubelet {
                 self.reject_pod(pod, &result.reason, &result.message).await;
                 return Ok(());
             }
+            // `AddPod` checkpoints the admitted resources.
+            self.resize.record_admitted(pod);
         }
         // K8s kubelet admission: the graceful node shutdown manager (registered
         // last, after the lifecycle predicate handler — kubelet.go:1060,
@@ -4665,9 +4725,10 @@ impl Kubelet {
                                 chrono::Utc::now(),
                             );
                             let (host_ip, host_ips) = self.host_ip_fields();
-                            new_pod.status = Some(crate::pod_status::generate_api_pod_status(
+                            new_pod.status = Some(self.generate_api_pod_status(
                                 &new_pod,
                                 crate::pod_status::ApiPodStatusInput {
+                                    resize_conditions: Vec::new(),
                                     phase: Phase::Running,
                                     message: Some("All containers started".to_string()),
                                     reason: None,
@@ -4737,9 +4798,7 @@ impl Kubelet {
                                             input.container_statuses = fresh_container_statuses;
                                         }
                                         retry_pod.status =
-                                            Some(crate::pod_status::generate_api_pod_status(
-                                                &retry_pod, input,
-                                            ));
+                                            Some(self.generate_api_pod_status(&retry_pod, input));
                                         self.apply_host_ips_to_pod(&mut retry_pod).await;
                                         if let Err(e2) =
                                             self.storage.update_status(&key, &retry_pod).await
@@ -5105,9 +5164,10 @@ impl Kubelet {
                         chrono::Utc::now(),
                     );
                     let (host_ip, host_ips) = self.host_ip_fields();
-                    new_pod.status = Some(crate::pod_status::generate_api_pod_status(
+                    new_pod.status = Some(self.generate_api_pod_status(
                         &new_pod,
                         crate::pod_status::ApiPodStatusInput {
+                            resize_conditions: Vec::new(),
                             phase: Phase::Running,
                             message: Some("All containers started".to_string()),
                             reason: None,
@@ -5807,6 +5867,12 @@ impl Kubelet {
                             // the per-sync readiness status through the generator
                             // over the re-read pod.
                             if new_pod.status.is_some() {
+                                // `determinePodResizeStatus(pod, podIsTerminal)`
+                                // (kubelet_pods.go:1875, :1965): a Running pod
+                                // is not terminal.
+                                let resize_conditions = self
+                                    .resize
+                                    .resize_conditions_for_status(&new_pod.metadata.uid, false);
                                 new_pod.status = Some(Self::running_branch_api_status(
                                     &new_pod,
                                     RunningBranchInput {
@@ -5817,6 +5883,7 @@ impl Kubelet {
                                         all_ready,
                                         pod_ip,
                                         pod_ips: pod_i_ps,
+                                        resize_conditions,
                                         now: chrono::Utc::now(),
                                     },
                                 ));
@@ -6470,7 +6537,7 @@ impl Kubelet {
         );
         input.conditions = Self::not_ready_pod_conditions();
         input.container_statuses = Some(container_statuses);
-        crate::pod_status::generate_api_pod_status(pod, input)
+        self.generate_api_pod_status(pod, input)
     }
 
     /// Pending status for a container creation/config error (typed CRI
@@ -6491,9 +6558,10 @@ impl Kubelet {
             chrono::Utc::now(),
         );
         let (host_ip, host_ips) = self.host_ip_fields();
-        crate::pod_status::generate_api_pod_status(
+        self.generate_api_pod_status(
             pod,
             crate::pod_status::ApiPodStatusInput {
+                resize_conditions: Vec::new(),
                 phase: Phase::Pending,
                 message: Some(err_msg),
                 reason: Some(reason),
@@ -6582,6 +6650,7 @@ impl Kubelet {
         let prior = new_pod.status.as_ref();
         let (host_ip, host_ips) = self.host_ip_fields();
         let input = crate::pod_status::ApiPodStatusInput {
+            resize_conditions: Vec::new(),
             phase,
             message: Some(err_msg.to_string()),
             reason: Some("FailedToStart".to_string()),
@@ -6598,7 +6667,7 @@ impl Kubelet {
             start_time: preserved_start_time(prior.and_then(|s| s.start_time), chrono::Utc::now()),
             should_evict: None,
         };
-        new_pod.status = Some(crate::pod_status::generate_api_pod_status(new_pod, input));
+        new_pod.status = Some(self.generate_api_pod_status(new_pod, input));
         self.apply_host_ips_to_pod(new_pod).await;
     }
 
@@ -6646,7 +6715,7 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        new_pod.status = Some(crate::pod_status::generate_api_pod_status(new_pod, input));
+        new_pod.status = Some(self.generate_api_pod_status(new_pod, input));
         self.apply_host_ips_to_pod(new_pod).await;
     }
 
@@ -6699,6 +6768,7 @@ impl Kubelet {
         crate::pod_status::generate_api_pod_status(
             pod,
             crate::pod_status::ApiPodStatusInput {
+                resize_conditions: Vec::new(),
                 phase,
                 message: Some(message),
                 reason: Some(reason.to_string()),
@@ -6812,6 +6882,7 @@ impl Kubelet {
             all_ready,
             pod_ip,
             pod_ips,
+            resize_conditions,
             now,
         } = input;
         let prior = pod.status.as_ref();
@@ -6885,6 +6956,7 @@ impl Kubelet {
                 qos_class: prior.and_then(|s| s.qos_class.clone()),
                 start_time: preserved_start_time(prior.and_then(|s| s.start_time), now),
                 should_evict: None,
+                resize_conditions,
             },
         )
     }
@@ -7209,7 +7281,7 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        new_pod.status = Some(crate::pod_status::generate_api_pod_status(&new_pod, input));
+        new_pod.status = Some(self.generate_api_pod_status(&new_pod, input));
 
         // The host-IP block of `generateAPIPodStatus`
         // (kubelet_pods.go:2005-2040): sets HostIP/HostIPs, lets hostNetwork
@@ -7292,7 +7364,9 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        let mut status = crate::pod_status::generate_api_pod_status(&p, input);
+        // The terminal write is the stopped/terminated pod's
+        // (`generateAPIPodStatus(.., true)`, kubelet.go:2288, :2358).
+        let mut status = self.generate_api_pod_status_for(&p, input, true);
         if let Some(cs) = terminal.container_statuses {
             status.container_statuses = Some(cs);
         }
@@ -7324,6 +7398,38 @@ impl Kubelet {
         if !pod_status_equal(&original, &p) {
             let _ = self.storage.update_status(&key, &p).await;
         }
+    }
+
+    /// `generateAPIPodStatus` (kubelet_pods.go:1889): [`crate::pod_status::generate_api_pod_status`]
+    /// with the status manager's resize conditions filled in
+    /// (`determinePodResizeStatus`, :1874-1885), for a pod whose worker is not terminal.
+    pub fn generate_api_pod_status(
+        &self,
+        pod: &Pod,
+        input: crate::pod_status::ApiPodStatusInput,
+    ) -> PodStatus {
+        self.generate_api_pod_status_for(pod, input, false)
+    }
+
+    /// `generateAPIPodStatus(pod, podStatus, podIsTerminal)`
+    /// (kubelet_pods.go:1889). `pod_is_terminal` is the pod worker's lifecycle
+    /// state, NOT the resulting phase: `syncPod` and `syncTerminatingPod`
+    /// pass `false` (kubelet.go:2001, :2210), `syncTerminatedPod` and the
+    /// stopped-pod write of `syncTerminatingPod` pass `true` (:2288, :2358).
+    /// It alone decides whether `determinePodResizeStatus` clears the resize
+    /// conditions (:1965, :1875-1885), so a pod whose phase turned `Failed`
+    /// (active deadline) keeps them until its worker terminates. The plain
+    /// [`Self::generate_api_pod_status`] is the `false` case.
+    pub fn generate_api_pod_status_for(
+        &self,
+        pod: &Pod,
+        mut input: crate::pod_status::ApiPodStatusInput,
+        pod_is_terminal: bool,
+    ) -> PodStatus {
+        input.resize_conditions = self
+            .resize
+            .resize_conditions_for_status(&pod.metadata.uid, pod_is_terminal);
+        crate::pod_status::generate_api_pod_status(pod, input)
     }
 
     /// `canAdmitPod` (allocation_manager.go:668) with the predicate admit

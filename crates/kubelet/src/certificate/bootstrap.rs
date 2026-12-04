@@ -17,10 +17,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kubernetes_rs_client::http::{header_key_escape, ApiClient};
 use kubernetes_rs_client::kubeconfig::LoadingRules;
-use kubernetes_rs_common::resources::{
-    CertificateSigningRequest, CertificateSigningRequestSpec, KeyUsage,
-};
-use kubernetes_rs_common::types::ObjectMeta;
+use kubernetes_rs_common::resources::{CertificateSigningRequest, KeyUsage};
 use rcgen::PublicKeyData as _;
 use rcgen::{CertificateParams, CertificateSigningRequestParams, DnType, KeyPair};
 use sha2::{Digest, Sha512_256};

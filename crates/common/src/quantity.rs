@@ -52,112 +52,142 @@ impl fmt::Display for ParseQuantityError {
 impl std::error::Error for ParseQuantityError {}
 
 impl Quantity {
-    /// Parse a quantity string. Rejects empty input, whitespace,
-    /// unknown suffixes, mixed suffix letters and bare suffixes with
-    /// no mantissa.
+    /// Parse a quantity string with upstream `resource.ParseQuantity`
+    /// semantics (see [`Quantity::parse_go`]), error text included.
     pub fn parse(input: &str) -> Result<Quantity, ParseQuantityError> {
-        if input.is_empty() {
-            return Err(ParseQuantityError::new(
-                "quantities must match the regular expression '^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+|[numkMGTPE]|Ki|Mi|Gi|Ti|Pi|Ei)?$': empty string",
-            ));
-        }
-        let bytes = input.as_bytes();
-        let mut pos = 0usize;
+        Self::parse_go(input).map(|(q, _)| q)
+    }
 
-        // Optional sign.
-        let mut sign: i128 = 1;
-        match bytes[pos] {
-            b'+' => pos += 1,
+    /// Port of upstream `resource.ParseQuantity` (`quantity.go:272-398`),
+    /// including `parseQuantityString` (`:164-262`). Returns the quantity and
+    /// whether upstream stores it as an `int64Amount` (as opposed to an
+    /// `inf.Dec`), which decides `AsInt64` (see [`Quantity::as_int64`]): the
+    /// fast path needs `precision >= 0`, a scale of at least `Nano` and a
+    /// numerator that fits `int64` (`:303-350`).
+    pub fn parse_go(input: &str) -> Result<(Quantity, bool), ParseQuantityError> {
+        const ERR_FORMAT: &str = "quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$'";
+        if input.is_empty() {
+            return Err(ParseQuantityError::new(ERR_FORMAT));
+        }
+        if input == "0" {
+            return Ok((Quantity::from_value(0, Format::DecimalSI), true));
+        }
+        let b = input.as_bytes();
+        let end = b.len();
+        // parseQuantityString: sign, leading zeros, numerator, denominator,
+        // suffix.
+        let mut pos = 0usize;
+        let mut positive = true;
+        match b[0] {
             b'-' => {
-                sign = -1;
+                positive = false;
                 pos += 1;
             }
+            b'+' => pos += 1,
             _ => {}
         }
-
-        // Whole-digit run.
-        let whole_start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        while pos < end && b[pos] == b'0' {
             pos += 1;
         }
-        let whole_end = pos;
-
-        // Optional fractional part introduced by `.`.
-        let mut frac_start = pos;
-        let mut frac_end = pos;
-        if pos < bytes.len() && bytes[pos] == b'.' {
+        let num_start = pos;
+        while pos < end && b[pos].is_ascii_digit() {
             pos += 1;
-            frac_start = pos;
-            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        }
+        let mut num = &input[num_start..pos];
+        let mut denom = "";
+        let mut suffix = "";
+        if pos < end {
+            if num.is_empty() {
+                num = "0";
+            }
+            if b[pos] == b'.' {
+                pos += 1;
+                let d0 = pos;
+                while pos < end && b[pos].is_ascii_digit() {
+                    pos += 1;
+                }
+                denom = &input[d0..pos];
+            }
+            // The suffix: letters from "eEinumkKMGTP", an optional sign,
+            // then digits; anything else is ErrFormatWrong.
+            let s0 = pos;
+            while pos < end && b"eEinumkKMGTP".contains(&b[pos]) {
                 pos += 1;
             }
-            frac_end = pos;
+            if pos < end && (b[pos] == b'-' || b[pos] == b'+') {
+                pos += 1;
+            }
+            while pos < end && b[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            if pos < end {
+                return Err(ParseQuantityError::new(ERR_FORMAT));
+            }
+            suffix = &input[s0..];
+        } else if num.is_empty() {
+            num = "0";
         }
 
-        if whole_start == whole_end && frac_start == frac_end {
-            return Err(ParseQuantityError::new(format!(
-                "quantity must have at least one digit: {input:?}"
-            )));
-        }
-
-        let whole = &input[whole_start..whole_end];
-        let frac = &input[frac_start..frac_end];
-        let suffix = &input[pos..];
-
-        // Build mantissa from concatenated whole+frac digits and parse
-        // as `i128`. Empty whole becomes `0` to support `".5"` shape
-        // (though upstream rejects bare `".5i"`; the suffix check
-        // below catches that).
-        let mut combined = String::with_capacity(whole.len() + frac.len());
-        if whole.is_empty() {
-            combined.push('0');
-        } else {
-            combined.push_str(whole);
-        }
-        combined.push_str(frac);
-        let mut mantissa = combined.parse::<i128>().map_err(|_| {
-            ParseQuantityError::new(format!("quantity mantissa overflows i128: {input:?}"))
-        })?;
-        mantissa *= sign;
-        let mut scale = -(frac.len() as i32);
-
-        let kind = interpret_suffix(suffix).ok_or_else(|| {
-            ParseQuantityError::new(format!("unable to parse quantity suffix in {input:?}"))
-        })?;
-        let format = match kind {
-            SuffixKind::DecimalSI(e) => {
-                scale = scale.checked_add(e).ok_or_else(|| {
-                    ParseQuantityError::new(format!("quantity scale overflow: {input:?}"))
-                })?;
-                Format::DecimalSI
-            }
-            SuffixKind::DecimalExponent(e) => {
-                scale = scale.checked_add(e).ok_or_else(|| {
-                    ParseQuantityError::new(format!("quantity scale overflow: {input:?}"))
-                })?;
-                Format::DecimalExponent
-            }
-            SuffixKind::BinarySI(e) => {
-                if !(0..=120).contains(&e) {
-                    return Err(ParseQuantityError::new(format!(
-                        "invalid binary exponent in {input:?}"
-                    )));
-                }
-                let mul = 1i128.checked_shl(e as u32).ok_or_else(|| {
-                    ParseQuantityError::new(format!("binary multiplier overflow: {input:?}"))
-                })?;
-                mantissa = mantissa.checked_mul(mul).ok_or_else(|| {
-                    ParseQuantityError::new(format!("quantity value overflow: {input:?}"))
-                })?;
-                Format::BinarySI
-            }
+        let kind = interpret_suffix(suffix)
+            .ok_or_else(|| ParseQuantityError::new("unable to parse quantity's suffix"))?;
+        let (format, exponent, binary) = match kind {
+            SuffixKind::DecimalSI(e) => (Format::DecimalSI, e, false),
+            SuffixKind::DecimalExponent(e) => (Format::DecimalExponent, e, false),
+            SuffixKind::BinarySI(e) => (Format::BinarySI, e, true),
         };
+        let numeric = || ParseQuantityError::new("unable to parse numeric part of quantity");
+        let shifted = format!("{num}{denom}");
+        let mut mantissa: i128 = shifted.parse::<i128>().map_err(|_| numeric())?;
+        if !positive {
+            mantissa = -mantissa;
+        }
+        let mut scale = -(denom.len() as i32);
+        // Whether upstream keeps this as an int64Amount.
+        let precision: i32 = if !binary {
+            18 - (num.len() + denom.len()) as i32
+        } else if denom.is_empty() {
+            15 - num.len() as i32 - (exponent as f32 * 3.0 / 10.0) as i32 - 1
+        } else {
+            -1
+        };
+        if binary {
+            if !(0..=120).contains(&exponent) {
+                return Err(numeric());
+            }
+            mantissa = mantissa
+                .checked_mul(1i128.checked_shl(exponent as u32).ok_or_else(numeric)?)
+                .ok_or_else(numeric)?;
+        } else {
+            scale = scale.checked_add(exponent).ok_or_else(numeric)?;
+        }
+        let int64_amount = precision >= 0
+            && scale >= -9
+            && shifted.parse::<i64>().is_ok()
+            && i64::try_from(mantissa).is_ok();
+        Ok((
+            Quantity {
+                mantissa,
+                scale,
+                format,
+            },
+            int64_amount,
+        ))
+    }
 
-        Ok(Quantity {
-            mantissa,
-            scale,
-            format,
-        })
+    /// `Quantity.AsInt64` for a quantity upstream stores as an `int64Amount`
+    /// (`int64Amount.AsInt64`, `amount.go:78-88`): a negative scale never
+    /// converts, even when the value is whole.
+    pub fn as_int64(&self, int64_amount: bool) -> Option<i64> {
+        if !int64_amount {
+            return None;
+        }
+        if self.scale < 0 {
+            return None;
+        }
+        let m = self
+            .mantissa
+            .checked_mul(10i128.checked_pow(self.scale as u32)?)?;
+        i64::try_from(m).ok()
     }
 
     /// Quantity representing `value` in `format`. Port of upstream

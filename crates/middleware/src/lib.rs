@@ -1266,24 +1266,31 @@ pub async fn auth_middleware(
             .get()
             .and_then(|a| a.authenticate_token(token));
 
-        // Try to validate as a service account token first
+        // A token-file hit ends the chain (union.New returns on the first ok);
+        // only a miss falls through to the service account authenticator.
         let sa_result = if file_user.is_some() {
-            Err(kubernetes_rs_common::Error::Authentication(String::new()))
+            None
         } else {
-            token_manager.authenticate_token_observed(token, None, &mut |c| {
-                observations.observe_legacy_token(&c.sub)
-            })
+            Some(
+                token_manager.authenticate_token_observed(token, None, &mut |c| {
+                    observations.observe_legacy_token(&c.sub)
+                }),
+            )
         };
         // A token that passes `hasCorrectIssuer` but is then rejected makes
         // `AuthenticateToken` return an error (jwt.go:334-411), which
         // `recordAuthenticationMetrics` labels `error`; a token that is not
         // ours at all is `(nil, false, nil)`, labelled `failure`.
         let sa_errored =
-            file_user.is_none() && sa_result.is_err() && token_manager.has_correct_issuer(token);
+            matches!(sa_result, Some(Err(_))) && token_manager.has_correct_issuer(token);
         if let Some(user) = file_user {
             debug!("Authenticated user (token file): {}", user.username);
+            // `WrapAudienceAgnosticToken` (authenticator/audagnostic.go:26-45):
+            // the response audiences are implicit ∩ target; WithAuthentication
+            // puts the API audiences in the context, so both are `api_audiences`.
+            matched_audiences = api_audiences.clone();
             add_authenticated_group(user)
-        } else if let Ok((claims, matched)) = sa_result {
+        } else if let Some(Ok((claims, matched))) = sa_result {
             matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist

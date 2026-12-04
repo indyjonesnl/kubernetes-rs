@@ -1375,13 +1375,11 @@ pub fn dynamic_resources_state_slices(
 /// ResourceClaimTemplate reference is resolved through the pod's
 /// `status.resourceClaimStatuses` and the claim's owner is checked
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
-/// extended-resource DRA, device binding conditions, in-flight allocations
-/// and the allocator half of Reserve and PreBind are not ported yet. Until
-/// they are, Reserve refuses a node for which Filter had to allocate claims
-/// (the allocation would be dropped and the pod bound with unallocated
-/// claims), so such a pod stays unschedulable as before; PreBind only
-/// records the pod in the claims' `reservedFor` and Unreserve takes it out. Claims and slices are read once in
-/// PreFilter rather than per node.
+/// extended-resource DRA, device binding conditions and the corresponding
+/// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
+/// [`crate::dra_claim_tracker`] tracker; the claim-event-fed
+/// `AllocatedDevices` and the retry on concurrent modification are tracked in
+/// #5515. Claims and slices are read once in PreFilter rather than per node.
 pub struct DynamicResources;
 
 impl Plugin for DynamicResources {
@@ -1784,7 +1782,20 @@ impl PreBindPlugin for DynamicResources {
             if crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
-            match bind_claim(claim, pod, handle).await {
+            let allocation = s
+                .allocations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&index)
+                .cloned();
+            let result = bind_claim(claim, allocation.as_ref(), pod, handle).await;
+            // The scheduler was handling allocation. Now that has completed,
+            // either successfully or with a failure (the deferred
+            // RemoveClaimPendingAllocation of bindClaim, :1175-1179).
+            if allocation.is_some() {
+                handle.remove_claim_pending_allocation(&claim.metadata.uid);
+            }
+            match result {
                 Ok(updated) => {
                     tracing::debug!(pod = %pod.metadata.name, node = node_name, claim = %updated.metadata.name, "reserved");
                     s.updated
@@ -1805,6 +1816,7 @@ impl PreBindPlugin for DynamicResources {
 /// the latest claim is fetched and the update retried.
 async fn bind_claim(
     claim: &kubernetes_rs_common::resources::ResourceClaim,
+    allocation: Option<&kubernetes_rs_common::resources::dra::AllocationResult>,
     pod: &Pod,
     handle: &dyn Handle,
 ) -> Result<kubernetes_rs_common::resources::ResourceClaim, String> {
@@ -1832,6 +1844,44 @@ async fn bind_claim(
                 ns, claim.metadata.name
             ));
         }
+        // Do we need to store an allocation result from Reserve?
+        if let Some(allocation) = allocation {
+            if claim
+                .status
+                .as_ref()
+                .is_some_and(|s| s.allocation.is_some())
+            {
+                return Err(format!(
+                    "claim {}/{} got allocated elsewhere in the meantime",
+                    ns, claim.metadata.name
+                ));
+            }
+            // The finalizer needs to be added in a normal update. If we were
+            // interrupted in the past, it might already be set and we simply
+            // continue.
+            let finalizers = claim.metadata.finalizers.get_or_insert_with(Vec::new);
+            if !finalizers.iter().any(|f| f == CLAIM_FINALIZER) {
+                finalizers.push(CLAIM_FINALIZER.to_string());
+                match handle.update_resource_claim(&claim).await {
+                    Ok(updated) => claim = updated,
+                    Err(ClaimWriteError::Conflict(m)) => {
+                        last = m;
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "add finalizer to claim {}/{}: {e}",
+                            ns, claim.metadata.name
+                        ))
+                    }
+                }
+            }
+            claim.status.get_or_insert_with(Default::default).allocation = Some(allocation.clone());
+        }
+
+        // We can simply try to add the pod here without checking
+        // preconditions. The apiserver will tell us with a non-conflict error
+        // if this isn't possible.
         claim
             .status
             .get_or_insert_with(Default::default)
@@ -1846,10 +1896,17 @@ async fn bind_claim(
             Ok(updated) => return Ok(updated),
             Err(ClaimWriteError::Conflict(m)) => last = m,
             Err(e) => {
-                return Err(format!(
-                    "add reservation to claim {}/{}: {e}",
-                    ns, claim.metadata.name
-                ))
+                return Err(if allocation.is_some() {
+                    format!(
+                        "add allocation and reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                } else {
+                    format!(
+                        "add reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                })
             }
         }
     }

@@ -933,6 +933,31 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// `Update` of a ResourceClaim (the normal update that carries
+    /// finalizer changes, dynamicresources.go `bindClaim`).
+    pub async fn update_resource_claim<T>(&self, ns: &str, name: &str, claim: &T) -> Result<T>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.update(&build_key("resourceclaims", Some(ns), name), claim)
+                    .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .put(
+                    &format!(
+                        "/apis/resource.k8s.io/v1/namespaces/{}/resourceclaims/{}",
+                        ns, name
+                    ),
+                    claim,
+                )
+                .await
+                .map_err(api_err_to_common),
+        }
+    }
+
     /// `UpdateStatus` of a ResourceClaim: the stored claim with its status.
     pub async fn update_resource_claim_status<T>(
         &self,

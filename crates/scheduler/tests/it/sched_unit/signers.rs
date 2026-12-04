@@ -128,7 +128,7 @@ fn plugins_refuse_pods_they_cannot_sign() {
     let dra =
         pod(json!({"containers": [], "resourceClaims": [{"name": "r", "resourceClaimName": "c"}]}));
     assert_eq!(
-        DynamicResources.sign_pod(&dra).1.code(),
+        DynamicResources::default().sign_pod(&dra).1.code(),
         Code::Unschedulable
     );
     let tsc = pod(json!({"containers": [], "topologySpreadConstraints": [

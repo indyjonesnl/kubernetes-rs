@@ -511,7 +511,7 @@ pub fn apply_statefulset_defaults(ss: &mut kubernetes_rs_common::resources::Stat
     // SetObjectDefaults_StatefulSet: SetDefaults_PersistentVolumeClaim(Spec)
     // on every volumeClaimTemplate.
     for pvc in ss.spec.volume_claim_templates.iter_mut().flatten() {
-        apply_pvc_spec_defaults(&mut pvc.spec);
+        apply_pvc_defaults(pvc);
     }
     if ss.spec.pod_management_policy.is_none() {
         ss.spec.pod_management_policy = Some("OrderedReady".to_string());
@@ -695,6 +695,21 @@ pub fn apply_pvc_spec_defaults(
         spec.volume_mode =
             Some(kubernetes_rs_common::resources::volume::PersistentVolumeMode::Filesystem);
     }
+}
+
+/// `SetDefaults_PersistentVolumeClaim` (`status.phase` defaults to `Pending`),
+/// `SetDefaults_PersistentVolumeClaimSpec`, and the ResourceList rounding of
+/// `SetObjectDefaults_PersistentVolumeClaim` (zz_generated.defaults.go:184-191).
+/// Status is a struct upstream, so it is always there to default.
+pub fn apply_pvc_defaults(
+    pvc: &mut kubernetes_rs_common::resources::volume::PersistentVolumeClaim,
+) {
+    apply_pvc_spec_defaults(&mut pvc.spec);
+    default_resource_list(&mut pvc.spec.resources.limits);
+    default_resource_list(&mut pvc.spec.resources.requests);
+    let status = pvc.status.get_or_insert_with(Default::default);
+    default_resource_list(&mut status.capacity);
+    default_resource_list(&mut status.allocated_resources);
 }
 
 /// `SetDefaults_LimitRangeItem` (pkg/apis/core/v1/defaults.go:360-390), for

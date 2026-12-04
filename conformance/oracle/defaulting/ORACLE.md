@@ -21,7 +21,7 @@ are shown NOT to run on templates.
 
 ## Compared per case
 The whole defaulted object as canonical JSON. `canon` drops `null`, `false`,
-`""`, `{}` and `[]` on both sides. `status` is compared (Node, PVC and
+`""`, `{}` and `[]` on both sides, and numeric `0` inside `status` (Go emits non-omitempty zero fields). `status` is compared (Node, PVC and
 ResourceQuota status ResourceLists are rounded by the generated chain).
 
 ## Blind spots (deliberate)

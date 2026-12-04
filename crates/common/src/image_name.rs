@@ -42,7 +42,7 @@ fn valid_path_component(s: &str) -> bool {
 
 /// `domainNameComponent(\.domainNameComponent)*(:[0-9]+)?` with
 /// `[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]` components; an IPv6
-/// `[..]` host is accepted loosely.
+/// `[..]` host is hex digits and colons only.
 fn valid_domain(s: &str) -> bool {
     let host = match s.rsplit_once(':') {
         Some((h, port)) if !s.ends_with(']') => {
@@ -54,7 +54,10 @@ fn valid_domain(s: &str) -> bool {
         _ => s,
     };
     if host.starts_with('[') && host.ends_with(']') {
-        return true;
+        // `ipv6address = \[(?:[a-fA-F0-9:]+)\]` (distribution/reference
+        // regexp.go:91).
+        let inner = &host[1..host.len() - 1];
+        return !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':');
     }
     !host.is_empty()
         && host.split('.').all(|c| {
@@ -78,12 +81,25 @@ pub fn parse_image_name(image: &str) -> Result<ParsedImage, String> {
     };
     if !digest.is_empty() {
         let (algo, hex) = digest.split_once(':').ok_or_else(invalid)?;
+        // `digestPat` (reference/regexp.go:81) then `digest.Parse` ->
+        // `Digest.Validate` (go-digest digest.go:103-117): only sha256,
+        // sha384 and sha512 are available, each with lower-case hex of
+        // exactly `Size()*2` characters.
         let algo_ok = !algo.is_empty()
             && algo.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
             && algo
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_+.".contains(c));
-        if !algo_ok || hex.len() < 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let want_len = match algo {
+            "sha256" => Some(64),
+            "sha384" => Some(96),
+            "sha512" => Some(128),
+            _ => None,
+        };
+        let hex_ok = want_len.is_some_and(|n| {
+            hex.len() == n && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        });
+        if !algo_ok || !hex_ok {
             return Err(invalid());
         }
     } else if image.contains('@') {

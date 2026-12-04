@@ -124,6 +124,223 @@
   "ok": true
  },
  {
+  "id": "pod/pull-policy-ref-0",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-1",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "nginx@sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-2",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "nginx@sha384:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-3",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "nginx@md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-4",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "[::zz]/repo",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-5",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "[::1]:5000/repo",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
+  "id": "pod/pull-policy-ref-6",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "[::1]:5000/repo:tag",
+      "imagePullPolicy": "IfNotPresent",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true
+ },
+ {
   "id": "pod/pull-policy-digest",
   "object": {
    "apiVersion": "v1",

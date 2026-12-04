@@ -44,6 +44,8 @@ add("pod/empty-strings", "v1", "Pod", {"spec": podspec(
         terminationMessagePath="", terminationMessagePolicy="", imagePullPolicy="")])})
 add("pod/pull-policy-latest", "v1", "Pod", {"spec": podspec(containers=[container(image="nginx:latest")])})
 add("pod/pull-policy-tag", "v1", "Pod", {"spec": podspec(containers=[container(image="nginx:1.2")])})
+for _i, _img in enumerate(["nginx@sha256:" + "a" * 32, "nginx@sha256:" + "A" * 64, "nginx@sha384:" + "a" * 96, "nginx@md5:" + "a" * 32, "[::zz]/repo", "[::1]:5000/repo", "[::1]:5000/repo:tag"]):
+    add("pod/pull-policy-ref-%d" % _i, "v1", "Pod", {"spec": podspec(containers=[container(image=_img)])})
 add("pod/pull-policy-digest", "v1", "Pod", {"spec": podspec(containers=[container(image="nginx@sha256:" + "a" * 64)])})
 add("pod/pull-policy-notag", "v1", "Pod", {"spec": podspec(containers=[container(image="nginx")])})
 add("pod/ports-protocol", "v1", "Pod", {"spec": podspec(containers=[container(

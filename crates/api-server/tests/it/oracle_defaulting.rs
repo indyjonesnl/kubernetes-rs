@@ -23,21 +23,29 @@ fn read(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(dir().join(name)).unwrap()).unwrap()
 }
 
-/// Drop nulls, `false`, `""`, empty objects and empty arrays (post-order),
-/// Go `omitempty` drops the zero scalar, Rust may emit it.
+/// Drop nulls, `false`, `""`, empty objects and empty arrays (post-order).
+/// Go `omitempty` drops the zero scalar, Rust may emit it. Inside `status`
+/// (a non-pointer struct upstream) a numeric `0` is dropped too: Go emits the
+/// fields that carry no `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`),
+/// which is serialization, not defaulting. Status is otherwise compared, so
+/// `status.phase: Pending` and the ResourceList rounding are checked.
 fn canon(v: &Value) -> Value {
+    canon_in(v, false)
+}
+
+fn canon_in(v: &Value, in_status: bool) -> Value {
     match v {
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, x) in m {
-                let c = canon(x);
-                if !is_empty(&c) {
+                let c = canon_in(x, in_status || k == "status");
+                if !is_empty(&c) && !(in_status && c == json!(0)) {
                     out.insert(k.clone(), c);
                 }
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(canon).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| canon_in(x, in_status)).collect()),
         o => o.clone(),
     }
 }

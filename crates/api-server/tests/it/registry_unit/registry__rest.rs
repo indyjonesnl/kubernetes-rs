@@ -377,6 +377,54 @@ mod tests {
         );
     }
 
+    /// `typer.ObjectKinds` resolves the registered concrete type, so a typed
+    /// object whose `TypeMeta.Kind` disagrees is still its own Kind.
+    #[test]
+    fn typed_object_kind_ignores_conflicting_type_meta() {
+        let mut obj = cm("a");
+        obj.type_meta.kind = "Pod".to_string();
+        let err = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "",
+            &obj,
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("ConfigMap") && !msg.contains("Pod"), "{msg}");
+    }
+
+    /// A schemaless object has no Rust type to name its Kind, so the `kind`
+    /// it carries is used; without one no Kind is invented.
+    #[test]
+    fn schemaless_object_kind_comes_from_its_own_kind() {
+        use kubernetes_rs_common::resources::CustomResource;
+        let widget: CustomResource = serde_json::from_value(serde_json::json!({
+            "apiVersion": "example.com/v1", "kind": "Widget",
+            "metadata": {"name": "w"},
+        }))
+        .unwrap();
+        let msg = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "example.com",
+            &widget,
+        )
+        .to_string();
+        assert!(msg.contains("Widget"), "{msg}");
+
+        let bare: CustomResource = serde_json::from_value(serde_json::json!({
+            "apiVersion": "example.com/v1", "metadata": {"name": "w"},
+        }))
+        .unwrap();
+        let err = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "example.com",
+            &bare,
+        );
+        assert!(
+            matches!(err, kubernetes_rs_common::Error::Invalid(_)),
+            "no kind must leave the bare Invalid list, got {err}"
+        );
+    }
+
     /// delete.go:81: `NewInvalid(meta.k8s.io DeleteOptions, "", errs)`.
     #[test]
     fn before_delete_invalid_options_is_new_invalid() {

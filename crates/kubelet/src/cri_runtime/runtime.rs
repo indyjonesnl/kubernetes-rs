@@ -221,6 +221,18 @@ pub fn resize_container_filter(pod_uid: &str, container_name: &str) -> v1::Conta
     }
 }
 
+/// The container a resize acts on: the newest RUNNING instance. Exited
+/// instances of the same pod UID and container name (restarts) are never a
+/// target; updating one would be accepted by the runtime and leave the live
+/// container untouched.
+pub fn select_resize_target(containers: Vec<v1::Container>) -> Option<v1::Container> {
+    let running = v1::ContainerState::ContainerRunning as i32;
+    containers
+        .into_iter()
+        .filter(|c| c.state == running)
+        .max_by_key(|c| c.created_at)
+}
+
 /// True if the prior status shows a container that actually ran at least once
 /// (as opposed to a pre-start `Waiting`/`PodInitializing` placeholder). Mirrors
 /// upstream's `containerStatus != nil` guard — its runtime-derived `podStatus`
@@ -3234,7 +3246,12 @@ impl CriContainerRuntime {
         // A miss used to `return Ok(())`, so a resize that resolved to no
         // container reported success and the caller logged "Updated container
         // ... (resize)" over a no-op. Surface it instead.
-        let Some(running) = cri.list_containers(Some(filter)).await?.into_iter().next() else {
+        // Several instances share a pod UID and container name after
+        // restarts; upstream resizes the exact container of the runtime
+        // status (`kubeContainerStatus.ID`, kuberuntime_manager.go
+        // doPodResizeAction), the newest one that is running.
+        let found = cri.list_containers(Some(filter)).await?;
+        let Some(running) = select_resize_target(found) else {
             return Err(CriRuntimeError::ResizeTargetNotFound {
                 pod_uid: pod_uid.to_string(),
                 container: container_name.to_string(),

@@ -2890,6 +2890,22 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
 
+            // `DefinitionMatches` (generic/policy_matcher.go:62-65): a policy with no
+            // matchConstraints is a configuration error, applied per failurePolicy
+            // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
+            if policy.pointer("/spec/matchConstraints").is_none() {
+                let ignore = policy
+                    .pointer("/spec/failurePolicy")
+                    .and_then(|f| f.as_str())
+                    == Some("Ignore");
+                if ignore {
+                    continue;
+                }
+                return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                    "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
+                )));
+            }
+
             // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
             // resourceRules (apiVersions, scope, subresource, resourceNames,
             // matchPolicy) for the policy's `matchConstraints` and the
@@ -4855,6 +4871,47 @@ mod tests {
                 Some("default"),
             )
             .await
+    }
+
+    /// `DefinitionMatches` (policy_matcher.go:62-65): no matchConstraints is a
+    /// configuration error; Fail denies, Ignore skips.
+    #[tokio::test]
+    async fn test_vap_missing_match_constraints_is_a_config_error() {
+        for (fp, denied) in [(None, true), (Some("Fail"), true), (Some("Ignore"), false)] {
+            let storage = Arc::new(MemoryStorage::new());
+            let manager = AdmissionWebhookManager::new(storage.clone());
+            let mut spec = json!({"validations": [{"expression": "true"}]});
+            if let Some(f) = fp {
+                spec["failurePolicy"] = json!(f);
+            }
+            storage
+                .create::<Value>(
+                    "/registry/validatingadmissionpolicies/nc",
+                    &json!({"metadata": {"name": "nc"}, "spec": spec}),
+                )
+                .await
+                .unwrap();
+            let gvk = GroupVersionKind {
+                group: "".into(),
+                version: "v1".into(),
+                kind: "ConfigMap".into(),
+            };
+            let cm = json!({"metadata": {"name": "t"}});
+            let r = manager
+                .run_validating_admission_policies_ext(
+                    &Operation::Create,
+                    &gvk,
+                    Some(&cm),
+                    None,
+                    Some("configmaps"),
+                    Some("default"),
+                )
+                .await;
+            assert_eq!(r.is_err(), denied, "failurePolicy {fp:?}: {r:?}");
+            if denied {
+                assert!(r.unwrap_err().to_string().contains("no match constraints"));
+            }
+        }
     }
 
     #[tokio::test]

@@ -3737,6 +3737,21 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
 
 #[async_trait::async_trait]
 impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, S> {
+    async fn update_resource_claim(
+        &self,
+        claim: &kubernetes_rs_common::resources::ResourceClaim,
+    ) -> Result<kubernetes_rs_common::resources::ResourceClaim, crate::fwk::ClaimWriteError> {
+        use crate::fwk::ClaimWriteError;
+        let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
+        self.data
+            .update_resource_claim(ns, &claim.metadata.name, claim)
+            .await
+            .map_err(|e| match e {
+                kubernetes_rs_common::Error::Conflict(m) => ClaimWriteError::Conflict(m),
+                e => ClaimWriteError::Other(e.to_string()),
+            })
+    }
+
     async fn update_resource_claim_status(
         &self,
         claim: &kubernetes_rs_common::resources::ResourceClaim,

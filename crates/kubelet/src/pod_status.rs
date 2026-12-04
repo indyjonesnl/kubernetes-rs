@@ -204,6 +204,9 @@ pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus
         allocated_resources: prior.and_then(|s| s.allocated_resources.clone()),
         resource_claim_statuses: prior.and_then(|s| s.resource_claim_statuses.clone()),
         nominated_node_name: prior.and_then(|s| s.nominated_node_name.clone()),
+        resources: prior.and_then(|s| s.resources.clone()),
+        extended_resource_claim_status: prior
+            .and_then(|s| s.extended_resource_claim_status.clone()),
         host_ip: input.host_ip,
         host_i_ps: input.host_ips,
         pod_ip: input.pod_ip,
@@ -215,7 +218,6 @@ pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus
         observed_generation: pod.metadata.generation,
         qos_class: input.qos_class,
         start_time: Some(input.start_time),
-        ..Default::default()
     }
 }
 

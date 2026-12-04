@@ -31,6 +31,7 @@ fn fake_machine(root: &Path, cpus: u32) {
         "proc/meminfo",
         "MemTotal:        2048000 kB\nMemFree: 1 kB\nSwapTotal:       1024 kB\n",
     );
+    put(root, "proc/cpuinfo", "");
     put(root, "etc/machine-id", "mid\n");
     put(root, "proc/sys/kernel/random/boot_id", "boot\n");
     put(root, "sys/class/dmi/id/product_uuid", "uuid\n");
@@ -456,4 +457,96 @@ fn node_capacity_info_build_uses_max_pods_and_pods_per_core() {
     // podsPerCore capped by maxPods.
     let info = NodeCapacityInfo::build(d.path(), 3, 2);
     assert_eq!(info.capacity["pods"], "3");
+}
+
+/// `GetPhysicalCores` / `GetSockets` (machine.go:72-98): unique `core id` and
+/// `physical id` lines of `/proc/cpuinfo` — the same core id on two sockets
+/// counts once, as the regexp match text is what is made unique.
+#[test]
+fn physical_cores_and_sockets_from_proc_cpuinfo() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 4);
+    put(
+        d.path(),
+        "proc/cpuinfo",
+        "processor\t: 0\nphysical id\t: 0\ncore id\t\t: 0\n\n\
+         processor\t: 1\nphysical id\t: 0\ncore id\t\t: 1\n\n\
+         processor\t: 2\nphysical id\t: 1\ncore id\t\t: 0\n\n\
+         processor\t: 3\nphysical id\t: 1\ncore id\t\t: 1\n",
+    );
+    let m = read_machine_info(d.path()).unwrap();
+    assert_eq!(m.num_physical_cores, 2);
+    assert_eq!(m.num_sockets, 2);
+}
+
+/// Without `core id` / `physical id` in `/proc/cpuinfo` (arm) both fall back
+/// to the unique sysfs topology values (`GetUniqueCPUPropertyCount`).
+#[test]
+fn physical_cores_and_sockets_fall_back_to_sysfs() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 4);
+    for (i, (core, pkg)) in [(0, 0), (1, 0), (0, 1), (1, 1)].iter().enumerate() {
+        put(
+            d.path(),
+            &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+            &format!("{core}\n"),
+        );
+        put(
+            d.path(),
+            &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+            &format!("{pkg}\n"),
+        );
+    }
+    let m = read_machine_info(d.path()).unwrap();
+    // `<core_id>_<package_id>` pairs are unique per socket here.
+    assert_eq!(m.num_physical_cores, 4);
+    assert_eq!(m.num_sockets, 2);
+
+    // An offline CPU is skipped.
+    put(d.path(), "sys/devices/system/cpu/online", "0-2\n");
+    assert_eq!(read_machine_info(d.path()).unwrap().num_physical_cores, 3);
+}
+
+/// `GetMachineMemoryByType` (machine.go:154-200) over EDAC `mc*/dimm*`.
+#[test]
+fn memory_by_type_from_edac() {
+    let d = tempfile::tempdir().unwrap();
+    fake_machine(d.path(), 2);
+    // No EDAC directory (arm): empty, not an error.
+    assert!(read_machine_info(d.path())
+        .unwrap()
+        .memory_by_type
+        .is_empty());
+    for (mc, dimm, ty, mb) in [
+        ("mc0", "dimm0", "DDR4", "8192"),
+        ("mc0", "dimm1", "DDR4", "8192"),
+        ("mc1", "dimm0", "DDR3", "4096"),
+    ] {
+        let base = format!("sys/devices/system/edac/mc/{mc}/{dimm}");
+        put(
+            d.path(),
+            &format!("{base}/dimm_mem_type"),
+            &format!("{ty}\n"),
+        );
+        put(d.path(), &format!("{base}/size"), &format!("{mb}\n"));
+    }
+    let m = read_machine_info(d.path()).unwrap();
+    assert_eq!(
+        m.memory_by_type["DDR4"],
+        MemoryInfo {
+            capacity: 16384 * 1024 * 1024,
+            dimm_count: 2
+        }
+    );
+    assert_eq!(
+        m.memory_by_type["DDR3"],
+        MemoryInfo {
+            capacity: 4096 * 1024 * 1024,
+            dimm_count: 1
+        }
+    );
+    assert_eq!(
+        m.timestamp_ms, 0,
+        "kubelet.go:679 clears MachineInfo.Timestamp"
+    );
 }

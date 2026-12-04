@@ -722,6 +722,160 @@
   ]
  },
  {
+  "id": "cn-printable-star",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "*.example",
+    "enc": "printable"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-printable-amp",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "a&b",
+    "enc": "printable"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-utf8-nul",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "utf8",
+    "hex": "6100620063"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-plain",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "00610062"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-trailing-nul",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "006100620000"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-embedded-nul",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "006100000062"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-odd-length",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "006100"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-surrogate",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061d800"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-noncharacter-fffe",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061fffe"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-noncharacter-ffff",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061ffff"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-noncharacter-fdd0",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061fdd0"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-noncharacter-fdef",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061fdef"
+   }
+  ],
+  "allowed": []
+ },
+ {
+  "id": "cn-bmp-fdcf-allowed",
+  "attrs": [
+   {
+    "t": "cn",
+    "v": "",
+    "enc": "bmp",
+    "hex": "0061fdcf"
+   }
+  ],
+  "allowed": []
+ },
+ {
   "id": "allowed-no-cn-unrestricted",
   "attrs": [
    {

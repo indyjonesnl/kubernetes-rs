@@ -139,6 +139,16 @@ struct Args {
     #[arg(long = "token-cleaner-controller", default_value_t = false)]
     token_cleaner_controller: bool,
 
+    /// Run the SELinux warning controller (`selinux-warning-controller`): a
+    /// warning event and metric when two pods share a volume with conflicting
+    /// SELinux labels. Upstream registers it `isDisabledByDefault: true`
+    /// (cmd/kube-controller-manager/app/core.go:1107-1120) and requires the
+    /// `SELinuxChangePolicy` feature gate (`feature_gates_enabled()`,
+    /// controllers/selinux_warning/mod.rs), so it is opt-in here too; same
+    /// flag as the standalone controller-manager.
+    #[arg(long = "selinux-warning-controller", default_value_t = false)]
+    selinux_warning_controller: bool,
+
     /// Node name for the embedded kubelet
     #[arg(long, default_value = "node-1")]
     node_name: String,
@@ -512,7 +522,10 @@ async fn async_main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Storage: etcd at {:?}", endpoints);
-            StorageConfig::Etcd { endpoints }
+            StorageConfig::Etcd {
+                endpoints,
+                tls: None,
+            }
         }
         #[cfg(feature = "redis")]
         "redis" => {
@@ -662,7 +675,7 @@ async fn async_main() -> Result<()> {
         csi_attachers,
         attach_detach_controller: args.attach_detach_controller,
         bootstrap_signer_controller: args.bootstrap_signer_controller,
-        selinux_warning_controller: false,
+        selinux_warning_controller: args.selinux_warning_controller,
         terminated_pod_gc_threshold:
             kubernetes_rs_controller_manager::controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
         token_cleaner_controller: args.token_cleaner_controller,
@@ -1079,5 +1092,27 @@ mod worker_threads_tests {
     fn env_override_is_left_to_tokio() {
         assert_eq!(default_worker_threads(Some("64".into()), 4), None);
         assert_eq!(default_worker_threads(Some("".into()), 4), None);
+    }
+}
+
+#[cfg(test)]
+mod selinux_warning_controller_flag_tests {
+    use super::*;
+
+    /// The flag defaults to off, matching upstream's
+    /// `isDisabledByDefault: true` (cmd/kube-controller-manager/app/core.go:1107).
+    #[test]
+    fn defaults_to_false() {
+        let a = Args::try_parse_from(["kubernetes-rs"]).unwrap();
+        assert!(!a.selinux_warning_controller);
+    }
+
+    /// The flag opts the embedded controller in — same spelling and default
+    /// as the standalone controller-manager binary. `cm_config` is built from
+    /// these args (`selinux_warning_controller: args.selinux_warning_controller`).
+    #[test]
+    fn flag_opts_in() {
+        let a = Args::try_parse_from(["kubernetes-rs", "--selinux-warning-controller"]).unwrap();
+        assert!(a.selinux_warning_controller);
     }
 }

@@ -5,3 +5,5 @@
 self-hosted-runner:
   labels:
     - kubernetes-rs
+    - ci-ram-4gb
+    - ci-ram-16gb

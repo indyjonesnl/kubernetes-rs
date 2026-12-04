@@ -218,7 +218,15 @@ pub async fn list_certificate_signing_requests(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "certificates.k8s.io",
+            "v1",
+            "CertificateSigningRequest",
+        ),
+    )?;
 
     let mut list = List::new(
         "CertificateSigningRequestList",

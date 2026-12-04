@@ -8,6 +8,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -27,7 +28,10 @@ import (
 type Attr struct {
 	T   string `json:"t"`   // cn | o | ou | c | uid
 	V   string `json:"v"`
-	Enc string `json:"enc"` // utf8 | printable | ia5 | int
+	Enc string `json:"enc"` // utf8 | printable | ia5 | int | bmp
+	// Hex, when set, is the attribute's raw content bytes (hex) instead of V,
+	// for strings that JSON text cannot carry (NUL, BMP code units).
+	Hex string `json:"hex,omitempty"`
 }
 
 type Case struct {
@@ -87,13 +91,22 @@ func main() {
 		var seq pkix.RDNSequence
 		for _, a := range c.Attrs {
 			var v interface{}
+			content := []byte(a.V)
+			if a.Hex != "" {
+				var herr error
+				if content, herr = hex.DecodeString(a.Hex); herr != nil {
+					panic(herr)
+				}
+			}
 			switch a.Enc {
 			case "utf8":
-				v = asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(a.V)}
+				v = asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: content}
 			case "printable":
-				v = asn1.RawValue{Tag: asn1.TagPrintableString, Bytes: []byte(a.V)}
+				v = asn1.RawValue{Tag: asn1.TagPrintableString, Bytes: content}
 			case "ia5":
-				v = asn1.RawValue{Tag: asn1.TagIA5String, Bytes: []byte(a.V)}
+				v = asn1.RawValue{Tag: asn1.TagIA5String, Bytes: content}
+			case "bmp":
+				v = asn1.RawValue{Tag: asn1.TagBMPString, Bytes: content}
 			case "int":
 				v = 5
 			default:

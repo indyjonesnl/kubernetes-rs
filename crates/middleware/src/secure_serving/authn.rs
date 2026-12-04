@@ -539,24 +539,35 @@ fn reject_unsupported_name_strings(
                 let ok = match tag {
                     // T61String: any bytes.
                     20 => true,
-                    // PrintableString (isPrintable, no '*' / '&').
-                    19 => d
-                        .iter()
-                        .all(|b| b.is_ascii_alphanumeric() || b" '()+,-./:=?".contains(b)),
-                    // UTF8String: valid UTF-8, no NUL.
-                    12 => std::str::from_utf8(d).is_ok_and(|s| !s.contains('\0')),
+                    // PrintableString: Go's `isPrintable` (parser.go), which
+                    // also admits '*' and '&' despite X.680.
+                    19 => d.iter().all(|b| {
+                        b.is_ascii_alphanumeric() || b" '()+,-./:=?*&".contains(b)
+                    }),
+                    // UTF8String: `utf8.Valid` only (NUL is allowed).
+                    12 => std::str::from_utf8(d).is_ok(),
                     // IA5String: 7-bit.
                     22 => d.is_ascii(),
                     // NumericString.
                     18 => d.iter().all(|b| b.is_ascii_digit() || *b == b' '),
-                    // BMPString: even length, valid UTF-16, no NUL.
+                    // BMPString (parser.go parseASN1String): even length, one
+                    // trailing U+0000 terminator stripped, then every code
+                    // point must be neither a noncharacter (0xFFFE, 0xFFFF,
+                    // 0xFDD0..=0xFDEF) nor a surrogate (0xD800..=0xDFFF). An
+                    // embedded NUL is accepted.
                     30 => {
                         d.len() % 2 == 0 && {
-                            let u: Vec<u16> = d
-                                .chunks(2)
-                                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                                .collect();
-                            String::from_utf16(&u).is_ok_and(|s| !s.contains('\0'))
+                            let d = match d {
+                                [rest @ .., 0, 0] => rest,
+                                _ => d,
+                            };
+                            d.chunks(2).all(|c| {
+                                let point = u16::from_be_bytes([c[0], c[1]]);
+                                !(point == 0xfffe
+                                    || point == 0xffff
+                                    || (0xfdd0..=0xfdef).contains(&point)
+                                    || (0xd800..=0xdfff).contains(&point))
+                            })
                         }
                     }
                     _ => {
@@ -576,15 +587,40 @@ fn reject_unsupported_name_strings(
     Ok(())
 }
 
+/// The string `parseASN1String` (crypto/x509/parser.go) returns for an
+/// attribute value that already passed [`reject_unsupported_name_strings`]:
+/// T61String is read as Latin-1, BMPString as UTF-16 after the one trailing
+/// U+0000 terminator is dropped; the other types are their own bytes.
+/// `None` for a type `x509-parser` cannot read as text (an INTEGER, say).
+fn go_attr_string(atv: &x509_parser::x509::AttributeTypeAndValue) -> Option<String> {
+    let v = atv.attr_value();
+    match v.tag().0 {
+        20 => Some(v.data.iter().map(|b| char::from(*b)).collect()),
+        30 => {
+            let d = match v.data {
+                [rest @ .., 0, 0] => rest,
+                d => d,
+            };
+            let units: Vec<u16> = d
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
+                .collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        _ => atv.as_str().ok().map(String::from),
+    }
+}
+
 /// `pkix.Name.CommonName` as filled by `FillFromRDNSequence`: every CN attribute
 /// overwrites the previous one, so the last one wins.
 fn subject_common_name(subject: &x509_parser::x509::X509Name) -> String {
     subject
         .iter_common_name()
-        .filter_map(|a| a.as_str().ok())
+        .filter_map(go_attr_string)
         .last()
-        .unwrap_or("")
-        .to_string()
+        .unwrap_or_default()
 }
 
 /// `x509.UserConversion` = `CommonNameUserConversion` (x509.go:279-302),
@@ -613,9 +649,9 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
     for rdn in subject.iter() {
         for atv in rdn.iter() {
             if atv.attr_type().to_id_string() == X509_UID_OID {
-                match atv.as_str() {
-                    Ok(s) => uids.push(s.to_string()),
-                    Err(_) => return Err("unable to parse UID into a string".into()),
+                match go_attr_string(atv) {
+                    Some(s) => uids.push(s),
+                    None => return Err("unable to parse UID into a string".into()),
                 }
             }
         }
@@ -634,7 +670,7 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
     };
     let groups = subject
         .iter_organization()
-        .filter_map(|a| a.as_str().ok().map(String::from))
+        .filter_map(go_attr_string)
         .collect();
     Ok(Some(Response {
         user: UserInfo {

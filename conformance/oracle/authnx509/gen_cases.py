@@ -5,8 +5,11 @@ import json, random, sys
 cases = []
 
 
-def A(t, v, enc="utf8"):
-    return {"t": t, "v": v, "enc": enc}
+def A(t, v, enc="utf8", hex=None):
+    a = {"t": t, "v": v, "enc": enc}
+    if hex is not None:
+        a["hex"] = hex
+    return a
 
 
 def add(cid, attrs, allowed=None):
@@ -57,6 +60,20 @@ for i, (allowed, cn) in enumerate([
 add("allowed-two-cn-last-wins", [A("cn", "first"), A("cn", "second")], ["second"])
 add("allowed-two-cn-first-listed", [A("cn", "first"), A("cn", "second")], ["first"])
 add("allowed-no-cn-restricted", [A("o", "dev")], ["a"])
+# crypto/x509 parseASN1String: raw-content string cases (parser.go, go1.25).
+add("cn-printable-star", [A("cn", "*.example", "printable")])
+add("cn-printable-amp", [A("cn", "a&b", "printable")])
+add("cn-utf8-nul", [A("cn", "", "utf8", "6100620063")])
+add("cn-bmp-plain", [A("cn", "", "bmp", "00610062")])
+add("cn-bmp-trailing-nul", [A("cn", "", "bmp", "006100620000")])
+add("cn-bmp-embedded-nul", [A("cn", "", "bmp", "006100000062")])
+add("cn-bmp-odd-length", [A("cn", "", "bmp", "006100")])
+add("cn-bmp-surrogate", [A("cn", "", "bmp", "0061d800")])
+add("cn-bmp-noncharacter-fffe", [A("cn", "", "bmp", "0061fffe")])
+add("cn-bmp-noncharacter-ffff", [A("cn", "", "bmp", "0061ffff")])
+add("cn-bmp-noncharacter-fdd0", [A("cn", "", "bmp", "0061fdd0")])
+add("cn-bmp-noncharacter-fdef", [A("cn", "", "bmp", "0061fdef")])
+add("cn-bmp-fdcf-allowed", [A("cn", "", "bmp", "0061fdcf")])
 add("allowed-no-cn-unrestricted", [A("o", "dev")], [])
 
 rng = random.Random(4824)

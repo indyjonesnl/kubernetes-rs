@@ -551,6 +551,138 @@
   "verifySubject": "x509: subject with cn= is not in the allowed list"
  },
  {
+  "der": "MIHWMIGJoAMCAQICAQEwBQYDK2VwMBQxEjAQBgNVBAMTCSouZXhhbXBsZTAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowFDESMBAGA1UEAxMJKi5leGFtcGxlMCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ikwBQYDK2VwA0EABWp0W7WAd/2s+jkx179Hi4tYzC6VhFX52i5a2EzOhHCAoqMWzjEG/ElJ+WfGOwH/ATvln41t7vQb7Pg2o9e+Cw==",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=4384fbf56eb9fc6885091e3b74c4567d90b37fb73a65fba0972eb88474700ca8"
+   ]
+  },
+  "groups": [],
+  "id": "cn-printable-star",
+  "ok": true,
+  "user": "*.example"
+ },
+ {
+  "der": "MIHJMH2gAwIBAgIBATAFBgMrZXAwDjEMMAoGA1UEAxMDYSZiMCAXDTcwMDEwMTAwMDAwMFoYDzIxMDAwMTAxMDAwMDAwWjAOMQwwCgYDVQQDEwNhJmIwKjAFBgMrZXADIQA7aie8zrakLWKjqNAqbw1zZTIVdx3iQ6Y6wEihi1naKTAFBgMrZXADQQBlleC0OUiJ46T6qel8Wx1YZE4mYqDNVGXYX544DDRnxOjnzEzaHwp8OMdyWZf6S4jDA6Btugoz0wIj38fJwlkJ",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=7e21f8ba6c2ad41d32b755de6576e4070148cd6d45250e6a593cc3c89d417cca"
+   ]
+  },
+  "groups": [],
+  "id": "cn-printable-amp",
+  "ok": true,
+  "user": "a&b"
+ },
+ {
+  "der": "MIHOMIGBoAMCAQICAQEwBQYDK2VwMBAxDjAMBgNVBAMMBWEAYgBjMCAXDTcwMDEwMTAwMDAwMFoYDzIxMDAwMTAxMDAwMDAwWjAQMQ4wDAYDVQQDDAVhAGIAYzAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBALNvyrEs1HOK5nUnpPk+CkhVSJvicVXqwq0FRYKsT3DIP7OTIY83M5EkFyU6muM3xY7CLVUsIXit6HiBjpndRwk=",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=7c419289306dac4639ebac7f03b77112e758535f5dee4bcff2ce82596b8ccdc3"
+   ]
+  },
+  "groups": [],
+  "id": "cn-utf8-nul",
+  "ok": true,
+  "user": "a\u0000b\u0000c"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGEAYjAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGEAYjAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBACS/jVji9aGOpGEfrODdJvG65ewny5zCHTQlyNCyoMPIh0zDyS+72tXXRlJU5qK8l8RkF4mM+H1tkKXj3pLg9w0=",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=cda4d90aea958670ec1949ea88d9bedfb62692c9090f302b7118e9fcf6ab82d4"
+   ]
+  },
+  "groups": [],
+  "id": "cn-bmp-plain",
+  "ok": true,
+  "user": "ab"
+ },
+ {
+  "der": "MIHQMIGDoAMCAQICAQEwBQYDK2VwMBExDzANBgNVBAMeBgBhAGIAADAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowETEPMA0GA1UEAx4GAGEAYgAAMCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ikwBQYDK2VwA0EAhUNR0uL2FJ96BMsnr7qRxnZw1X5SLAGL8wFPXxyzhOJKJoPX1G7btGpccTzDGVi2PPUmqrZUegfrhoU695iaBA==",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=5296ae9a063a29c5be73d6074d8ea00085a24223b5b5cc27106c4bbf8e68ac31"
+   ]
+  },
+  "groups": [],
+  "id": "cn-bmp-trailing-nul",
+  "ok": true,
+  "user": "ab"
+ },
+ {
+  "der": "MIHQMIGDoAMCAQICAQEwBQYDK2VwMBExDzANBgNVBAMeBgBhAAAAYjAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowETEPMA0GA1UEAx4GAGEAAABiMCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ikwBQYDK2VwA0EAzUu1SWfVWdmyv/v+HvGDtzfBRfSebuwMMD1AzEO1/t89S/VfNjHwOIyjwaUzO6QmpgmNWbuO1GdPmIpCjOCBBA==",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=f2a42cfb4fced6a3707674569b8b1f1073b81dbf6321fb8b4904d6c83e37ff1e"
+   ]
+  },
+  "groups": [],
+  "id": "cn-bmp-embedded-nul",
+  "ok": true,
+  "user": "a\u0000b"
+ },
+ {
+  "der": "MIHJMH2gAwIBAgIBATAFBgMrZXAwDjEMMAoGA1UEAx4DAGEAMCAXDTcwMDEwMTAwMDAwMFoYDzIxMDAwMTAxMDAwMDAwWjAOMQwwCgYDVQQDHgMAYQAwKjAFBgMrZXADIQA7aie8zrakLWKjqNAqbw1zZTIVdx3iQ6Y6wEihi1naKTAFBgMrZXADQQCfH8uhhLx3VeAn9dFROLu4HZecnt4oGHvVBA3cI3y7jgsIgnXSAajqUEg2kMC3d1qvkV+qiCTd1vzafsNB97IK",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-odd-length",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGHYADAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGHYADAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBACOR3Uq+Yz7l5F73nPobSQPLhnZkt/CsHBfnxE7fPXm02riyjhAYaP5SKT8xSjlvQhJlXzog3Z3/Ki3+tu34Awk=",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-surrogate",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGH//jAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGH//jAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBADThARaCO/G9U29P28YbYD2PC3dPQE5WQm2TgsQYtz2izL1gNZDMdq+B/GX9IhHmVnokqml9WkTtZXR3BEjJZwY=",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-noncharacter-fffe",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGH//zAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGH//zAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBAM2XdaszjGaap/AsCdzCm7Djf1KiMxEHQrmugzpsZuEtsCckj8d4QDBmLEBCcjRQtdZwT0vhegtDfj4xgVrchgs=",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-noncharacter-ffff",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGH90DAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGH90DAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBAKP9bMzIt0p75toFvlV7fIr2vMzpoQUFv7pT968OiLQWScKwv8z5T0KIMXaEhXvVdPDisAoebaTu35S+Icr2rQE=",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-noncharacter-fdd0",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGH97zAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGH97zAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBAIpKZLRNYhT8/+lyvxhZGl/ern3gz2knwIpkR0Zf0WIwiaJjyvcepN/V8ZIt1FaCxzdyCJL8FGvQqUnlg2jcsA4=",
+  "extra": {},
+  "groups": [],
+  "id": "cn-bmp-noncharacter-fdef",
+  "ok": false,
+  "parseError": "x509: invalid RDNSequence: invalid attribute value: invalid BMPString"
+ },
+ {
+  "der": "MIHLMH+gAwIBAgIBATAFBgMrZXAwDzENMAsGA1UEAx4EAGH9zzAgFw03MDAxMDEwMDAwMDBaGA8yMTAwMDEwMTAwMDAwMFowDzENMAsGA1UEAx4EAGH9zzAqMAUGAytlcAMhADtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdopMAUGAytlcANBANFOoJyMhhmFX64qLGJYjWGYbAOF/JcO12xfPaYdy7+vzvr4uCfGnGVAVVzWlvV0s7OUT+DeQ3FhFFzI0Z8+mgc=",
+  "extra": {
+   "authentication.kubernetes.io/credential-id": [
+    "X509SHA256=080405f9e9add662de48a2d9a8ff6630e8f7996b886826a58508979f0a07125a"
+   ]
+  },
+  "groups": [],
+  "id": "cn-bmp-fdcf-allowed",
+  "ok": true,
+  "user": "a\ufdcf"
+ },
+ {
   "der": "MIHJMH2gAwIBAgIBATAFBgMrZXAwDjEMMAoGA1UECgwDZGV2MCAXDTcwMDEwMTAwMDAwMFoYDzIxMDAwMTAxMDAwMDAwWjAOMQwwCgYDVQQKDANkZXYwKjAFBgMrZXADIQA7aie8zrakLWKjqNAqbw1zZTIVdx3iQ6Y6wEihi1naKTAFBgMrZXADQQAyLUYH5Tb6XJT4fq7N7hYQGSe5yE/n2QIVAdQZg7HSpevKzF8tb8TE7zuCNgA6ln8fwR9uFFejVRQDNHNLOVsF",
   "extra": {},
   "groups": [],

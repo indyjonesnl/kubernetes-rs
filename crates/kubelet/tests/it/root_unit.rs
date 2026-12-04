@@ -29,6 +29,7 @@ mod kubelet;
 mod kubelet_config_oracle;
 mod labels;
 mod lifecycle;
+mod machine_metrics;
 mod node_ip;
 mod node_log_query;
 mod node_status;

@@ -78,6 +78,7 @@ pub mod cache_watcher;
 pub mod fieldmanager;
 pub mod response;
 pub mod router;
+pub mod server_debug;
 pub mod ssa;
 pub mod startup;
 pub mod state;
@@ -209,6 +210,10 @@ pub struct ApiServerConfig {
     pub tls_self_signed: bool,
     pub tls_san: String,
     pub skip_auth: bool,
+    /// `--anonymous-auth` (authentication.go:359, :600): when false,
+    /// unauthenticated requests are rejected with 401 instead of being
+    /// admitted as `system:anonymous`. Upstream default: true.
+    pub anonymous_enabled: bool,
     /// `--authorization-mode`; empty means the default `Node,RBAC` (#2854).
     pub authorization_mode: Vec<String>,
     /// `--authorization-policy-file` for ABAC mode.
@@ -393,6 +398,7 @@ impl Default for ApiServerConfig {
             tls_self_signed: false,
             tls_san: "localhost,127.0.0.1".to_string(),
             skip_auth: true,
+            anonymous_enabled: true,
             authorization_mode: Vec::new(),
             authorization_policy_file: String::new(),
             authorization_webhook: Default::default(),
@@ -626,7 +632,8 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
         .with_crd_controllers(crd_controllers)
         .with_service_node_port_range(config.service_node_port_range)
         .with_event_ttl(config.event_ttl)
-        .with_prometheus_client(prom_client),
+        .with_prometheus_client(prom_client)
+        .with_anonymous_enabled(config.anonymous_enabled),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

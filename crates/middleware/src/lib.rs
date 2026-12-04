@@ -1501,7 +1501,11 @@ pub async fn normalize_content_type_middleware(
                 Err(resp) => return Err(resp),
             };
 
-            let json_body = decode_k8s_protobuf_request_body(&body_bytes);
+            // `errors.NewBadRequest(err.Error())` (handlers/create.go:105).
+            let json_body = match decode_k8s_protobuf_request_body(&body_bytes) {
+                Ok(b) => b,
+                Err(msg) => return Err(bad_request(&msg)),
+            };
 
             let mut new_request = Request::from_parts(parts, axum::body::Body::from(json_body));
             new_request.headers_mut().insert(
@@ -2553,93 +2557,127 @@ fn looks_like_k8s_resource_json(val: &serde_json::Value) -> bool {
     (has_api_version && has_kind) || (has_metadata_name && has_spec)
 }
 
+/// `Serializer.prefix` (`protobuf.go:84-85`): `k8s\0`, printed by `%v` as bytes.
+const K8S_PROTOBUF_PREFIX_ERR: &str =
+    "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]";
+
+/// The wire-level walk of the generated `runtime.Unknown.Unmarshal`
+/// (`apimachinery/pkg/runtime/generated.pb.go`): every field is read by its
+/// wire type, anything truncated is "unexpected EOF" and an unknown wire type
+/// is "proto: illegal wireType N". Field values are not interpreted.
+fn validate_unknown_wire_format(mut data: &[u8]) -> Result<(), String> {
+    fn varint(data: &mut &[u8]) -> Result<u64, String> {
+        let mut v: u64 = 0;
+        for shift in (0..64).step_by(7) {
+            let (&b, rest) = data.split_first().ok_or("unexpected EOF")?;
+            *data = rest;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err("proto: integer overflow".to_string())
+    }
+    while !data.is_empty() {
+        let tag = varint(&mut data)?;
+        let (field, wire) = (tag >> 3, tag & 7);
+        if field == 0 {
+            return Err(format!(
+                "proto: Unknown: illegal tag {field} (wire type {wire})"
+            ));
+        }
+        match wire {
+            0 => {
+                varint(&mut data)?;
+            }
+            1 | 5 => {
+                let n = if wire == 1 { 8 } else { 4 };
+                if data.len() < n {
+                    return Err("unexpected EOF".to_string());
+                }
+                data = &data[n..];
+            }
+            2 => {
+                let len = usize::try_from(varint(&mut data)?)
+                    .map_err(|_| "proto: negative length found during unmarshaling".to_string())?;
+                if len > data.len() {
+                    return Err("unexpected EOF".to_string());
+                }
+                data = &data[len..];
+            }
+            w => return Err(format!("proto: illegal wireType {w}")),
+        }
+    }
+    Ok(())
+}
+
 /// Decode a `Content-Type: application/vnd.kubernetes.protobuf` request body to
 /// JSON bytes. This is the exact cascade the request middleware runs, factored
 /// out as a pure function so it can be exercised directly (see the roundtrip
-/// fuzz harness in `tests/protobuf_roundtrip_fuzz.rs`):
+/// fuzz harness in `tests/protobuf_roundtrip_fuzz.rs`).
 ///
-/// 1. `k8s\0` envelope → try to extract literal JSON from the `raw` field, else
+/// The envelope checks are `Serializer.Decode` (`apimachinery/pkg/runtime/
+/// serializer/protobuf/protobuf.go:115-137`): "empty data", a body without the
+/// `k8s\0` prefix, "empty body", and a malformed `Unknown`. The handlers turn
+/// the error into a 400 (`handlers/create.go:105`, `update.go`
+/// `errors.NewBadRequest(err.Error())`). After them:
+///
+/// 1. extract literal JSON from the `raw` field, else
 /// 2. the schema-registry protobuf decoder (handles every registered kind), else
 /// 3. the CRD-specific protobuf decoder, else
-/// 4. brace-scan / TypeMeta reconstruction as a last resort.
+/// 4. an error. There is no brace-scan or TypeMeta-only `{}` fallback: a body
+///    that cannot be decoded is rejected rather than stored as an empty object.
 ///
-/// A non-enveloped body that is already JSON is passed through; anything else
-/// falls back to a brace scan. Issue #495 lived in step 1's fallback, which is
-/// why having this path under test matters.
-pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Vec<u8> {
-    if body_bytes.starts_with(b"k8s\0") {
-        // K8s protobuf envelope — extract the JSON from the `raw` field.
-        if let Some(json) = extract_json_from_k8s_protobuf(body_bytes) {
-            return json;
-        }
-        // Extraction failed — the `raw` field contains native protobuf, not JSON.
-        // First try the structured protobuf-to-JSON decoder.
-        // Then fall back to brace-scanning, but always validate the result.
-        use std::fmt::Write as _;
-        let mut hex_preview = String::with_capacity(80 * 3);
-        for b in body_bytes.iter().skip(4).take(80) {
-            let _ = write!(hex_preview, "{:02x} ", b);
-        }
-        if hex_preview.ends_with(' ') {
-            hex_preview.pop();
-        }
-        debug!(
-            "Protobuf body has no JSON in raw field ({} bytes). Hex after k8s\\0: {}",
-            body_bytes.len(),
-            hex_preview
-        );
-
-        // Try the generic proto schema-based decoder first.
-        // This handles ALL standard K8s types (Deployment, Pod, Service, etc.)
-        // by using field number → name mappings from the K8s .proto definitions.
-        if let Some(json_bytes) = PROTO_REGISTRY.decode_k8s_resource(body_bytes) {
-            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                info!(
-                    "Decoded K8s protobuf via schema registry ({} bytes)",
-                    json_bytes.len()
-                );
-                return json_bytes;
-            }
-            warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
-            // Fall through to CRD-specific decoder
-            if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
-                if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                    info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
-                    return json_bytes;
-                }
-            }
-            return try_brace_scan_or_type_meta(body_bytes);
-        }
-        // Schema-based decode returned None (unknown kind) — try CRD decoder
-        if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
-            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
-                return json_bytes;
-            }
-            warn!("Decoded protobuf produced invalid JSON, trying brace scan");
-        }
-        // Both decoders failed — try brace scan, then TypeMeta
-        try_brace_scan_or_type_meta(body_bytes)
-    } else if body_bytes.starts_with(b"{") || body_bytes.starts_with(b"[") {
-        // Already JSON despite protobuf Content-Type
-        body_bytes.to_vec()
-    } else {
-        // Unknown binary format — might be K8s protobuf without k8s\0 magic,
-        // or CBOR, or another encoding.
-        // Try brace scan but validate the result is actual JSON.
-        for i in 0..body_bytes.len() {
-            if body_bytes[i] == b'{' {
-                // Try to extract a balanced JSON object
-                if let Some(c) = scan_balanced_braces(&body_bytes[i..]) {
-                    if serde_json::from_slice::<serde_json::Value>(&c).is_ok() {
-                        return c;
-                    }
-                }
-                // This `{` wasn't valid JSON start, try next one
-            }
-        }
-        b"{}".to_vec()
+/// DEVIATIONS: (a) a body that is already JSON (`{`/`[`) is still passed
+/// through despite the protobuf Content-Type, as before; upstream rejects it.
+/// (b) upstream's missing `kind`/`apiVersion` errors are not raised here: the
+/// handlers default them from the request scope (`copyKindDefaults` with the
+/// scope's GVK), which the later decoders do. (c) The final decode failure
+/// message is not upstream's, because the per-kind generated `Unmarshal`
+/// errors are not reproduced by the schema decoder yet.
+pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if body_bytes.is_empty() {
+        return Err("empty data".to_string());
     }
+    if body_bytes.starts_with(b"{") || body_bytes.starts_with(b"[") {
+        // Already JSON despite protobuf Content-Type (deviation (a)).
+        return Ok(body_bytes.to_vec());
+    }
+    if !body_bytes.starts_with(b"k8s\0") {
+        return Err(K8S_PROTOBUF_PREFIX_ERR.to_string());
+    }
+    if body_bytes.len() == 4 {
+        return Err("empty body".to_string());
+    }
+    validate_unknown_wire_format(&body_bytes[4..])?;
+
+    // K8s protobuf envelope — extract the JSON from the `raw` field.
+    if let Some(json) = extract_json_from_k8s_protobuf(body_bytes) {
+        return Ok(json);
+    }
+    // Extraction failed — the `raw` field contains native protobuf, not JSON.
+    // The generic proto schema-based decoder handles ALL standard K8s types
+    // (Deployment, Pod, Service, etc.) from the field number -> name mappings
+    // of the K8s .proto definitions.
+    if let Some(json_bytes) = PROTO_REGISTRY.decode_k8s_resource(body_bytes) {
+        if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+            info!(
+                "Decoded K8s protobuf via schema registry ({} bytes)",
+                json_bytes.len()
+            );
+            return Ok(json_bytes);
+        }
+        warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
+    }
+    // Unknown kind (or invalid schema output) — try the CRD decoder.
+    if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
+        if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+            info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
+            return Ok(json_bytes);
+        }
+        warn!("Decoded protobuf produced invalid JSON");
+    }
+    Err("unable to decode the protobuf request body".to_string())
 }
 
 /// Extract TypeMeta (apiVersion, kind) from a K8s protobuf envelope.

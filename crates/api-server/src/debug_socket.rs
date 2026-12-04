@@ -211,11 +211,32 @@ pub fn install_routes(
         )
 }
 
+/// Go's `os.Remove` (`os/file_unix.go`): `unlink`, then `rmdir`, so an empty
+/// directory at the path is removed too. Like Go, the `unlink` error wins unless
+/// it was `ENOTDIR`, in which case the `rmdir` error is reported.
+fn os_remove(path: &str) -> std::io::Result<()> {
+    let e1 = match std::fs::remove_file(path) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    match std::fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e2) => {
+            // `if e1 != syscall.ENOTDIR { e = e1 }`
+            if e1.raw_os_error() != Some(20) {
+                Err(e1)
+            } else {
+                Err(e2)
+            }
+        }
+    }
+}
+
 /// `DebugSocket::RunWithContext` (debugsocket.go:75-92). Serves until the task
 /// is aborted (process exit); an unrecoverable setup error (removing a stale
 /// path that is not a socket, or failing to bind) is returned.
 pub async fn run_debug_socket(path: &str, app: Router) -> Result<()> {
-    if let Err(e) = std::fs::remove_file(path) {
+    if let Err(e) = os_remove(path) {
         if e.kind() != std::io::ErrorKind::NotFound {
             return Err(anyhow::anyhow!("failed to remove ({path}): {e}"));
         }

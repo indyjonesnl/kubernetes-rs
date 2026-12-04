@@ -249,7 +249,8 @@ full flags configurable<br>
     async fn refuses_a_path_that_cannot_be_removed() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("apiserver.sock");
-        std::fs::create_dir(&sock).unwrap(); // remove_file must fail
+        std::fs::create_dir(&sock).unwrap();
+        std::fs::write(sock.join("keep"), b"x").unwrap(); // non-empty: os.Remove fails
         let app = build_debug_socket_router(false);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
@@ -259,6 +260,29 @@ full flags configurable<br>
         .expect("timed out");
         let e = result.unwrap_err();
         assert!(e.to_string().contains("failed to remove"), "{e}");
+    }
+
+    /// `os.Remove` removes an empty directory (unlink fails, rmdir succeeds),
+    /// so the socket then binds there.
+    #[tokio::test]
+    async fn an_empty_directory_at_the_path_is_removed_like_os_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("apiserver.sock");
+        std::fs::create_dir(&sock).unwrap();
+        let app = build_debug_socket_router(false);
+        let path = sock.to_string_lossy().into_owned();
+        let task = tokio::spawn(async move { run_debug_socket(&path, app).await });
+        for _ in 0..50 {
+            if std::os::unix::fs::FileTypeExt::is_socket(
+                &std::fs::metadata(&sock).unwrap().file_type(),
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let ft = std::fs::metadata(&sock).unwrap().file_type();
+        assert!(std::os::unix::fs::FileTypeExt::is_socket(&ft), "{ft:?}");
+        task.abort();
     }
 
     #[tokio::test]

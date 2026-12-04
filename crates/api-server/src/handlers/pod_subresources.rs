@@ -29,33 +29,6 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tracing::{debug, info};
 
-/// Simple percent-decoding for URL query parameters
-fn percent_decode_str(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let hi = chars.next().unwrap_or(b'0');
-            let lo = chars.next().unwrap_or(b'0');
-            let hex = [hi, lo];
-            if let Ok(s) = std::str::from_utf8(&hex) {
-                if let Ok(val) = u8::from_str_radix(s, 16) {
-                    result.push(val as char);
-                    continue;
-                }
-            }
-            result.push('%');
-            result.push(hi as char);
-            result.push(lo as char);
-        } else if b == b'+' {
-            result.push(' ');
-        } else {
-            result.push(b as char);
-        }
-    }
-    result
-}
-
 #[derive(Debug, Deserialize)]
 pub struct ExecQuery {
     /// Container in which to execute the command
@@ -103,22 +76,23 @@ pub fn parse_exec_query(raw_query: &str) -> ExecQuery {
             *flag = kubernetes_rs_common::query::k8s_query_bool(value);
         }
     };
-    for pair in raw_query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            let value = percent_decode_str(value);
-            match key {
-                "command" => command.push(value),
-                "container" => {
-                    if container.is_none() {
-                        container = Some(value);
-                    }
+    // Go's `url.ParseQuery`: keys AND values are decoded and a bare key
+    // (`?stdin`) is the key with an empty value, which the bool conversion
+    // reads as true.
+    for (key, value) in url::form_urlencoded::parse(raw_query.as_bytes()) {
+        let value = value.into_owned();
+        match key.as_ref() {
+            "command" => command.push(value),
+            "container" => {
+                if container.is_none() {
+                    container = Some(value);
                 }
-                "stdin" => first(0, &mut stdin, &value),
-                "stdout" => first(1, &mut stdout, &value),
-                "stderr" => first(2, &mut stderr, &value),
-                "tty" => first(3, &mut tty, &value),
-                _ => {}
             }
+            "stdin" => first(0, &mut stdin, &value),
+            "stdout" => first(1, &mut stdout, &value),
+            "stderr" => first(2, &mut stderr, &value),
+            "tty" => first(3, &mut tty, &value),
+            _ => {}
         }
     }
     ExecQuery {
@@ -1488,6 +1462,20 @@ mod stream_query_tests {
         assert!(!q.stderr);
         assert!(!q.tty);
         assert_eq!(q.container.as_deref(), Some("a"));
+    }
+
+    /// Go's `url.ParseQuery`: a bare key is the key with an empty value
+    /// (true for the bool conversion) and keys are percent-decoded.
+    #[test]
+    fn bare_and_encoded_stream_keys_are_parsed_like_go() {
+        let q = parse_exec_query("stdin");
+        assert!(q.stdin);
+        let q = parse_exec_query("stdin&stdout=1");
+        assert!(q.stdin && q.stdout);
+        let q = parse_exec_query("%73tdin=1&stdout=1");
+        assert!(q.stdin && q.stdout);
+        let q = parse_exec_query("command=a%20b&command=c+d");
+        assert_eq!(q.command, vec!["a b", "c d"]);
     }
 
     #[test]

@@ -4,9 +4,9 @@
 //! (`Install`, `dumpPriorityLevels`, `dumpQueues`, `row`, `tabPrint`) and
 //! `fairqueuing/queueset/queueset.go` `Dump` (`queueSet.Dump(false)`).
 //!
-//! Slice 1: the two handlers that need only counts. `dump_requests` (row per
-//! request, `includeRequestDetails`) needs per-request digests the queueset
-//! does not retain yet and is tracked in the follow-up.
+//! `dump_requests` (`dumpRequests`, a row per request, `includeRequestDetails`
+//! adding user and `RequestInfo` columns) reads the per-request digests the
+//! queueset now retains (`QueueSet::dump_requests`, `queueSet.Dump(true)`).
 //!
 //! Output is the CSV-ish text upstream writes through
 //! `tabwriter.NewWriter(w, 8, 0, 1, ' ', 0)`: cells are joined with `",\t"`,
@@ -23,11 +23,15 @@ use crate::flow_control::FlowControlEngine;
 
 pub const DUMP_PRIORITY_LEVELS_PATH: &str = "/debug/api_priority_and_fairness/dump_priority_levels";
 pub const DUMP_QUEUES_PATH: &str = "/debug/api_priority_and_fairness/dump_queues";
+pub const DUMP_REQUESTS_PATH: &str = "/debug/api_priority_and_fairness/dump_requests";
+/// `queryIncludeRequestDetails` (apf_controller_debug.go:36).
+const QUERY_INCLUDE_REQUEST_DETAILS: &str = "includeRequestDetails";
 
 /// The dump source behind the debug routes (`configController`).
 pub trait ApfDebug: Send + Sync {
     fn dump_priority_levels(&self) -> String;
     fn dump_queues(&self) -> String;
+    fn dump_requests(&self, include_request_details: bool) -> String;
 }
 
 /// `cfgCtlr.Install(c)`: three `UnlistedHandleFunc` routes (here two). They
@@ -53,8 +57,22 @@ where
     S: Clone + Send + Sync + 'static,
 {
     let a = d.clone();
-    let b = d;
+    let b = d.clone();
+    let c = d;
     router
+        .route(
+            DUMP_REQUESTS_PATH,
+            get(move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+                let c = c.clone();
+                async move {
+                    // `len(r.URL.Query().Get(queryIncludeRequestDetails)) > 0`
+                    let include = url::form_urlencoded::parse(q.unwrap_or_default().as_bytes())
+                        .find(|(k, _)| k == QUERY_INCLUDE_REQUEST_DETAILS)
+                        .is_some_and(|(_, v)| !v.is_empty());
+                    text(c.dump_requests(include))
+                }
+            }),
+        )
         .route(
             DUMP_PRIORITY_LEVELS_PATH,
             get(move || {
@@ -204,11 +222,127 @@ impl<S: Storage> ApfDebug for FlowControlEngine<S> {
         }
         tab_format(&rows)
     }
+
+    /// `dumpRequests` (apf_controller_debug.go:127): a row per request, in
+    /// priority-level name order; with `includeRequestDetails` the user and
+    /// request-info columns follow.
+    fn dump_requests(&self, include_request_details: bool) -> String {
+        let config = self.config.read().unwrap().clone();
+        let mut head = vec![
+            "PriorityLevelName",
+            "FlowSchemaName",
+            "QueueIndex",
+            "RequestIndexInQueue",
+            "FlowDistingsher", // sic, as upstream spells it
+            "ArriveTime",
+            "InitialSeats",
+            "FinalSeats",
+            "AdditionalLatency",
+            "StartTime",
+        ];
+        if include_request_details {
+            head.extend([
+                "UserName",
+                "Verb",
+                "APIPath",
+                "Namespace",
+                "Name",
+                "APIVersion",
+                "Resource",
+                "SubResource",
+            ]);
+        }
+        let mut rows = vec![header(&head)];
+        let mut names: Vec<&String> = config.levels.keys().collect();
+        names.sort();
+        for name in names {
+            for d in config.levels[name]
+                .queues
+                .dump_requests(include_request_details)
+            {
+                let r = d.request;
+                let mut row = vec![
+                    name.clone(),
+                    r.matched_flow_schema,
+                    d.queue_index.to_string(),
+                    d.request_index.to_string(),
+                    r.flow_distinguisher,
+                    rfc3339_nano(Some(r.arrive_time)),
+                    r.initial_seats.to_string(),
+                    r.final_seats.to_string(),
+                    kubernetes_rs_common::go_duration::format_go_duration(r.additional_latency_ns),
+                    rfc3339_nano(r.start_time),
+                ];
+                if let Some(i) = r.info {
+                    row.extend([
+                        i.user_name,
+                        i.verb,
+                        i.path,
+                        i.namespace,
+                        i.name,
+                        // `schema.GroupVersion{Group, Version}.String()`
+                        group_version_string(&i.api_group, &i.api_version),
+                        i.resource,
+                        i.subresource,
+                    ]);
+                }
+                rows.push(row);
+            }
+        }
+        tab_format(&rows)
+    }
+}
+
+/// `time.Time.UTC().Format(time.RFC3339Nano)`: nanoseconds without trailing
+/// zeros; Go's zero time (a request that has not started) prints as
+/// `0001-01-01T00:00:00Z`.
+fn rfc3339_nano(t: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    let Some(t) = t else {
+        return "0001-01-01T00:00:00Z".to_string();
+    };
+    let s = t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    // `...:SS.nnnnnnnnnZ` -> trim trailing zeros of the fraction (and the dot).
+    let body = &s[..s.len() - 1];
+    if body.contains('.') {
+        format!("{}Z", body.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        s
+    }
+}
+
+/// `schema.GroupVersion.String()` (apimachinery runtime/schema/group_version.go).
+fn group_version_string(group: &str, version: &str) -> String {
+    if !group.is_empty() {
+        format!("{group}/{version}")
+    } else {
+        version.to_string()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Format(time.RFC3339Nano)` drops trailing zeros of the fraction (and
+    /// the dot when it is all zeros); Go's zero time is the unstarted case.
+    #[test]
+    fn rfc3339_nano_matches_go() {
+        use chrono::TimeZone;
+        let t = chrono::Utc
+            .timestamp_opt(1_700_000_000, 120_000_000)
+            .unwrap();
+        assert_eq!(rfc3339_nano(Some(t)), "2023-11-14T22:13:20.12Z");
+        let whole = chrono::Utc.timestamp_opt(1_700_000_000, 0).unwrap();
+        assert_eq!(rfc3339_nano(Some(whole)), "2023-11-14T22:13:20Z");
+        assert_eq!(rfc3339_nano(None), "0001-01-01T00:00:00Z");
+    }
+
+    /// `schema.GroupVersion.String()`: the core group has no prefix.
+    #[test]
+    fn group_version_string_matches_schema() {
+        assert_eq!(group_version_string("", "v1"), "v1");
+        assert_eq!(group_version_string("apps", "v1"), "apps/v1");
+    }
 
     /// `row` + `tabwriter(8, 0, 1, ' ')`: a short cell pads to the 8 minimum,
     /// a long one to its width plus the comma plus one space of padding.

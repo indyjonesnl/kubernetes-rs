@@ -400,6 +400,59 @@ mod tests {
         assert_eq!(qs.stats().seats_in_use, 0);
     }
 
+    /// `Dump(includeRequestDetails)` (queueset.go:996, types.go `dumpRequest`):
+    /// the executing request is `-1` in its queue, the waiting one has its
+    /// FIFO index, details only appear when asked for, and a waiting request
+    /// has no start time.
+    #[test]
+    fn dump_requests_reports_waiting_and_executing() {
+        let qs = QueueSet::new(
+            FakeClock::new(),
+            qcfg(1, 10, 1),
+            DispatchingConfig {
+                concurrency_limit: 1,
+            },
+        )
+        .unwrap();
+        let info = |verb: &str| RequestInfoDump {
+            user_name: "alice".into(),
+            verb: verb.into(),
+            path: "/api/v1/pods".into(),
+            resource: "pods".into(),
+            api_version: "v1".into(),
+            ..Default::default()
+        };
+        let _running = qs
+            .start_request_with_info(&we(1), 1, "", "fs", Some(info("list")))
+            .unwrap();
+        let _waiting = qs
+            .start_request_with_info(&we(1), 1, "", "fs", Some(info("get")))
+            .unwrap();
+
+        let plain = qs.dump_requests(false);
+        assert_eq!(plain.len(), 2);
+        assert!(plain.iter().all(|d| d.request.info.is_none()));
+        let waiting: Vec<_> = plain.iter().filter(|d| d.request_index >= 0).collect();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].queue_index, 0);
+        assert_eq!(waiting[0].request_index, 0);
+        assert!(waiting[0].request.start_time.is_none());
+        let executing: Vec<_> = plain.iter().filter(|d| d.request_index == -1).collect();
+        assert_eq!(executing.len(), 1);
+        assert!(executing[0].request.start_time.is_some());
+
+        let detailed = qs.dump_requests(true);
+        let verbs: Vec<_> = detailed
+            .iter()
+            .map(|d| d.request.info.as_ref().unwrap().verb.clone())
+            .collect();
+        assert!(verbs.contains(&"list".to_string()) && verbs.contains(&"get".to_string()));
+        assert_eq!(
+            detailed[0].request.info.as_ref().unwrap().user_name,
+            "alice"
+        );
+    }
+
     // ---- TestExampt / TestNoRestraint / baseline ----
 
     #[test]

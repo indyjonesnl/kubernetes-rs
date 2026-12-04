@@ -207,7 +207,7 @@ mod tests {
         let mut ids = vec![];
         for seats in [1u64, 2, 3] {
             let w = inner.complete_work_estimate(&we(seats));
-            let rid = inner.new_request("fs", "", Some(qid), w, false);
+            let rid = inner.new_request("fs", "", Some(qid), w, false, None);
             inner.enqueue_to_bound(qid, rid);
             ids.push((rid, w));
         }
@@ -256,7 +256,7 @@ mod tests {
                 initial_seats: *seats,
                 ..Default::default()
             });
-            let rid = inner.new_request("fs", "", Some(qid), w, false);
+            let rid = inner.new_request("fs", "", Some(qid), w, false, None);
             inner.enqueue_to_bound(qid, rid);
             // enqueue resets nextDispatchR for an empty queue; restore.
             let qpos = inner.queue_pos(qid).unwrap();

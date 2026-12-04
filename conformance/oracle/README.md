@@ -71,6 +71,13 @@ finds.
 | admission: webhook `rules`/objectSelector matchers, 5 built-in plugins, LimitRanger | P0 | partial (`admission/`, 1199 cases; NOT covered: webhook `matchPolicy`/namespaceSelector/match conditions, VAP matching, ResourceQuota, ServiceAccount, PodSecurity, Priority, PodTolerationRestriction, namespace lifecycle; see ORACLE.md) |
 | server-side apply field manager (`managedfields`: Apply/Update, managedFields, conflicts, force, caps) | P0 | done (`fieldmanager/`, 159 cases, 33 pinned divergences; Status rendering of conflicts, typed Go structs and version conversion not covered) |
 | Admission, field management, watch, discovery, REST storage, authn/z | P0-P1 | not started |
+| RBAC authorizer (RuleAllows, bindings, subjects) | P1 | done (`rbac/`, 942 cases, 0 pinned, #4795) |
+| RBAC escalation (ConfirmNoEscalation, bind, escalate, Covers) | P1 | done (`rbacesc/`, 2069 cases, 0 pinned, #4795/#4824) |
+| Node authorizer (graph relationships, selectors, static node rules) | P1 | done (`authznode/`, 3845 cases incl. populator event sequences, PCR edges and RulesFor, 0 pinned, #4795) |
+| Service-account authentication (JWT, ES256/384/512, key rotation, bound objects, audiences) and TokenReview | P1 | done (`authn/`, 226 cases, 0 pinned; OIDC/webhook not yet, #4828) |
+| SubjectAccessReview / LocalSubjectAccessReview / SelfSubjectAccessReview REST | P1 | done (`sar/`, 256 cases, see ORACLE.md, #4828) |
+| Request authenticators (front-proxy headers, anonymous, union, group adder) | P1 | done (`authnreq/`, 126 cases, 0 pinned) |
+| Bootstrap-token authenticator | P1 | done (`authnboot/`, 133 cases, 0 pinned) |
 | Aggregator, OpenAPI, CEL | P2 | not started |
 | kube-aggregator: APIService strategy/validation, availability sync, resolvers, sort order, autoregister | P2 | done for those pieces (`aggregator/`, 305 cases); proxy routing, `/apis` handlers, OpenAPI aggregation not covered |
 

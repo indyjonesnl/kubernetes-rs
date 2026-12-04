@@ -305,6 +305,81 @@ fn validate_certificate_authority(ca: &str, path: &str) -> Vec<String> {
     }
 }
 
+/// The base environment set the compiler is built from
+/// (`NewDefaultCompiler`: `environment.MustBaseEnvSet(DefaultCompatibilityVersion())`).
+fn base_env_set() -> &'static kubernetes_rs_common::cel_versions::EnvSet {
+    static SET: std::sync::OnceLock<kubernetes_rs_common::cel_versions::EnvSet> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        kubernetes_rs_common::cel_versions::EnvSet::must_base_env_set(
+            kubernetes_rs_common::cel_versions::default_compatibility_version(),
+        )
+    })
+}
+
+/// `compileClaimsCELExpression` / `compileUserCELExpression`
+/// (validation.go:625-640) with `convertCELErrorToValidationError`: the
+/// expression must parse, type-check in the `claims` / `user` environment and
+/// return the accessor's type. `Ok` carries the AST facts the validation
+/// reads (`usesEmailClaim`, `usesEmailVerifiedClaim`).
+fn compile_cel(
+    expr: &str,
+    path: &str,
+    var: &str,
+    return_type: kubernetes_rs_common::cel_authn::ReturnType,
+) -> Result<kubernetes_rs_common::cel_authn::Compiled, String> {
+    kubernetes_rs_common::cel_authn::compile(base_env_set(), var, expr, return_type)
+        .map_err(|detail| invalid(path, expr, &detail))
+}
+
+fn compile_claims(
+    expr: &str,
+    path: &str,
+    return_type: kubernetes_rs_common::cel_authn::ReturnType,
+) -> Result<kubernetes_rs_common::cel_authn::Compiled, String> {
+    compile_cel(
+        expr,
+        path,
+        kubernetes_rs_common::cel_authn::CLAIMS_VAR,
+        return_type,
+    )
+}
+
+/// `IsDomainPrefixedPath` (apimachinery validation.go:96-118): a non-empty
+/// RFC 1123 subdomain, `/`, then RFC 3986 path characters.
+fn domain_prefixed_path_errors(key: &str, path: &str) -> Vec<String> {
+    use kubernetes_rs_common::validation::metav1::{is_dns1123_subdomain, regex_error};
+    if key.is_empty() {
+        return vec![required(path, "")];
+    }
+    let (host, p) = match key.split_once('/') {
+        Some((h, p)) if !h.is_empty() && !p.is_empty() => (h, p),
+        _ => {
+            return vec![invalid(
+                path,
+                key,
+                "must be a domain-prefixed path (such as \"acme.io/foo\")",
+            )]
+        }
+    };
+    let mut errs: Vec<String> = is_dns1123_subdomain(host)
+        .iter()
+        .map(|e| invalid(path, host, e))
+        .collect();
+    const HTTP_PATH_FMT: &str = "[A-Za-z0-9/\\-._~%!$&'()*+,;=:]+";
+    if !p
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || b"/-._~%!$&'()*+,;=:".contains(&c))
+    {
+        errs.push(invalid(
+            path,
+            p,
+            &regex_error("Invalid path", HTTP_PATH_FMT, &[]),
+        ));
+    }
+    errs
+}
+
 fn is_kubernetes_domain_prefix(key: &str) -> bool {
     let prefix = key.split_once('/').map(|(d, _)| d).unwrap_or("");
     prefix == "kubernetes.io"
@@ -319,8 +394,9 @@ fn validate_prefixed(
     m: &PrefixedClaimOrExpression,
     path: &str,
     claim_or_expression_required: bool,
-) -> Vec<String> {
+) -> (Vec<String>, kubernetes_rs_common::cel_authn::Compiled) {
     let mut errs = vec![];
+    let mut compiled = kubernetes_rs_common::cel_authn::Compiled::default();
     if !m.expression.is_empty() && !m.claim.is_empty() {
         errs.push(invalid(path, "", "claim and expression can't both be set"));
     } else if m.expression.is_empty() && m.claim.is_empty() && claim_or_expression_required {
@@ -333,20 +409,31 @@ fn validate_prefixed(
                 "may not be specified when expression is set",
             ));
         }
+        match compile_claims(
+            &m.expression,
+            &format!("{path}.expression"),
+            kubernetes_rs_common::cel_authn::ReturnType::Any,
+        ) {
+            Ok(c) => compiled = c,
+            Err(e) => errs.push(e),
+        }
     } else if !m.claim.is_empty() && m.prefix.is_none() {
         errs.push(required(
             &format!("{path}.prefix"),
             "prefix is required when claim is set. It can be set to an empty string to disable prefixing",
         ));
     }
-    errs
+    // The facts of a result are only used when there is no error.
+    if !errs.is_empty() {
+        compiled = Default::default();
+    }
+    (errs, compiled)
 }
 
 /// `ValidateAuthenticationConfiguration` (validation.go:47-93) with the
 /// `StructuredAuthenticationConfiguration` gate on (GA in 1.35). CEL
-/// expressions are checked structurally (claim vs expression, duplicates,
-/// required fields) but not compiled, and `claimMappings.extra` is left to the
-/// CEL slice.
+/// expressions are compiled with the `claims` / `user` environments of
+/// `authentication/cel/compile.go` (`kubernetes_rs_common::cel_authn`).
 ///
 /// `disallowed_issuers` is `serviceAccountIssuers` (`--service-account-issuer`):
 /// a JWT issuer URL equal to one of them is rejected.
@@ -462,6 +549,10 @@ fn validate_jwt_authenticator(
         ));
     }
 
+    // `validationState.usesEmailClaim` / `usesEmailVerifiedClaim`: set from the
+    // AST of expressions that compiled.
+    let mut uses_email = false;
+    let mut uses_email_verified = false;
     // validateClaimValidationRules (:259)
     let mut seen_claims: Vec<&str> = vec![];
     let mut seen_exprs: Vec<&str> = vec![];
@@ -500,21 +591,25 @@ fn validate_jwt_authenticator(
                 continue;
             }
             seen_exprs.push(&r.expression);
+            match compile_claims(
+                &r.expression,
+                &format!("{rp}.expression"),
+                kubernetes_rs_common::cel_authn::ReturnType::Bool,
+            ) {
+                Err(e) => errs.push(e),
+                Ok(c) => uses_email_verified |= c.uses_email_verified_claim,
+            }
         }
     }
 
     // validateClaimMappings (:319): username, groups, uid
     let mp = format!("{p}.claimMappings");
-    errs.extend(validate_prefixed(
-        &a.claim_mappings.username,
-        &format!("{mp}.username"),
-        true,
-    ));
-    errs.extend(validate_prefixed(
-        &a.claim_mappings.groups,
-        &format!("{mp}.groups"),
-        false,
-    ));
+    let (username_errs, username) =
+        validate_prefixed(&a.claim_mappings.username, &format!("{mp}.username"), true);
+    uses_email |= username.uses_email_claim;
+    uses_email_verified |= username.uses_email_verified_claim;
+    errs.extend(username_errs);
+    errs.extend(validate_prefixed(&a.claim_mappings.groups, &format!("{mp}.groups"), false).0);
     let uid = &a.claim_mappings.uid;
     if !uid.claim.is_empty() && !uid.expression.is_empty() {
         errs.push(invalid(
@@ -523,8 +618,20 @@ fn validate_jwt_authenticator(
             "claim and expression can't both be set",
         ));
     }
+    if uid.claim.is_empty() && !uid.expression.is_empty() {
+        errs.extend(
+            compile_claims(
+                &uid.expression,
+                &format!("{mp}.uid.expression"),
+                kubernetes_rs_common::cel_authn::ReturnType::Any,
+            )
+            .err(),
+        );
+    }
+    let mut seen_extra: Vec<&str> = vec![];
     for (i, e) in a.claim_mappings.extra.iter().enumerate() {
         let xp = format!("{mp}.extra[{i}]");
+        errs.extend(domain_prefixed_path_errors(&e.key, &format!("{xp}.key")));
         if e.key != e.key.to_lowercase() {
             errs.push(invalid(&format!("{xp}.key"), &e.key, "must be lowercase"));
         }
@@ -535,6 +642,33 @@ fn validate_jwt_authenticator(
                 "k8s.io, kubernetes.io and their subdomains are reserved for Kubernetes use",
             ));
         }
+        if seen_extra.contains(&e.key.as_str()) {
+            errs.push(duplicate(&format!("{xp}.key"), &e.key));
+            continue;
+        }
+        seen_extra.push(&e.key);
+        if e.value_expression.is_empty() {
+            errs.push(required(&format!("{xp}.valueExpression"), ""));
+            continue;
+        }
+        match compile_claims(
+            &e.value_expression,
+            &format!("{xp}.valueExpression"),
+            kubernetes_rs_common::cel_authn::ReturnType::Any,
+        ) {
+            Err(err) => errs.push(err),
+            Ok(c) => uses_email_verified |= c.uses_email_verified_claim,
+        }
+    }
+
+    // validateClaimMappings (:412-422): claims.email needs claims.email_verified
+    let uname = &a.claim_mappings.username.expression;
+    if uses_email && !uses_email_verified {
+        errs.push(invalid(
+            &format!("{mp}.username.expression"),
+            uname,
+            "claims.email_verified must be used in claimMappings.username.expression or claimMappings.extra[*].valueExpression or claimValidationRules[*].expression when claims.email is used in claimMappings.username.expression",
+        ));
     }
 
     // validateUserValidationRules (:580)
@@ -550,6 +684,15 @@ fn validate_jwt_authenticator(
             continue;
         }
         seen.push(&r.expression);
+        errs.extend(
+            compile_cel(
+                &r.expression,
+                &format!("{rp}.expression"),
+                kubernetes_rs_common::cel_authn::USER_VAR,
+                kubernetes_rs_common::cel_authn::ReturnType::Bool,
+            )
+            .err(),
+        );
     }
     errs
 }

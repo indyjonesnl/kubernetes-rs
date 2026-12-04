@@ -27,7 +27,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_middleware::secure_serving::authn::{AuthResult, Response, TokenAuthenticator};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -36,6 +36,21 @@ use tokio::sync::Mutex;
 pub const ALL_VALID_SIGNING_ALGORITHMS: [&str; 9] = [
     "ES256", "ES384", "ES512", "PS256", "PS384", "PS512", "RS256", "RS384", "RS512",
 ];
+
+/// CEL claim mappings and validation rules of a `JWTAuthenticator`
+/// (`authenticationcel.CELMapper`, plugin/pkg/authenticator/token/oidc and
+/// `pkg/authentication/cel`). Empty for the `--oidc-*` flags.
+#[derive(Debug, Clone, Default)]
+pub struct CelMappings {
+    pub username: Option<String>,
+    pub groups: Option<String>,
+    pub uid: Option<String>,
+    /// `(key, valueExpression)`.
+    pub extra: Vec<(String, String)>,
+    /// `(expression, message)`.
+    pub claim_validation: Vec<(String, String)>,
+    pub user_validation: Vec<(String, String)>,
+}
 
 /// The `--oidc-*` flags after `ToAuthenticationConfig` (authentication.go:529-586).
 #[derive(Debug, Clone)]
@@ -52,6 +67,7 @@ pub struct OidcOptions {
     pub uid_claim: String,
     pub ca_pem: Option<Vec<u8>>,
     pub signing_algs: Vec<Algorithm>,
+    pub cel: CelMappings,
     pub required_claims: BTreeMap<String, String>,
 }
 
@@ -107,6 +123,7 @@ impl OidcOptions {
             uid_claim: String::new(),
             ca_pem,
             signing_algs: algs,
+            cel: CelMappings::default(),
             required_claims: req,
         })
     }
@@ -123,9 +140,29 @@ impl OidcOptions {
     ) -> Result<Self, String> {
         let m = &j.claim_mappings;
         let mut required_claims = BTreeMap::new();
+        let mut cel = CelMappings::default();
         for r in &j.claim_validation_rules {
-            required_claims.insert(r.claim.clone(), r.required_value.clone());
+            if r.expression.is_empty() {
+                required_claims.insert(r.claim.clone(), r.required_value.clone());
+            } else {
+                cel.claim_validation
+                    .push((r.expression.clone(), r.message.clone()));
+            }
         }
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        cel.username = some(&m.username.expression);
+        cel.groups = some(&m.groups.expression);
+        cel.uid = some(&m.uid.expression);
+        cel.extra = m
+            .extra
+            .iter()
+            .map(|e| (e.key.clone(), e.value_expression.clone()))
+            .collect();
+        cel.user_validation = j
+            .user_validation_rules
+            .iter()
+            .map(|r| (r.expression.clone(), r.message.clone()))
+            .collect();
         let signing_algs = ALL_VALID_SIGNING_ALGORITHMS
             .iter()
             .filter_map(|a| parse_algorithm(a).ok())
@@ -144,6 +181,7 @@ impl OidcOptions {
                 Some(j.issuer.certificate_authority.clone().into_bytes())
             },
             signing_algs,
+            cel,
             required_claims,
         })
     }
@@ -271,17 +309,90 @@ impl KeySource for DiscoveryKeys {
 pub struct OidcAuthenticator {
     opts: OidcOptions,
     keys: Arc<dyn KeySource>,
+    /// Every CEL expression of `opts.cel`, compiled once at construction
+    /// (`authenticationcel.CompileClaimsExpression` builds a `cel.Program` per
+    /// expression when the authenticator is created). Immutable afterwards, so
+    /// concurrent authentications evaluate without any lock; only the
+    /// per-call activation (variables) is built per evaluation.
+    programs: HashMap<String, Result<kubernetes_rs_common::cel_struct::CompiledExpression, String>>,
 }
 
 impl OidcAuthenticator {
     pub fn new(opts: OidcOptions, keys: Arc<dyn KeySource>) -> Self {
-        Self { opts, keys }
+        let c = &opts.cel;
+        let exprs = c
+            .username
+            .iter()
+            .chain(c.groups.iter())
+            .chain(c.uid.iter())
+            .chain(c.extra.iter().map(|(_, e)| e))
+            .chain(c.claim_validation.iter().map(|(e, _)| e))
+            .chain(c.user_validation.iter().map(|(e, _)| e));
+        let programs = exprs
+            .map(|e| (e.clone(), kubernetes_rs_common::cel_struct::compile(e)))
+            .collect();
+        Self {
+            opts,
+            keys,
+            programs,
+        }
     }
 
     /// The discovery-backed authenticator `--oidc-*` builds.
     pub fn from_options(opts: OidcOptions) -> Result<Self, String> {
         let keys = DiscoveryKeys::new(&opts.issuer_url, opts.ca_pem.as_deref())?;
         Ok(Self::new(opts, Arc::new(keys)))
+    }
+
+    /// Evaluate the precompiled `expr` with `var` bound to `val` (`claims` or
+    /// `user`). Takes `&self` and no lock: the program is shared and
+    /// immutable, the activation is per call.
+    fn eval_cel(&self, expr: &str, var: &str, val: &Value) -> Result<cel::Value, String> {
+        use kubernetes_rs_common::cel_struct;
+        let program = match self.programs.get(expr) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                return Err(format!("Failed to compile CEL expression '{expr}': {e}"));
+            }
+            None => return Err(format!("CEL expression '{expr}' was not compiled")),
+        };
+        let mut ctx = cel_struct::new_context_for(program);
+        // `add_variable` cannot fail for a `Value` (the evaluator ignored it too).
+        let _ = ctx.add_variable(
+            var.to_string(),
+            kubernetes_rs_common::cel::json_to_cel_value(val).map_err(|e| e.to_string())?,
+        );
+        cel_struct::execute(program, &ctx)
+            .map_err(|e| format!("Failed to execute CEL expression '{expr}': {e}"))
+    }
+
+    /// `checkValidationRulesEvaluation` (oidc.go:1282-1300).
+    fn check_rules(
+        &self,
+        rules: &[(String, String)],
+        var: &str,
+        val: &Value,
+        what: &str,
+    ) -> Result<(), String> {
+        for (expr, message) in rules {
+            let r = self
+                .eval_cel(expr, var, val)
+                .map_err(|e| format!("oidc: error evaluating {what}: {e}"))?;
+            match r {
+                cel::Value::Bool(true) => {}
+                cel::Value::Bool(false) => {
+                    return Err(format!(
+                        "oidc: error evaluating {what}: validation expression '{expr}' failed: {message}"
+                    ))
+                }
+                _ => {
+                    return Err(format!(
+                        "oidc: error evaluating {what}: validation expression must return a boolean"
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn verify(&self, token: &str) -> Result<Value, String> {
@@ -389,22 +500,34 @@ fn string_or_array(v: &Value) -> Option<Vec<String>> {
     }
 }
 
-#[async_trait]
-impl TokenAuthenticator for OidcAuthenticator {
-    /// `jwtAuthenticator.AuthenticateToken` (oidc.go:860-972) for the
-    /// claim-mapping (non-CEL) paths.
-    async fn authenticate_token(&self, token: &str) -> AuthResult {
-        if !has_correct_issuer(&self.opts.issuer_url, token) {
-            return Ok(None);
+/// `convertCELValueToStringList` (oidc.go:1226-1275): a string (empty is
+/// none), a list of strings (empty entries dropped) or null.
+fn cel_to_string_list(v: &cel::Value) -> Result<Vec<String>, String> {
+    const MSG: &str = "expression must return a string or a list of strings";
+    match v {
+        cel::Value::String(s) if s.is_empty() => Ok(vec![]),
+        cel::Value::String(s) => Ok(vec![s.to_string()]),
+        cel::Value::Null => Ok(vec![]),
+        cel::Value::List(l) => {
+            let mut out = vec![];
+            for e in l.iter() {
+                match e {
+                    cel::Value::String(s) if s.is_empty() => {}
+                    cel::Value::String(s) => out.push(s.to_string()),
+                    _ => return Err(MSG.into()),
+                }
+            }
+            Ok(out)
         }
-        let c = self
-            .verify(token)
-            .await
-            .map_err(|e| format!("oidc: verify token: {e}"))?;
+        _ => Err(MSG.into()),
+    }
+}
 
-        // getUsername (oidc.go:982-1028)
+impl OidcAuthenticator {
+    /// The claim-mapped username (`getUsername`, oidc.go:998-1027).
+    fn claim_username(&self, c: &Value) -> Result<String, String> {
         let claim = &self.opts.username_claim;
-        let username = unmarshal_string(&c, claim)
+        let username = unmarshal_string(c, claim)
             .map_err(|e| format!("oidc: parse username claims {claim:?}: {e}"))?;
         if claim == "email" {
             // If email_verified is present it must be true.
@@ -417,12 +540,46 @@ impl TokenAuthenticator for OidcAuthenticator {
                 }
             }
         }
-        let username = format!("{}{}", self.opts.username_prefix, username);
+        Ok(format!("{}{}", self.opts.username_prefix, username))
+    }
+}
 
-        // getGroups (oidc.go:1030-1067)
+#[async_trait]
+impl TokenAuthenticator for OidcAuthenticator {
+    /// `jwtAuthenticator.AuthenticateToken` (oidc.go:860-972).
+    async fn authenticate_token(&self, token: &str) -> AuthResult {
+        if !has_correct_issuer(&self.opts.issuer_url, token) {
+            return Ok(None);
+        }
+        let c = self
+            .verify(token)
+            .await
+            .map_err(|e| format!("oidc: verify token: {e}"))?;
+
+        // getUsername (oidc.go:982-1028)
+        let username = if let Some(expr) = &self.opts.cel.username {
+            let wrap = |e: String| format!("oidc: error evaluating username claim expression: {e}");
+            match self.eval_cel(expr, "claims", &c).map_err(wrap)? {
+                cel::Value::String(s) if s.is_empty() => {
+                    return Err("oidc: empty username via CEL expression is not allowed".into())
+                }
+                cel::Value::String(s) => s.to_string(),
+                _ => {
+                    return Err(wrap(
+                        "username claim expression must return a string".into(),
+                    ))
+                }
+            }
+        } else {
+            self.claim_username(&c)?
+        };
+
+        // getGroups (oidc.go:1030-1067): the claim wins when present
         let mut groups = vec![];
+        let mut have_groups = false;
         if !self.opts.groups_claim.is_empty() {
             if let Some(v) = c.get(&self.opts.groups_claim) {
+                have_groups = true;
                 groups = string_or_array(v).ok_or_else(|| {
                     format!(
                         "oidc: parse groups claim {:?}: not a string or string array",
@@ -434,14 +591,47 @@ impl TokenAuthenticator for OidcAuthenticator {
                 }
             }
         }
+        if !have_groups {
+            if let Some(expr) = &self.opts.cel.groups {
+                let wrap =
+                    |e: String| format!("oidc: error evaluating group claim expression: {e}");
+                let v = self.eval_cel(expr, "claims", &c).map_err(wrap)?;
+                groups = cel_to_string_list(&v).map_err(wrap)?;
+            }
+        }
 
-        // getUID (oidc.go:1070): claim mapping only; CEL is a later slice.
-        let uid = if self.opts.uid_claim.is_empty() {
-            String::new()
-        } else {
+        // getUID (oidc.go:1070)
+        let uid = if !self.opts.uid_claim.is_empty() {
             unmarshal_string(&c, &self.opts.uid_claim)
                 .map_err(|e| format!("oidc: parse uid claim {:?}: {e}", self.opts.uid_claim))?
+        } else if let Some(expr) = &self.opts.cel.uid {
+            let wrap = |e: String| format!("oidc: error evaluating uid claim expression: {e}");
+            match self.eval_cel(expr, "claims", &c).map_err(wrap)? {
+                cel::Value::String(s) => s.to_string(),
+                _ => return Err(wrap("uid claim expression must return a string".into())),
+            }
+        } else {
+            String::new()
         };
+
+        // getExtra (oidc.go:1095-1127): the credential id, then the mappings
+        let mut extra: std::collections::HashMap<String, Vec<String>> = Default::default();
+        if let Some(jti) = c.get("jti").and_then(|v| v.as_str()) {
+            // `CredentialIDForJTI`
+            extra.insert(
+                "authentication.kubernetes.io/credential-id".into(),
+                vec![format!("JTI={jti}")],
+            );
+        }
+        for (key, expr) in &self.opts.cel.extra {
+            let v = self.eval_cel(expr, "claims", &c)?;
+            let vals = cel_to_string_list(&v).map_err(|e| {
+                format!("oidc: error evaluating extra claim expression: {expr}: {e}")
+            })?;
+            if !vals.is_empty() {
+                extra.insert(key.clone(), vals);
+            }
+        }
 
         // required claims (oidc.go:915-933): only string values are supported
         for (claim, want) in &self.opts.required_claims {
@@ -460,13 +650,32 @@ impl TokenAuthenticator for OidcAuthenticator {
             }
         }
 
+        // claim and user validation rules (oidc.go:935-970)
+        self.check_rules(
+            &self.opts.cel.claim_validation,
+            "claims",
+            &c,
+            "claim validation expression",
+        )?;
+        if !self.opts.cel.user_validation.is_empty() {
+            let user = serde_json::json!({
+                "username": username, "uid": uid, "groups": groups, "extra": extra,
+            });
+            self.check_rules(
+                &self.opts.cel.user_validation,
+                "user",
+                &user,
+                "user info validation rule",
+            )?;
+        }
+
         Ok(Some(Response {
             audiences: Vec::new(),
             user: UserInfo {
                 username,
                 uid,
                 groups,
-                extra: Default::default(),
+                extra,
             },
         }))
     }

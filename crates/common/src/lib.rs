@@ -10,6 +10,7 @@ pub mod build_info;
 pub mod cancellation;
 pub mod capabilities;
 pub mod cel;
+pub mod cel_authn;
 pub mod cel_authz;
 pub mod cel_authz_library;
 pub mod cel_checker_shadow;

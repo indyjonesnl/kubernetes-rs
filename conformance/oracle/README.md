@@ -57,6 +57,7 @@ finds.
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | done (`api-errors/`, ~1,470 cases, 245 pinned live-helper divergences) |
 | API validation (`rest.BeforeCreate/BeforeUpdate`, 27 kinds) | P0 | done (`validation/`, ~2,200 cases, 481 pinned divergences, #4789) |
+| PATCH (JSON patch, merge patch, strategic merge) | P0 | done (`patch/`, 291 cases, 3 pinned message diffs; server-side apply not yet, #4791) |
 | API defaulting | P0 | done (`defaulting/`, ~400 cases, 0 pinned divergences, 6 bug groups fixed) |
 | CRD structural schema (prune, default, list-type, validate decision) | P1 | done (`crd/`, 195 cases, 0 pinned) |
 | CRD schema validation exact error text (`ValidateCustomResource`, formats, combinators) | P1 | done (`crdvalidate/`, 6843 cases, 0 pinned, 16 Go panics skipped) |

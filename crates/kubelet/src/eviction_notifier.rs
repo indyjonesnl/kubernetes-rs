@@ -90,6 +90,8 @@ impl CgroupNotifier for DisabledThresholdNotifier {
 
 /// `IsCgroup2UnifiedMode`.
 fn is_cgroup2_unified_mode() -> bool {
+    // f_type's width differs per target (i64 on x86_64, u32 on aarch64).
+    #[allow(clippy::unnecessary_cast)]
     rustix::fs::statfs("/sys/fs/cgroup")
         .map(|s| s.f_type as i64 == CGROUP2_SUPER_MAGIC)
         .unwrap_or(false)

@@ -525,6 +525,11 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     leader_elect: Option<bool>,
 
+    /// Node-lifecycle grace-period flags (`options/nodelifecyclecontroller.go`).
+    #[command(flatten)]
+    node_lifecycle_flags:
+        kubernetes_rs_controller_manager::flags_node_lifecycle::NodeLifecycleFlags,
+
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
     leader_elect_lease_duration: Option<String>,
@@ -687,11 +692,13 @@ impl Args {
                 "--cluster-signing-key-file",
             ),
         ];
-        given
+        let mut out: Vec<&'static str> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
-            .collect()
+            .collect();
+        out.extend(self.node_lifecycle_flags.given());
+        out
     }
 }
 

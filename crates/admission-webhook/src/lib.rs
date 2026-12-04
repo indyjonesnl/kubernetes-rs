@@ -8,6 +8,7 @@ pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod rules_matcher;
 pub mod service_resolver;
+pub mod side_effects;
 pub mod transport;
 pub mod webhook_match;
 
@@ -1312,13 +1313,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // Phase 3: Collect results. Any denial or Fail-policy error rejects the request.
         let results = futures::future::join_all(handles).await;
         let mut all_warnings = Vec::new();
+        // Upstream waits for every webhook goroutine, and each `callHook`
+        // records its warnings and audit annotations before returning
+        // (validating/dispatcher.go:233-244), so a denial or a Fail-policy
+        // error must not stop the side effects of the later results. Keep the
+        // first one and return it after all results are processed.
+        let mut first_outcome: Option<Result<AdmissionResponse>> = None;
 
         for (result, (meta_name, meta_policy)) in results.into_iter().zip(handle_meta) {
             let (webhook_name, failure_policy, _uid, call_result) = match result {
                 Ok(r) => r,
                 Err(e) => {
                     error!("Webhook task panicked: {}", e);
-                    validating_task_panic(&meta_name, &meta_policy, &e.to_string())?;
+                    if let Err(err) =
+                        validating_task_panic(&meta_name, &meta_policy, &e.to_string())
+                    {
+                        first_outcome.get_or_insert(Err(err));
+                    }
                     continue;
                 }
             };
@@ -1331,6 +1342,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     );
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // validating/dispatcher.go:233-236
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // validating/dispatcher.go:238-244
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
                         let reason = response
@@ -1344,7 +1363,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             })
                             .map(|m| m.to_string())
                             .unwrap_or_else(|| format!("Denied by webhook {}", webhook_name));
-                        return Ok(AdmissionResponse::Deny(reason));
+                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(reason)));
                     }
                 }
                 Err(e) => match failure_policy {
@@ -1359,7 +1378,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             "Webhook {} failed, failing closed (Fail): {}",
                             webhook_name, e
                         );
-                        return Err(e);
+                        first_outcome.get_or_insert(Err(e));
                     }
                 },
             }
@@ -1369,7 +1388,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             info!("Validating webhooks returned warnings: {:?}", all_warnings);
         }
 
-        Ok(AdmissionResponse::Allow)
+        first_outcome.unwrap_or(Ok(AdmissionResponse::Allow))
     }
 
     /// Run mutating webhooks for an admission request
@@ -1894,6 +1913,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // Collect warnings
                     if let Some(warnings) = &response.warnings {
                         all_warnings.extend(warnings.clone());
+                        // mutating/dispatcher.go:333-336
+                        for w in warnings {
+                            side_effects::add_warning(w);
+                        }
+                    }
+                    // mutating/dispatcher.go:338-345
+                    if let Some(a) = &response.audit_annotations {
+                        side_effects::add_audit_annotations(&webhook.name, a);
                     }
 
                     // Check if request was denied
@@ -5821,10 +5848,21 @@ mod dispatcher_metrics_tests {
     /// A webhook server answering every POST with `status` and the canned
     /// review (`allowed`, optional denial `code`).
     async fn serve(status: u16, allowed: bool, code: Option<i32>) -> String {
+        serve_with(status, allowed, code, None, None).await
+    }
+
+    async fn serve_with(
+        status: u16,
+        allowed: bool,
+        code: Option<i32>,
+        warnings: Option<Vec<String>>,
+        audit_annotations: Option<std::collections::HashMap<String, String>>,
+    ) -> String {
         use axum::{http::StatusCode, routing::post, Json, Router};
         let app = Router::new().route(
             "/admit",
             post(move |Json(review): Json<AdmissionReview>| async move {
+                let (warnings, audit_annotations) = (warnings.clone(), audit_annotations.clone());
                 let uid = review.request.map(|r| r.uid).unwrap_or_default();
                 let resp = AdmissionReviewResponse {
                     uid,
@@ -5838,8 +5876,8 @@ mod dispatcher_metrics_tests {
                     }),
                     patch: None,
                     patch_type: None,
-                    audit_annotations: None,
-                    warnings: None,
+                    audit_annotations,
+                    warnings,
                 };
                 (
                     StatusCode::from_u16(status).unwrap(),
@@ -5896,28 +5934,40 @@ mod dispatcher_metrics_tests {
         url: &str,
         policy: FailurePolicy,
     ) -> Result<AdmissionResponse> {
+        run_validating_many(&[(name, url, policy)]).await
+    }
+
+    async fn run_validating_many(
+        hooks: &[(&str, &str, FailurePolicy)],
+    ) -> Result<AdmissionResponse> {
+        let name = hooks[0].0;
         let storage = Arc::new(MemoryStorage::new());
         let cfg = ValidatingWebhookConfiguration {
             api_version: "admissionregistration.k8s.io/v1".into(),
             kind: "ValidatingWebhookConfiguration".into(),
             metadata: kubernetes_rs_common::types::ObjectMeta::new(name),
-            webhooks: Some(vec![ValidatingWebhook {
-                name: name.into(),
-                client_config: WebhookClientConfig {
-                    url: Some(url.into()),
-                    service: None,
-                    ca_bundle: None,
-                },
-                rules: vec![rule()],
-                failure_policy: Some(policy),
-                match_policy: None,
-                namespace_selector: None,
-                object_selector: None,
-                side_effects: SideEffectClass::None,
-                timeout_seconds: Some(2),
-                admission_review_versions: vec!["v1".into()],
-                match_conditions: None,
-            }]),
+            webhooks: Some(
+                hooks
+                    .iter()
+                    .map(|(hname, url, policy)| ValidatingWebhook {
+                        name: (*hname).into(),
+                        client_config: WebhookClientConfig {
+                            url: Some((*url).into()),
+                            service: None,
+                            ca_bundle: None,
+                        },
+                        rules: vec![rule()],
+                        failure_policy: Some(policy.clone()),
+                        match_policy: None,
+                        namespace_selector: None,
+                        object_selector: None,
+                        side_effects: SideEffectClass::None,
+                        timeout_seconds: Some(2),
+                        admission_review_versions: vec!["v1".into()],
+                        match_conditions: None,
+                    })
+                    .collect(),
+            ),
         };
         storage
             .create(
@@ -5938,6 +5988,59 @@ mod dispatcher_metrics_tests {
                 &user(),
             )
             .await
+    }
+
+    /// validating/dispatcher.go:233-244: warnings and `<webhook>/<key>` audit
+    /// annotations of the response reach the request, allowed or denied.
+    #[tokio::test]
+    async fn validating_webhook_warnings_and_audit_annotations_are_reported() {
+        let ann = std::collections::HashMap::from([("k".to_string(), "v".to_string())]);
+        let url = serve_with(200, true, None, Some(vec!["watch out".into()]), Some(ann)).await;
+        let (res, fx) =
+            side_effects::collect(run_validating("fx.example.com", &url, FailurePolicy::Fail))
+                .await;
+        assert!(matches!(res.unwrap(), AdmissionResponse::Allow));
+        assert_eq!(fx.warnings, ["watch out"]);
+        assert_eq!(
+            fx.audit_annotations,
+            [("fx.example.com/k".to_string(), "v".to_string())]
+        );
+    }
+
+    /// validating/dispatcher.go:233-244 runs in every webhook goroutine, so a
+    /// denial (or Fail-policy error) must not drop the warnings and audit
+    /// annotations of the other completed webhooks.
+    #[tokio::test]
+    async fn validating_side_effects_survive_a_denial_and_an_error() {
+        let ann = |v: &str| std::collections::HashMap::from([("k".to_string(), v.to_string())]);
+        let deny = serve_with(
+            200,
+            false,
+            None,
+            Some(vec!["denier".into()]),
+            Some(ann("d")),
+        )
+        .await;
+        let ok = serve_with(200, true, None, Some(vec!["later".into()]), Some(ann("o"))).await;
+        let (res, fx) = side_effects::collect(run_validating_many(&[
+            ("a.example.com", &deny, FailurePolicy::Fail),
+            ("b.example.com", &ok, FailurePolicy::Fail),
+        ]))
+        .await;
+        assert!(matches!(res.unwrap(), AdmissionResponse::Deny(_)));
+        assert!(fx.warnings.contains(&"denier".to_string()));
+        assert!(fx.warnings.contains(&"later".to_string()));
+        assert_eq!(fx.audit_annotations.len(), 2);
+
+        // A failing (Fail policy) webhook first: the next one still reports.
+        let bad = serve_with(500, true, None, None, None).await;
+        let (res, fx) = side_effects::collect(run_validating_many(&[
+            ("a.example.com", &bad, FailurePolicy::Fail),
+            ("b.example.com", &ok, FailurePolicy::Fail),
+        ]))
+        .await;
+        assert!(res.is_err());
+        assert_eq!(fx.warnings, ["later"]);
     }
 
     async fn run_mutating(

@@ -574,6 +574,10 @@ pub struct CriContainerRuntime {
     /// `throttleImagePulling` (`images/helpers.go:32`): token bucket guarding
     /// `PullImage`; `None` when `registryPullQPS` is 0.
     pub image_pull_throttle: Option<Arc<crate::image_manager::image_pull_throttle::PullThrottle>>,
+    /// `Kubelet.usernsManager` (`kubelet.go:1113`). `None` when the
+    /// `UserNamespacesSupport` gate is off (`MakeUserNsManager` returns a
+    /// manager that does nothing then).
+    userns_manager: Option<Arc<crate::userns::UsernsManager>>,
 }
 
 /// The `kubecontainer.ImageService` of one pull: binds the image spec,
@@ -649,6 +653,7 @@ impl CriContainerRuntime {
             swap_environment: None,
             pod_cgroup_parent: None,
             image_pull_throttle: None,
+            userns_manager: None,
         })
     }
 
@@ -666,6 +671,75 @@ impl CriContainerRuntime {
     pub fn with_swap_environment(mut self, env: crate::swap_util::SwapEnvironment) -> Self {
         self.swap_environment = Some(env);
         self
+    }
+
+    /// Attach the user namespace manager (`klet.usernsManager`).
+    #[must_use]
+    pub fn with_userns_manager(mut self, m: Option<Arc<crate::userns::UsernsManager>>) -> Self {
+        self.userns_manager = m;
+        self
+    }
+
+    /// `GetOrCreateUserNamespaceMappings(pod, runtimeHandler)` as called from
+    /// `NamespacesForPod` (`kuberuntime/util/util.go:104-131`): the runtime
+    /// handler comes from the pod's RuntimeClass, and a failure fails the
+    /// sandbox. `None` without a manager (gate off), leaving `userns_options`
+    /// unset.
+    pub async fn sandbox_user_namespace(
+        &self,
+        pod: &Pod,
+    ) -> anyhow::Result<Option<v1::UserNamespace>> {
+        let Some(m) = self.userns_manager.as_ref() else {
+            return Ok(None);
+        };
+        let handler = self.sandbox_runtime_handler(pod).await?;
+        let host_users = pod.spec.as_ref().and_then(|s| s.host_users);
+        m.get_or_create_user_namespace_mappings(
+            Some((pod.metadata.uid.as_str(), host_users)),
+            &handler,
+        )
+        .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Fill the sandbox config's `userns_options` (`generatePodSandboxLinuxConfig`
+    /// -> `NamespacesForPod`).
+    async fn apply_sandbox_user_namespace(
+        &self,
+        pod: &Pod,
+        cfg: &mut v1::PodSandboxConfig,
+    ) -> anyhow::Result<()> {
+        let userns = self.sandbox_user_namespace(pod).await?;
+        translate::set_sandbox_user_namespace(cfg, userns);
+        Ok(())
+    }
+
+    /// `usernsManager.Release(podUID)` (`kubelet.go:2404`, `SyncTerminatedPod`).
+    pub fn release_userns(&self, pod_uid: &str) {
+        if let Some(m) = self.userns_manager.as_ref() {
+            m.release(pod_uid);
+        }
+    }
+
+    /// `usernsManager.CleanupOrphanedPodUsernsAllocations(allPods, runningPods)`
+    /// (`kubelet_pods.go:1295`); errors are logged, as upstream does.
+    pub async fn cleanup_orphaned_userns_allocations(&self, pods: &[String]) {
+        let Some(m) = self.userns_manager.as_ref() else {
+            return;
+        };
+        let mut cri = self.cri.clone();
+        let running: Vec<String> = match cri.list_pod_sandbox(None).await {
+            Ok(sbs) => sbs
+                .iter()
+                .filter_map(|sb| sb.labels.get(translate::labels::POD_UID).cloned())
+                .collect(),
+            Err(e) => {
+                warn!("Error listing containers: {e}");
+                return;
+            }
+        };
+        if let Err(e) = m.cleanup_orphaned_pod_userns_allocations(pods, &running) {
+            warn!("Failed cleaning up orphaned pod user namespaces allocations: {e}");
+        }
     }
 
     /// A clone of the CRI client (its channels are shared) for components that
@@ -994,6 +1068,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.apply_sandbox_user_namespace(pod, &mut cfg).await?;
         Ok(cfg)
     }
 
@@ -1567,6 +1642,8 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
+            .await?;
         let mut cri = self.cri.clone();
         let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
         self.create_and_start_container(
@@ -2301,6 +2378,8 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
+            .await?;
         // Append volume-derived supplemental groups to the sandbox SC too
         // (upstream `generatePodSandboxLinuxConfig` also applies them), so the
         // pod's namespace/group set is consistent across sandbox and containers.

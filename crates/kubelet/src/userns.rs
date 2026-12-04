@@ -17,7 +17,8 @@
 //!   random-scan strategy) is a small local bitmap; it lives in the api-server crate.
 //! * `utilstore.FileStore` is `read_mappings_file`/`write_mappings_file`: temp file
 //!   in the pod dir, fsync, rename, fsync of the parent dir.
-//! * Not ported here: the `getsubids` exec half of `getKubeletMappings` (wiring).
+//! * [`KubeletUsernsHost`] is the `userNsPodsManager` the Kubelet implements
+//!   (`kubelet_getters.go`, `kubelet_pods.go`), including `getKubeletMappings`.
 
 use kubernetes_rs_cri::v1;
 use rand::Rng;
@@ -47,6 +48,98 @@ pub trait UserNsPodsManager: Send + Sync {
     fn list_pods_from_disk(&self) -> std::io::Result<Vec<String>>;
     fn get_kubelet_mappings(&self, ids_per_pod: u32) -> Result<(u32, u32), String>;
     fn get_max_pods(&self) -> usize;
+}
+
+/// `kubeletUser` (`kubelet_pods.go:89`).
+const KUBELET_USER: &str = "kubelet";
+
+/// The kubelet side of [`UserNsPodsManager`]: `HandlerSupportsUserNamespaces`
+/// (`kubelet_getters.go:119-133`), `getPodDir`, `listPodsFromDisk`
+/// (`kubelet_pods.go:182-196`), `GetKubeletMappings` and `GetMaxPods`.
+pub struct KubeletUsernsHost {
+    pub root_dir: String,
+    pub runtime_state: Arc<crate::runtime_state::RuntimeState>,
+    pub max_pods: usize,
+}
+
+impl UserNsPodsManager for KubeletUsernsHost {
+    fn handler_supports_user_namespaces(&self, runtime_handler: &str) -> Result<bool, String> {
+        let handlers = self.runtime_state.runtime_handlers();
+        if handlers.is_empty() {
+            // The slice is empty if the runtime is old and doesn't support this message.
+            return Ok(false);
+        }
+        match handlers.iter().find(|h| h.name == runtime_handler) {
+            Some(h) => Ok(h.supports_user_namespaces),
+            None => Err(format!("the handler {runtime_handler:?} is not known")),
+        }
+    }
+
+    fn get_pod_dir(&self, pod_uid: &str) -> PathBuf {
+        crate::pod_dirs::get_pod_dir(&self.root_dir, pod_uid)
+    }
+
+    fn list_pods_from_disk(&self) -> std::io::Result<Vec<String>> {
+        crate::pod_dirs::list_pods_from_disk(&self.root_dir)
+    }
+
+    fn get_kubelet_mappings(&self, ids_per_pod: u32) -> Result<(u32, u32), String> {
+        get_kubelet_mappings(ids_per_pod, user_namespaces_support_enabled())
+    }
+
+    fn get_max_pods(&self) -> usize {
+        self.max_pods
+    }
+}
+
+/// `getKubeletMappings` (`kubelet_pods.go:127-182`): the default range unless
+/// the `kubelet` user exists and `getsubids` reports its subordinate IDs.
+pub fn get_kubelet_mappings(ids_per_pod: u32, feature_enabled: bool) -> Result<(u32, u32), String> {
+    let default = default_kubelet_mappings(ids_per_pod);
+    if !feature_enabled {
+        return Ok(default);
+    }
+    // Check for the user first: getsubids may be backed by a remote lookup, so
+    // "no entry" is only an error if the user exists.
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let prefix = format!("{KUBELET_USER}:");
+    if !passwd.lines().any(|l| l.starts_with(&prefix)) {
+        tracing::debug!("user namespaces: user not found, using default mappings");
+        return Ok(default);
+    }
+    let Some(cmd) = which_getsubids() else {
+        tracing::debug!("user namespaces: getsubids not found, using default mappings");
+        return Ok(default);
+    };
+    let run = |args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new(&cmd)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("exit status {}", out.status));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let uids = run(&[KUBELET_USER])
+        .map_err(|e| format!("error retrieving additional uids for user {KUBELET_USER:?}: {e}"))?;
+    let gids = run(&["-g", KUBELET_USER])
+        .map_err(|_| format!("error retrieving additional gids for user {KUBELET_USER:?}"))?;
+    if uids != gids {
+        return Err(format!(
+            "mismatched subuids and subgids for user {KUBELET_USER:?}"
+        ));
+    }
+    parse_get_sub_ids_output(&uids)
+}
+
+/// `exec.LookPath("getsubids")`.
+fn which_getsubids() -> Option<PathBuf> {
+    std::env::var_os("PATH")?
+        .to_string_lossy()
+        .split(':')
+        .map(|d| PathBuf::from(d).join("getsubids"))
+        .find(|p| p.is_file())
 }
 
 /// `idMapping`.

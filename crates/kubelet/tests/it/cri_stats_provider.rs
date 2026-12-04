@@ -155,6 +155,12 @@ fn fake_container_stats(c: &v1::Container, seed: u64) -> v1::ContainerStats {
             rss_bytes: u(seed * 22),
             ..Default::default()
         }),
+        writable_layer: Some(v1::FilesystemUsage {
+            timestamp: 4_000 + seed as i64,
+            fs_id: None,
+            used_bytes: u(seed * 30),
+            inodes_used: u(seed * 31),
+        }),
         ..Default::default()
     }
 }
@@ -279,6 +285,15 @@ async fn list_pod_stats_strictly_from_cri_builds_pod_stats() {
     assert_eq!(c0.memory.rss_bytes, Some(44));
     // Absent swap stats are zero-filled, as in makeContainerStats.
     assert_eq!(c0.swap.swap_usage_bytes, Some(0));
+    // checkCRIRootfsStats without imageFsInfo: the writable layer feeds
+    // time/usedBytes/inodesUsed, the capacity fields stay unset.
+    assert_eq!(c0.rootfs.time.unwrap().timestamp_nanos_opt(), Some(4_002));
+    assert_eq!(c0.rootfs.used_bytes, Some(60));
+    assert_eq!(c0.rootfs.inodes_used, Some(62));
+    assert_eq!(c0.rootfs.available_bytes, None);
+    assert_eq!(c0.rootfs.capacity_bytes, None);
+    assert_eq!(c0.rootfs.inodes_free, None);
+    assert_eq!(c0.rootfs.inodes, None);
 
     // checkCRIPodCPUAndMemoryStatsStrictlyFromCRI
     let cpu = p0.cpu.as_ref().unwrap();
@@ -341,4 +356,17 @@ fn pod_stats_serialize_like_statsapi() {
     assert_eq!(v["podRef"]["uid"], "u");
     assert_eq!(v["process_stats"]["process_count"], 3);
     assert!(v.get("cpu").is_none());
+}
+
+#[test]
+fn container_without_writable_layer_has_empty_rootfs() {
+    let c = v1::Container {
+        created_at: 5,
+        ..Default::default()
+    };
+    let cs = make_container_stats(&v1::ContainerStats::default(), &c);
+    assert_eq!(cs.rootfs, FsStats::default());
+    let v = serde_json::to_value(&cs).unwrap();
+    assert!(v["rootfs"]["time"].is_null());
+    assert!(v["rootfs"].get("usedBytes").is_none());
 }

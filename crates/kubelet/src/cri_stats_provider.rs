@@ -152,6 +152,27 @@ pub struct ProcessStats {
     pub process_count: Option<u64>,
 }
 
+/// `statsapi.FsStats`. Only the fields the CRI writable-layer usage supplies
+/// are populated; capacity/available/inodes come from cAdvisor `FsInfo`
+/// upstream (a later slice).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes_free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes_used: Option<u64>,
+}
+
 /// `statsapi.ContainerStats`, limited to the CRI-derived fields.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +182,7 @@ pub struct ContainerStats {
     pub cpu: CpuStats,
     pub memory: MemoryStats,
     pub swap: SwapStats,
+    pub rootfs: FsStats,
 }
 
 /// `statsapi.PodStats`, limited to the CRI-derived fields. `volume` is
@@ -206,8 +228,9 @@ pub fn build_pod_stats(sandbox: &v1::PodSandbox) -> PodStats {
     }
 }
 
-/// `makeContainerStats` (`:736-854`) without the rootfs and log stats
-/// (cAdvisor / host filesystem backed). `UsageNanoCores` is the CRI-reported
+/// `makeContainerStats` (`:736-854`) without the rootfs capacity fields and
+/// the log stats (cAdvisor / host filesystem backed). The writable-layer
+/// time, used bytes and inodes used are filled from CRI (`:812-822`). `UsageNanoCores` is the CRI-reported
 /// value; upstream's `cpuUsageCache` fallback is a later slice.
 pub fn make_container_stats(
     stats: &v1::ContainerStats,
@@ -261,6 +284,11 @@ pub fn make_container_stats(
             result.swap.swap_usage_bytes = Some(0);
             result.swap.swap_available_bytes = Some(0);
         }
+    }
+    if let Some(layer) = &stats.writable_layer {
+        result.rootfs.time = unix_nanos(layer.timestamp);
+        result.rootfs.used_bytes = value_of(&layer.used_bytes);
+        result.rootfs.inodes_used = value_of(&layer.inodes_used);
     }
     result
 }

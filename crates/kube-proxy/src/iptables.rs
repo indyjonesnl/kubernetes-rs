@@ -2262,6 +2262,26 @@ impl IptablesManager {
         pods: &[kubernetes_rs_common::resources::Pod],
         node_name: &str,
     ) -> (String, String) {
+        let (nat, filter, _) = self.build_proxier_rules_with_stats(
+            svc_port_map,
+            endpoints_map,
+            topology_labels,
+            pods,
+            node_name,
+        );
+        (nat, filter)
+    }
+
+    /// [`Self::build_proxier_rules`] plus the counts upstream publishes as
+    /// metrics (`serviceNoLocalEndpointsTotal*`, proxier.go:1519-1520).
+    pub fn build_proxier_rules_with_stats(
+        &self,
+        svc_port_map: &crate::service_map::ServicePortMap,
+        endpoints_map: &crate::endpointslice_cache::EndpointsMap,
+        topology_labels: &std::collections::BTreeMap<String, String>,
+        pods: &[kubernetes_rs_common::resources::Pod],
+        node_name: &str,
+    ) -> (String, String, crate::proxier_rules::NoLocalEndpoints) {
         let family = self.ip_family;
         let external_chain = self.external_services_chain();
         let firewall_chain = self.firewall_chain();
@@ -2303,7 +2323,11 @@ impl IptablesManager {
         }
         filter.push_str(&svc.filter_rules);
         filter.push_str("COMMIT\n");
-        (nat, filter)
+        let stats = crate::proxier_rules::NoLocalEndpoints {
+            internal: svc.no_local_endpoints_internal,
+            external: svc.no_local_endpoints_external,
+        };
+        (nat, filter, stats)
     }
 
     /// The Service and Endpoints maps for a list of Services and the flat

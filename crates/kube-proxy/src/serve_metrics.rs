@@ -12,7 +12,7 @@ mod health;
 mod profiling;
 
 pub use configz::ConfigRegistry;
-pub use exposition::{kube_proxy_metrics, register_metrics, KubeProxyMetrics};
+pub use exposition::{kube_proxy_metrics, register_metrics, set_to_current_time, KubeProxyMetrics};
 pub use health::{ProxyHealth, ProxyHealthServer};
 
 use axum::{

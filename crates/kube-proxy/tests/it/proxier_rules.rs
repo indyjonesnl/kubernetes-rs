@@ -309,4 +309,49 @@ mod service_rules {
             .iter()
             .any(|l| l.contains("-s 1.2.3.4 -j KUBE-EXT-")));
     }
+
+    /// `serviceNoLocalEndpointsTotalInternal/External` (proxier.go:1031,1037)
+    /// count the DROPped service ports.
+    #[test]
+    fn counts_services_without_local_endpoints() {
+        let services = vec![
+            svc(
+                "ns1",
+                "svc1",
+                json!({"clusterIP": "172.30.0.41", "clusterIPs": ["172.30.0.41"],
+                "internalTrafficPolicy": "Local", "ports": [p80(0)]}),
+                json!({}),
+            ),
+            svc(
+                "ns2",
+                "svc2",
+                json!({"type": "NodePort", "externalTrafficPolicy": "Local",
+                "clusterIP": "172.30.0.42", "clusterIPs": ["172.30.0.42"],
+                "ports": [p80(3001)]}),
+                json!({}),
+            ),
+        ];
+        let slices = vec![
+            slice("ns1", "svc1", json!([{"addresses": ["10.180.0.1"]}])),
+            slice("ns2", "svc2", json!([{"addresses": ["10.180.0.2"]}])),
+        ];
+        let svc_map = service_port_map_from_services(&services, IpFamily::V4);
+        let ep_map = endpoints_map_from_slices(NODE, "IPv4", &slices);
+        let labels = BTreeMap::new();
+        let det = Default::default();
+        let input = RenderInput {
+            services_chain: "KUBE-SERVICES",
+            external_services_chain: "KUBE-EXTERNAL-SERVICES",
+            nodeports_chain: "KUBE-NODEPORTS",
+            firewall_chain: "KUBE-PROXY-FIREWALL",
+            node_name: NODE,
+            node_ip: None,
+            topology_labels: &labels,
+            local_detector: &det,
+            recent_available: true,
+        };
+        let r = render_service_rules(&input, &svc_map, &ep_map);
+        assert_eq!(r.no_local_endpoints_internal, 1);
+        assert_eq!(r.no_local_endpoints_external, 1);
+    }
 }

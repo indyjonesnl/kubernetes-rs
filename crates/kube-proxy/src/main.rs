@@ -34,8 +34,9 @@ struct Args {
     #[arg(long, default_value = "")]
     hostname_override: String,
 
-    /// Node name
-    #[arg(long)]
+    /// Node name. Not needed with `--cleanup`: `platformCleanup` runs before
+    /// any node lookup (options.go:367-370).
+    #[arg(long, default_value_if("cleanup", "true", Some("")))]
     node_name: String,
 
     /// Etcd endpoints (comma-separated)

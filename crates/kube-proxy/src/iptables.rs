@@ -757,7 +757,7 @@ impl IptablesManager {
         // address (proxier.go:1389-1427): `--dst-type LOCAL` when
         // --nodeport-addresses matches all, else one `-d <ip>` rule per node IP.
         for from in ["PREROUTING", "OUTPUT"] {
-            self.remove_all_jump_rules("nat", from, &self.nodeports_chain);
+            self.remove_all_jump_rules("nat", from, &self.nodeports_chain)?;
             for dst in self.nodeport_jump_destinations() {
                 self.ensure_jump_rule_with_match(
                     "nat",
@@ -1983,7 +1983,15 @@ impl IptablesManager {
         for family in [IpFamily::V4, IpFamily::V6] {
             let (iptables_cmd, _) = detect_iptables();
             let bin = family.binary(&iptables_cmd);
-            if family == IpFamily::V6 && Command::new(&bin).arg("--version").output().is_err() {
+            // `utiliptables.NewBestEffort` skips a family whose binary cannot
+            // run: spawn failure or a non-zero exit both mean unsupported.
+            if family == IpFamily::V6
+                && !Command::new(&bin)
+                    .arg("--version")
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            {
                 continue;
             }
             let mgr =
@@ -2006,8 +2014,8 @@ impl IptablesManager {
         // Remove jump rules
         self.remove_jump_rule("nat", "PREROUTING", &self.services_chain)?;
         self.remove_jump_rule("nat", "OUTPUT", &self.services_chain)?;
-        self.remove_all_jump_rules("nat", "PREROUTING", &self.nodeports_chain);
-        self.remove_all_jump_rules("nat", "OUTPUT", &self.nodeports_chain);
+        self.remove_all_jump_rules("nat", "PREROUTING", &self.nodeports_chain)?;
+        self.remove_all_jump_rules("nat", "OUTPUT", &self.nodeports_chain)?;
         // KUBE-FORWARD lives in the filter table — initialize() jumps to it
         // from FORWARD and OUTPUT (see ensure_jump_rule call sites). Without
         // these two removals a force-killed kube-proxy leaves the jumps on
@@ -2015,10 +2023,10 @@ impl IptablesManager {
         self.remove_jump_rule("filter", "FORWARD", "KUBE-FORWARD")?;
         self.remove_jump_rule("filter", "OUTPUT", "KUBE-FORWARD")?;
         let external_chain = self.external_services_chain();
-        self.remove_all_jump_rules("filter", "INPUT", &external_chain);
-        self.remove_all_jump_rules("filter", "FORWARD", &external_chain);
-        self.remove_all_jump_rules("filter", "FORWARD", &self.services_chain);
-        self.remove_all_jump_rules("filter", "OUTPUT", &self.services_chain);
+        self.remove_all_jump_rules("filter", "INPUT", &external_chain)?;
+        self.remove_all_jump_rules("filter", "FORWARD", &external_chain)?;
+        self.remove_all_jump_rules("filter", "FORWARD", &self.services_chain)?;
+        self.remove_all_jump_rules("filter", "OUTPUT", &self.services_chain)?;
 
         // Remove the POSTROUTING MASQUERADE rules that initialize() added
         // directly (they aren't in our own chains, so flush_rules above
@@ -2189,44 +2197,61 @@ impl IptablesManager {
 
     /// Delete every `-j to_chain` rule in `from_chain`, whatever its match
     /// arguments (`iptables -S` then `-D` by the printed spec).
-    fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) {
-        let Ok(out) = Command::new(&self.iptables_cmd)
+    fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
+        let out = Command::new(&self.iptables_cmd)
             .args(["-t", table, "-S", from_chain])
             .output()
-        else {
-            return;
-        };
+            .context("failed to run iptables")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if is_not_found_error(&stderr) {
+                return Ok(());
+            }
+            anyhow::bail!("listing {from_chain} in {table}: {}", stderr.trim());
+        }
         let needle = format!("-j {to_chain}");
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             if !line.starts_with("-A ") || !line.contains(&needle) {
                 continue;
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
-            let _ = Command::new(&self.iptables_cmd)
+            let del = Command::new(&self.iptables_cmd)
                 .args(["-t", table])
                 .args(&spec)
-                .output();
+                .output()
+                .context("failed to run iptables")?;
+            let stderr = String::from_utf8_lossy(&del.stderr);
+            if !del.status.success() && !is_not_found_error(&stderr) {
+                anyhow::bail!("deleting rule `{line}`: {}", stderr.trim());
+            }
         }
+        Ok(())
     }
 
+    /// `ipt.DeleteRule` as `cleanupLeftoversForFamily` uses it: a missing rule
+    /// or chain (`IsNotFoundError`) is fine, any other failure is an error.
     fn remove_jump_rule(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
         let output = Command::new(&self.iptables_cmd)
             .args(["-t", table, "-D", from_chain, "-j", to_chain])
-            .output();
+            .output()
+            .context("failed to run iptables")?;
 
-        match output {
-            Ok(out) if out.status.success() => {
-                debug!("Removed jump rule from {} to {}", from_chain, to_chain);
-            }
-            _ => {
-                debug!(
-                    "Jump rule from {} to {} may not exist",
-                    from_chain, to_chain
-                );
-            }
+        if output.status.success() {
+            debug!("Removed jump rule from {} to {}", from_chain, to_chain);
+            return Ok(());
         }
-
-        Ok(())
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_not_found_error(&stderr) {
+            debug!(
+                "Jump rule from {} to {} may not exist",
+                from_chain, to_chain
+            );
+            return Ok(());
+        }
+        anyhow::bail!(
+            "removing jump rule {from_chain} -> {to_chain} in {table}: {}",
+            stderr.trim()
+        )
     }
 
     fn delete_chain(&self, table: &str, chain: &str) -> Result<()> {
@@ -2939,6 +2964,19 @@ pub fn get_local_detectors(
         }
         _ => (new_no_op_local_detector(), new_no_op_local_detector()),
     }
+}
+
+/// `utiliptables.IsNotFoundError` (pkg/util/iptables/iptables.go): the
+/// "rule/chain does not exist" messages iptables prints for a missing target.
+fn is_not_found_error(stderr: &str) -> bool {
+    [
+        "No chain/target/match by that name",
+        "does a matching rule exist in that chain?",
+        "Bad rule (does a matching rule exist",
+        "No such file or directory",
+    ]
+    .iter()
+    .any(|m| stderr.contains(m))
 }
 
 #[cfg(test)]

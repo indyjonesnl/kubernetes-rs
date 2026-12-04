@@ -204,7 +204,14 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             Arc::clone(&storage),
             config.node_name.clone(),
             node_pod_cidrs.clone(),
-            Arc::new(|code| std::process::exit(code)),
+            Arc::new(|code| {
+                // Flush buffered log output so the "PodCIDRs changed" line
+                // is not lost when the process exits.
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }),
         );
     }
     let (local_detector_v4, _local_detector_v6) = iptables::get_local_detectors(

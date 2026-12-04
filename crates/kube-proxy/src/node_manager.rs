@@ -27,8 +27,60 @@ pub(crate) fn pod_cidrs_changed(initial: &[String], node: &Node) -> bool {
     initial != new
 }
 
+/// Outcome of one watch connection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Cycle {
+    /// PodCIDRs changed: the caller exits.
+    Exit,
+    /// The watch failed or ended: the caller reconnects.
+    Reconnect,
+}
+
+/// One watch connection: check the snapshot read after the watch was
+/// established, then consume events until the stream fails or ends.
+pub(crate) async fn watch_cycle(
+    stream: kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream>,
+    snapshot: Option<Node>,
+    node_name: &str,
+    initial: &[String],
+) -> Cycle {
+    if let Some(node) = snapshot {
+        if pod_cidrs_changed(initial, &node) {
+            log_changed(node_name, initial, &node);
+            return Cycle::Exit;
+        }
+    }
+    match stream {
+        Ok(mut stream) => {
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(WatchEvent::Added(_, value) | WatchEvent::Modified(_, value)) => {
+                        if let Ok(node) = serde_json::from_str::<Node>(&value) {
+                            if node.metadata.name == node_name && pod_cidrs_changed(initial, &node)
+                            {
+                                log_changed(node_name, initial, &node);
+                                return Cycle::Exit;
+                            }
+                        }
+                    }
+                    // OnNodeDelete: logs only ("FIXME: exit").
+                    Ok(WatchEvent::Deleted(_, _)) => {
+                        tracing::info!(node = %node_name, "Node is being deleted")
+                    }
+                    Err(e) => {
+                        tracing::warn!("pod CIDR node watch failed: {e}");
+                        return Cycle::Reconnect;
+                    }
+                }
+            }
+        }
+        Err(e) => tracing::warn!("pod CIDR node watch failed: {e}"),
+    }
+    Cycle::Reconnect
+}
+
 /// Watch the node and call `exit(1)` when its PodCIDRs change.
-pub(crate) fn watch_pod_cidrs<S: Storage + Send + Sync + 'static>(
+pub fn watch_pod_cidrs<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
     node_name: String,
     initial: Vec<String>,
@@ -39,40 +91,10 @@ pub(crate) fn watch_pod_cidrs<S: Storage + Send + Sync + 'static>(
         loop {
             // Watch first, then read the snapshot, so an update in between is queued.
             let stream = storage.watch(&key).await;
-            if let Ok(node) = storage.get::<Node>(&key).await {
-                if pod_cidrs_changed(&initial, &node) {
-                    log_changed(&node_name, &initial, &node);
-                    exit(1);
-                    return;
-                }
-            }
-            match stream {
-                Ok(mut stream) => {
-                    while let Some(event) = stream.next().await {
-                        match event {
-                            Ok(WatchEvent::Added(_, value) | WatchEvent::Modified(_, value)) => {
-                                if let Ok(node) = serde_json::from_str::<Node>(&value) {
-                                    if node.metadata.name == node_name
-                                        && pod_cidrs_changed(&initial, &node)
-                                    {
-                                        log_changed(&node_name, &initial, &node);
-                                        exit(1);
-                                        return;
-                                    }
-                                }
-                            }
-                            // OnNodeDelete: logs only ("FIXME: exit").
-                            Ok(WatchEvent::Deleted(_, _)) => {
-                                tracing::info!(node = %node_name, "Node is being deleted")
-                            }
-                            Err(e) => {
-                                tracing::warn!("pod CIDR node watch failed: {e}");
-                                break;
-                            }
-                        }
-                    }
-                }
-                Err(e) => tracing::warn!("pod CIDR node watch failed: {e}"),
+            let snapshot = storage.get::<Node>(&key).await.ok();
+            if watch_cycle(stream, snapshot, &node_name, &initial).await == Cycle::Exit {
+                exit(1);
+                return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -117,6 +139,48 @@ mod tests {
             &init,
             &node(&["10.0.0.0/24", "fd00::/64"])
         ));
+    }
+
+    fn modified(n: &Node) -> kubernetes_rs_common::Result<WatchEvent> {
+        Ok(WatchEvent::Modified(
+            "/registry/nodes/n1".into(),
+            serde_json::to_string(n).unwrap(),
+        ))
+    }
+
+    // A dropped watch reconnects (Reconnect), and the snapshot read after the
+    // reconnect catches a change made while disconnected.
+    #[tokio::test]
+    async fn watch_end_and_error_reconnect_and_snapshot_catches_missed_change() {
+        let init = vec!["10.0.0.0/24".to_string()];
+        let ended = futures::stream::empty().boxed();
+        assert_eq!(
+            watch_cycle(Ok(ended), Some(node(&["10.0.0.0/24"])), "n1", &init).await,
+            Cycle::Reconnect
+        );
+        let errored = futures::stream::iter(vec![Err(kubernetes_rs_common::Error::Storage(
+            "boom".into(),
+        ))])
+        .boxed();
+        assert_eq!(
+            watch_cycle(Ok(errored), None, "n1", &init).await,
+            Cycle::Reconnect
+        );
+        let failed = Err(kubernetes_rs_common::Error::Storage("no watch".into()));
+        assert_eq!(
+            watch_cycle(failed, Some(node(&["10.0.1.0/24"])), "n1", &init).await,
+            Cycle::Exit
+        );
+    }
+
+    #[tokio::test]
+    async fn event_for_changed_cidrs_exits_and_other_nodes_are_ignored() {
+        let init = vec!["10.0.0.0/24".to_string()];
+        let mut other = node(&["10.0.9.0/24"]);
+        other.metadata.name = "n2".into();
+        let s = futures::stream::iter(vec![modified(&other), modified(&node(&["10.0.9.0/24"]))])
+            .boxed();
+        assert_eq!(watch_cycle(Ok(s), None, "n1", &init).await, Cycle::Exit);
     }
 
     #[tokio::test]

@@ -60,6 +60,11 @@ pub struct ApiClient {
     /// connect-timeout + TCP keepalive so a dead connection is detected.
     stream_client: Client,
     token: Option<String>,
+    /// `Config.BearerTokenFile`: a bound ServiceAccount token re-read from disk
+    /// every minute (`NewCachedFileTokenSource`, transport/token_source.go:69).
+    /// When set, `token` is only the fallback if a re-read fails
+    /// (`bearerAuthRoundTripper.RoundTrip`, round_trippers.go:326-334).
+    token_source: Option<Arc<crate::token_source::CachingTokenSource>>,
     /// Throttles every request EXCEPT watches (client-go `rest/request.go:763-764`).
     /// Unlimited unless the component opts in via [`Self::with_rate_limit`]. A
     /// limiter belongs to ONE client: [`Self::for_controller`] gives a clone its
@@ -568,7 +573,7 @@ impl ApiClient {
     /// (kubeconfig- or in-cluster-sourced), reusing the [`Self::with_tls`]
     /// CA/token path.
     pub fn from_config(config: &crate::config::ClientConfig) -> Result<Self> {
-        Self::with_tls(
+        let client = Self::with_tls(
             &config.base_url,
             config.insecure_skip_tls_verify,
             config.ca_pem.as_ref().map(|pem| pem.as_bytes().to_vec()),
@@ -581,7 +586,11 @@ impl ApiClient {
                 .as_ref()
                 .map(|pem| pem.as_bytes().to_vec()),
             config.token.clone(),
-        )
+        )?;
+        match &config.bearer_token_file {
+            Some(f) => client.with_bearer_token_file(f),
+            None => Ok(client),
+        }
     }
 
     /// Build a client, optionally trusting a kubeconfig-supplied CA certificate
@@ -661,6 +670,7 @@ impl ApiClient {
             basic_auth: None,
             extra_headers: Vec::new(),
             exec_auth: None,
+            token_source: None,
             base_tls,
             static_cert_auth: identity.is_some(),
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
@@ -741,6 +751,7 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            token_source: self.token_source.clone(),
             base_tls: self.base_tls.clone(),
             static_cert_auth: self.static_cert_auth,
             exec_identity: self.exec_identity.clone(),
@@ -778,6 +789,44 @@ impl ApiClient {
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.extra_headers = headers;
         self
+    }
+
+    /// Re-read the bearer token from `path` (`Config.BearerTokenFile`).
+    /// `NewBearerAuthWithRefreshRoundTripper` (round_trippers.go:295): with no
+    /// bearer token yet the file is read immediately and its content becomes
+    /// the initial token (an error here fails client construction).
+    pub fn with_bearer_token_file(mut self, path: impl Into<std::path::PathBuf>) -> Result<Self> {
+        if self.basic_auth.is_some() {
+            anyhow::bail!("username/password or bearer token may be set, but not both");
+        }
+        let source = crate::token_source::CachingTokenSource::new_cached_file(path);
+        if self.token.as_deref().unwrap_or("").is_empty() {
+            let t = source.token().map_err(anyhow::Error::msg)?;
+            self.token = Some(t.access_token);
+        }
+        self.token_source = Some(Arc::new(source));
+        Ok(self)
+    }
+
+    /// As [`Self::with_bearer_token_file`] with an explicit (cached) source,
+    /// e.g. one with a short period for tests.
+    pub fn with_token_source(
+        mut self,
+        source: Arc<crate::token_source::CachingTokenSource>,
+    ) -> Self {
+        self.token_source = Some(source);
+        self
+    }
+
+    /// The bearer token to send now: the file's current content when a
+    /// token file is configured and readable, else the fixed token.
+    fn current_token(&self) -> Option<String> {
+        if let Some(src) = &self.token_source {
+            if let Ok(t) = src.token() {
+                return Some(t.access_token);
+            }
+        }
+        self.token.clone()
     }
 
     /// Authenticate requests through an exec credential plugin
@@ -906,7 +955,7 @@ impl ApiClient {
     /// Authentication and impersonation of a request: bearer token, else
     /// basic auth (`HTTPWrappersForConfig`), then the impersonation headers.
     fn with_auth(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if let Some(ref token) = self.token {
+        if let Some(token) = self.current_token() {
             request = request.header("Authorization", format!("Bearer {}", token));
         } else if let Some((user, password)) = &self.basic_auth {
             request = request.basic_auth(user, Some(password));
@@ -1383,7 +1432,7 @@ impl ApiClient {
         let mut url = format!("{}{}", ws_base, path);
 
         // Add token as query parameter if present (WebSocket doesn't support headers)
-        if let Some(ref token) = self.token {
+        if let Some(token) = self.current_token() {
             let separator = if url.contains('?') { "&" } else { "?" };
             url.push_str(&format!("{}token={}", separator, token));
         }

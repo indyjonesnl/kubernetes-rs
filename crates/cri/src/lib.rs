@@ -240,6 +240,48 @@ impl CriClient {
         Ok(response.into_inner())
     }
 
+    /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
+    /// global configuration, e.g. its cgroup driver.
+    pub async fn runtime_config(&mut self) -> Result<v1::RuntimeConfigResponse> {
+        let response = self
+            .runtime
+            .runtime_config(with_deadline(
+                v1::RuntimeConfigRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "RuntimeConfig",
+                source: Box::new(source),
+            })?;
+        Ok(response.into_inner())
+    }
+
+    /// Port of `getCgroupDriverFromCRI` (cmd/kubelet/app/server.go:1371-1417):
+    /// ask the runtime for its cgroup driver, retrying 3 times with a 2s sleep
+    /// on transient errors. `Ok(None)` means the kubelet config's `cgroupDriver`
+    /// stays in force (runtime lacks `RuntimeConfig`, or reports no Linux
+    /// config); an unknown driver is an error.
+    pub async fn cgroup_driver_from_cri(&mut self) -> Result<Option<CgroupDriverName>> {
+        let mut last_err = None;
+        for _ in 0..3 {
+            match self.runtime_config().await {
+                Ok(cfg) => return cgroup_driver_from_config(&cfg),
+                Err(CriError::Rpc { source, .. })
+                    if source.code() == tonic::Code::Unimplemented =>
+                {
+                    // CRI implementation doesn't support RuntimeConfig: fall back.
+                    return Ok(None);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        Err(last_err.expect("loop ran"))
+    }
+
     // ---- Image lifecycle (ImageService) ------------------------------------
 
     /// Pull an image, returning the runtime's canonical image reference.
@@ -795,6 +837,41 @@ impl CriClient {
     }
 }
 
+/// The kubelet `cgroupDriver` values a runtime can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupDriverName {
+    Systemd,
+    Cgroupfs,
+}
+
+impl CgroupDriverName {
+    /// The `KubeletConfiguration.cgroupDriver` string.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Cgroupfs => "cgroupfs",
+        }
+    }
+}
+
+/// The mapping half of `getCgroupDriverFromCRI` (server.go:1396-1416).
+pub fn cgroup_driver_from_config(
+    cfg: &v1::RuntimeConfigResponse,
+) -> Result<Option<CgroupDriverName>> {
+    // A missing linux config must not default to systemd (server.go:1396-1399).
+    let Some(linux) = &cfg.linux else {
+        return Ok(None);
+    };
+    match v1::CgroupDriver::try_from(linux.cgroup_driver) {
+        Ok(v1::CgroupDriver::Systemd) => Ok(Some(CgroupDriverName::Systemd)),
+        Ok(v1::CgroupDriver::Cgroupfs) => Ok(Some(CgroupDriverName::Cgroupfs)),
+        Err(_) => Err(CriError::Invalid(format!(
+            "runtime returned an unknown cgroup driver {}",
+            linux.cgroup_driver
+        ))),
+    }
+}
+
 /// Strip a `unix://` (or `unix:`) scheme from a socket path, leaving a bare
 /// filesystem path for `UnixStream::connect`.
 fn normalize_socket_path(socket: &Path) -> PathBuf {
@@ -937,6 +1014,42 @@ mod tests {
         let mut client = CriClient::connect(&sock).await.unwrap();
         let images = client.list_images().await.expect("large response decodes");
         assert_eq!(images.len(), 6);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Port of the `getCgroupDriverFromCRI` mapping (server.go:1396-1416).
+    #[test]
+    fn cgroup_driver_mapping() {
+        let cfg = |d: i32| v1::RuntimeConfigResponse {
+            linux: Some(v1::LinuxRuntimeConfiguration { cgroup_driver: d }),
+        };
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Systemd as i32)).unwrap(),
+            Some(CgroupDriverName::Systemd)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Cgroupfs as i32)).unwrap(),
+            Some(CgroupDriverName::Cgroupfs)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&v1::RuntimeConfigResponse { linux: None }).unwrap(),
+            None
+        );
+        assert!(cgroup_driver_from_config(&cfg(42)).is_err());
+    }
+
+    /// A runtime without `RuntimeConfig` falls back to the kubelet config.
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn cgroup_driver_unimplemented_falls_back() {
+        let dir = std::env::temp_dir().join(format!("cri-cgdrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        assert_eq!(client.cgroup_driver_from_cri().await.unwrap(), None);
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -509,8 +509,20 @@ impl<'r> Run<'r> {
 
         // Might be tainted, in which case the taint has to be tolerated. The
         // check is skipped if the feature is disabled.
-        if features.device_taints && !all_taints_tolerated(device.device, request.tolerations()) {
-            return Ok(None);
+        if features.device_taints {
+            let prevented = match self.alloc.tier {
+                crate::dra_pools::Tier::Stable => {
+                    !all_taints_tolerated(device.device, request.tolerations())
+                }
+                // allocator_incubating.go:1144
+                _ => crate::dra_taints::taint_prevents_allocation(
+                    device.device,
+                    request.tolerations(),
+                ),
+            };
+            if prevented {
+                return Ok(None);
+            }
         }
 
         // It's available. Now check constraints.

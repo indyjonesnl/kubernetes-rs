@@ -866,10 +866,13 @@ pub fn wants_table(accept_header: Option<&str>) -> bool {
     };
     accept.split(',').any(|clause| {
         let mut parts = clause.split(';');
-        let base = parts.next().unwrap_or("").trim();
-        let allowed = base.starts_with("application/json")
-            || base.starts_with("application/yaml")
-            || base == "*/*";
+        // Exact type/subtype, as `AllowsMediaTypeTransform` compares the parsed
+        // `mimeType`/`mimeSubType` (rest.go:140-146), never a string prefix.
+        let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let allowed = matches!(
+            base.as_str(),
+            "application/json" | "application/yaml" | "*/*"
+        );
         allowed
             && parts
                 .any(|p| p.trim().strip_prefix("as=").map(|v| v.trim_matches('"')) == Some("Table"))

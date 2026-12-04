@@ -2069,10 +2069,10 @@ fn accept_only_table_over_protobuf(accept: &str) -> bool {
     let mut any = false;
     for clause in accept.split(',').map(str::trim).filter(|c| !c.is_empty()) {
         let mut parts = clause.split(';');
-        let base = parts.next().unwrap_or("").trim();
+        let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
         let table = parts
             .any(|p| p.trim().strip_prefix("as=").map(|v| v.trim_matches('"')) == Some("Table"));
-        if !(base.starts_with("application/vnd.kubernetes.protobuf") && table) {
+        if !(base == "application/vnd.kubernetes.protobuf" && table) {
             return false;
         }
         any = true;
@@ -2128,10 +2128,12 @@ struct AsNegotiation {
 fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
     for range in accept.split(',') {
         let mut parts = range.split(';');
-        let base = parts.next().unwrap_or("").trim();
-        let wire = if base.starts_with("application/vnd.kubernetes.protobuf") {
+        // Exact type/subtype match (rest.go:140-146 compares the parsed MIME
+        // type and subtype), so `application/jsonp` is not JSON.
+        let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let wire = if base == "application/vnd.kubernetes.protobuf" {
             AsWire::Protobuf
-        } else if base.starts_with("application/json") || base == "*/*" {
+        } else if base == "application/json" || base == "*/*" {
             AsWire::Json
         } else {
             continue;
@@ -3996,4 +3998,38 @@ pub async fn delete_options_middleware(req: Request, next: Next) -> Response {
     let mut req = Request::from_parts(parts, Body::from(bytes));
     req.extensions_mut().insert(opts);
     next.run(req).await
+}
+
+#[cfg(test)]
+mod accept_media_type_tests {
+    use super::*;
+
+    /// `AllowsMediaTypeTransform` (rest.go:140-146) compares the parsed MIME
+    /// type and subtype exactly, never a string prefix.
+    #[test]
+    fn as_table_needs_the_exact_media_type() {
+        assert!(crate::table::wants_table(Some("application/json;as=Table")));
+        assert!(crate::table::wants_table(Some("application/yaml;as=Table")));
+        assert!(!crate::table::wants_table(Some(
+            "application/jsonp;as=Table"
+        )));
+        assert!(!crate::table::wants_table(Some(
+            "application/yamlx;as=Table"
+        )));
+        assert!(parse_accept_as_target("application/jsonp;as=Table").is_none());
+        assert!(parse_accept_as_target("application/json;as=Table").is_some());
+    }
+
+    #[test]
+    fn only_protobuf_table_is_refused_outright() {
+        assert!(accept_only_table_over_protobuf(
+            "application/vnd.kubernetes.protobuf;as=Table"
+        ));
+        assert!(!accept_only_table_over_protobuf(
+            "application/vnd.kubernetes.protobufx;as=Table"
+        ));
+        assert!(!accept_only_table_over_protobuf(
+            "application/vnd.kubernetes.protobuf;as=Table,application/json;as=Table"
+        ));
+    }
 }

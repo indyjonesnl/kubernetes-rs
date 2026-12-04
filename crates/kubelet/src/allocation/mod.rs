@@ -3,3 +3,4 @@
 pub mod manager;
 pub mod resize_status;
 pub mod state;
+pub mod wiring;

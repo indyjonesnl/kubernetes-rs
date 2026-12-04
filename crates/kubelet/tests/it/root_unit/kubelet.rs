@@ -309,6 +309,70 @@ mod tests {
         assert_eq!(z.node_status_heartbeat_interval(), Duration::from_secs(10));
     }
 
+    /// `determinePodResizeStatus(pod, podIsTerminal)` (kubelet_pods.go:1875)
+    /// takes the pod worker's lifecycle flag, not the resulting phase: a pod
+    /// whose phase became `Failed` (active deadline) while its worker is still
+    /// running keeps its resize conditions; only a terminated worker clears them.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn resize_conditions_follow_pod_is_terminal_not_the_phase() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("absent.sock");
+        std::env::set_var(
+            "CONTAINER_RUNTIME_ENDPOINT",
+            format!("unix://{}", sock.display()),
+        );
+        let k = Kubelet::new(
+            "node-resize".into(),
+            std::sync::Arc::new(StorageBackend::new_memory()),
+            10,
+            dir.path().join("vols").display().to_string(),
+            "10.96.0.10".into(),
+            "cluster.local".into(),
+            "bridge".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+        let mut pod = make_pod("pod-r", "default", None);
+        pod.metadata.uid = "uid-r".into();
+        pod.status = Some(PodStatus::default());
+        k.resize
+            .conditions
+            .set_pod_resize_in_progress_condition("uid-r", "", "", 1);
+        let input = |phase| {
+            kubernetes_rs_kubelet::pod_status::ApiPodStatusInput::from_prior(
+                &pod,
+                phase,
+                None,
+                None,
+                (None, None),
+                chrono::Utc::now(),
+            )
+        };
+        let has_resize = |s: &PodStatus| {
+            s.conditions
+                .iter()
+                .flatten()
+                .any(|c| c.condition_type == "PodResizeInProgress")
+        };
+        let failed_running_worker =
+            k.generate_api_pod_status_for(&pod, input(Phase::Failed), false);
+        assert!(
+            has_resize(&failed_running_worker),
+            "Failed phase alone must not clear the resize conditions"
+        );
+        let terminated = k.generate_api_pod_status_for(&pod, input(Phase::Failed), true);
+        assert!(!has_resize(&terminated));
+        // and they were cleared from the lifecycle's own state
+        assert!(k
+            .resize
+            .conditions
+            .get_pod_resize_conditions("uid-r")
+            .is_empty());
+    }
+
     /// `volumeStatsAggPeriod` reaches the resource analyzer's loop period
     /// (kubelet.go:705 -> fs_resource_analyzer.go calcPeriod); 0/unset is the
     /// v1beta1 default of 1m.
@@ -2956,6 +3020,7 @@ mod tests {
             all_ready,
             pod_ip,
             pod_ips,
+            resize_conditions: Vec::new(),
             now: chrono::Utc::now(),
         }
     }
@@ -3003,12 +3068,35 @@ mod tests {
     /// (unmanaged prior kubelet-owned conditions) and exactly once.
     #[test]
     fn running_branch_keeps_resize_conditions() {
+        // The resize conditions come from the allocation lifecycle
+        // (`determinePodResizeStatus`), not from the prior status: stale
+        // copies on the pod are dropped and the supplied ones appear once.
         let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let held = chrono::Utc::now() - chrono::Duration::seconds(5);
         let pod = running_branch_pod(running_prior_status(vec![
             cond("PodResizeInProgress", "True", stale),
             cond("PodResizePending", "True", stale),
             cond("Ready", "True", stale),
         ]));
+        let mut input = running_branch_input(
+            vec![make_running_container_status("app")],
+            true,
+            true,
+            None,
+            None,
+        );
+        input.resize_conditions = vec![
+            cond("PodResizeInProgress", "True", held),
+            cond("PodResizePending", "True", held),
+        ];
+        let status = Kubelet::running_branch_api_status(&pod, input);
+        let conds = status.conditions.unwrap();
+        for t in ["PodResizeInProgress", "PodResizePending"] {
+            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
+            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
+            assert_eq!(found[0].last_transition_time, Some(held));
+        }
+        // With nothing held by the lifecycle, none are published.
         let status = Kubelet::running_branch_api_status(
             &pod,
             running_branch_input(
@@ -3019,12 +3107,11 @@ mod tests {
                 None,
             ),
         );
-        let conds = status.conditions.unwrap();
-        for t in ["PodResizeInProgress", "PodResizePending"] {
-            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
-            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
-            assert_eq!(found[0].last_transition_time, Some(stale));
-        }
+        assert!(!status
+            .conditions
+            .unwrap()
+            .iter()
+            .any(|c| c.condition_type.starts_with("PodResize")));
     }
 
     #[test]

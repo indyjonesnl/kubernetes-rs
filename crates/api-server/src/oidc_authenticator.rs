@@ -273,19 +273,24 @@ fn split_jwks(doc: &Value) -> Keys {
 /// turn the api-server into a request amplifier against the issuer.
 const MIN_REFRESH: Duration = Duration::from_secs(5);
 
+/// The issuer HTTP client: 30s timeout and the issuer CA bundle.
+fn http_client(ca_pem: Option<&[u8]>) -> Result<reqwest::Client, String> {
+    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(30));
+    if let Some(pem) = ca_pem {
+        let certs = reqwest::Certificate::from_pem_bundle(pem)
+            .map_err(|e| format!("oidc: invalid CA bundle: {e}"))?;
+        for c in certs {
+            b = b.add_root_certificate(c);
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 impl DiscoveryKeys {
     pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, String> {
-        let mut b = reqwest::Client::builder().timeout(Duration::from_secs(30));
-        if let Some(pem) = ca_pem {
-            let certs = reqwest::Certificate::from_pem_bundle(pem)
-                .map_err(|e| format!("oidc: invalid CA bundle: {e}"))?;
-            for c in certs {
-                b = b.add_root_certificate(c);
-            }
-        }
         Ok(Self {
             issuer: issuer.to_string(),
-            client: b.build().map_err(|e| e.to_string())?,
+            client: http_client(ca_pem)?,
             cache: Mutex::new(None),
         })
     }
@@ -363,6 +368,19 @@ pub struct OidcAuthenticator {
     /// concurrent authentications evaluate without any lock; only the
     /// per-call activation (variables) is built per evaluation.
     programs: HashMap<String, Result<kubernetes_rs_common::cel_struct::CompiledExpression, String>>,
+    /// `claimResolver.client`: the HTTP client for distributed claim endpoints.
+    http: Result<reqwest::Client, String>,
+    /// `claimResolver.verifierPerIssuer`: keys per distributed-claim issuer.
+    resolver_keys: Mutex<std::collections::HashMap<String, Arc<dyn KeySource>>>,
+}
+
+/// An OIDC distributed claims endpoint (oidc.go `endpoint`, :649-662).
+#[derive(Debug, Default, serde::Deserialize)]
+struct Endpoint {
+    #[serde(default, rename = "endpoint")]
+    url: String,
+    #[serde(default)]
+    access_token: String,
 }
 
 impl OidcAuthenticator {
@@ -379,11 +397,116 @@ impl OidcAuthenticator {
         let programs = exprs
             .map(|e| (e.clone(), kubernetes_rs_common::cel_struct::compile(e)))
             .collect();
+        let http = http_client(opts.ca_pem.as_deref());
         Self {
             opts,
             keys,
             programs,
+            http,
+            resolver_keys: Mutex::new(Default::default()),
         }
+    }
+
+    /// `claimResolver.expand` (oidc.go:742-795): pull the groups claim in from
+    /// its distributed source when the token carries it as a reference
+    /// (`_claim_names` / `_claim_sources`, OIDC Core 5.6.2). Like upstream the
+    /// resolver exists only for the groups claim mapping.
+    async fn expand_distributed_claims(&self, c: &mut Value) -> Result<(), String> {
+        const CLAIM_NAMES: &str = "_claim_names";
+        const CLAIM_SOURCES: &str = "_claim_sources";
+        let claim = self.opts.groups_claim.as_str();
+        if claim.is_empty() || c.get(claim).is_some() {
+            // No resolver, or there already is a normal claim.
+            return Ok(());
+        }
+        let Some(names) = c.get(CLAIM_NAMES) else {
+            return Ok(());
+        };
+        let claim_to_source: BTreeMap<String, String> = serde_json::from_value(names.clone())
+            .map_err(|e| format!("oidc: error parsing distributed claim names: {e}"))?;
+        let raw_sources = c
+            .get(CLAIM_SOURCES)
+            .ok_or_else(|| "oidc: no claim sources".to_string())?;
+        let sources: BTreeMap<String, Endpoint> = serde_json::from_value(raw_sources.clone())
+            .map_err(|e| format!("oidc: could not parse claim sources: {e}"))?;
+        let Some(src) = claim_to_source.get(claim) else {
+            // No distributed claim present.
+            return Ok(());
+        };
+        let ep = sources.get(src).ok_or_else(|| {
+            format!("id token _claim_names contained a source {src} missing in _claims_sources")
+        })?;
+        if ep.url.is_empty() {
+            // Maybe an aggregated claim (`JWT`), which is not supported.
+            return Ok(());
+        }
+        self.resolve_distributed_claim(ep, c).await
+    }
+
+    /// `claimResolver.resolve` (oidc.go:799-826).
+    async fn resolve_distributed_claim(
+        &self,
+        ep: &Endpoint,
+        all: &mut Value,
+    ) -> Result<(), String> {
+        let claim = self.opts.groups_claim.as_str();
+        let jwt = self
+            .claim_jwt(&ep.url, &ep.access_token)
+            .await
+            .map_err(|e| format!("while getting distributed claim {claim:?}: {e}"))?;
+        let iss = untrusted_issuer(&jwt).map_err(|e| {
+            format!(
+                "getting untrusted issuer from endpoint {} failed for claim {claim:?}: {e}",
+                ep.url
+            )
+        })?;
+        let keys = self
+            .issuer_keys(&iss)
+            .await
+            .map_err(|e| format!("verifying untrusted issuer {iss} failed: {e}"))?;
+        let dist = self
+            .verify_with(&*keys, &iss, &jwt)
+            .await
+            .map_err(|e| format!("verify distributed claim token: {e}"))?;
+        let value = dist.get(claim).cloned().ok_or_else(|| {
+            format!(
+                "jwt returned by distributed claim endpoint {:?} did not contain claim: {claim}",
+                ep.url
+            )
+        })?;
+        all[claim] = value;
+        Ok(())
+    }
+
+    /// `claimResolver.Verifier`: the keys of `iss`, discovered lazily.
+    async fn issuer_keys(&self, iss: &str) -> Result<Arc<dyn KeySource>, String> {
+        let mut m = self.resolver_keys.lock().await;
+        if let Some(k) = m.get(iss) {
+            return Ok(k.clone());
+        }
+        let k: Arc<dyn KeySource> = Arc::new(DiscoveryKeys::new(iss, self.opts.ca_pem.as_deref())?);
+        m.insert(iss.to_string(), k.clone());
+        Ok(k)
+    }
+
+    /// `getClaimJWT` (oidc.go:1140-1168): GET the endpoint, with the access
+    /// token as bearer when there is one; any 2xx (up to `StatusIMUsed`) is ok.
+    async fn claim_jwt(&self, url: &str, access_token: &str) -> Result<String, String> {
+        let client = self.http.as_ref().map_err(|e| e.clone())?;
+        let mut req = client.get(url);
+        if !access_token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {access_token}"));
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if !(200..=226).contains(&status.as_u16()) {
+            return Err(format!(
+                "error while getting distributed claim JWT: {status}"
+            ));
+        }
+        resp.text()
+            .await
+            .map_err(|_| "could not decode distributed claim response".to_string())
     }
 
     /// The discovery-backed authenticator `--oidc-*` builds.
@@ -447,7 +570,13 @@ impl OidcAuthenticator {
     /// with aws-lc-rs and the claims (`iss`, `aud`, `exp` with no leeway, `nbf`
     /// with a one minute leeway) as go-oidc's `idTokenVerifier.Verify` does
     /// (go-oidc verify.go; the keys are tried as `remoteKeySet.verify` does).
-    async fn verify_es512(&self, token: &str, header: &Value) -> Result<Value, String> {
+    async fn verify_es512(
+        &self,
+        keys_src: &dyn KeySource,
+        issuer: &str,
+        token: &str,
+        header: &Value,
+    ) -> Result<Value, String> {
         if !self.opts.es512 {
             return Err(format!(
                 "oidc: id token signed with unsupported algorithm, expected {:?} got \"ES512\"",
@@ -506,8 +635,8 @@ impl OidcAuthenticator {
                 .filter(|k| kid.is_none_or(|kid| k["kid"] == kid))
                 .any(|k| verify_p521(k, &signing_input, &sig))
         };
-        if !verifies(&self.keys.p521_keys(false).await?)
-            && !verifies(&self.keys.p521_keys(true).await?)
+        if !verifies(&keys_src.p521_keys(false).await?)
+            && !verifies(&keys_src.p521_keys(true).await?)
         {
             return Err("failed to verify signature: invalid signature".to_string());
         }
@@ -517,10 +646,10 @@ impl OidcAuthenticator {
                 .map_err(|e| format!("oidc: invalid payload encoding: {e}"))?,
         )
         .map_err(|e| format!("oidc: failed to unmarshal claims: {e}"))?;
-        if claims["iss"].as_str() != Some(self.opts.issuer_url.as_str()) {
+        if !issuer_accepts(issuer, claims["iss"].as_str().unwrap_or_default()) {
             return Err(format!(
                 "oidc: id token issued by a different provider, expected {:?} got {:?}",
-                self.opts.issuer_url,
+                issuer,
                 claims["iss"].as_str().unwrap_or("")
             ));
         }
@@ -563,6 +692,19 @@ impl OidcAuthenticator {
     }
 
     async fn verify(&self, token: &str) -> Result<Value, String> {
+        self.verify_with(&*self.keys, &self.opts.issuer_url, token)
+            .await
+    }
+
+    /// `idTokenVerifier.Verify` against `issuer`'s `keys_src`: the same
+    /// algorithms and audiences, so the claim resolver can verify a
+    /// distributed-claim JWT issued by another provider.
+    async fn verify_with(
+        &self,
+        keys_src: &dyn KeySource,
+        issuer: &str,
+        token: &str,
+    ) -> Result<Value, String> {
         // jsonwebtoken's header parser rejects `ES512`, so look at it first.
         let raw_header = token.split('.').next().and_then(|h| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -572,7 +714,12 @@ impl OidcAuthenticator {
         });
         if raw_header.as_ref().and_then(|h| h["alg"].as_str()) == Some("ES512") {
             return self
-                .verify_es512(token, raw_header.as_ref().unwrap_or(&Value::Null))
+                .verify_es512(
+                    keys_src,
+                    issuer,
+                    token,
+                    raw_header.as_ref().unwrap_or(&Value::Null),
+                )
                 .await;
         }
         let header = jsonwebtoken::decode_header(token).map_err(|e| format!("{e}"))?;
@@ -582,7 +729,7 @@ impl OidcAuthenticator {
                 self.opts.signing_algs, header.alg
             ));
         }
-        let mut set = self.keys.keys(false).await?;
+        let mut set = keys_src.keys(false).await?;
         let find = |set: &JwkSet| {
             match &header.kid {
                 Some(kid) => set.find(kid).cloned(),
@@ -593,7 +740,7 @@ impl OidcAuthenticator {
         };
         let mut jwk = find(&set);
         if jwk.is_none() {
-            set = self.keys.keys(true).await?;
+            set = keys_src.keys(true).await?;
             jwk = find(&set);
         }
         let jwk = jwk.ok_or_else(|| {
@@ -608,7 +755,13 @@ impl OidcAuthenticator {
         // leeway) and the signature, then `nbf` with a one minute leeway
         // (`check_not_before`, go-oidc verify.go); jsonwebtoken's own leeway
         // would also apply to `exp`, so `nbf` is checked separately.
-        v.set_issuer(&[self.opts.issuer_url.as_str()]);
+        // Google's legacy no-scheme issuer is accepted only for Google
+        // (verify.go:251-262), see `issuer_accepts`.
+        if issuer_accepts(issuer, GOOGLE_ISSUER_NO_SCHEME) && issuer != GOOGLE_ISSUER_NO_SCHEME {
+            v.set_issuer(&[issuer, GOOGLE_ISSUER_NO_SCHEME]);
+        } else {
+            v.set_issuer(&[issuer]);
+        }
         v.set_audience(&self.opts.audiences);
         v.leeway = 0;
         v.validate_nbf = false;
@@ -752,6 +905,18 @@ fn verify_p521(jwk: &Value, signing_input: &[u8], sig: &[u8]) -> bool {
         .is_ok()
 }
 
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+const GOOGLE_ISSUER_NO_SCHEME: &str = "accounts.google.com";
+
+/// go-oidc `idTokenVerifier.Verify` issuer check (verify.go:251-262): the token
+/// `iss` must equal the verifier's issuer, except that Google sometimes returns
+/// `accounts.google.com` instead of `https://accounts.google.com`, which is
+/// allowed only for the Google issuer.
+fn issuer_accepts(verifier_issuer: &str, token_iss: &str) -> bool {
+    token_iss == verifier_issuer
+        || (verifier_issuer == GOOGLE_ISSUER && token_iss == GOOGLE_ISSUER_NO_SCHEME)
+}
+
 /// `untrustedIssuer` (oidc.go:610-636): the unverified `iss` claim.
 fn untrusted_issuer(token: &str) -> Result<String, String> {
     if token.trim().starts_with('{') {
@@ -860,10 +1025,13 @@ impl TokenAuthenticator for OidcAuthenticator {
         if !has_correct_issuer(&self.opts.issuer_url, token) {
             return Ok(None);
         }
-        let c = self
+        let mut c = self
             .verify(token)
             .await
             .map_err(|e| format!("oidc: verify token: {e}"))?;
+        self.expand_distributed_claims(&mut c)
+            .await
+            .map_err(|e| format!("oidc: could not expand distributed claims: {e}"))?;
 
         // getUsername (oidc.go:982-1028)
         let username = if let Some(expr) = &self.opts.cel.username {

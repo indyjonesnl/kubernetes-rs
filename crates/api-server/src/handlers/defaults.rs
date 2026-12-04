@@ -64,6 +64,14 @@ pub fn apply_pod_spec_defaults(spec: &mut PodSpec) {
             Some(kubernetes_rs_common::resources::pod::PodSecurityContext::default());
     }
 
+    // SetObjectDefaults_Pod: SetDefaults_ResourceList on overhead and the
+    // pod-level resources (zz_generated.defaults.go).
+    default_resource_list(&mut spec.overhead);
+    if let Some(r) = spec.resources.as_mut() {
+        default_resource_list(&mut r.limits);
+        default_resource_list(&mut r.requests);
+    }
+
     // K8s: SetDefaults_Container (runs on all containers in the spec)
     for container in &mut spec.containers {
         apply_container_defaults(container);
@@ -193,6 +201,48 @@ fn default_field_selector(fr: &mut kubernetes_rs_common::resources::pod::ObjectF
     }
 }
 
+/// `SetDefaults_ResourceList` (pkg/apis/core/v1/defaults.go:39-48): "We round
+/// up resource values to milli scale to maintain API compatibility"
+/// (`val.RoundUp(-3)`). A value that needs no rounding keeps its string, as
+/// upstream's `RoundUp` only clears the cached string when it changes.
+pub fn default_resource_list(list: &mut Option<std::collections::HashMap<String, String>>) {
+    use kubernetes_rs_common::quantity::Quantity;
+    const MILLI_SCALE: i32 = -3;
+    let Some(list) = list.as_mut() else { return };
+    for value in list.values_mut() {
+        let Ok(mut q) = Quantity::parse(value) else {
+            continue;
+        };
+        if q.mantissa == 0 || q.scale >= MILLI_SCALE {
+            continue;
+        }
+        q.round_up(MILLI_SCALE);
+        *value = q.canonical_string();
+    }
+}
+
+/// `SetDefaults_ObjectFieldSelector` and the `fileKeyRef.optional = false`
+/// default of the generated `SetObjectDefaults_Pod` env loop
+/// (zz_generated.defaults.go:233-250, 305-320).
+fn default_env_sources(envs: &mut Option<Vec<kubernetes_rs_common::resources::pod::EnvVar>>) {
+    let Some(envs) = envs.as_mut() else { return };
+    for env in envs.iter_mut() {
+        let Some(source) = env.value_from.as_mut() else {
+            continue;
+        };
+        if let Some(field_ref) = source.field_ref.as_mut() {
+            if field_ref.api_version.as_deref().unwrap_or("").is_empty() {
+                field_ref.api_version = Some("v1".to_string());
+            }
+        }
+        if let Some(file_key_ref) = source.file_key_ref.as_mut() {
+            if file_key_ref.optional.is_none() {
+                file_key_ref.optional = Some(false);
+            }
+        }
+    }
+}
+
 /// Apply K8s defaults to an EphemeralContainer. Mirrors the
 /// `EphemeralContainerCommon`/`Container` shared defaulting in
 /// SetDefaults_PodSpec: terminationMessagePath/Policy, imagePullPolicy and
@@ -216,6 +266,11 @@ fn apply_ephemeral_container_defaults(
             }
         }
     }
+    default_env_sources(&mut ec.env);
+    if let Some(r) = ec.resources.as_mut() {
+        default_resource_list(&mut r.limits);
+        default_resource_list(&mut r.requests);
+    }
 }
 
 /// Apply K8s defaults to a Container.
@@ -236,16 +291,10 @@ pub fn apply_container_defaults(container: &mut kubernetes_rs_common::resources:
     // (e.g. flannel's downward-API env) omit it and rely on this defaulting;
     // without it the create-path validation rejects the pod with
     // "fieldRef.apiVersion: Required value".
-    if let Some(ref mut envs) = container.env {
-        for env in envs.iter_mut() {
-            if let Some(ref mut source) = env.value_from {
-                if let Some(ref mut field_ref) = source.field_ref {
-                    if field_ref.api_version.as_deref().unwrap_or("").is_empty() {
-                        field_ref.api_version = Some("v1".to_string());
-                    }
-                }
-            }
-        }
+    default_env_sources(&mut container.env);
+    if let Some(r) = container.resources.as_mut() {
+        default_resource_list(&mut r.limits);
+        default_resource_list(&mut r.requests);
     }
 
     // K8s: SetDefaults_Container — default port protocol to TCP
@@ -776,5 +825,65 @@ pub fn apply_service_defaults(svc: &mut kubernetes_rs_common::resources::Service
                 ing.ip_mode = Some("VIP".to_string());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_list_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn rl(pairs: &[(&str, &str)]) -> Option<HashMap<String, String>> {
+        Some(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    /// `SetDefaults_ResourceList` rounds up to milli scale (defaults.go:39-48).
+    #[test]
+    fn resource_list_rounds_up_to_milli() {
+        let mut l = rl(&[
+            ("cpu", "0.0001"),
+            ("memory", "1.5Gi"),
+            ("a", "100m"),
+            ("b", "2"),
+            ("c", "1.0005"),
+        ]);
+        default_resource_list(&mut l);
+        let l = l.unwrap();
+        assert_eq!(l["cpu"], "1m");
+        assert_eq!(l["a"], "100m");
+        assert_eq!(l["b"], "2");
+        assert_eq!(l["c"], "1001m");
+        // No rounding needed: upstream RoundUp keeps the cached string.
+        assert_eq!(l["memory"], "1.5Gi");
+    }
+
+    /// Generated `SetObjectDefaults_Pod`: `fileKeyRef.optional` defaults to
+    /// false and fieldRef.apiVersion to v1, on ephemeral containers too.
+    #[test]
+    fn ephemeral_container_env_defaults() {
+        let mut ec: kubernetes_rs_common::resources::pod::EphemeralContainer =
+            serde_json::from_value(serde_json::json!({
+                "name": "d", "image": "i",
+                "env": [
+                    {"name": "A", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+                    {"name": "B", "valueFrom": {"fileKeyRef": {"volumeName": "v", "path": "p", "key": "k"}}}
+                ],
+                "resources": {"limits": {"cpu": "0.0001"}}
+            }))
+            .unwrap();
+        apply_ephemeral_container_defaults(&mut ec);
+        let env = ec.env.unwrap();
+        let src = |i: usize| env[i].value_from.as_ref().unwrap();
+        assert_eq!(
+            src(0).field_ref.as_ref().unwrap().api_version.as_deref(),
+            Some("v1")
+        );
+        assert_eq!(src(1).file_key_ref.as_ref().unwrap().optional, Some(false));
+        assert_eq!(ec.resources.unwrap().limits.unwrap()["cpu"], "1m");
     }
 }

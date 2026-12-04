@@ -158,12 +158,14 @@ fn defaulting_matches_upstream() {
     let known = known.as_object().cloned().unwrap_or_default();
     let mut seen_known = Vec::new();
     let mut failures = Vec::new();
-    for (c, e) in cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(expected.as_array().unwrap())
-    {
+    let cases = cases.as_array().unwrap();
+    let expected = expected.as_array().unwrap();
+    assert_eq!(
+        cases.len(),
+        expected.len(),
+        "oracle case count differs from expected output"
+    );
+    for (c, e) in cases.iter().zip(expected) {
         let id = c["id"].as_str().unwrap();
         assert_eq!(e["id"], c["id"]);
         let (api, kind) = (
@@ -187,6 +189,10 @@ fn defaulting_matches_upstream() {
         failures.push(json!({"id": id, "upstream": up, "rust": rs}));
     }
     for k in known.keys() {
+        assert!(
+            cases.iter().any(|c| c["id"].as_str() == Some(k.as_str())),
+            "known divergence {k} matches no corpus case"
+        );
         assert!(
             seen_known.contains(k) || !failures.iter().any(|f| f["id"] == *k),
             "{k}"

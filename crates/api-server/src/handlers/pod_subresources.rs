@@ -706,8 +706,8 @@ pub(crate) fn reject_connect_dry_run(raw_query: &str) -> Result<()> {
 /// Port of `streamParams` (`pkg/registry/core/pod/strategy.go:688-724`):
 /// `stdin/stdout/stderr/tty` become `input/output/error/tty=1` when set
 /// (`pkg/apis/core/types.go:6724-6730`), `command` repeats per element (exec
-/// only). Used only when a mutating webhook changed the options, so an
-/// unmutated request keeps forwarding the client's raw query.
+/// only). Always used to build the kubelet query (`ExecLocation` /
+/// `AttachLocation`, strategy.go:785, :820).
 fn stream_query_from_options(options: &serde_json::Value, with_command: bool) -> String {
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     for (field, param) in [
@@ -934,16 +934,15 @@ pub async fn exec(
         &webhook_user_info,
     )
     .await?;
-    // `connecter.Connect` consumes the MUTATED opts (rest.go:204-216): when a
-    // webhook changed them, rebuild the kubelet query via `streamParams`.
-    let (raw_query, query_container) = if admitted != exec_options {
-        (
-            stream_query_from_options(&admitted, true),
-            options_container(&admitted),
-        )
-    } else {
-        (raw_query, query.container.clone())
-    };
+    // `connecter.Connect` consumes the (possibly MUTATED) opts (rest.go:204-216)
+    // and `ExecLocation` always rebuilds the kubelet query from them via
+    // `streamParams` (strategy.go:785): `input/output/error/tty=1` and one
+    // `command` per element, never the client's raw query. The kubelet's
+    // `remotecommand.NewOptions` only accepts the exact value "1".
+    let (raw_query, query_container) = (
+        stream_query_from_options(&admitted, true),
+        options_container(&admitted),
+    );
 
     // Fetch the pod and require spec.nodeName (upstream: 400 if unset).
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
@@ -1049,15 +1048,12 @@ pub async fn attach(
         &webhook_user_info,
     )
     .await?;
-    // `connecter.Connect` consumes the MUTATED opts (rest.go:204-216).
-    let (raw_query, query_container) = if admitted != attach_options {
-        (
-            stream_query_from_options(&admitted, false),
-            options_container(&admitted),
-        )
-    } else {
-        (raw_query, query.container.clone())
-    };
+    // `AttachLocation` rebuilds the kubelet query via `streamParams`
+    // (strategy.go:820), from the possibly mutated opts (rest.go:204-216).
+    let (raw_query, query_container) = (
+        stream_query_from_options(&admitted, false),
+        options_container(&admitted),
+    );
 
     // Fetch the pod and require spec.nodeName (upstream: 400 if unset).
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
@@ -1474,5 +1470,31 @@ mod validate_container_tests {
             panic!()
         };
         assert_eq!(m, "container zz is not valid for pod p");
+    }
+}
+
+#[cfg(test)]
+mod stream_query_tests {
+    use super::*;
+
+    /// `streamParams` (strategy.go:685-724): the kubelet query carries only
+    /// `input/output/error/tty=1` and one `command` per element, whatever
+    /// spelling the client used (`stdout=true` -> `output=1`).
+    #[test]
+    fn kubelet_query_is_rebuilt_from_parsed_options() {
+        let q = parse_exec_query("command=ls&command=-la&stdout=true&stderr=yes&tty=1&stdin=false");
+        let options = serde_json::json!({
+            "stdin": q.stdin, "stdout": q.stdout, "stderr": q.stderr, "tty": q.tty,
+            "command": q.command,
+        });
+        assert_eq!(
+            stream_query_from_options(&options, true),
+            "output=1&error=1&tty=1&command=ls&command=-la"
+        );
+        // Attach carries no command.
+        assert_eq!(
+            stream_query_from_options(&options, false),
+            "output=1&error=1&tty=1"
+        );
     }
 }

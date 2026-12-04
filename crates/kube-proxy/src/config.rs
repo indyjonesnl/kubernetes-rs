@@ -582,6 +582,30 @@ fn validate_proxy_mode(mode: &str, fld_path: &Path, windows: bool) -> ErrorList 
     vec![Error::invalid(&fld_path.child("ProxyMode"), mode, msg)]
 }
 
+/// Resolve the proxier mode the way `platformApplyDefaults`
+/// (cmd/kube-proxy/app/server_linux.go) and `newProxyServer` do: a blank mode
+/// defaults to iptables, other values go through `validateProxyMode`.
+///
+/// Deviation (CLAUDE.md "v1.0 scope": Pi homelab, iptables only): `ipvs` and
+/// `nftables` are valid upstream but have no proxier here, so they are
+/// rejected with an explicit error instead of silently running iptables.
+pub fn select_proxy_mode(mode: &str) -> Result<&'static str, String> {
+    match mode {
+        "" | PROXY_MODE_IPTABLES => Ok(PROXY_MODE_IPTABLES),
+        PROXY_MODE_IPVS | PROXY_MODE_NFTABLES => Err(format!(
+            "proxy mode {mode:?} is not implemented; only {PROXY_MODE_IPTABLES:?} is supported"
+        )),
+        other => {
+            let errs = validate_proxy_mode(other, &Path::new("ProxyMode"), cfg!(windows));
+            Err(errs
+                .iter()
+                .map(|e| format!("{}: {}", e.field, e.detail))
+                .collect::<Vec<_>>()
+                .join("; "))
+        }
+    }
+}
+
 /// `validateDetectLocalMode` (:208-222).
 fn validate_detect_local_mode(mode: &str, fld_path: &Path) -> ErrorList {
     const VALID: [&str; 5] = [
@@ -866,5 +890,27 @@ impl ConfigFileWatcher {
             }
         }
         "content of the proxy server's configuration file was updated".to_string()
+    }
+}
+
+#[cfg(test)]
+mod proxy_mode_tests {
+    use super::*;
+
+    #[test]
+    fn blank_defaults_to_iptables() {
+        assert_eq!(select_proxy_mode(""), Ok("iptables"));
+        assert_eq!(select_proxy_mode("iptables"), Ok("iptables"));
+    }
+
+    #[test]
+    fn unimplemented_and_unknown_modes_error() {
+        assert!(select_proxy_mode("ipvs")
+            .unwrap_err()
+            .contains("not implemented"));
+        assert!(select_proxy_mode("nftables")
+            .unwrap_err()
+            .contains("not implemented"));
+        assert!(select_proxy_mode("bogus").unwrap_err().contains("must be"));
     }
 }

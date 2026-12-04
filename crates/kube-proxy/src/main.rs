@@ -126,6 +126,11 @@ struct Args {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     iptables_localhost_nodeports: bool,
 
+    /// Which proxy mode to use (options.go `--proxy-mode`): blank or
+    /// `iptables`. `ipvs`/`nftables` are not implemented and are rejected.
+    #[arg(long, default_value = "")]
+    proxy_mode: String,
+
     /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
     /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
     #[arg(long, default_value = "")]
@@ -162,7 +167,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     kpc::process_hostname_override(&mut cfg, &args.hostname_override)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let errs = kpc::validate(&kpc::convert_to_internal(&cfg), false);
+    let errs = kpc::validate(&kpc::convert_to_internal(&cfg), cfg!(windows));
     if !errs.is_empty() {
         let msgs: Vec<String> = errs
             .iter()
@@ -176,6 +181,9 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
     args.profiling = cfg.enable_profiling;
+    // options.go Complete(): `o.config = c` replaces the flag-parsed config
+    // wholesale, so `--proxy-mode` is ignored when `--config` is set.
+    args.proxy_mode = cfg.mode.clone();
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -209,6 +217,8 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     apply_config_file(&mut args)?;
+    kubernetes_rs_kube_proxy::config::select_proxy_mode(&args.proxy_mode)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(path) = args.config.clone() {
         // options.go initWatcher/runLoop: exit with an error when the file changes.
         let watcher =

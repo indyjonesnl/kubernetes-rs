@@ -542,6 +542,9 @@ pub struct CriContainerRuntime {
     /// without checking who may access it.
     pub image_pull_manager:
         Option<Arc<dyn crate::image_manager::image_pull_manager_core::ImagePullManager>>,
+    /// Pod cgroup placement (`runtimeHelper.GetPodCgroupParent`). `None` leaves
+    /// `LinuxPodSandboxConfig.cgroup_parent` empty, as with `cgroupsPerQOS=false`.
+    pub pod_cgroup_parent: Option<translate::PodCgroupParent>,
 }
 
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
@@ -573,6 +576,7 @@ impl CriContainerRuntime {
             node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
             image_pull_manager: None,
+            pod_cgroup_parent: None,
         })
     }
 
@@ -668,6 +672,20 @@ impl CriContainerRuntime {
     #[must_use]
     pub fn with_resolv_conf(mut self, path: &str) -> Self {
         self.resolv_conf = path.to_string();
+        self
+    }
+
+    /// Set the sandbox `cgroup_parent` placement from the kubelet cgroup flags
+    /// (`cgroupRoot`, `cgroupsPerQOS`, `cgroupDriver`).
+    #[must_use]
+    pub fn with_cgroup_config(
+        mut self,
+        cgroup_root: &str,
+        cgroups_per_qos: bool,
+        cgroup_driver: &str,
+    ) -> Self {
+        self.pod_cgroup_parent =
+            translate::PodCgroupParent::new(cgroup_root, cgroups_per_qos, cgroup_driver);
         self
     }
 
@@ -856,7 +874,11 @@ impl CriContainerRuntime {
     /// `PodSandboxConfig` rides on `PullImage` (`EnsureImageExists`'s
     /// `podSandboxConfig`, `images/image_manager.go:160`).
     pub async fn pod_sandbox_config(&self, pod: &Pod) -> anyhow::Result<v1::PodSandboxConfig> {
-        let mut cfg = translate::sandbox_config(pod, &self.log_dir_for(pod));
+        let mut cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &self.log_dir_for(pod),
+            self.pod_cgroup_parent.as_ref(),
+        );
         cfg.dns_config = Some(self.pod_dns(pod).await?);
         Ok(cfg)
     }
@@ -1421,7 +1443,11 @@ impl CriContainerRuntime {
             .await?
             .ok_or_else(|| anyhow::anyhow!("no sandbox for pod {}", pod.metadata.name))?;
         let log_dir = self.log_dir_for(pod);
-        let mut sandbox_cfg = translate::sandbox_config(pod, &log_dir);
+        let mut sandbox_cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &log_dir,
+            self.pod_cgroup_parent.as_ref(),
+        );
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
         let mut cri = self.cri.clone();
         let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
@@ -2118,7 +2144,11 @@ impl CriContainerRuntime {
         // host-path map the container translation mounts.
         let host_paths = self.create_pod_volumes(pod).await?;
 
-        let mut sandbox_cfg = translate::sandbox_config(pod, &log_dir);
+        let mut sandbox_cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &log_dir,
+            self.pod_cgroup_parent.as_ref(),
+        );
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
         // Append volume-derived supplemental groups to the sandbox SC too
         // (upstream `generatePodSandboxLinuxConfig` also applies them), so the

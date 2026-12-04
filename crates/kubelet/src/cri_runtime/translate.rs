@@ -628,6 +628,55 @@ fn sandbox_security_context(pod: &Pod) -> v1::LinuxSandboxSecurityContext {
 /// `log_directory` is the kubelet-owned dir the runtime writes container logs
 /// under; it must exist before `RunPodSandbox`.
 pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
+    sandbox_config_with_cgroup_parent(pod, log_directory, None)
+}
+
+/// Where pod cgroups live: the QoS class cgroup names and the cgroup driver.
+/// Built only when `cgroupsPerQOS` is enabled; without it upstream uses
+/// `podContainerManagerStub`, whose `GetPodContainerName` returns `""`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodCgroupParent {
+    qos: crate::cgroup_name::QosContainersInfo,
+    use_systemd: bool,
+}
+
+impl PodCgroupParent {
+    /// `NewContainerManager` (`container_manager_linux.go:254-279`): the cgroup
+    /// root is `--cgroup-root` parsed as a cgroupfs path, with `kubepods`
+    /// appended when `cgroupsPerQOS` is on; `QOSContainersInfo` hangs off it
+    /// (`qosContainerManagerImpl.Start`). Returns `None` when `cgroupsPerQOS` is
+    /// off (the stub pod container manager).
+    pub fn new(cgroup_root: &str, cgroups_per_qos: bool, cgroup_driver: &str) -> Option<Self> {
+        if !cgroups_per_qos {
+            return None;
+        }
+        let mut root = crate::cgroup_name::CgroupName::parse_cgroupfs(cgroup_root);
+        root.0
+            .push(crate::cgroup_name::DEFAULT_NODE_ALLOCATABLE_CGROUP_NAME.to_string());
+        Some(Self {
+            qos: crate::cgroup_name::QosContainersInfo::new(&root),
+            use_systemd: cgroup_driver == "systemd",
+        })
+    }
+
+    /// `Kubelet.GetPodCgroupParent` (`kubelet_pods.go:621`): the literal
+    /// cgroupfs form returned by `podContainerManagerImpl.GetPodContainerName`
+    /// (`pod_container_manager_linux.go:109`), i.e. `ToSystemd` or `ToCgroupfs`
+    /// according to the cgroup driver.
+    pub fn for_pod(&self, pod: &Pod) -> String {
+        self.qos.pod_container_name(pod, self.use_systemd).1
+    }
+}
+
+/// [`sandbox_config`] with `linux.cgroup_parent` set as
+/// `generatePodSandboxLinuxConfig` does (`kuberuntime_sandbox.go:165`):
+/// `cgroup_parent` is `GetPodCgroupParent(pod)`, empty when `cgroup_parent` is
+/// `None` (no pod container manager).
+pub fn sandbox_config_with_cgroup_parent(
+    pod: &Pod,
+    log_directory: &str,
+    cgroup_parent: Option<&PodCgroupParent>,
+) -> v1::PodSandboxConfig {
     // Upstream kubelet does not set a sandbox hostname for hostNetwork pods.
     // With crun, setting Hostname while the sandbox omits a private UTS
     // namespace fails OCI create with "hostname requires the UTS namespace".
@@ -654,6 +703,7 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
         labels: pod_labels(pod),
         port_mappings: port_mappings(pod),
         linux: Some(v1::LinuxPodSandboxConfig {
+            cgroup_parent: cgroup_parent.map(|c| c.for_pod(pod)).unwrap_or_default(),
             security_context: Some(sandbox_security_context(pod)),
             sysctls: sysctls(pod),
             ..Default::default()

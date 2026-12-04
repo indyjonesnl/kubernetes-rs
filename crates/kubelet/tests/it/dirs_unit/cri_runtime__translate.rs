@@ -22,6 +22,84 @@ mod tests {
         pod
     }
 
+    fn cgroup_parent_of(pod: &Pod, root: &str, per_qos: bool, driver: &str) -> String {
+        let parent = PodCgroupParent::new(root, per_qos, driver);
+        sandbox_config_with_cgroup_parent(pod, "/log", parent.as_ref())
+            .linux
+            .unwrap()
+            .cgroup_parent
+    }
+
+    fn pod_with_requests(cpu: &str, limits: bool) -> Pod {
+        let rl: HashMap<String, String> = HashMap::from([("cpu".to_string(), cpu.to_string())]);
+        let mut c = Container {
+            name: "c".to_string(),
+            image: "img".to_string(),
+            ..Default::default()
+        };
+        c.resources = Some(kubernetes_rs_common::types::ResourceRequirements {
+            requests: Some(rl.clone()),
+            limits: limits.then(|| {
+                let mut l = rl.clone();
+                l.insert("memory".to_string(), "1Gi".to_string());
+                l
+            }),
+            claims: None,
+        });
+        pod_with(PodSpec {
+            containers: vec![c],
+            ..Default::default()
+        })
+    }
+
+    /// `generatePodSandboxLinuxConfig` sets `CgroupParent` from
+    /// `GetPodCgroupParent`; cgroupfs driver, BestEffort pod.
+    #[test]
+    fn sandbox_cgroup_parent_cgroupfs_best_effort() {
+        let pod = pod_with(PodSpec::default());
+        assert_eq!(
+            cgroup_parent_of(&pod, "/", true, "cgroupfs"),
+            "/kubepods/besteffort/poduid-123"
+        );
+    }
+
+    /// Burstable pod, systemd driver: `ToSystemd` escapes `-` as `_` and
+    /// expands the slice hierarchy.
+    #[test]
+    fn sandbox_cgroup_parent_systemd_burstable() {
+        let pod = pod_with_requests("100m", false);
+        assert_eq!(
+            cgroup_parent_of(&pod, "/", true, "systemd"),
+            "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-poduid_123.slice"
+        );
+    }
+
+    /// Guaranteed pods sit directly under the `kubepods` root; a custom
+    /// `--cgroup-root` prefixes it.
+    #[test]
+    fn sandbox_cgroup_parent_guaranteed_and_cgroup_root() {
+        let pod = pod_with_requests("100m", true);
+        assert_eq!(
+            cgroup_parent_of(&pod, "/", true, "cgroupfs"),
+            "/kubepods/poduid-123"
+        );
+        assert_eq!(
+            cgroup_parent_of(&pod, "/custom", true, "cgroupfs"),
+            "/custom/kubepods/poduid-123"
+        );
+    }
+
+    /// `cgroupsPerQOS=false` uses the stub pod container manager: no parent.
+    #[test]
+    fn sandbox_cgroup_parent_empty_without_cgroups_per_qos() {
+        let pod = pod_with(PodSpec::default());
+        assert_eq!(cgroup_parent_of(&pod, "/", false, "cgroupfs"), "");
+        assert_eq!(
+            sandbox_config(&pod, "/log").linux.unwrap().cgroup_parent,
+            ""
+        );
+    }
+
     fn svc(name: &str, cluster_ip: Option<&str>, port: u16, proto: &str) -> Service {
         use kubernetes_rs_common::resources::service::{ServicePort, ServiceSpec};
         let mut s = Service {

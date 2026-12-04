@@ -1988,6 +1988,7 @@ pub async fn normalize_content_type_middleware(
                                 });
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
+                                let mut yaml_error: Option<String> = None;
                                 let (new_body, new_ct) = kubernetes_rs_common::latency_trackers::track_serialize_response_object_latency_sync(|| {
                                 let converted_json = serde_json::to_vec(&converted)
                                     .unwrap_or_else(|_| json_bytes.to_vec());
@@ -2000,9 +2001,16 @@ pub async fn normalize_content_type_middleware(
                                         ),
                                     ),
                                     AsWire::Yaml => (
-                                        serde_yaml::to_string(&converted)
-                                            .map(String::into_bytes)
-                                            .unwrap_or_else(|_| converted_json.clone()),
+                                        // A serialization failure is a server
+                                        // error, never JSON bytes under a YAML
+                                        // Content-Type.
+                                        match serde_yaml::to_string(&converted) {
+                                            Ok(y) => y.into_bytes(),
+                                            Err(e) => {
+                                                yaml_error = Some(e.to_string());
+                                                Vec::new()
+                                            }
+                                        },
                                         format!(
                                             "application/yaml;as={};v=v1;g=meta.k8s.io",
                                             neg.target.name()
@@ -2044,6 +2052,12 @@ pub async fn normalize_content_type_middleware(
                                     }
                                 }
                                 });
+                                if let Some(e) = yaml_error {
+                                    return Ok(kubernetes_rs_common::error::Error::Internal(
+                                        format!("failed to encode YAML: {e}"),
+                                    )
+                                    .into_response());
+                                }
                                 let mut resp = Response::from_parts(parts, Body::from(new_body));
                                 if let Ok(hv) = axum::http::HeaderValue::from_str(&new_ct) {
                                     resp.headers_mut()

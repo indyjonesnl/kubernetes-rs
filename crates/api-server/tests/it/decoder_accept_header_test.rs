@@ -526,6 +526,38 @@ async fn accept_as_table_returns_default_table_for_resource_without_printer() {
     );
 }
 
+/// `AllowsMediaTypeTransform` (rest.go:128-157) serves `as=Table` for
+/// `application/yaml` too: the body must be a YAML Table and the Content-Type
+/// must name YAML and the conversion.
+#[tokio::test]
+async fn accept_yaml_as_table_returns_a_yaml_table() {
+    let (mem, router) = spawn_router();
+    seed_configmap(&mem, "cm-yaml-table").await;
+
+    let (status, ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/configmaps",
+        "application/yaml;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body={:?}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        ct.starts_with("application/yaml") && ct.contains("as=Table"),
+        "Content-Type must be YAML + as=Table; got {ct}"
+    );
+    let v: Value = serde_yaml::from_slice(&body).expect("body must parse as YAML");
+    assert_eq!(v["kind"], "Table", "got {v}");
+    assert!(v["columnDefinitions"].is_array());
+    assert_eq!(v["rows"].as_array().map(Vec::len), Some(1), "got {v}");
+    assert_eq!(v["rows"][0]["object"]["metadata"]["name"], "cm-yaml-table");
+}
+
 /// Same default-Table fallback must hold for `secrets` and `podtemplates` —
 /// neither has a custom printer in kubernetes-rs, both carry ObjectMeta, so both
 /// must convert to a 200 NAME/AGE Table rather than 406.

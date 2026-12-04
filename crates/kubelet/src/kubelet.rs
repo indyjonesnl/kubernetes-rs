@@ -6348,6 +6348,9 @@ impl Kubelet {
             Self::pod_readiness_conditions(containers_ready, all_ready),
         );
 
+        // Deliberate divergence kept from the pre-migration Running branch:
+        // the message is refreshed on every sync (upstream generateAPIPodStatus
+        // copies the old Reason/Message when the phase is unchanged).
         let message = Some(
             if all_ready {
                 "All containers ready"

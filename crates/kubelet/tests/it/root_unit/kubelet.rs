@@ -2390,6 +2390,36 @@ mod tests {
         assert_eq!(status.container_statuses.as_ref().unwrap()[0].name, "app");
     }
 
+    /// Resize conditions (status manager's `GetPodResizeConditions`,
+    /// kubelet_pods.go:1965-1974 `determinePodResizeStatus`) must survive a
+    /// Running readiness sync: they are carried through `merge_pod_conditions`
+    /// (unmanaged prior kubelet-owned conditions) and exactly once.
+    #[test]
+    fn running_branch_keeps_resize_conditions() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("PodResizeInProgress", "True", stale),
+            cond("PodResizePending", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let conds = status.conditions.unwrap();
+        for t in ["PodResizeInProgress", "PodResizePending"] {
+            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
+            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
+            assert_eq!(found[0].last_transition_time, Some(stale));
+        }
+    }
+
     #[test]
     fn running_branch_carries_pod_ips_when_fresh_ip_is_none() {
         let stale = chrono::Utc::now() - chrono::Duration::seconds(60);

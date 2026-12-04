@@ -1318,7 +1318,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // (validating/dispatcher.go:233-244), so a denial or a Fail-policy
         // error must not stop the side effects of the later results. Keep the
         // first one and return it after all results are processed.
-        let mut first_outcome: Option<Result<AdmissionResponse, _>> = None;
+        let mut first_outcome: Option<Result<AdmissionResponse>> = None;
 
         for (result, (meta_name, meta_policy)) in results.into_iter().zip(handle_meta) {
             let (webhook_name, failure_policy, _uid, call_result) = match result {

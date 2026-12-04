@@ -199,7 +199,15 @@ pub async fn list_clustertrustbundles(
         &params,
     )
     .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "certificates.k8s.io",
+            "v1beta1",
+            "ClusterTrustBundle",
+        ),
+    )?;
 
     let mut list = List::new(
         "ClusterTrustBundleList",

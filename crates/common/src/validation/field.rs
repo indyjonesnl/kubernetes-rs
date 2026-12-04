@@ -322,7 +322,7 @@ impl Error {
     ) -> Self {
         let quoted: Vec<String> = valid_values
             .iter()
-            .map(|s| format!("\"{}\"", s.as_ref()))
+            .map(|s| crate::openapi_validate::go_quote(s.as_ref()))
             .collect();
         // `NotSupported` (errors.go:235-245): no detail when no valid values.
         let detail = if quoted.is_empty() {
@@ -367,7 +367,11 @@ impl Error {
             error_type: ErrorType::TooLong,
             field: path.to_string(),
             bad_value: BadValue::Omit,
-            detail: format!("may not be more than {max_length} bytes"),
+            // `bs := "bytes"; if maxLength == 1 { bs = "byte" }` (errors.go:262-265).
+            detail: format!(
+                "may not be more than {max_length} {}",
+                if max_length == 1 { "byte" } else { "bytes" }
+            ),
             origin: String::new(),
         }
     }

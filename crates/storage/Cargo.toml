@@ -55,6 +55,10 @@ tokio = { workspace = true, features = ["test-util"] }
 testcontainers = "0.23"
 criterion = "0.5"
 tempfile = "3.27.0"
+# In-process mTLS server for the etcd client TLS handshake tests.
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 # Holds a real SQLite write lock from a second connection in the
 # busy-contention test (#3877); same sqlx rhino links.
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }

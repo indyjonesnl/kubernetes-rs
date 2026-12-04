@@ -334,7 +334,7 @@ impl LabelSelector {
         let mut requirements: Vec<(String, String)> = Vec::new();
         let mut errs = Vec::new();
         // `NewRequirement` (labels/selector.go:185-225).
-        let mut require = |key: &str, op: &str, values: &[String], nil: bool| {
+        let mut require = |key: &str, op: &str, values: &[String]| {
             let key_errs = is_qualified_name(key);
             if !key_errs.is_empty() {
                 errs.push(Error::invalid(&Path::new("key"), key, key_errs.join("; ")));
@@ -353,23 +353,25 @@ impl LabelSelector {
                 _ => None,
             };
             if let Some(msg) = count_error {
-                // The bad value is the slice as given: a Go nil slice (absent
-                // `values`) marshals to `null`, an empty one to `[]`.
-                if nil {
-                    errs.push(Error::invalid(
-                        &values_path,
-                        crate::validation::field::BadValue::Json(serde_json::Value::Null),
-                        msg,
-                    ));
+                // `LabelSelectorAsSelector` hands `NewRequirement`
+                // `append([]string(nil), expr.Values...)` (helpers.go:76), a
+                // nil slice when there are no values, which `field.Invalid`
+                // prints as `null`, not `[]`.
+                let bad: crate::validation::field::BadValue = if values.is_empty() {
+                    crate::validation::field::BadValue::Json(serde_json::Value::Null)
                 } else {
-                    errs.push(Error::invalid(&values_path, values.to_vec(), msg));
-                }
+                    values.to_vec().into()
+                };
+                errs.push(Error::invalid(&values_path, bad, msg));
             }
-            for value in values {
+            // `validateLabelValue(key, vals[i], valuePath.Index(i))`
+            // (labels/selector.go:221-224, :936-941) keys the path by the
+            // label: `values[0][a]`.
+            for (i, value) in values.iter().enumerate() {
                 let value_errs = is_valid_label_value(value);
                 if !value_errs.is_empty() {
                     errs.push(Error::invalid(
-                        &values_path.key(key),
+                        &values_path.index(i).key(key),
                         value.as_str(),
                         value_errs.join("; "),
                     ));
@@ -392,7 +394,7 @@ impl LabelSelector {
 
         if let Some(labels) = &self.match_labels {
             for (k, v) in labels {
-                require(k, "=", std::slice::from_ref(v), false);
+                require(k, "=", std::slice::from_ref(v));
             }
         }
         for expr in self.match_expressions.iter().flatten() {
@@ -407,12 +409,7 @@ impl LabelSelector {
                     ))
                 }
             };
-            require(
-                &expr.key,
-                op,
-                expr.values.as_deref().unwrap_or_default(),
-                expr.values.is_none(),
-            );
+            require(&expr.key, op, expr.values.as_deref().unwrap_or_default());
         }
         match errs.len() {
             0 => {}

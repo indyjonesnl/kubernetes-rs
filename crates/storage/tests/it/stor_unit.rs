@@ -8,6 +8,7 @@ mod etcd;
 mod etcd_compactor;
 mod etcd_compactor_live;
 mod etcd_endpoint;
+mod etcd_tls;
 mod event_bus;
 mod event_recorder;
 mod latency;

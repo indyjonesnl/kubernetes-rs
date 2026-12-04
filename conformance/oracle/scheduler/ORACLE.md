@@ -74,11 +74,7 @@ land on a node with the same GCE PD / EBS volume and a ReadWriteOncePod PVC was
 not exclusive; 301 mismatches before, 0 after
 (`in_tree::VolumeRestrictions`, ported from `volume_restrictions.go`).
 
-## Not covered (issues filed)
-VolumeBinding/Zone/NodeVolumeLimits, DynamicResources,
-preemption and nominated-node behaviour, the scheduling queue (sort, backoff,
-hints).
-
+## Covered findings
 - VolumeZone had no PreFilter or Filter (it was a signer only): a pod could
   land in a zone its bound PV is not in. Ported `volume_zone.go` (PV zone/region
   labels, `__` multi-zone values, beta-to-GA node label fallback,
@@ -93,3 +89,9 @@ hints).
   every what-if pass returned `reading "PreFilterVolumeRestrictions" from
   cycleState: not found` and preemption failed for any pod with a disk volume
   (180 mismatches red, 0 green).
+
+## Not covered (issues filed)
+VolumeBinding, NodeVolumeLimits, DynamicResources, extenders, async
+preemption, nominated-node two-pass filtering, queue backoff / unschedulable
+queues and queueing hints. VolumeZone's Filter fallback when PreFilter wrote no
+state (`getPVbyPod`, volume_zone.go Filter) is not ported: #5322.

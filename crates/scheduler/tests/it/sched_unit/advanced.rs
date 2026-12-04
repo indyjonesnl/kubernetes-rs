@@ -1462,6 +1462,24 @@ mod tests {
         let s2 = calculate_resource_score_with_pods(&n2, &incoming, &all);
         assert!(s2 > s1, "empty node {s2} must outscore loaded node {s1}");
     }
+
+    // framework/types.go:722-735 / resource_allocation.go:213: with
+    // InPlacePodVerticalScaling the requests are read through the container
+    // statuses, so a resize that raised the actuated request is accounted.
+    #[test]
+    fn pod_requests_use_status_resources_with_in_place_resize() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i",
+                "resources": {"requests": {"cpu": "1"}}}]},
+            "status": {"containerStatuses": [{"name": "c", "image": "i", "imageID": "",
+                "ready": true, "restartCount": 0,
+                "resources": {"requests": {"cpu": "2"}}}]}
+        }))
+        .unwrap();
+        let got = kubernetes_rs_scheduler::advanced::pod_request_amounts(&pod);
+        assert_eq!(got.get("cpu"), Some(&2000));
+    }
 }
 
 /// `Toleration.ToleratesTaint` (staging/src/k8s.io/api/core/v1/toleration.go:52-77):

@@ -332,11 +332,13 @@ async fn test_json_patch_replace_existing_field() {
     assert_eq!(stored["metadata"]["annotations"]["existing"], "after");
 }
 
-/// `replace` on a non-existent path must fail. RFC 6902 §4.3 requires the
-/// target to exist. This distinguishes `replace` from `add` (which can
-/// create).
+/// `replace` of a missing *object key* succeeds and creates it: real
+/// Kubernetes serves json-patch v4, whose `partialDoc.get` returns no error
+/// for a missing key (patch.go:342-345, `Patch.replace` :585-596). Pinned by
+/// the oracle case `json/Pod/replace-missing`; RFC 6902 §4.3 says otherwise,
+/// upstream wins. (An array index out of range does fail.)
 #[tokio::test]
-async fn test_json_patch_replace_nonexistent_path_fails() {
+async fn test_json_patch_replace_missing_object_key_creates_it() {
     let (mem, router) = spawn_router();
     let key = seed_pod(&mem, "replace-missing").await;
 
@@ -345,19 +347,11 @@ async fn test_json_patch_replace_nonexistent_path_fails() {
     ]);
     let (status, body) = apply_patch(router, "replace-missing", &ops).await;
     assert!(
-        (400..500).contains(&status),
-        "replace on non-existent path must be a 4xx (RFC 6902 §4.3); got {} body={}",
-        status,
-        body
+        (200..300).contains(&status),
+        "upstream accepts replace of a missing key; got {status} body={body}"
     );
-
     let stored = read_stored(&mem, &key).await;
-    assert!(
-        stored["metadata"]["annotations"]
-            .get("no-such-key")
-            .is_none(),
-        "failed replace must not insert the key"
-    );
+    assert_eq!(stored["metadata"]["annotations"]["no-such-key"], "x");
 }
 
 // ---------------------------------------------------------------------------
@@ -486,9 +480,12 @@ async fn test_json_patch_copy_existing_field() {
     );
 }
 
-/// `copy` whose `from` path does not exist must fail (RFC 6902 §4.5).
+/// `copy` from a missing object key reads a nil node and adds `null` at the
+/// target (json-patch v4 `Patch.copy` patch.go:748-790 over
+/// `partialDoc.get`, which has no missing-key error). Pinned by the oracle
+/// case `json/Pod/copy-missing-from`.
 #[tokio::test]
-async fn test_json_patch_copy_nonexistent_from_fails() {
+async fn test_json_patch_copy_from_missing_object_key_adds_null() {
     let (mem, router) = spawn_router();
     let key = seed_pod(&mem, "cp-missing").await;
 
@@ -499,17 +496,11 @@ async fn test_json_patch_copy_nonexistent_from_fails() {
     ]);
     let (status, body) = apply_patch(router, "cp-missing", &ops).await;
     assert!(
-        (400..500).contains(&status),
-        "copy with non-existent 'from' must be a 4xx; got {} body={}",
-        status,
-        body
+        (200..300).contains(&status),
+        "upstream accepts copy from a missing key; got {status} body={body}"
     );
-
     let stored = read_stored(&mem, &key).await;
-    assert!(
-        stored["metadata"]["annotations"].get("target").is_none(),
-        "failed copy must not create the target"
-    );
+    assert!(stored["metadata"]["annotations"].get("target").is_some());
 }
 
 // ---------------------------------------------------------------------------

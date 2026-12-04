@@ -32,6 +32,69 @@ pub struct Features {
     pub prioritized_list: bool,
 }
 
+impl Features {
+    /// `Features.Set()` (types.go:78-102) as a bit set over the fields, so
+    /// that "is a superset" is a mask test.
+    fn bits(self) -> u8 {
+        (self.admin_access as u8)
+            | (self.consumable_capacity as u8) << 1
+            | (self.device_binding_and_status as u8) << 2
+            | (self.device_taints as u8) << 3
+            | (self.partitionable_devices as u8) << 4
+            | (self.prioritized_list as u8) << 5
+    }
+
+    /// `allocator.supportedFeatures.Set().IsSuperset(features.Set())`.
+    pub fn is_subset_of(self, supported: Features) -> bool {
+        self.bits() & !supported.bits() == 0
+    }
+}
+
+/// The allocator implementations (`availableAllocators`,
+/// structured/allocator.go:189-): stable, incubating and experimental. "Each
+/// implementation is completely separate in its own package", so the tiers
+/// differ in behaviour, not only in the features they accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Stable,
+    Incubating,
+    Experimental,
+}
+
+impl Tier {
+    /// `SupportedFeatures` of each implementation (allocator_stable.go:55,
+    /// allocator_incubating.go:52-57, allocator_experimental.go:78-85).
+    pub fn supported_features(self) -> Features {
+        match self {
+            Tier::Stable => Features::default(),
+            Tier::Incubating => Features {
+                admin_access: true,
+                prioritized_list: true,
+                partitionable_devices: true,
+                device_taints: true,
+                ..Features::default()
+            },
+            Tier::Experimental => Features {
+                admin_access: true,
+                prioritized_list: true,
+                partitionable_devices: true,
+                device_taints: true,
+                device_binding_and_status: true,
+                consumable_capacity: true,
+            },
+        }
+    }
+
+    /// `NewAllocator` (allocator.go:157-170): the most stable tier that
+    /// supports every enabled feature. Experimental supports all of them.
+    pub fn select(features: Features) -> Tier {
+        [Tier::Stable, Tier::Incubating, Tier::Experimental]
+            .into_iter()
+            .find(|t| features.is_subset_of(t.supported_features()))
+            .unwrap_or(Tier::Experimental)
+    }
+}
+
 /// `PoolID`: `Driver` and `Pool` name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PoolId {
@@ -198,6 +261,36 @@ fn check_slices_in_pool(slices: &[ResourceSlice], id: &PoolId, generation: i64) 
 
 #[cfg(test)]
 mod tests {
+    use super::{Features, Tier};
+
+    #[test]
+    fn tier_selection_follows_the_feature_set() {
+        assert_eq!(Tier::select(Features::default()), Tier::Stable);
+        // The 1.35 defaults: DRAAdminAccess and DRAPrioritizedList.
+        let defaults = Features {
+            admin_access: true,
+            prioritized_list: true,
+            ..Features::default()
+        };
+        assert_eq!(Tier::select(defaults), Tier::Incubating);
+        let taints = Features {
+            device_taints: true,
+            partitionable_devices: true,
+            ..defaults
+        };
+        assert_eq!(Tier::select(taints), Tier::Incubating);
+        // Binding conditions and consumable capacity only exist in experimental.
+        let binding = Features {
+            device_binding_and_status: true,
+            ..defaults
+        };
+        assert_eq!(Tier::select(binding), Tier::Experimental);
+        let capacity = Features {
+            consumable_capacity: true,
+            ..Features::default()
+        };
+        assert_eq!(Tier::select(capacity), Tier::Experimental);
+    }
     use super::*;
     use serde_json::json;
 

@@ -517,7 +517,11 @@ impl IptablesManager {
         self
     }
 
+    /// Callers validate the range first (validation.go:94-116 requires
+    /// `[0, 31]`); a bit outside it is clamped to the default 14 here rather
+    /// than overflowing the shift.
     pub fn set_masquerade_bit(&mut self, bit: u32) {
+        let bit = if bit > 31 { 14 } else { bit };
         self.masquerade_mark = format!("{:#x}", 1u32 << bit);
     }
 
@@ -2935,6 +2939,15 @@ pub fn get_local_detectors(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn out_of_range_masquerade_bit_does_not_overflow() {
+        let mut m = IptablesManager::new(String::new(), String::new());
+        m.set_masquerade_bit(40);
+        assert_eq!(m.masquerade_mark, "0x4000");
+        m.set_masquerade_bit(31);
+        assert_eq!(m.masquerade_mark, "0x80000000");
+    }
+
     use super::*;
 
     fn probe(path: &str, kube: bool, rules: usize) -> Option<Probe> {

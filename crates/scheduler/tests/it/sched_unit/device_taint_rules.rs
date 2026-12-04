@@ -10,7 +10,7 @@ use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule;
 use kubernetes_rs_common::resources::{Pod, ResourceClaim, ResourceSlice};
 use kubernetes_rs_scheduler::fwk::{CycleState, Handle, NoHandle, PreFilterPlugin};
-use kubernetes_rs_scheduler::in_tree::DynamicResources;
+use kubernetes_rs_scheduler::in_tree::{dynamic_resources_state_slices, DynamicResources};
 use serde_json::json;
 
 #[derive(Default)]
@@ -199,4 +199,83 @@ async fn no_claims_is_skip() {
 #[allow(dead_code)]
 fn _handle_defaults(h: &NoHandle) -> &NoHandle {
     h
+}
+
+fn taints_of(s: &ResourceSlice, dev: usize) -> Vec<(String, String)> {
+    let v = serde_json::to_value(s).unwrap();
+    v["spec"]["devices"][dev]["taints"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| {
+            (
+                t["key"].as_str().unwrap().to_string(),
+                t["effect"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn rule_named(name: &str, key: &str, device: Option<&str>) -> DeviceTaintRule {
+    let mut spec = json!({"taint": {"key": key, "effect": "NoSchedule"}});
+    if let Some(d) = device {
+        spec["deviceSelector"] = json!({"device": d});
+    }
+    serde_json::from_value(json!({"metadata": {"name": name}, "spec": spec})).unwrap()
+}
+
+/// Gate on: the state PreFilter stores holds the patched slices: matching
+/// device tainted, non-matching untouched, existing taints preserved, rules
+/// applied in list order (tracker.go applyPatches appends).
+#[tokio::test]
+#[serial_test::serial]
+async fn gate_on_state_holds_patched_slices() {
+    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let mut sl = slice("n");
+    let mut v = serde_json::to_value(&sl).unwrap();
+    v["spec"]["devices"] = json!([
+        {"name": "dev0", "taints": [{"key": "pre", "effect": "NoSchedule"}]},
+        {"name": "dev1"}
+    ]);
+    sl = serde_json::from_value(v).unwrap();
+    let h = Dra {
+        claims: vec![claim("c")],
+        slices: vec![sl],
+        rules: vec![
+            rule_named("r1", "first", Some("dev0")),
+            rule_named("r2", "second", Some("dev0")),
+        ],
+        ..Default::default()
+    };
+    let mut st = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut st, &pod("c"), &[], &[], &h)
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    let got = dynamic_resources_state_slices(&st).expect("state written");
+    assert_eq!(
+        taints_of(&got[0], 0),
+        vec![
+            ("pre".into(), "NoSchedule".into()),
+            ("first".into(), "NoSchedule".into()),
+            ("second".into(), "NoSchedule".into())
+        ]
+    );
+    assert!(taints_of(&got[0], 1).is_empty());
+}
+
+/// Gate off: the stored slices are the originals.
+#[tokio::test]
+#[serial_test::serial]
+async fn gate_off_state_holds_original_slices() {
+    let _g = with_feature(Feature::DRADeviceTaintRules, false);
+    let (h, _) = allocated_handles();
+    let mut st = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut st, &pod("c"), &[], &[], &h)
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    let got = dynamic_resources_state_slices(&st).expect("state written");
+    assert!(taints_of(&got[0], 0).is_empty());
 }

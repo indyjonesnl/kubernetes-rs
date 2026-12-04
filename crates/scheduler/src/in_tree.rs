@@ -1331,6 +1331,17 @@ struct DynamicResourcesState {
     >,
 }
 
+/// The ResourceSlices PreFilter stored for the cycle (after DeviceTaintRule
+/// patching), for tests that assert the patched result.
+#[doc(hidden)]
+pub fn dynamic_resources_state_slices(
+    state: &CycleState,
+) -> Option<Vec<kubernetes_rs_common::resources::ResourceSlice>> {
+    state
+        .read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY)
+        .map(|s| s.slices.clone())
+}
+
 /// `dynamicresources.DynamicResources` (`plugins/dynamicresources/dynamicresources.go`):
 /// PreFilter (:402-) resolves the pod's ResourceClaims (a missing or deleting
 /// claim is UnschedulableAndUnresolvable, :350-395) and Skips pods without

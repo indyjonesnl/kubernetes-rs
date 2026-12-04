@@ -211,22 +211,24 @@ pub fn install_routes(
         )
 }
 
-/// Go's `os.Remove` (`os/file_unix.go`): `unlink`, then `rmdir`, so an empty
-/// directory at the path is removed too. Like Go, the `unlink` error wins unless
-/// it was `ENOTDIR`, in which case the `rmdir` error is reported.
+/// Go's `os.Remove` (`/usr/local/go/src/os/file_unix.go` `Remove`): `unlink`,
+/// then `rmdir`, so an empty directory at the path is removed too. When both
+/// fail the `rmdir` error is the real one unless it is `ENOTDIR` (the path is a
+/// file or a bad path), in which case the `unlink` error is reported.
 fn os_remove(path: &str) -> std::io::Result<()> {
-    let e1 = match std::fs::remove_file(path) {
+    const ENOTDIR: i32 = 20;
+    let unlink_err = match std::fs::remove_file(path) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
     match std::fs::remove_dir(path) {
         Ok(()) => Ok(()),
-        Err(e2) => {
-            // `if e1 != syscall.ENOTDIR { e = e1 }`
-            if e1.raw_os_error() != Some(20) {
-                Err(e1)
+        Err(rmdir_err) => {
+            // `if e1 != syscall.ENOTDIR { e = e1 }`, e1 being the rmdir error.
+            if rmdir_err.raw_os_error() != Some(ENOTDIR) {
+                Err(rmdir_err)
             } else {
-                Err(e2)
+                Err(unlink_err)
             }
         }
     }

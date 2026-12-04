@@ -142,7 +142,11 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK);
-        assert!(b.starts_with("num_symbols:"), "{b}");
+        // No symbol table is exposed (#5306): `num_symbols: 0` for GET and POST,
+        // where Go reports `1` and resolves the PCs it was given.
+        assert_eq!(b, "num_symbols: 0\n");
+        let (s, _, b) = call(app.clone(), Method::GET, "/debug/pprof/symbol?0x1234", "").await;
+        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 0\n"));
         let (s, _, _) = call(app, Method::POST, "/debug/pprof/cmdline", "").await;
         assert_eq!(s, StatusCode::OK);
     }
@@ -260,6 +264,11 @@ full flags configurable<br>
         .expect("timed out");
         let e = result.unwrap_err();
         assert!(e.to_string().contains("failed to remove"), "{e}");
+        // rmdir's error (ENOTEMPTY) is the real one, as in Go's os.Remove.
+        assert!(
+            e.to_string().to_lowercase().contains("not empty"),
+            "expected the rmdir error, got: {e}"
+        );
     }
 
     /// `os.Remove` removes an empty directory (unlink fails, rmdir succeeds),

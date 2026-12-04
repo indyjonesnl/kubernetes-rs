@@ -44,3 +44,13 @@ fn sets_intersects() {
     assert!(!eval("sets.intersects([1], [])"));
     assert!(!eval("sets.intersects([1], [2])"));
 }
+
+/// Duplicate-heavy and nested/mixed numeric cases (sets_test.go).
+#[test]
+fn sets_duplicates_and_nested_numerics() {
+    assert!(eval("sets.contains([1], [1, 1])"));
+    assert!(eval("sets.equivalent([1, 1, 2], [2, 1])"));
+    assert!(eval("sets.intersects([1, 2], [2, 2])"));
+    assert!(eval("sets.equivalent([[1, 2.0], [3u]], [[1.0, 2], [3]])"));
+    assert!(!eval("sets.contains([[1, 2]], [[2, 1]])"));
+}

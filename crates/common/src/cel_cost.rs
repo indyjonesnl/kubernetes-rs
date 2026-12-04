@@ -814,6 +814,18 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
         "isSorted" | "sum" | "max" | "min" | "indexOf" | "lastIndexOf" => {
             Some(args.first().map(traversal_cost).unwrap_or(0))
         }
+        // cel-go `ext/sets.go` `trackSetsCost(costFactor)`:
+        // `callCost + uint64(float64(lhsSize*rhsSize)*costFactor)`, factor 1
+        // for contains/intersects and 2 for equivalent.
+        "sets.contains" | "sets.intersects" | "sets.equivalent" if args.len() >= 2 => {
+            let factor = if function == "sets.equivalent" { 2 } else { 1 };
+            Some(
+                actual_size(&args[0])
+                    .saturating_mul(actual_size(&args[1]))
+                    .saturating_mul(factor)
+                    .saturating_add(1),
+            )
+        }
         "url" | "lowerAscii" | "upperAscii" | "substring" | "trim" | "jsonpatch.escapeKey"
             if !args.is_empty() =>
         {

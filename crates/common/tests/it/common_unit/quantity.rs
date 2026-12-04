@@ -372,10 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_suffix_without_mantissa() {
-        assert!(Quantity::parse("Ki").is_err());
-        assert!(Quantity::parse("m").is_err());
-        assert!(Quantity::parse("E").is_err());
+    fn suffix_without_mantissa_is_zero() {
+        // `parseQuantityString` (quantity.go:164-262) turns an empty numerator
+        // into "0"; real Go agrees (conformance/oracle/crdcel quantity-parse-*).
+        for s in ["Ki", "m", "E", "M", ".", "-"] {
+            assert!(Quantity::parse(s).unwrap().is_zero(), "{s}");
+        }
     }
 
     #[test]

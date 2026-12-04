@@ -198,16 +198,46 @@ impl ResourceAllocationScorer {
         Self::balanced(args.resources)
     }
 
-    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246).
+    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246) over
+    /// `calculatePodResourceRequest` (:211-237): one `PodRequests` call with
+    /// `UseStatusResources: enableInPlacePodVerticalScaling` and, unless
+    /// `useRequested`, `NonMissingContainerRequests` = the scheduler's default
+    /// cpu/memory requests. Pod-level resources apply inside `pod_requests_opts`
+    /// when `PodLevelResources` is on (`SkipPodLevelResources: !enable...`).
     pub fn pod_requests(&self, pod: &Pod) -> Vec<i64> {
-        let raw = pod_request_amounts(pod);
-        let (cpu0, mem0) = non_zero_request_amounts(pod);
+        use kubernetes_rs_common::quantity::{Format, Quantity};
+        use kubernetes_rs_common::quota::{pod_requests_opts, ResourceList};
+        let use_status = crate::advanced::use_status_resources();
+        let non_missing = (!self.use_requested).then(|| {
+            let mut l = ResourceList::new();
+            l.insert(
+                "cpu".to_string(),
+                Quantity::from_milli_value(
+                    crate::advanced::DEFAULT_MILLI_CPU_REQUEST,
+                    Format::DecimalSI,
+                ),
+            );
+            l.insert(
+                "memory".to_string(),
+                Quantity::from_value(crate::advanced::DEFAULT_MEMORY_REQUEST, Format::DecimalSI),
+            );
+            l
+        });
+        let requests = pod_requests_opts(pod, non_missing.as_ref(), use_status);
+        let clamp = |v: i128| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         self.resources
             .iter()
-            .map(|r| match r.name.as_str() {
-                "cpu" if !self.use_requested => cpu0,
-                "memory" if !self.use_requested => mem0,
-                n => raw.get(n).copied().unwrap_or(0),
+            .map(|r| {
+                requests
+                    .get(r.name.as_str())
+                    .map(|q| {
+                        if r.name == "cpu" {
+                            clamp(q.milli_value())
+                        } else {
+                            clamp(q.value())
+                        }
+                    })
+                    .unwrap_or(0)
             })
             .collect()
     }

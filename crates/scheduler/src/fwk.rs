@@ -694,6 +694,14 @@ pub trait ReservePlugin: Plugin {
     async fn unreserve(&self, state: &CycleState, pod: &Pod, node_name: &str, handle: &dyn Handle);
 }
 
+/// `fwk.PostFilterPlugin`: runs when Filter found no node for the pod. Only
+/// the plugin's `Status` is modelled (no `PostFilterResult` yet: the
+/// DynamicResources plugin never nominates a node).
+#[async_trait]
+pub trait PostFilterPlugin: Plugin {
+    async fn post_filter(&self, state: &CycleState, pod: &Pod, handle: &dyn Handle) -> Status;
+}
+
 /// `fwk.PreBindPlugin`: work before the pod is bound.
 #[async_trait]
 pub trait PreBindPlugin: Plugin {

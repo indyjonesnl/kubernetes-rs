@@ -346,3 +346,62 @@ fn profile_args_set_the_filter_timeout() {
         Some(std::time::Duration::from_secs(10))
     );
 }
+
+/// Filter remembers a claim whose node selector rules the node out
+/// (dynamicresources.go:660-663, :748-760); PostFilter then deallocates it
+/// (:777-830) when nobody else uses it.
+#[tokio::test]
+async fn post_filter_deallocates_an_unavailable_unused_claim() {
+    use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
+    let status = json!({"allocation": {
+        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
+        "nodeSelector": {"nodeSelectorTerms": [{"matchExpressions": [
+            {"key": "zone", "operator": "In", "values": ["a"]}]}]}
+    }, "devices": [{"driver": "d", "pool": "pool", "device": "dev0"}]});
+    let h = Dra {
+        claims: vec![claim("c", status)],
+        slices: vec![slice("n1")],
+        ..Default::default()
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let dr = DynamicResources::default();
+    let (_, s) = dr.pre_filter(&mut state, &p, &[], &[], &h).await;
+    assert!(s.is_success());
+    let n = node("n1", "b");
+    let pods: Vec<Pod> = vec![];
+    let s = dr.filter(&state, &p, &NodeInfo::new(&n, &pods)).await;
+    assert_eq!(s.code(), Code::UnschedulableAndUnresolvable);
+
+    let s = dr.post_filter(&state, &p, &h).await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(s.reasons(), ["deallocation of ResourceClaim completed"]);
+    let written = h.written.lock().unwrap();
+    let st = written[0].status.as_ref().unwrap();
+    assert!(st.allocation.is_none() && st.devices.is_empty() && st.reserved_for.is_empty());
+}
+
+#[tokio::test]
+async fn post_filter_leaves_a_claim_reserved_for_another_pod() {
+    use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
+    let status = json!({"allocation": {
+        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
+        "nodeSelector": {"nodeSelectorTerms": [{"matchExpressions": [
+            {"key": "zone", "operator": "In", "values": ["a"]}]}]}
+    }, "reservedFor": [{"resource": "pods", "name": "other", "uid": "other"}]});
+    let h = Dra {
+        claims: vec![claim("c", status)],
+        slices: vec![slice("n1")],
+        ..Default::default()
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let dr = DynamicResources::default();
+    dr.pre_filter(&mut state, &p, &[], &[], &h).await;
+    let n = node("n1", "b");
+    let pods: Vec<Pod> = vec![];
+    dr.filter(&state, &p, &NodeInfo::new(&n, &pods)).await;
+    let s = dr.post_filter(&state, &p, &h).await;
+    assert_eq!(s.reasons(), ["still not schedulable"]);
+    assert!(h.written.lock().unwrap().is_empty());
+}

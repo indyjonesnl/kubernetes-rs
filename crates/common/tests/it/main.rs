@@ -123,6 +123,7 @@ mod wire_field_shape_guard;
 
 mod networking_store_ingress_validation;
 
+mod cel_ext_sets;
 mod field_selector_escape;
 mod networking_store_policy_class_validation;
 mod oracle_crd;

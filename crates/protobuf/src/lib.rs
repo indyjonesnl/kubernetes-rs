@@ -8282,7 +8282,7 @@ impl ProtoRegistry {
                             FieldType::StringMap => {
                                 // Maps are encoded as repeated MapEntry messages.
                                 // Each MapEntry has field 1 (key) and field 2 (value).
-                                let (key, val) = decode_map_entry(field_data);
+                                let (key, val) = decode_map_entry(field_data)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8297,7 +8297,7 @@ impl ProtoRegistry {
                                 // the JSON representation, matching what typed
                                 // K8s clients expect for Secret.data and
                                 // ConfigMap.binaryData.
-                                let (key, val) = decode_bytes_map_entry(field_data);
+                                let (key, val) = decode_bytes_map_entry(field_data)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8309,7 +8309,7 @@ impl ProtoRegistry {
                                 // map<string, Quantity> — each MapEntry has field 1 (key string)
                                 // and field 2 (Quantity message). Decode the Quantity message to
                                 // extract its string representation (field 1 of Quantity).
-                                let (key, val) = decode_quantity_map_entry(field_data);
+                                let (key, val) = decode_quantity_map_entry(field_data)?;
                                 if !key.is_empty() {
                                     let map = obj
                                         .entry(name.clone())
@@ -8321,7 +8321,7 @@ impl ProtoRegistry {
                             }
                             FieldType::StringListMap => {
                                 // map<string, ExtraValue> — MapEntry{1: key, 2: ExtraValue}
-                                let (key, items) = decode_string_list_map_entry(field_data);
+                                let (key, items) = decode_string_list_map_entry(field_data)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8401,7 +8401,7 @@ impl ProtoRegistry {
                 // not a documented K8s pattern — decode as a normal message instead.
                 if msg_type == "Time" {
                     // K8s Time is a Timestamp proto — decode to RFC3339 string
-                    return Ok(decode_timestamp(data));
+                    return decode_timestamp(data);
                 }
                 if msg_type == "MicroTime" {
                     // K8s MicroTime is wire-identical to Time but its JSON form
@@ -8411,7 +8411,7 @@ impl ProtoRegistry {
                     // these fields as RFC3339 strings — most visibly
                     // `events.k8s.io/v1.Event.eventTime` (see canary run
                     // #26315095760).
-                    return Ok(decode_micro_timestamp(data));
+                    return decode_micro_timestamp(data);
                 }
                 if msg_type == "FieldsV1" {
                     // Inverse of the encode side: Raw is the JSON text of the
@@ -8491,11 +8491,11 @@ impl ProtoRegistry {
             FieldType::IntOrString => {
                 // K8s IntOrString: in protobuf, encoded as a message with
                 // field 1 (type: int32), field 2 (intVal: int32), field 3 (strVal: string)
-                decode_int_or_string(data)
+                decode_int_or_string(data)?
             }
             FieldType::Quantity => {
                 // K8s Quantity: protobuf message with field 1 = canonical string.
-                let s = decode_quantity(data);
+                let s = decode_quantity(data)?;
                 Value::String(s)
             }
             FieldType::QuantityMap => {
@@ -8505,55 +8505,18 @@ impl ProtoRegistry {
             FieldType::JsonRaw => {
                 // K8s JSON type: a message with field 1 = bytes containing raw JSON.
                 // Decode the message to extract the raw bytes, then parse as JSON.
-                let mut pos = 0;
-                while pos < data.len() {
-                    let (tag, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
-                    pos = new_pos;
-                    let field_num = (tag >> 3) as u32;
-                    let wire_type = (tag & 0x07) as u8;
-                    if wire_type == WIRE_LENGTH_DELIMITED && field_num == 1 {
-                        // field 1: raw bytes containing JSON
-                        let (len, new_pos) = match read_varint(data, pos) {
-                            Some(v) => v,
-                            None => break,
-                        };
-                        pos = new_pos;
-                        let len = len as usize;
-                        if !len_exceeds(pos, len, data.len()) {
-                            let raw = &data[pos..pos + len];
-                            if let Ok(v) = serde_json::from_slice(raw) {
-                                return Ok(v);
-                            }
+                let mut out = Value::Null;
+                walk_fields("RawExtension", data, |n, v| {
+                    if let (1, LeafField::Bytes(raw)) = (n, v) {
+                        out = serde_json::from_slice(raw)
                             // If not valid JSON, return as string
-                            return Ok(Value::String(String::from_utf8_lossy(raw).to_string()));
-                        }
-                    } else {
-                        // Skip unknown fields
-                        match wire_type {
-                            WIRE_VARINT => {
-                                let _ = read_varint(data, pos).map(|(_, p)| pos = p);
-                            }
-                            WIRE_64BIT => {
-                                pos += 8;
-                            }
-                            WIRE_LENGTH_DELIMITED => {
-                                if let Some((len, new_pos)) = read_varint(data, pos) {
-                                    pos = new_pos.saturating_add(len as usize);
-                                } else {
-                                    break;
-                                }
-                            }
-                            WIRE_32BIT => {
-                                pos += 4;
-                            }
-                            _ => break,
-                        }
+                            .unwrap_or_else(|_| {
+                                Value::String(String::from_utf8_lossy(raw).to_string())
+                            });
                     }
-                }
-                Value::Null
+                    Ok(())
+                })?;
+                out
             }
         })
     }
@@ -8897,9 +8860,9 @@ impl ProtoRegistry {
                         // generic decode_message would emit `{seconds, nanos}`
                         // (or `{}` for an empty submessage) instead.
                         val = if msg_type == "Time" {
-                            decode_timestamp(slice)
+                            decode_timestamp(slice)?
                         } else if msg_type == "MicroTime" {
-                            decode_micro_timestamp(slice)
+                            decode_micro_timestamp(slice)?
                         } else {
                             self.decode_message_checked(msg_type, slice)?
                                 .unwrap_or(Value::Null)
@@ -9084,371 +9047,234 @@ fn read_varint(data: &[u8], mut pos: usize) -> Option<(u64, usize)> {
     }
 }
 
-/// Decode a protobuf map entry (field 1 = key, field 2 = value, both strings)
+/// One decoded field of a flat leaf message, as seen by [`walk_fields`].
+enum LeafField<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+    /// fixed32 / fixed64 payload: skipped, the leaf messages have no such fields.
+    Fixed,
+}
+
+/// Strict field walker for the small leaf messages (map entries, Quantity,
+/// Timestamp, IntOrString, ExtraValue). Mirrors the loop every generated
+/// `Unmarshal` runs: tag varint, then the wire-type switch with
+/// `io.ErrUnexpectedEOF` for a short varint / length / fixed payload,
+/// `proto: illegal wireType N` for wire types 3-7 (`skipXxx` default arm) and
+/// `proto: <Msg>: illegal tag 0` for field number zero
+/// (k8s.io/api/core/v1/generated.pb.go, any `func (m *X) Unmarshal`).
+fn walk_fields<'a>(
+    msg_type: &str,
+    data: &'a [u8],
+    mut f: impl FnMut(u32, LeafField<'a>) -> Result<(), DecodeError>,
+) -> Result<(), DecodeError> {
+    let mut pos = 0;
+    while pos < data.len() {
+        let (tag, new_pos) = read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
+        pos = new_pos;
+        let field_num = (tag >> 3) as u32;
+        let wire_type = (tag & 0x07) as u8;
+        if field_num == 0 {
+            return Err(DecodeError::illegal_tag(msg_type, field_num, wire_type));
+        }
+        match wire_type {
+            WIRE_VARINT => {
+                let (v, new_pos) =
+                    read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
+                pos = new_pos;
+                f(field_num, LeafField::Varint(v))?;
+            }
+            WIRE_LENGTH_DELIMITED => {
+                let (len, new_pos) =
+                    read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
+                pos = new_pos;
+                let len = len as usize;
+                if len_exceeds(pos, len, data.len()) {
+                    return Err(DecodeError::unexpected_eof());
+                }
+                f(field_num, LeafField::Bytes(&data[pos..pos + len]))?;
+                pos += len;
+            }
+            WIRE_64BIT | WIRE_32BIT => {
+                let n = if wire_type == WIRE_64BIT { 8 } else { 4 };
+                if len_exceeds(pos, n, data.len()) {
+                    return Err(DecodeError::unexpected_eof());
+                }
+                pos += n;
+                f(field_num, LeafField::Fixed)?;
+            }
+            other => return Err(DecodeError::illegal_wire_type(other)),
+        }
+    }
+    Ok(())
+}
+
 /// Decode a K8s `resource.Quantity` protobuf message to its canonical string form.
 ///
 /// The Quantity message (from `k8s.io/apimachinery/pkg/api/resource/generated.proto`):
 ///   field 1 (string): the canonical string representation, e.g. "100m", "32M", "1"
 ///   field 2 (SuffixedValue): internal binary representation (we ignore this)
 ///
-/// We extract field 1. If not found, return an empty string (caller's responsibility
-/// to handle the fallback case).
-fn decode_quantity(data: &[u8]) -> String {
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if field_num == 1 {
-                // Field 1 is the canonical string form of the quantity
-                return String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-        } else {
-            break;
+/// Returns the last field 1 (proto last-wins), or an empty string when absent.
+fn decode_quantity(data: &[u8]) -> Result<String, DecodeError> {
+    let mut out = String::new();
+    walk_fields("Quantity", data, |n, v| {
+        if let (1, LeafField::Bytes(b)) = (n, v) {
+            out = String::from_utf8_lossy(b).to_string();
         }
-    }
-    String::new()
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 /// Decode a protobuf map entry where the value is a Quantity message.
 /// Returns (key_string, quantity_string).
-fn decode_quantity_map_entry(data: &[u8]) -> (String, String) {
+fn decode_quantity_map_entry(data: &[u8]) -> Result<(String, String), DecodeError> {
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            match field_num {
-                1 => {
-                    key = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-                }
-                2 => {
-                    // Value is a Quantity protobuf message — decode field 1 of that message
-                    val = decode_quantity(&data[pos..pos + len]);
-                }
-                _ => {}
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-        } else {
-            break;
+    let mut err = None;
+    walk_fields("MapEntry", data, |n, v| {
+        match (n, v) {
+            (1, LeafField::Bytes(b)) => key = String::from_utf8_lossy(b).to_string(),
+            (2, LeafField::Bytes(b)) => match decode_quantity(b) {
+                Ok(q) => val = q,
+                Err(e) => err = Some(e),
+            },
+            _ => {}
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    err.map_or(Ok((key, val)), Err)
 }
 
 /// Decode a `map<string, ExtraValue>` entry. MapEntry field 1 is the key and
 /// field 2 the `ExtraValue` message, whose `repeated string items = 1` becomes
 /// the JSON string array. An absent/empty value decodes to `[]` (Go would yield
 /// a nil slice; the Rust resource types model it as `Vec<String>`).
-fn decode_string_list_map_entry(data: &[u8]) -> (String, Vec<Value>) {
+fn decode_string_list_map_entry(data: &[u8]) -> Result<(String, Vec<Value>), DecodeError> {
     let mut key = String::new();
     let mut items = Vec::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let Some((tag, new_pos)) = read_varint(data, pos) else {
-            break;
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        match (tag & 0x07) as u8 {
-            WIRE_LENGTH_DELIMITED => {
-                let Some((len, new_pos)) = read_varint(data, pos) else {
-                    break;
-                };
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, data.len()) {
-                    break;
-                }
-                let body = &data[pos..pos + len];
-                match field_num {
-                    1 => key = String::from_utf8_lossy(body).to_string(),
-                    2 => items = decode_extra_value_items(body),
-                    _ => {}
-                }
-                pos = pos.saturating_add(len);
-            }
-            WIRE_VARINT => match read_varint(data, pos) {
-                Some((_, new_pos)) => pos = new_pos,
-                None => break,
+    let mut err = None;
+    walk_fields("MapEntry", data, |n, v| {
+        match (n, v) {
+            (1, LeafField::Bytes(b)) => key = String::from_utf8_lossy(b).to_string(),
+            (2, LeafField::Bytes(b)) => match decode_extra_value_items(b) {
+                Ok(i) => items = i,
+                Err(e) => err = Some(e),
             },
-            _ => break,
+            _ => {}
         }
-    }
-    (key, items)
+        Ok(())
+    })?;
+    err.map_or(Ok((key, items)), Err)
 }
 
 /// Decode `ExtraValue { repeated string items = 1; }` to its strings.
-fn decode_extra_value_items(data: &[u8]) -> Vec<Value> {
+fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
     let mut items = Vec::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let Some((tag, new_pos)) = read_varint(data, pos) else {
-            break;
-        };
-        pos = new_pos;
-        match (tag & 0x07) as u8 {
-            WIRE_LENGTH_DELIMITED => {
-                let Some((len, new_pos)) = read_varint(data, pos) else {
-                    break;
-                };
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, data.len()) {
-                    break;
-                }
-                if tag >> 3 == 1 {
-                    items.push(Value::String(
-                        String::from_utf8_lossy(&data[pos..pos + len]).to_string(),
-                    ));
-                }
-                pos = pos.saturating_add(len);
-            }
-            WIRE_VARINT => match read_varint(data, pos) {
-                Some((_, new_pos)) => pos = new_pos,
-                None => break,
-            },
-            _ => break,
+    walk_fields("ExtraValue", data, |n, v| {
+        if let (1, LeafField::Bytes(b)) = (n, v) {
+            items.push(Value::String(String::from_utf8_lossy(b).to_string()));
         }
-    }
-    items
+        Ok(())
+    })?;
+    Ok(items)
 }
 
 /// Decode a `map<string, bytes>` entry. MapEntry messages have field 1
 /// (key string) and field 2 (value bytes). The value is base64-encoded
 /// for the JSON representation, matching what typed K8s clients expect
 /// for `Secret.data` and `ConfigMap.binaryData`.
-fn decode_bytes_map_entry(data: &[u8]) -> (String, String) {
+fn decode_bytes_map_entry(data: &[u8]) -> Result<(String, String), DecodeError> {
     use base64::Engine;
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            match field_num {
-                1 => {
-                    key = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-                }
-                2 => {
-                    val = base64::engine::general_purpose::STANDARD.encode(&data[pos..pos + len]);
-                }
-                _ => {}
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-        } else {
-            break;
+    walk_fields("MapEntry", data, |n, v| {
+        match (n, v) {
+            (1, LeafField::Bytes(b)) => key = String::from_utf8_lossy(b).to_string(),
+            (2, LeafField::Bytes(b)) => val = base64::engine::general_purpose::STANDARD.encode(b),
+            _ => {}
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    Ok((key, val))
 }
 
-fn decode_map_entry(data: &[u8]) -> (String, String) {
+/// Decode a `map<string, string>` entry (field 1 = key, field 2 = value).
+fn decode_map_entry(data: &[u8]) -> Result<(String, String), DecodeError> {
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if let Ok(s) = std::str::from_utf8(&data[pos..pos + len]) {
-                match field_num {
+    walk_fields("MapEntry", data, |n, v| {
+        if let LeafField::Bytes(b) = v {
+            if let Ok(s) = std::str::from_utf8(b) {
+                match n {
                     1 => key = s.to_string(),
                     2 => val = s.to_string(),
                     _ => {}
                 }
             }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-        } else {
-            break;
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    Ok((key, val))
 }
 
 /// Decode a K8s Timestamp protobuf to RFC3339 string (second precision).
-fn decode_timestamp(data: &[u8]) -> Value {
+fn decode_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
     decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%SZ")
 }
 
 /// Decode a K8s MicroTime protobuf to RFC3339 string with microsecond
 /// precision. Same wire layout as `Time`; differs only in JSON output
 /// granularity (`metav1.MicroTime.MarshalJSON` keeps fractional seconds).
-fn decode_micro_timestamp(data: &[u8]) -> Value {
+fn decode_micro_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
     decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%S%.6fZ")
 }
 
-fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Value {
+fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Result<Value, DecodeError> {
     let mut seconds: i64 = 0;
     let mut nanos: i32 = 0;
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_VARINT {
-            let (val, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            match field_num {
+    walk_fields("Time", data, |n, v| {
+        if let LeafField::Varint(val) = v {
+            match n {
                 1 => seconds = val as i64,
                 2 => nanos = val as i32,
                 _ => {}
             }
-        } else {
-            break;
         }
-    }
+        Ok(())
+    })?;
     if seconds == 0 && nanos == 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     // Convert to RFC3339
-    let dt = chrono::DateTime::from_timestamp(seconds, nanos as u32);
-    match dt {
-        Some(dt) => Value::String(dt.format(fmt).to_string()),
-        None => Value::String(format!("{}s", seconds)),
-    }
+    Ok(
+        match chrono::DateTime::from_timestamp(seconds, nanos as u32) {
+            Some(dt) => Value::String(dt.format(fmt).to_string()),
+            None => Value::String(format!("{}s", seconds)),
+        },
+    )
 }
 
 /// Decode K8s IntOrString protobuf message
 /// Proto: message IntOrString { int64 type = 1; int32 intVal = 2; string strVal = 3; }
-fn decode_int_or_string(data: &[u8]) -> Value {
+fn decode_int_or_string(data: &[u8]) -> Result<Value, DecodeError> {
     let mut kind: i64 = 0; // 0 = int, 1 = string
     let mut int_val: i64 = 0;
     let mut str_val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_VARINT {
-            let (val, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            match field_num {
-                1 => kind = val as i64,
-                2 => int_val = val as i64,
-                _ => {}
-            }
-        } else if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if field_num == 3 {
-                str_val = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-            }
-            pos = pos.saturating_add(len);
-        } else {
-            break;
+    walk_fields("IntOrString", data, |n, v| {
+        match (n, v) {
+            (1, LeafField::Varint(x)) => kind = x as i64,
+            (2, LeafField::Varint(x)) => int_val = x as i64,
+            (3, LeafField::Bytes(b)) => str_val = String::from_utf8_lossy(b).to_string(),
+            _ => {}
         }
-    }
-    if kind == 1 {
+        Ok(())
+    })?;
+    Ok(if kind == 1 {
         Value::String(str_val)
     } else {
         json!(int_val)
-    }
+    })
 }
 
 // Placeholder schemas for types we handle but don't need full detail

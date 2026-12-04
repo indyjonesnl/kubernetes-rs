@@ -6,13 +6,17 @@
 //!   (`TracingOptions.Validate`, `ApplyTo`, `ReadTracingConfiguration`)
 //! * `staging/src/k8s.io/component-base/tracing/api/v1/config.go`
 //!   (`ValidateTracingConfiguration`, `validateSamplingRate`, `validateEndpoint`)
-//! * `staging/src/k8s.io/apiserver/pkg/apis/apiserver/v1beta1/types.go`
-//!   (`TracingConfiguration`, `apiserver.config.k8s.io`)
+//! * `staging/src/k8s.io/apiserver/pkg/apis/apiserver/v1/types.go` (and the
+//!   field-for-field identical `v1alpha1`/`v1beta1`): `TracingConfiguration`,
+//!   registered by `apiserver/install` for all three versions
+//! * `net/url.Parse` (Go `src/net/url/url.go`), see [`go_url_parse`]
 //!
 //! Slice 1 of the tracing gap: the file is read, strictly decoded and
 //! validated, and a bad file fails startup exactly as upstream's `ApplyTo`
 //! does. Exporting spans over OTLP (`tracing.NewProvider`, the loopback client
-//! wrapper, the request/etcd/webhook spans) is not part of this slice.
+//! wrapper, the request/etcd/webhook spans) is not part of this slice: the
+//! flag is validation-only here, and `--help` says so. The provider and sampler
+//! (`NewProvider`) are the follow-up slice stacked on this one.
 //! `APIServerTracing` is GA and locked on at 1.35 (kube_features.go:320), so
 //! `ApplyTo`'s "feature is not enabled" check cannot fail and is omitted.
 
@@ -21,10 +25,10 @@ use serde::Deserialize;
 const MAX_SAMPLING_RATE_PER_MILLION: i32 = 1_000_000;
 
 /// `apiserver.TracingConfiguration` (TypeMeta inline + component-base
-/// `TracingConfiguration` inline). Unknown fields are an error:
-/// `serializer.EnableStrict`.
+/// `TracingConfiguration` inline). Unknown fields are rejected before
+/// deserialisation by [`strict_errors`] (`serializer.EnableStrict`).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct TracingConfiguration {
     pub api_version: Option<String>,
     pub kind: Option<String>,
@@ -34,33 +38,82 @@ pub struct TracingConfiguration {
     pub sampling_rate_per_million: Option<i32>,
 }
 
-/// `ReadTracingConfiguration` (tracing.go:150): decode json/yaml into the
-/// versioned type. Only the `apiserver.config.k8s.io` `v1alpha1`/`v1beta1`
-/// `TracingConfiguration` kind is registered, so any other apiVersion/kind is
-/// a decode error.
+const GROUP: &str = "apiserver.config.k8s.io";
+const VERSIONS: [&str; 3] = ["v1alpha1", "v1beta1", "v1"];
+const KIND: &str = "TracingConfiguration";
+const KNOWN_KEYS: [&str; 4] = ["apiVersion", "kind", "endpoint", "samplingRatePerMillion"];
+/// Scheme name as printed in kube-apiserver builds: the `runtime.NewScheme()`
+/// call site (`options/tracing.go:49`, `cfgScheme`).
+const SCHEME_NAME: &str = "k8s.io/apiserver/pkg/server/options/tracing.go:49";
+
+fn strict_errors(doc: &serde_yaml::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    crate::authorization_config::unknown_fields(doc, "", &KNOWN_KEYS, &mut out, |_, _, _, _| {});
+    out
+}
+
+/// `ReadTracingConfiguration` (tracing.go:152): an empty path or an unreadable
+/// file is an error, then the strict universal decoder.
 pub fn read_tracing_configuration(path: &str) -> Result<TracingConfiguration, String> {
     if path.is_empty() {
         return Err("tracing config file was empty".to_string());
     }
-    let data = std::fs::read_to_string(path)
-        .map_err(|e| format!("unable to read tracing configuration from {path:?}: {e}"))?;
-    parse_tracing_configuration(&data)
+    let data = std::fs::read(path).map_err(|e| {
+        format!(
+            "unable to read tracing configuration from {path:?}: open {path}: {}",
+            crate::authorization_config::go_io_error(&e)
+        )
+    })?;
+    decode(&data).map_err(|e| format!("unable to decode tracing configuration data: {e}"))
 }
 
 pub fn parse_tracing_configuration(data: &str) -> Result<TracingConfiguration, String> {
-    let cfg: TracingConfiguration = serde_yaml::from_str(data)
-        .map_err(|e| format!("unable to decode tracing configuration data: {e}"))?;
-    match (cfg.api_version.as_deref(), cfg.kind.as_deref()) {
-        (
-            Some("apiserver.config.k8s.io/v1beta1" | "apiserver.config.k8s.io/v1alpha1"),
-            Some("TracingConfiguration"),
-        ) => Ok(cfg),
-        (v, k) => Err(format!(
-            "unable to decode tracing configuration data: no kind {:?} is registered for version {:?}",
-            k.unwrap_or(""),
-            v.unwrap_or("")
-        )),
+    decode(data.as_bytes()).map_err(|e| format!("unable to decode tracing configuration data: {e}"))
+}
+
+/// `runtime.DecodeInto(codecs.UniversalDecoder(), data, internalConfig)` with
+/// `serializer.EnableStrict` (tracing.go:50,162): YAML is converted to JSON
+/// first so an empty document reads as `null`; kind and apiVersion are
+/// required (kind first), the (group, version, kind) must be registered by
+/// `install.Install` (v1alpha1, v1beta1, v1), and unknown or duplicate fields
+/// are a `strict decoding error`. Same pipeline as `egress_selector::decode`
+/// and `authentication_config::load_from_data`.
+fn decode(data: &[u8]) -> Result<TracingConfiguration, String> {
+    let text = String::from_utf8_lossy(data);
+    let doc = crate::egress_selector::parse_yaml_strict(&text)?;
+    let field = |name: &str| {
+        doc.get(name)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (kind, api_version) = (field("kind"), field("apiVersion"));
+    let shown = if doc.is_null() {
+        "null".to_string()
+    } else {
+        text.to_string()
+    };
+    if kind.is_empty() {
+        return Err(format!("Object 'Kind' is missing in '{shown}'"));
     }
+    if api_version.is_empty() {
+        return Err(format!("Object 'apiVersion' is missing in '{shown}'"));
+    }
+    let registered = kind == KIND
+        && VERSIONS
+            .iter()
+            .any(|v| api_version == format!("{GROUP}/{v}"));
+    if !registered {
+        return Err(format!(
+            "no kind {kind:?} is registered for version {api_version:?} in scheme {SCHEME_NAME:?}"
+        ));
+    }
+    let unknown = strict_errors(&doc);
+    if !unknown.is_empty() {
+        return Err(format!("strict decoding error: {}", unknown.join(", ")));
+    }
+    serde_yaml::from_value(doc)
+        .map_err(|e| format!("couldn't get version/kind; json parse error: {e}"))
 }
 
 /// `ValidateTracingConfiguration` (config.go:33). Each error reads like
@@ -100,16 +153,170 @@ fn validate_endpoint(endpoint: &str, path: &str) -> Vec<String> {
     } else {
         format!("dns://{endpoint}")
     };
-    let url = match url::Url::parse(&endpoint) {
-        Ok(u) => u,
+    let scheme = match go_url_parse(&endpoint) {
+        Ok(s) => s,
         Err(e) => return vec![format!("{path}: Invalid value: {endpoint:?}: {e}")],
     };
-    match url.scheme() {
+    match scheme.as_str() {
         "dns" | "unix" | "unix-abstract" => Vec::new(),
         other => vec![format!(
             "{path}: Invalid value: {endpoint:?}: unsupported scheme: {other}.  Options are none, dns, unix, or unix-abstract.  See https://github.com/grpc/grpc/blob/master/doc/naming.md"
         )],
     }
+}
+
+fn unhex(c: u8) -> Option<u8> {
+    (c as char).to_digit(16).map(|d| d as u8)
+}
+
+/// `net/url.unescape` error checks: every `%` needs two hex digits; in a host,
+/// escapes of ASCII other than `%25` are rejected and raw characters that
+/// `shouldEscape(c, encodeHost)` flags are invalid.
+fn go_unescape_check(s: &str, host: bool) -> Result<(), String> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let ok = i + 2 < b.len() && unhex(b[i + 1]).is_some() && unhex(b[i + 2]).is_some();
+                if !ok {
+                    let e: String = s[i..].chars().take(3).collect();
+                    return Err(format!("invalid URL escape {e:?}"));
+                }
+                if host && unhex(b[i + 1]).is_some_and(|h| h < 8) && &s[i + 1..i + 3] != "25" {
+                    return Err(format!("invalid URL escape {:?}", &s[i..i + 3]));
+                }
+                i += 3;
+            }
+            c if host && c < 0x80 && !host_char_ok(c) => {
+                return Err(format!("invalid character {:?} in host name", c as char));
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// `!shouldEscape(c, encodeHost)`.
+fn host_char_ok(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b"-_.~!$&'()*+,;=:[]<>\"".contains(&c)
+}
+
+fn valid_optional_port(port: &str) -> bool {
+    match port.strip_prefix(':') {
+        None => port.is_empty(),
+        Some(d) => d.bytes().all(|c| c.is_ascii_digit()),
+    }
+}
+
+/// `net/url.parseHost`: bracketed IPv6 literal with optional port, or
+/// `host[:port]` where the port must be numeric, then host escape checks.
+fn go_parse_host(host: &str) -> Result<(), String> {
+    if host.starts_with('[') {
+        let Some(i) = host.rfind(']') else {
+            return Err("missing ']' in host".to_string());
+        };
+        let colon_port = &host[i + 1..];
+        if !valid_optional_port(colon_port) {
+            return Err(format!("invalid port {colon_port:?} after host"));
+        }
+        // a zone (`%25...`) is unescaped, not host-checked
+        return match host[..i].find("%25") {
+            Some(z) => go_unescape_check(&host[..z], true)
+                .and_then(|_| go_unescape_check(&host[z..i], false)),
+            None => go_unescape_check(&host[..i], true),
+        };
+    }
+    if let Some(i) = host.rfind(':') {
+        let colon_port = &host[i..];
+        if !valid_optional_port(colon_port) {
+            return Err(format!("invalid port {colon_port:?} after host"));
+        }
+    }
+    go_unescape_check(host, true)
+}
+
+/// `net/url.Parse` (url.go `parse`, `viaRequest=false`) reduced to what
+/// `validateEndpoint` observes: the lowercased scheme, and every error `Parse`
+/// can return (`parse "<url>": <reason>`). Path, query and fragment contents
+/// are only checked for the errors Go raises (bad `%` escapes, control bytes).
+fn go_url_parse(raw: &str) -> Result<String, String> {
+    let wrap = |e: String| format!("parse {raw:?}: {e}");
+    if raw.bytes().any(|c| c < 0x20 || c == 0x7f) {
+        return Err(wrap(
+            "net/url: invalid control character in URL".to_string(),
+        ));
+    }
+    let (u, frag) = match raw.split_once('#') {
+        Some((u, f)) => (u, Some(f)),
+        None => (raw, None),
+    };
+    // getScheme
+    let mut scheme = "";
+    let mut rest = u;
+    for (i, c) in u.char_indices() {
+        match c {
+            'a'..='z' | 'A'..='Z' => {}
+            '0'..='9' | '+' | '-' | '.' => {
+                if i == 0 {
+                    break;
+                }
+            }
+            ':' => {
+                if i == 0 {
+                    return Err(wrap("missing protocol scheme".to_string()));
+                }
+                scheme = &u[..i];
+                rest = &u[i + 1..];
+                break;
+            }
+            _ => break,
+        }
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    let check = || -> Result<(), String> {
+        let rest = if rest.ends_with('?') && rest.matches('?').count() == 1 {
+            &rest[..rest.len() - 1]
+        } else {
+            rest.split_once('?').map_or(rest, |(r, _)| r)
+        };
+        if !rest.starts_with('/') {
+            if !scheme.is_empty() {
+                // opaque URL: nothing more is validated
+                return Ok(());
+            }
+            if rest.split('/').next().is_some_and(|seg| seg.contains(':')) {
+                return Err("first path segment in URL cannot contain colon".to_string());
+            }
+        }
+        let mut path = rest;
+        if (!scheme.is_empty() || !rest.starts_with("///")) && rest.starts_with("//") {
+            let after = &rest[2..];
+            let (authority, p) = after.split_at(after.find('/').unwrap_or(after.len()));
+            path = p;
+            let host = match authority.rfind('@') {
+                Some(i) => {
+                    let ui = &authority[..i];
+                    if !ui
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-._:~!$&'()*+,;=%@".contains(&c))
+                    {
+                        return Err("net/url: invalid userinfo".to_string());
+                    }
+                    go_unescape_check(ui, false)?;
+                    &authority[i + 1..]
+                }
+                None => authority,
+            };
+            go_parse_host(host)?;
+        }
+        go_unescape_check(path, false)
+    };
+    check().map_err(wrap)?;
+    if let Some(f) = frag {
+        go_unescape_check(f, false).map_err(wrap)?;
+    }
+    Ok(scheme)
 }
 
 /// `TracingOptions.Validate` (tracing.go:136): the file must exist.
@@ -197,17 +404,83 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parses_v1beta1_and_rejects_unknown_fields_and_kinds() {
-        let ok = "apiVersion: apiserver.config.k8s.io/v1beta1\nkind: TracingConfiguration\nendpoint: localhost:4317\nsamplingRatePerMillion: 100\n";
-        let c = parse_tracing_configuration(ok).unwrap();
-        assert_eq!(c.endpoint.as_deref(), Some("localhost:4317"));
-        assert_eq!(c.sampling_rate_per_million, Some(100));
+    fn doc(api: &str, extra: &str) -> String {
+        format!("apiVersion: apiserver.config.k8s.io/{api}\nkind: TracingConfiguration\n{extra}")
+    }
 
-        let unknown = format!("{ok}bogus: 1\n");
-        assert!(parse_tracing_configuration(&unknown).is_err());
-        let wrong_kind = "apiVersion: apiserver.config.k8s.io/v1beta1\nkind: Other\n";
-        assert!(parse_tracing_configuration(wrong_kind).is_err());
+    #[test]
+    fn parses_every_registered_version() {
+        for v in ["v1alpha1", "v1beta1", "v1"] {
+            let c = parse_tracing_configuration(&doc(
+                v,
+                "endpoint: localhost:4317\nsamplingRatePerMillion: 100\n",
+            ))
+            .unwrap();
+            assert_eq!(c.endpoint.as_deref(), Some("localhost:4317"), "{v}");
+            assert_eq!(c.sampling_rate_per_million, Some(100), "{v}");
+        }
+    }
+
+    /// Decode errors as the strict universal decoder words them.
+    #[test]
+    fn strict_decoding_errors() {
+        let e = parse_tracing_configuration(&doc("v1", "bogus: 1\n")).unwrap_err();
+        assert!(
+            e.contains("strict decoding error: unknown field \"bogus\""),
+            "{e}"
+        );
+        let e = parse_tracing_configuration(&doc("v1", "endpoint: a\nendpoint: b\n")).unwrap_err();
+        assert!(e.contains("already set in map"), "{e}");
+        let e =
+            parse_tracing_configuration("apiVersion: apiserver.config.k8s.io/v1\nkind: Other\n")
+                .unwrap_err();
+        assert!(
+            e.contains("no kind \"Other\" is registered for version \"apiserver.config.k8s.io/v1\" in scheme"),
+            "{e}"
+        );
+        let e = parse_tracing_configuration(&doc("v2", "")).unwrap_err();
+        assert!(
+            e.contains("is registered for version \"apiserver.config.k8s.io/v2\""),
+            "{e}"
+        );
+        let e = parse_tracing_configuration("kind: TracingConfiguration\n").unwrap_err();
+        assert!(e.contains("Object 'apiVersion' is missing"), "{e}");
+        let e = parse_tracing_configuration("endpoint: x\n").unwrap_err();
+        assert!(e.contains("Object 'Kind' is missing"), "{e}");
+        let e = parse_tracing_configuration("").unwrap_err();
+        assert!(e.contains("Object 'Kind' is missing in 'null'"), "{e}");
+    }
+
+    /// `net/url.Parse` behaviour `validateEndpoint` inherits, per url_test.go.
+    #[test]
+    fn endpoint_follows_go_net_url() {
+        let ok = |e: &str| validate_endpoint(e, "endpoint").is_empty();
+        // host:port without a scheme is valid (dns:// is prepended)
+        assert!(ok("localhost:4317"));
+        assert!(ok("localhost"));
+        assert!(ok("[::1]:4317"));
+        assert!(ok("dns:///localhost:4317"));
+        assert!(ok("unix:///var/run/otel.sock"));
+        assert!(ok("unix-abstract://name"));
+        assert!(ok("DNS://localhost:4317"), "scheme is case-insensitive");
+        // errors only Go's parser reports
+        assert!(!ok("localhost:abc"), "non-numeric port");
+        assert!(!ok("dns://localhost:abc"));
+        assert!(!ok("dns://[::1"), "missing ]");
+        assert!(!ok("dns://host name"), "space in host");
+        assert!(!ok("dns://host%zz"), "bad escape");
+        assert!(!ok("dns://a/%zz"), "bad escape in path");
+        assert!(!ok("dn%2s://localhost:4317"));
+        assert!(!ok("://localhost:4317"), "missing protocol scheme");
+        assert!(!ok("dns://\u{7f}"), "control character");
+        // wrong scheme, including none
+        assert!(!ok("http://localhost:4317"));
+        assert!(!ok("foo//bar"));
+        let e = validate_endpoint("dn%2s://localhost:4317", "tracing.endpoint");
+        assert_eq!(
+            e,
+            vec!["tracing.endpoint: Invalid value: \"dn%2s://localhost:4317\": parse \"dn%2s://localhost:4317\": first path segment in URL cannot contain colon"]
+        );
     }
 
     #[test]
@@ -217,7 +490,7 @@ mod tests {
         let p = dir.join("t.yaml");
         std::fs::write(
             &p,
-            "apiVersion: apiserver.config.k8s.io/v1beta1\nkind: TracingConfiguration\nsamplingRatePerMillion: 2000000\n",
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: TracingConfiguration\nsamplingRatePerMillion: 2000000\n",
         )
         .unwrap();
         let e = load_tracing_config(p.to_str().unwrap()).unwrap_err();

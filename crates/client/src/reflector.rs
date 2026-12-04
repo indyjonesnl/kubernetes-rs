@@ -191,6 +191,24 @@ where
         self.tx.subscribe()
     }
 
+    /// Late-join subscription: the current store contents plus a receiver for
+    /// later mutations, so a consumer starting after the initial sync does not
+    /// miss existing objects. Port of the replay in
+    /// `sharedIndexInformer.AddEventHandlerWithOptions` (shared_informer.go),
+    /// which hands a late handler every stored item as an `Add`.
+    ///
+    /// The receiver is created while the store read lock is held, so no
+    /// mutation can fall between the snapshot and the first event. An event
+    /// emitted just after its store write may appear both in the snapshot and
+    /// on the receiver; handle events idempotently, as informer handlers must.
+    pub fn subscribe_with_replay(&self) -> (Vec<T>, broadcast::Receiver<StoreEvent<T>>) {
+        let guard = self.store.read().unwrap();
+        let rx = self.tx.subscribe();
+        let items = guard.values().cloned().collect();
+        drop(guard);
+        (items, rx)
+    }
+
     /// `Reflector.list` (reflector.go:587-): list at `relistResourceVersion`
     /// with the selected page size; an Expired / too-large-rv failure marks
     /// the last sync rv unavailable and retries at rv="".

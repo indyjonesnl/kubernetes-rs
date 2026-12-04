@@ -341,6 +341,43 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         fw.has_score_plugins() || self.extenders.iter().any(|e| e.is_prioritizer())
     }
 
+    /// `extendersBinding` (schedule_one.go): the first interested binder
+    /// extender binds the pod. `None` when no extender is a binder interested
+    /// in the pod (upstream's `bound == false`). An ignorable extender that
+    /// fails is skipped (schedule_one.go:1001-1004).
+    pub async fn extenders_binding(
+        &self,
+        pod: &Pod,
+        node_name: &str,
+    ) -> Option<anyhow::Result<()>> {
+        for extender in &self.extenders {
+            if !extender.is_binder() || !extender.is_interested(pod) {
+                continue;
+            }
+            let mut binding = kubernetes_rs_common::resources::Binding::new(
+                pod.metadata.name.clone(),
+                pod.metadata.namespace.clone().unwrap_or_default(),
+                kubernetes_rs_common::resources::binding::ObjectReference::new(node_name)
+                    .with_kind("Node"),
+            );
+            binding.metadata.uid = pod.metadata.uid.clone();
+            match extender.bind(&binding).await {
+                // `err != nil && extender.IsIgnorable()`: skip this extender
+                // and look for another binder (schedule_one.go:1001-1004).
+                Err(e) if extender.is_ignorable() => {
+                    tracing::info!(
+                        extender = %extender.name(),
+                        error = %e,
+                        "Skipping extender in bind as it returned error and has ignorable flag set"
+                    );
+                    continue;
+                }
+                result => return Some(result),
+            }
+        }
+        None
+    }
+
     /// `findNodesThatPassExtenders` (schedule_one.go): extenders run in order,
     /// each seeing what the previous one left. Rejections are recorded as the
     /// nodes' status (`Unschedulable`, or `UnschedulableAndUnresolvable` which
@@ -2056,9 +2093,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `bind` (schedule_one.go:978-990): `RunBindPlugins`, then
         // `finishBinding`. Anything but Success is a binding failure
         // (:332 `!status.IsSuccess()`), a Skip from every plugin included.
-        let status = fw
-            .run_bind_plugins(&cycle_state, pod, node_name, &handle)
-            .await;
+        // `bind` (schedule_one.go:978-990): "bound, err :=
+        // sched.extendersBinding(...); if bound { return AsStatus(err) }".
+        let status = match self.extenders_binding(pod, node_name).await {
+            Some(Ok(())) => crate::fwk::Status::success(),
+            Some(Err(e)) => crate::fwk::Status::from_error(e.to_string()),
+            None => {
+                fw.run_bind_plugins(&cycle_state, pod, node_name, &handle)
+                    .await
+            }
+        };
         // `finishBinding` (schedule_one.go:1011) runs whatever the status;
         // it is a no-op once the pod was forgotten.
         if let Err(e) = self.cache.finish_binding(&Self::with_node(pod, node_name)) {

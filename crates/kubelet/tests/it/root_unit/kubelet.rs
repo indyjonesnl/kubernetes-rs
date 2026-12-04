@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(none.issuer(), None);
         assert!(none.api_audiences().is_empty());
     }
-    use kubernetes_rs_kubelet::kubelet::Kubelet;
+    use kubernetes_rs_kubelet::kubelet::{Kubelet, RunningBranchInput};
 
     /// Storage that behaves like the api-server Store on PUT: a non-empty
     /// `metadata.uid` that differs from the stored one is a 409 (rest/update.go:188-203).
@@ -615,7 +615,7 @@ mod tests {
             "CONTAINER_RUNTIME_ENDPOINT",
             format!("unix://{}", sock.display()),
         );
-        let k = Kubelet::new_with_eviction(
+        let mut k = Kubelet::new_with_eviction(
             name.into(),
             storage,
             10,
@@ -633,8 +633,30 @@ mod tests {
             service_account_token_manager(&Default::default()).unwrap(),
         )
         .await
-        .unwrap()
-        .with_node_ip_validator(|_| Ok(()));
+        .unwrap();
+        // The fixture registers the node with a known 4-CPU/8-Gi/110-pod/
+        // 100-Gi capacity so tests do not depend on the host's real capacity
+        // (the production NodeCapacityInfo is machine-derived). `root: None`
+        // pins the built ephemeral-storage and version info instead of
+        // re-reading the host on every sync.
+        let hardcoded = std::collections::HashMap::from([
+            ("cpu".to_string(), "4".to_string()),
+            ("memory".to_string(), "8Gi".to_string()),
+            ("pods".to_string(), "110".to_string()),
+            ("ephemeral-storage".to_string(), "100Gi".to_string()),
+        ]);
+        k.node_capacity_info = kubernetes_rs_kubelet::machine_info::NodeCapacityInfo {
+            capacity: hardcoded.clone(),
+            allocatable: hardcoded,
+            machine_info: Some(kubernetes_rs_kubelet::machine_info::MachineInfo {
+                num_cores: 4,
+                memory_capacity: 8 * 1024 * 1024 * 1024,
+                ..Default::default()
+            }),
+            version_info: Default::default(),
+            root: None,
+        };
+        let k = k.with_node_ip_validator(|_| Ok(()));
         let k = match hostname {
             Some(h) => k.with_hostname(h),
             None => k,
@@ -642,6 +664,360 @@ mod tests {
         k.update_runtime_up().await;
         k.register_node().await.unwrap();
         k
+    }
+
+    /// The machine-derived path end to end: with `node_capacity_info` built
+    /// from a fake machine tree, the registered node carries the machine's
+    /// capacity / allocatable / identity fields (not the fixture's hardcoded
+    /// fallback) and no stale literals leak through.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn machine_derived_node_status_from_fake_machine() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let fake = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let p = fake.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        put(
+            "proc/meminfo",
+            "MemTotal:        2097152 kB\nMemFree: 1 kB\nSwapTotal:       131072 kB\n",
+        );
+        put("proc/cpuinfo", "");
+        put("etc/machine-id", "wired-machine-id\n");
+        put("proc/sys/kernel/random/boot_id", "wired-boot-id\n");
+        put("sys/class/dmi/id/product_uuid", "wired-uuid\n");
+        put("proc/sys/kernel/osrelease", "6.9.0-test\n");
+        put("etc/os-release", "PRETTY_NAME=\"Wired Test OS\"\n");
+        for i in 0..2 {
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                &format!("{i}\n"),
+            );
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                "0\n",
+            );
+        }
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-wired", &["10.1.1.1"], false).await;
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.register_node().await.unwrap();
+        // The Node already exists (the fixture registered it), so registration
+        // keeps its status and the status sync publishes the machine values.
+        k.update_node_status().await.unwrap();
+
+        let n: kubernetes_rs_common::resources::Node = storage
+            .get(&build_key("nodes", None, "node-wired"))
+            .await
+            .unwrap();
+        let status = n.status.as_ref().unwrap();
+        let capacity = status.capacity.as_ref().unwrap();
+        // Machine-derived (2 cores), not the fixture's hardcoded 4.
+        assert_eq!(capacity["cpu"], "2");
+        assert_eq!(capacity["memory"], "2Gi");
+        assert_eq!(capacity["pods"], "110");
+        assert!(
+            capacity
+                .get("ephemeral-storage")
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "ephemeral-storage missing from {:?}",
+            capacity
+        );
+        // No hugepages: allocatable is capacity minus the default hard
+        // eviction reservation (`memory.available<100Mi`,
+        // `nodefs.available<10%` with upstream's float32 fraction);
+        // everything else copies capacity.
+        let allocatable = status.allocatable.as_ref().unwrap();
+        assert_eq!(allocatable["memory"], "1948Mi");
+        assert_eq!(allocatable["ephemeral-storage"], "884538805627");
+        assert_eq!(allocatable["cpu"], capacity["cpu"]);
+        assert_eq!(allocatable["pods"], capacity["pods"]);
+
+        let info = status.node_info.as_ref().unwrap();
+        assert_eq!(info.machine_id, "wired-machine-id");
+        assert_eq!(info.system_uuid, "wired-uuid");
+        assert_eq!(info.boot_id, "wired-boot-id");
+        assert_eq!(info.kernel_version, "6.9.0-test");
+        assert_eq!(info.os_image, "Wired Test OS");
+        assert_eq!(info.operating_system, "linux");
+        assert_eq!(info.architecture, "amd64");
+        // NodeSwap GA in 1.35: the machine reports 128 MiB of swap.
+        let swap = info.swap.as_ref().expect("swap set");
+        assert_eq!(swap.capacity, Some(131072 * 1024));
+        // The CRI Version RPC fails (absent socket) exactly as before the
+        // machine-derived wiring.
+        assert_eq!(info.container_runtime_version, "unknown");
+    }
+
+    fn fake_machine(boot_id: &str, mem_kb: u64) -> tempfile::TempDir {
+        let fake = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let p = fake.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        put(
+            "proc/meminfo",
+            &format!("MemTotal: {mem_kb} kB\nSwapTotal: 0 kB\n"),
+        );
+        put("proc/cpuinfo", "");
+        put("etc/machine-id", "mid\n");
+        put("proc/sys/kernel/random/boot_id", &format!("{boot_id}\n"));
+        put("sys/class/dmi/id/product_uuid", "uuid\n");
+        put("proc/sys/kernel/osrelease", "6.9.0-new\n");
+        put("etc/os-release", "PRETTY_NAME=\"New OS\"\n");
+        for i in 0..2 {
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                &format!("{i}\n"),
+            );
+            put(
+                &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                "0\n",
+            );
+        }
+        fake
+    }
+
+    /// A restarted kubelet finds a Node with non-empty (stale) capacity and
+    /// nodeInfo. The MachineInfo/VersionInfo setters run on every sync
+    /// (setters.go:194-376), so the fresh machine values replace them, and the
+    /// changed boot ID records one `Rebooted` event (:243-253).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn node_status_sync_refreshes_machine_values_and_records_reboot() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-restart", &["10.1.1.1"], false).await;
+        let key = build_key("nodes", None, "node-restart");
+        // State left by the previous kubelet process.
+        let mut node: kubernetes_rs_common::resources::Node = storage.get(&key).await.unwrap();
+        {
+            let st = node.status.as_mut().unwrap();
+            st.capacity
+                .as_mut()
+                .unwrap()
+                .insert("cpu".into(), "64".into());
+            st.capacity
+                .as_mut()
+                .unwrap()
+                .insert("example.com/gpu".into(), "2".into());
+            let ni = st.node_info.as_mut().unwrap();
+            ni.boot_id = "old-boot".into();
+            ni.kernel_version = "5.0.0-old".into();
+            ni.os_image = "Old OS".into();
+            ni.machine_id = "old-machine".into();
+        }
+        storage.update(&key, &node).await.unwrap();
+        // The new process reads the (resized, rebooted) machine.
+        let fake = fake_machine("new-boot", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.update_node_status().await.unwrap();
+        k.update_node_status().await.unwrap();
+
+        let n = get_node(&storage, "node-restart").await;
+        let st = n.status.as_ref().unwrap();
+        let cap = st.capacity.as_ref().unwrap();
+        assert_eq!(cap["cpu"], "2");
+        assert_eq!(cap["memory"], "2Gi");
+        assert_eq!(cap["example.com/gpu"], "2", "extended resources are kept");
+        assert_eq!(st.allocatable.as_ref().unwrap()["cpu"], "2");
+        assert_eq!(st.allocatable.as_ref().unwrap()["example.com/gpu"], "2");
+        let ni = st.node_info.as_ref().unwrap();
+        assert_eq!(ni.boot_id, "new-boot");
+        assert_eq!(ni.machine_id, "mid");
+        assert_eq!(ni.kernel_version, "6.9.0-new");
+        assert_eq!(ni.os_image, "New OS");
+        let events: Vec<kubernetes_rs_common::resources::Event> = storage
+            .list(&build_key("events", Some(""), ""))
+            .await
+            .unwrap_or_default();
+        let rebooted: Vec<_> = events.iter().filter(|e| e.reason == "Rebooted").collect();
+        assert_eq!(rebooted.len(), 1, "one reboot event: {rebooted:?}");
+        assert!(rebooted[0].message.contains("boot id: new-boot"));
+    }
+
+    /// The normal restart path: the Node already exists, `register_node`
+    /// reconciles it WITHOUT replacing its status (tryRegisterWithAPIServer
+    /// :121-137), and the next status sync compares the recorded bootID with
+    /// the machine's, so exactly one `Rebooted` event is recorded.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn restart_register_then_sync_detects_reboot_once() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k = node_ip_kubelet(&dir, storage.clone(), "node-reg", &["10.1.1.1"], false).await;
+        let key = build_key("nodes", None, "node-reg");
+        let mut node: kubernetes_rs_common::resources::Node = storage.get(&key).await.unwrap();
+        node.status
+            .as_mut()
+            .unwrap()
+            .node_info
+            .as_mut()
+            .unwrap()
+            .boot_id = "old-boot".into();
+        storage.update_status(&key, &node).await.unwrap();
+
+        let fake = fake_machine("new-boot", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        k.register_node().await.unwrap();
+        let after_register = get_node(&storage, "node-reg").await;
+        assert_eq!(
+            after_register
+                .status
+                .as_ref()
+                .unwrap()
+                .node_info
+                .as_ref()
+                .unwrap()
+                .boot_id,
+            "old-boot",
+            "registration must keep the existing status"
+        );
+        k.update_node_status().await.unwrap();
+        k.update_node_status().await.unwrap();
+
+        let n = get_node(&storage, "node-reg").await;
+        assert_eq!(n.status.unwrap().node_info.unwrap().boot_id, "new-boot");
+        let events: Vec<kubernetes_rs_common::resources::Event> = storage
+            .list(&build_key("events", Some(""), ""))
+            .await
+            .unwrap_or_default();
+        let rebooted = events.iter().filter(|e| e.reason == "Rebooted").count();
+        assert_eq!(rebooted, 1, "{events:?}");
+    }
+
+    /// The existing-node status reconcile keeps status and only applies
+    /// updateDefaultResources + reconcileHugePageResource (:143-181, :229-244).
+    #[test]
+    fn reconcile_existing_node_status_follows_upstream() {
+        use kubernetes_rs_common::resources::{Node, NodeStatus};
+        let map = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let mut initial = Node::new("n");
+        initial.status = Some(NodeStatus {
+            capacity: Some(map(&[("cpu", "4"), ("hugepages-2Mi", "256Mi")])),
+            allocatable: Some(map(&[("cpu", "4"), ("hugepages-2Mi", "256Mi")])),
+            ..Default::default()
+        });
+        // Nil capacity/allocatable take the initial ones.
+        let mut existing = Node::new("n");
+        assert!(
+            kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(&mut existing, &initial)
+        );
+        assert_eq!(
+            existing.status.as_ref().unwrap().capacity.as_ref().unwrap()["cpu"],
+            "4"
+        );
+        // Existing values are kept; a changed huge page size is updated, an
+        // unsupported one is removed; nothing else changes.
+        let mut existing = Node::new("n");
+        existing.status = Some(NodeStatus {
+            capacity: Some(map(&[
+                ("cpu", "64"),
+                ("hugepages-2Mi", "1Gi"),
+                ("hugepages-1Gi", "2Gi"),
+                ("example.com/gpu", "2"),
+            ])),
+            allocatable: Some(map(&[
+                ("cpu", "64"),
+                ("hugepages-2Mi", "1Gi"),
+                ("hugepages-1Gi", "2Gi"),
+            ])),
+            ..Default::default()
+        });
+        assert!(
+            kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(&mut existing, &initial)
+        );
+        let st = existing.status.as_ref().unwrap();
+        let cap = st.capacity.as_ref().unwrap();
+        assert_eq!(cap["cpu"], "64");
+        assert_eq!(cap["hugepages-2Mi"], "256Mi");
+        assert_eq!(cap["example.com/gpu"], "2");
+        assert!(!cap.contains_key("hugepages-1Gi"));
+        assert!(!st
+            .allocatable
+            .as_ref()
+            .unwrap()
+            .contains_key("hugepages-1Gi"));
+        // Already reconciled: no update.
+        assert!(
+            !kubernetes_rs_kubelet::kubelet::reconcile_existing_node_status(
+                &mut existing,
+                &initial
+            )
+        );
+    }
+
+    /// The allocatable the CRI runtime and volume manager default downward-API
+    /// limits from follows the Node's allocatable on every sync (upstream reads
+    /// `node.Status.Allocatable` per call, kubelet_resources.go:43-47).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn shared_allocatable_follows_node_status_sync() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-shared", &["10.1.1.1"], false).await;
+        let fake = fake_machine("b1", 2097152);
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+        // Stale startup snapshot, as built before the machine changed.
+        *k.node_allocatable.write().unwrap() =
+            std::collections::HashMap::from([("memory".to_string(), "1Gi".to_string())]);
+        k.update_node_status().await.unwrap();
+        let n = get_node(&storage, "node-shared").await;
+        let alloc = n.status.unwrap().allocatable.unwrap();
+        // 2Gi capacity minus the default hard eviction threshold
+        // (`memory.available<100Mi`) reserved from allocatable.
+        assert_eq!(alloc["memory"], "1948Mi");
+        assert_eq!(*k.node_allocatable.read().unwrap(), alloc);
+    }
+
+    /// Unreadable machine info takes upstream's error branch (setters.go:
+    /// 220-226): cpu/memory 0, pods maxPods, and the machine identity is NOT
+    /// invented.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn unreadable_machine_info_leaves_identity_empty() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let mut k =
+            node_ip_kubelet(&dir, storage.clone(), "node-blind", &["10.1.1.1"], false).await;
+        k.node_capacity_info =
+            kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(empty.path(), 110, 0);
+        assert!(k.node_capacity_info.machine_info.is_none());
+        k.update_node_status().await.unwrap();
+        let n = get_node(&storage, "node-blind").await;
+        let st = n.status.as_ref().unwrap();
+        let ni = st.node_info.as_ref().unwrap();
+        assert_eq!(
+            (
+                ni.machine_id.as_str(),
+                ni.system_uuid.as_str(),
+                ni.boot_id.as_str()
+            ),
+            ("", "", "")
+        );
+        assert_eq!(st.capacity.as_ref().unwrap()["cpu"], "0");
+        assert_eq!(st.capacity.as_ref().unwrap()["pods"], "110");
     }
 
     async fn get_node(
@@ -1302,19 +1678,34 @@ mod tests {
             allocatable: resources(&[("example.com/extended", "1"), ("cpu", "1")]),
             ..Default::default()
         };
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[("cpu", "2"), ("pods", "110")])
         );
-        assert!(!kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            !kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
 
         status
             .capacity
             .as_mut()
             .unwrap()
             .insert("scheduling.k8s.io/foo".into(), "5".into());
-        assert!(kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(&mut status));
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
         assert_eq!(
             status.allocatable,
             resources(&[
@@ -1322,6 +1713,52 @@ mod tests {
                 ("pods", "110"),
                 ("scheduling.k8s.io/foo", "5")
             ])
+        );
+    }
+
+    /// `TestMachineInfo` "allocatable memory does not double-count hugepages
+    /// reservations" (nodestatus/setters_test.go:565-593): a hugepage capacity
+    /// entry is removed from allocatable memory (never below zero), while the
+    /// hugepage entry itself is kept.
+    #[test]
+    fn allocatable_hugepages_subtracted_from_memory() {
+        let mut status = kubernetes_rs_common::resources::NodeStatus {
+            capacity: resources(&[
+                ("memory", "1024Mi"),
+                ("hugepages-2Mi", "1Mi"),
+                ("pods", "110"),
+            ]),
+            ..Default::default()
+        };
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
+        assert_eq!(
+            status.allocatable,
+            resources(&[
+                ("memory", "1023Mi"),
+                ("hugepages-2Mi", "1Mi"),
+                ("pods", "110"),
+            ])
+        );
+
+        // Hugepage reservation larger than memory clamps to zero.
+        let mut status = kubernetes_rs_common::resources::NodeStatus {
+            capacity: resources(&[("memory", "1Mi"), ("hugepages-2Mi", "4Mi")]),
+            ..Default::default()
+        };
+        assert!(
+            kubernetes_rs_kubelet::kubelet::sync_allocatable_with_capacity(
+                &mut status,
+                &std::collections::HashMap::new()
+            )
+        );
+        assert_eq!(
+            status.allocatable,
+            resources(&[("memory", "0"), ("hugepages-2Mi", "4Mi")])
         );
     }
     use kubernetes_rs_common::resources::pod::{PodCondition, PodSpec};
@@ -2134,6 +2571,32 @@ mod tests {
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
     }
 
+    /// #3901: `update_pod_status` (the failure-path status write used by
+    /// start-error / liveness-restart fallback / resync) goes through the
+    /// host-IP block of `generateAPIPodStatus` (kubelet_pods.go:2005-2040):
+    /// a hostNetwork pod inherits the node IPs as PodIPs and gets HostIP/HostIPs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn update_pod_status_applies_host_ips_to_host_network_pod() {
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage.clone(), "node-hn", &["10.1.1.1"], false).await;
+        let pod = host_network_pod_for_3687("hn-update");
+        let key = "/registry/pods/default/hn-update";
+        storage.create(key, &pod).await.unwrap();
+
+        k.update_pod_status(&pod, Phase::Failed, Some("Error"), Some("boom"))
+            .await
+            .unwrap();
+
+        let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
+        assert_eq!(st.phase, Some(Phase::Failed));
+        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
+    }
+
     #[test]
     fn build_init_failure_status_populates_conditions_without_prior_status() {
         let pod = Pod {
@@ -2449,6 +2912,309 @@ mod tests {
         let merged = Kubelet::merge_pod_conditions(&[], vec![cond("Ready", "True", stamp_new)]);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].last_transition_time, Some(stamp_new));
+    }
+
+    // --- running_branch_api_status (per-sync Running-branch readiness write) ---
+
+    fn running_prior_status(conditions: Vec<PodCondition>) -> PodStatus {
+        PodStatus {
+            phase: Some(Phase::Running),
+            message: Some("Some containers not ready".to_string()),
+            host_ip: Some("10.0.0.1".to_string()),
+            host_i_ps: Some(vec![kubernetes_rs_common::resources::pod::HostIP {
+                ip: "10.0.0.1".to_string(),
+            }]),
+            pod_ip: Some("10.1.0.5".to_string()),
+            pod_i_ps: Some(vec![kubernetes_rs_common::resources::pod::PodIP {
+                ip: "10.1.0.5".to_string(),
+            }]),
+            qos_class: Some("Burstable".to_string()),
+            start_time: Some(
+                chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            conditions: Some(conditions),
+            ..Default::default()
+        }
+    }
+
+    /// A [`RunningBranchInput`] with the init/ephemeral statuses unset —
+    /// every Running-branch test asserts on the fields the helper sets.
+    fn running_branch_input(
+        container_statuses: Vec<ContainerStatus>,
+        containers_ready: bool,
+        all_ready: bool,
+        pod_ip: Option<String>,
+        pod_ips: Option<Vec<kubernetes_rs_common::resources::pod::PodIP>>,
+    ) -> RunningBranchInput {
+        RunningBranchInput {
+            container_statuses,
+            init_container_statuses: None,
+            ephemeral_container_statuses: None,
+            containers_ready,
+            all_ready,
+            pod_ip,
+            pod_ips,
+            now: chrono::Utc::now(),
+        }
+    }
+
+    fn running_branch_pod(status: PodStatus) -> Pod {
+        let mut pod = make_pod("pod-a", "default", None);
+        pod.metadata.generation = Some(42);
+        pod.status = Some(status);
+        pod
+    }
+
+    #[test]
+    fn running_branch_carries_host_ips_qos_and_start_time() {
+        let stale = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("Initialized", "True", stale),
+            cond("PodScheduled", "True", stale),
+            cond("ContainersReady", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.phase, Some(Phase::Running));
+        assert_eq!(status.host_ip.as_deref(), Some("10.0.0.1"));
+        assert_eq!(status.host_i_ps.as_ref().unwrap()[0].ip, "10.0.0.1");
+        assert_eq!(status.qos_class.as_deref(), Some("Burstable"));
+        assert_eq!(status.start_time, Some(stale));
+        assert_eq!(status.observed_generation, Some(42));
+        assert_eq!(status.container_statuses.as_ref().unwrap()[0].name, "app");
+    }
+
+    /// Resize conditions (status manager's `GetPodResizeConditions`,
+    /// kubelet_pods.go:1965-1974 `determinePodResizeStatus`) must survive a
+    /// Running readiness sync: they are carried through `merge_pod_conditions`
+    /// (unmanaged prior kubelet-owned conditions) and exactly once.
+    #[test]
+    fn running_branch_keeps_resize_conditions() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("PodResizeInProgress", "True", stale),
+            cond("PodResizePending", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let conds = status.conditions.unwrap();
+        for t in ["PodResizeInProgress", "PodResizePending"] {
+            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
+            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
+            assert_eq!(found[0].last_transition_time, Some(stale));
+        }
+    }
+
+    #[test]
+    fn running_branch_carries_pod_ips_when_fresh_ip_is_none() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let pod = running_branch_pod(running_prior_status(vec![cond("Ready", "True", stale)]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.pod_ip.as_deref(), Some("10.1.0.5"));
+        assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.1.0.5");
+    }
+
+    #[test]
+    fn running_branch_overwrites_pod_ips_when_fresh_differs() {
+        let pod = running_branch_pod(running_prior_status(vec![]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                Some("10.9.9.9".to_string()),
+                Some(vec![kubernetes_rs_common::resources::pod::PodIP {
+                    ip: "10.9.9.9".to_string(),
+                }]),
+            ),
+        );
+        assert_eq!(status.pod_ip.as_deref(), Some("10.9.9.9"));
+        assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.9.9.9");
+    }
+
+    #[test]
+    fn running_branch_message_reflects_readiness() {
+        for (containers_ready, all_ready, expected) in [
+            (true, true, "All containers ready"),
+            (true, false, "Waiting on pod readiness gates"),
+            (false, false, "Some containers not ready"),
+        ] {
+            let pod = running_branch_pod(running_prior_status(vec![]));
+            let status = Kubelet::running_branch_api_status(
+                &pod,
+                running_branch_input(
+                    vec![make_running_container_status("app")],
+                    containers_ready,
+                    all_ready,
+                    None,
+                    None,
+                ),
+            );
+            assert_eq!(status.message.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn running_branch_preserves_time_on_kubelet_conditions() {
+        let stale = chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("Initialized", "True", stale),
+            cond("PodScheduled", "True", stale),
+            cond("ContainersReady", "True", stale),
+            cond("Ready", "True", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let conditions = status.conditions.as_ref().unwrap();
+        for condition_type in ["Initialized", "PodScheduled", "ContainersReady", "Ready"] {
+            let c = conditions
+                .iter()
+                .find(|c| c.condition_type == condition_type)
+                .unwrap_or_else(|| panic!("{condition_type} must be present"));
+            assert_eq!(c.status, "True");
+            assert_eq!(c.last_transition_time, Some(stale));
+        }
+    }
+
+    #[test]
+    fn running_branch_preserves_non_kubelet_conditions() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let mut pod = running_branch_pod(running_prior_status(vec![cond(
+            "DisruptionTarget",
+            "True",
+            stale,
+        )]));
+        pod.metadata.generation = Some(42);
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let disruption = status
+            .conditions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|c| c.condition_type == "DisruptionTarget")
+            .expect("DisruptionTarget must be preserved");
+        assert_eq!(disruption.status, "True");
+        assert_eq!(disruption.last_transition_time, Some(stale));
+    }
+
+    #[test]
+    fn running_branch_keeps_terminal_phase_sticky() {
+        let pod = running_branch_pod(PodStatus {
+            phase: Some(Phase::Succeeded),
+            message: Some("Pod completed successfully".to_string()),
+            ..running_prior_status(vec![])
+        });
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(status.phase, Some(Phase::Succeeded));
+    }
+
+    #[test]
+    fn running_branch_preserves_resources_and_extended_resource_claim_status() {
+        let mut prior = running_prior_status(vec![]);
+        prior.resources = Some(kubernetes_rs_common::types::ResourceRequirements {
+            limits: Some(std::collections::HashMap::from([(
+                "cpu".to_string(),
+                "1".to_string(),
+            )])),
+            requests: Some(std::collections::HashMap::from([(
+                "cpu".to_string(),
+                "500m".to_string(),
+            )])),
+            claims: None,
+        });
+        prior.extended_resource_claim_status = Some(
+            kubernetes_rs_common::resources::pod::PodExtendedResourceClaimStatus {
+                request_mappings: vec![],
+                resource_claim_name: "pod-a-claim".to_string(),
+            },
+        );
+        let pod = running_branch_pod(prior);
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(
+            status
+                .resources
+                .as_ref()
+                .and_then(|r| r.limits.as_ref())
+                .unwrap()["cpu"],
+            "1"
+        );
+        assert_eq!(
+            status
+                .extended_resource_claim_status
+                .as_ref()
+                .unwrap()
+                .resource_claim_name,
+            "pod-a-claim"
+        );
     }
 
     fn make_container(name: &str) -> Container {
@@ -3597,6 +4363,29 @@ mod tests {
 
         let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
         assert_eq!(st.phase, Some(Phase::Running));
+    }
+
+    /// #3687/#3901: the terminal write also goes through the host-IP block of
+    /// `generateAPIPodStatus` (kubelet_pods.go:2005-2040): a hostNetwork pod
+    /// reaching a terminal phase inherits the node IPs as PodIPs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn terminal_status_applies_host_ips_to_host_network_pod() {
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage.clone(), "node-t", &["10.1.1.1"], false).await;
+        let pod = terminal_test_pod("th1", "uid-th1", Phase::Running);
+        let key = "/registry/pods/default/th1";
+        storage.create(key, &pod).await.unwrap();
+
+        k.publish_terminal_pod_status(&pod, false, |_| {}).await;
+
+        let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
+        assert_eq!(st.phase, Some(Phase::Succeeded));
+        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
+        assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
     }
 
     /// Natural completion (restartPolicy Never, a container failed) publishes

@@ -65,6 +65,8 @@ fn resources(src: &str) -> BTreeSet<String> {
             [r, ..] => r,
             [] => continue,
         };
+        // A list-watch path may carry a query (`pods?fieldSelector=...`).
+        let rest = rest.split('?').next().unwrap_or(rest);
         if rest.is_empty() || rest.contains('{') {
             continue;
         }

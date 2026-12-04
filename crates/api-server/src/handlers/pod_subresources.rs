@@ -329,16 +329,9 @@ pub async fn get_logs(
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
 
-    // Resolve container name (default to first container).
-    let container = if let Some(c) = container_name {
-        c
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
+    // `LogLocation`: the container, if given, must be valid; a single-container
+    // pod defaults (pkg/registry/core/pod/strategy.go:606-611 `validateContainer`).
+    let container = validate_container(container_name.as_deref().unwrap_or(""), &pod)?;
 
     // Require spec.nodeName — upstream returns 400 when the pod is unscheduled.
     let node_name = pod
@@ -800,10 +793,7 @@ pub async fn run_connect_admission(
             )
             .await?;
         if let AdmissionResponse::Deny(reason) = mutating {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(mutated.unwrap_or(options))
     })
@@ -823,15 +813,58 @@ pub async fn run_connect_admission(
             )
             .await?
         {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(())
     })
     .await?;
     Ok(options)
+}
+
+/// Port of `validateContainer` (pkg/registry/core/pod/strategy.go:833-856) and
+/// `podHasContainerWithName` (:673). An empty `container` defaults to the only
+/// container; otherwise the name must match an init, regular or ephemeral
+/// container (`podutil.AllFeatureEnabledContainers`, visited in that order).
+pub(crate) fn validate_container(
+    container: &str,
+    pod: &kubernetes_rs_common::resources::Pod,
+) -> Result<String> {
+    let spec = pod.spec.as_ref();
+    let regular = spec.map(|s| s.containers.as_slice()).unwrap_or(&[]);
+    let names = || -> Vec<&str> {
+        let mut v: Vec<&str> = Vec::new();
+        if let Some(s) = spec {
+            v.extend(s.init_containers.iter().flatten().map(|c| c.name.as_str()));
+            v.extend(s.containers.iter().map(|c| c.name.as_str()));
+            v.extend(
+                s.ephemeral_containers
+                    .iter()
+                    .flatten()
+                    .map(|c| c.name.as_str()),
+            );
+        }
+        v
+    };
+    let pod_name = pod.metadata.name.as_str();
+    if container.is_empty() {
+        match regular.len() {
+            1 => Ok(regular[0].name.clone()),
+            0 => Err(Error::BadRequest(format!(
+                "a container name must be specified for pod {pod_name}"
+            ))),
+            _ => Err(Error::BadRequest(format!(
+                // Go formats a []string with %s as `[a b c]`.
+                "a container name must be specified for pod {pod_name}, choose one of: [{}]",
+                names().join(" ")
+            ))),
+        }
+    } else if names().contains(&container) {
+        Ok(container.to_string())
+    } else {
+        Err(Error::BadRequest(format!(
+            "container {container} is not valid for pod {pod_name}"
+        )))
+    }
 }
 
 /// GET/POST /api/v1/namespaces/{namespace}/pods/{name}/exec
@@ -910,6 +943,10 @@ pub async fn exec(
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
 
+    // `streamLocation` validates the container before checking the node
+    // (strategy.go:765-770), so a bad container name wins over "no host".
+    let container_name = validate_container(query_container.as_deref().unwrap_or(""), &pod)?;
+
     let node_name = pod
         .spec
         .as_ref()
@@ -922,17 +959,6 @@ pub async fn exec(
             ))
         })?
         .to_string();
-
-    // Resolve the container name (default to first container).
-    let container_name = if let Some(container) = query_container {
-        container
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
 
     // Fetch the node and resolve kubelet connection parameters.
     let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, &node_name);
@@ -1031,6 +1057,10 @@ pub async fn attach(
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
 
+    // `streamLocation` validates the container before checking the node
+    // (strategy.go:765-770), so a bad container name wins over "no host".
+    let container_name = validate_container(query_container.as_deref().unwrap_or(""), &pod)?;
+
     let node_name = pod
         .spec
         .as_ref()
@@ -1043,17 +1073,6 @@ pub async fn attach(
             ))
         })?
         .to_string();
-
-    // Resolve the container name (default to first container).
-    let container_name = if let Some(container) = query_container {
-        container
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
 
     // Fetch the node and resolve kubelet connection parameters.
     let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, &node_name);
@@ -1383,5 +1402,71 @@ pub(crate) async fn check_node_declared_features_for_resize<S: Storage>(
             "spec.containers[*].resources: Forbidden: node \"{}\" has not declared feature \"{}\"",
             node_name, GUARANTEED_QOS_POD_CPU_RESIZE
         )))
+    }
+}
+
+#[cfg(test)]
+mod validate_container_tests {
+    use super::*;
+    use kubernetes_rs_common::resources::{Container, EphemeralContainer, Pod, PodSpec};
+
+    fn pod(init: &[&str], regular: &[&str], eph: &[&str]) -> Pod {
+        let c = |n: &&str| Container {
+            name: n.to_string(),
+            ..Default::default()
+        };
+        Pod::new(
+            "p",
+            PodSpec {
+                init_containers: (!init.is_empty()).then(|| init.iter().map(c).collect()),
+                containers: regular.iter().map(c).collect(),
+                ephemeral_containers: (!eph.is_empty()).then(|| {
+                    eph.iter()
+                        .map(|n| EphemeralContainer {
+                            name: n.to_string(),
+                            ..Default::default()
+                        })
+                        .collect()
+                }),
+                ..Default::default()
+            },
+        )
+    }
+
+    // pkg/registry/core/pod/strategy.go validateContainer cases.
+    #[test]
+    fn single_container_defaults() {
+        assert_eq!(validate_container("", &pod(&[], &["a"], &[])).unwrap(), "a");
+    }
+
+    #[test]
+    fn no_containers_requires_name() {
+        let e = validate_container("", &pod(&[], &[], &[])).unwrap_err();
+        assert!(e
+            .to_string()
+            .contains("a container name must be specified for pod p"));
+        assert!(matches!(e, Error::BadRequest(_)));
+    }
+
+    #[test]
+    fn many_containers_list_all_kinds_in_order() {
+        let e = validate_container("", &pod(&["i"], &["a", "b"], &["e"])).unwrap_err();
+        let Error::BadRequest(m) = e else { panic!() };
+        assert_eq!(
+            m,
+            "a container name must be specified for pod p, choose one of: [i a b e]"
+        );
+    }
+
+    #[test]
+    fn named_container_must_exist_including_init_and_ephemeral() {
+        let p = pod(&["i"], &["a", "b"], &["e"]);
+        for n in ["i", "a", "e"] {
+            assert_eq!(validate_container(n, &p).unwrap(), n);
+        }
+        let Error::BadRequest(m) = validate_container("zz", &p).unwrap_err() else {
+            panic!()
+        };
+        assert_eq!(m, "container zz is not valid for pod p");
     }
 }

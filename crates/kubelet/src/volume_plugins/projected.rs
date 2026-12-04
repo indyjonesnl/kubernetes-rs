@@ -132,7 +132,7 @@ impl ProjectedPlugin {
             // `GetNodeAllocatable` (`pkg/volume/plugins.go:397`) — needed
             // only when a downwardAPI source item has a `resourceFieldRef`,
             // same as Task 7's downwardAPI plugin.
-            node_allocatable: self.host.get_node_allocatable().clone(),
+            node_allocatable: self.host.get_node_allocatable(),
         }
     }
 }

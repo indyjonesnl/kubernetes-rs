@@ -369,13 +369,16 @@ mod tests {
             kubernetes_rs_client::api_status::ApiStatusError {
                 code: 404,
                 reason: "NotFound".into(),
-                message: "x".into(),
+                message: "Error from server (NotFound): pods \"x\" not found".into(),
                 retry_after_seconds: None,
                 causes: vec![],
                 cause_messages: Vec::new(),
             },
         ));
-        assert_eq!(err.to_string(), "Resource not found");
+        assert_eq!(
+            err.to_string(),
+            "Error from server (NotFound): pods \"x\" not found"
+        );
     }
 
     #[test]

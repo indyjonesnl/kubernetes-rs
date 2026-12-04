@@ -649,6 +649,8 @@ impl RequestAuthenticator for X509Authenticator {
         };
         match &self.inner {
             None => {
+                // x509.go:183-184: observed before `Verify`, whatever its verdict.
+                crate::observe_client_cert_expiration(req.peer_certs);
                 verdict.map_err(|e| {
                     format!(
                         "verifying certificate {} failed: {e}",

@@ -9,14 +9,17 @@
 //! - `authentication/token/cache/stats.go`: `authentication_token_cache_*`
 //!   (`requestLatency`, `requestCount`, `fetchCount`, `activeFetchCount`) and
 //!   `statsCollector.{authenticating,blocking,fetching}`.
+//! - `authentication/request/x509/x509.go`: `clientCertificateExpirationHistogram`
+//!   (:49-76, :184), observed by each x509 authenticator via `observe_client_cert_expiration` before `Verify`.
 //!
 //! The collectors are registered in the process-wide default registry (this
-//! port's `legacyregistry`) on first use or by [`register_metrics`]. Nothing
-//! calls the recorders yet: wiring into the authentication filter and the
-//! token cache is separate.
+//! port's `legacyregistry`) on first use or by [`register_metrics`]. The
+//! recorders are wired: `record_authentication_metrics` from the authentication
+//! filter, the token-cache stats from the cached authenticator, and
+//! `observe_client_certificate_expiration` from the x509 authn path.
 
 use prometheus::{
-    register, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, DEFAULT_BUCKETS,
+    Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, DEFAULT_BUCKETS,
 };
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -28,7 +31,8 @@ const ERROR: &str = "error";
 
 fn counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
     let c = IntCounterVec::new(Opts::new(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
@@ -63,7 +67,8 @@ static AUTHENTICATION_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["result"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 
@@ -77,7 +82,8 @@ static TOKEN_CACHE_REQUEST_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["status"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 
@@ -103,9 +109,56 @@ static TOKEN_CACHE_ACTIVE_FETCH_COUNT: LazyLock<IntGaugeVec> = LazyLock::new(|| 
         &["status"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 });
+
+/// `x509.go` `clientCertificateExpirationHistogram` (:49-76). Upstream has no
+/// labels, so this is a plain [`Histogram`] -- it cannot be reset in tests,
+/// like upstream's gatherer.
+///
+/// The buckets mirror `Buckets` exactly: 30 minutes, 1 hour, 2 hours, ... the
+/// upstream ladder. The full name carries the `apiserver` namespace and
+/// `client` subsystem upstream's `metrics.NewHistogram` composes.
+static CLIENT_CERTIFICATE_EXPIRATION: LazyLock<Histogram> = LazyLock::new(|| {
+    let h = Histogram::with_opts(
+        HistogramOpts::new(
+            "apiserver_client_certificate_expiration_seconds",
+            "[ALPHA] Distribution of the remaining lifetime on the certificate used to authenticate a request.",
+        )
+        .buckets(vec![
+            0.0, 1800.0, 3600.0, 7200.0, 21600.0, 43200.0, 86400.0, 172800.0, 345600.0, 604800.0,
+            2592000.0, 7776000.0, 15552000.0, 31104000.0,
+        ]),
+    )
+    .expect("valid metric");
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
+    h
+});
+
+/// Observe the leaf cert's remaining lifetime in seconds, signed (x509.go:184).
+/// Negative when the leaf is already expired. Callers go through
+/// [`crate::observe_client_cert_expiration`], which does so before `Verify`.
+pub fn observe_client_certificate_expiration(remaining_seconds: f64) {
+    CLIENT_CERTIFICATE_EXPIRATION.observe(remaining_seconds);
+}
+
+/// Test aid: cumulative count of the client-certificate expiration histogram's
+/// bucket with the given upper bound (`le`). Lets tests tell their own
+/// observations apart from those of tests running in parallel.
+#[doc(hidden)]
+pub fn client_certificate_expiration_bucket_count(le: f64) -> u64 {
+    use prometheus::core::Collector;
+    CLIENT_CERTIFICATE_EXPIRATION
+        .collect()
+        .iter()
+        .flat_map(|f| f.get_metric().iter())
+        .flat_map(|m| m.get_histogram().get_bucket().iter())
+        .find(|b| b.upper_bound() == le)
+        .map_or(0, |b| b.cumulative_count())
+}
 
 /// Register every collector, so they are exposed before the first request.
 pub fn register_metrics() {
@@ -116,6 +169,7 @@ pub fn register_metrics() {
     LazyLock::force(&TOKEN_CACHE_REQUEST_TOTAL);
     LazyLock::force(&TOKEN_CACHE_FETCH_TOTAL);
     LazyLock::force(&TOKEN_CACHE_ACTIVE_FETCH_COUNT);
+    LazyLock::force(&CLIENT_CERTIFICATE_EXPIRATION);
 }
 
 /// `authenticator.Response`, reduced to what the metrics read.

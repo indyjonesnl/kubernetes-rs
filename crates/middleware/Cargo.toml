@@ -35,6 +35,7 @@ flate2 = "1"
 http-body = "1"
 prometheus.workspace = true
 axum-server = { version = "0.7", features = ["tls-rustls"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service", "http1", "http2"] } # per-connection accept loop (GOAWAY on UnauthenticatedHTTP2DOSMitigation)
 rustls = { workspace = true }
 rustls-pemfile = "2.1"
 futures = { workspace = true }
@@ -47,10 +48,15 @@ tokio = { workspace = true, features = ["time", "net", "sync", "rt", "macros"] }
 tower = { workspace = true }
 http-body-util = "0.1"
 x509-parser = { workspace = true } # parse verified client-cert subject (CN→user / O→groups, #1129)
+socket2 = "0.6" # SO_REUSEPORT / SO_REUSEADDR at bind time (--permit-port-sharing / --permit-address-sharing)
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true } # capture the panic-path log line (http_logging_chain)
+time = { version = "0.3" } # controlled notAfter for the client-cert expiration histogram tests
 rcgen = { workspace = true } # generate client certs with custom CN/O for x509-authn tests
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 tower = { workspace = true }
 tempfile = "3"
 reqwest = { workspace = true }
+hyper = { workspace = true, features = ["client", "http2"] } # HTTP/2 client for the GOAWAY end-to-end tests
+tokio-rustls = { workspace = true }

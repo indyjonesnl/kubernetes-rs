@@ -42,10 +42,9 @@ pub type SystemDbusFn = Arc<dyn Fn() -> Result<Arc<dyn DbusInhibiter>, String> +
 fn system_dbus_cell() -> &'static Mutex<SystemDbusFn> {
     static CELL: OnceLock<Mutex<SystemDbusFn>> = OnceLock::new();
     CELL.get_or_init(|| {
-        // Upstream: `systemd.NewDBusCon()`. Not ported, see `super::systemd`.
+        // Upstream: `systemd.NewDBusCon()`.
         Mutex::new(Arc::new(|| {
-            Err("system D-Bus connection is not available: no D-Bus client is linked into the kubelet"
-                .to_string())
+            super::systemd::DBusCon::new().map(|c| Arc::new(c) as Arc<dyn DbusInhibiter>)
         }))
     })
 }

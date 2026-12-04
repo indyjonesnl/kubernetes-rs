@@ -782,11 +782,20 @@ pub fn build_server_router(
     opts: ServerRouterOptions,
 ) -> Router {
     let cri = state.kubelet.as_ref().map(|k| k.runtime.cri_client());
+    // The `machine_*` metrics rendered on `/metrics/cadvisor` read the same
+    // cached machine info node status uses (`GetCachedMachineInfo`).
+    // Computed once at startup, like the CRI descriptors are cached: a
+    // machine that is unreadable (broken `/proc` or `/sys`) falls back to
+    // `machine_scrape_error 1` with no metric families.
+    let machine_info = state
+        .kubelet
+        .as_ref()
+        .and_then(|k| k.node_capacity_info.machine_info.clone());
     let app = Router::new()
         .route("/metrics", get(|| async move { metrics.gather() }))
         .merge(crate::server_metrics_endpoints::router())
         .merge(crate::server_resource_metrics::router(cri.clone()))
-        .merge(crate::server_cri_metrics::router(cri.clone()))
+        .merge(crate::server_cri_metrics::router(cri.clone(), machine_info))
         .merge(auth_not_required_router(state.clone()));
     // server.go:315-325 `InstallAuthRequiredHandlers` /
     // `InstallDebuggingDisabledHandlers`: the debugging handlers (and

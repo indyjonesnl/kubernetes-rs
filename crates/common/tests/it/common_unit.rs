@@ -9,6 +9,7 @@ mod authz;
 mod authz__node_authorizer;
 mod authz__node_graph;
 mod cancellation;
+mod capabilities;
 mod cel;
 mod cel_authz;
 mod cel_cost;

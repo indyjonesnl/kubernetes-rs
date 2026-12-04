@@ -86,6 +86,103 @@ pub trait EventRecorder: Send + Sync {
     fn warning(&self, namespace: &str, name: &str, reason: &str, action: &str, note: &str);
 }
 
+/// `--kube-proxy`'s reporting component for service-healthcheck events.
+/// Upstream: `cmd/kube-proxy/app/server.go:83-84` (`kubeProxy = "kube-proxy"`),
+/// handed to the event broadcaster as the reporting controller.
+pub const KUBE_PROXY_COMPONENT: &str = "kube-proxy";
+
+/// The component/reporting-instance the storage-backed recorder stamps on
+/// its events: the reporting controller (`cmd/kube-proxy/app/server.go:234-235`
+/// passes `"kube-proxy"`) and the node name, mirroring the kubelet's
+/// in-process recorder convention (`image_gc_cri.rs` /
+/// `runtime_state.rs`).
+///
+/// Upstream builds its recorder from the client-go broadcaster
+/// (`cmd/kube-proxy/app/server.go:234-235`); the all-in-one binary is one
+/// process with one storage backend, so the shared storage recorder is reused
+/// instead (the kubelet convention). The sync trait is implemented
+/// fire-and-forget — the storage recorder is async — so `warning` spawns the
+/// emit on the current runtime and logs rather than propagates failures,
+/// matching upstream's `Eventf`, which dispatches through a goroutine.
+pub struct StorageEventRecorder<S: kubernetes_rs_storage::Storage + ?Sized> {
+    recorder: kubernetes_rs_storage::EventRecorder<S>,
+    component: String,
+    reporting_instance: String,
+}
+
+impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<S> {
+    /// `NewRecorder(scheme, reportingController)` (client-go
+    /// events/event_broadcaster.go:164-168): the reporting controller is
+    /// `component` and the reporting instance is `component + "-" +
+    /// os.Hostname()`. `makeEvent` (event_recorder.go) populates no legacy
+    /// core/v1 `source.host`, so none is set here.
+    pub fn new(storage: Arc<S>, component: &str) -> Self {
+        Self::with_hostname(storage, component, &os_hostname())
+    }
+
+    /// [`Self::new`] with an explicit `os.Hostname()` (for tests).
+    pub fn with_hostname(storage: Arc<S>, component: &str, hostname: &str) -> Self {
+        Self {
+            recorder: kubernetes_rs_storage::EventRecorder::new(storage),
+            component: component.to_string(),
+            reporting_instance: format!("{component}-{hostname}"),
+        }
+    }
+}
+
+/// `os.Hostname()` (empty on error, as `hostname, _ := os.Hostname()`).
+fn os_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a valid writable buffer of the given length.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
+    for StorageEventRecorder<S>
+{
+    /// `Eventf(svc, nil, Warning, reason, action, note)`: the action (e.g.
+    /// "Listen"), the reporting controller and the reporting instance are
+    /// persisted on the event along with the reason and message.
+    fn warning(&self, namespace: &str, name: &str, reason: &str, action: &str, note: &str) {
+        let involved = kubernetes_rs_common::resources::ObjectReference {
+            api_version: Some("v1".to_string()),
+            kind: Some("Service".to_string()),
+            namespace: Some(namespace.to_string()),
+            name: Some(name.to_string()),
+            ..Default::default()
+        };
+        // makeEvent (event_recorder.go) sets no legacy `deprecatedSource`.
+        let source = kubernetes_rs_common::resources::EventSource::default();
+        let details = kubernetes_rs_storage::EventDetails {
+            action: Some(action.to_string()),
+            reporting_component: Some(self.component.clone()),
+            reporting_instance: Some(self.reporting_instance.clone()),
+        };
+        let (recorder, reason, note) =
+            (self.recorder.clone(), reason.to_string(), note.to_string());
+        tokio::spawn(async move {
+            if let Err(err) = recorder
+                .event_with_details(
+                    &involved,
+                    &source,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    &reason,
+                    &note,
+                    &details,
+                )
+                .await
+            {
+                warn!(err = %err, "failed to record service healthcheck event");
+            }
+        });
+    }
+}
+
 /// `healthcheck.listener` (common.go:28-33). `Listen` is fixed to "tcp".
 pub trait Listener: Send + Sync {
     fn listen(&self, addr: &str) -> io::Result<Box<dyn NetListener>>;
@@ -786,6 +883,240 @@ mod tests {
         fn interface_addrs(&self) -> Result<Vec<IpAddr>, String> {
             self.0.clone()
         }
+    }
+
+    type CapturedCall = (String, String, String, String, String);
+
+    struct CapturingRecorder(Mutex<Vec<CapturedCall>>);
+
+    impl EventRecorder for CapturingRecorder {
+        fn warning(&self, namespace: &str, name: &str, reason: &str, action: &str, note: &str) {
+            self.0.lock().unwrap().push((
+                namespace.to_string(),
+                name.to_string(),
+                reason.to_string(),
+                action.to_string(),
+                note.to_string(),
+            ));
+        }
+    }
+
+    struct FailingListener;
+
+    impl Listener for FailingListener {
+        fn listen(&self, _addr: &str) -> io::Result<Box<dyn NetListener>> {
+            Err(io::Error::other("boom"))
+        }
+    }
+
+    // A listener failing on open must surface a warning event through the
+    // recorder (upstream `pkg/proxy/healthcheck/service_health.go:133-143`).
+    #[tokio::test]
+    async fn sync_services_records_warning_event_on_listen_failure() {
+        let recorder = Arc::new(CapturingRecorder(Mutex::new(Vec::new())));
+        let hcs = new_service_health_server(
+            "hostname",
+            Some(recorder.clone()),
+            Arc::new(FailingListener),
+            Arc::new(FakeHttpServerFactory),
+            vec![IpAddr::from([0, 0, 0, 0])],
+            Arc::new(FakeProxyHealthChecker(Mutex::new(true))),
+        );
+        let nsn = mknsn("a", "b");
+        hcs.sync_services(&svcs(&[(&nsn, 9376)])).unwrap();
+        // the service is not registered (listen failed)
+        assert_eq!(nservices(&hcs), 0);
+
+        let calls = recorder.0.lock().unwrap();
+        assert_eq!(calls.len(), 1, "one warning event should be recorded");
+        let (ns, name, reason, action, note) = &calls[0];
+        assert_eq!(ns, "a");
+        assert_eq!(name, "b");
+        assert_eq!(reason, "FailedToStartServiceHealthcheck");
+        assert_eq!(action, "Listen");
+        assert!(
+            note.contains("hostname"),
+            "note should carry the node name: {note}"
+        );
+        assert!(
+            note.contains("a/b"),
+            "note should carry the service: {note}"
+        );
+        assert!(note.contains("9376"), "note should carry the port: {note}");
+    }
+
+    // The storage-backed adapter persists a Warning event about the v1
+    // Service through the shared correlator (kubelet convention), with the
+    // reporting controller and the node name stamped on the source.
+    #[tokio::test]
+    async fn storage_event_recorder_persists_warning_event() {
+        use kubernetes_rs_common::resources::{Event, EventType, ObjectReference};
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+
+        let storage = Arc::new(StorageBackend::new_memory());
+        let adapter = StorageEventRecorder::with_hostname(
+            Arc::clone(&storage),
+            KUBE_PROXY_COMPONENT,
+            "host-1",
+        );
+        adapter.warning(
+            "a",
+            "b",
+            "FailedToStartServiceHealthcheck",
+            "Listen",
+            "node node-x failed to start healthcheck \"a/b\" on port 9376: boom",
+        );
+
+        let involved = ObjectReference {
+            api_version: Some("v1".into()),
+            kind: Some("Service".into()),
+            namespace: Some("a".into()),
+            name: Some("b".into()),
+            ..Default::default()
+        };
+        let _ = &involved;
+
+        // fire-and-forget: poll until the spawned emit lands
+        let mut ev: Option<Event> = None;
+        for _ in 0..200 {
+            if let Ok(mut l) = storage.list::<Event>("/registry/events/a/").await {
+                if let Some(e) = l.pop() {
+                    ev = Some(e);
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let ev = ev.expect("event should be persisted");
+        assert_eq!(ev.reason, "FailedToStartServiceHealthcheck");
+        assert_eq!(
+            ev.message,
+            "node node-x failed to start healthcheck \"a/b\" on port 9376: boom"
+        );
+        assert_eq!(ev.event_type, EventType::Warning);
+        // events.k8s.io metadata (event_recorder.go makeEvent)
+        assert_eq!(ev.action.as_deref(), Some("Listen"));
+        assert_eq!(ev.reporting_component.as_deref(), Some("kube-proxy"));
+        assert_eq!(ev.reporting_instance.as_deref(), Some("kube-proxy-host-1"));
+        let v1 = ev.to_events_v1();
+        let v1 = serde_json::to_value(&v1).unwrap();
+        assert_eq!(v1["reportingController"], "kube-proxy");
+        assert_eq!(v1["reportingInstance"], "kube-proxy-host-1");
+        assert_eq!(v1["action"], "Listen");
+        assert_eq!(
+            ev.source.component, "",
+            "makeEvent sets no source.component"
+        );
+        assert_eq!(
+            v1["deprecatedSource"]["component"].as_str().unwrap_or(""),
+            ""
+        );
+        assert_eq!(ev.source.host, None, "makeEvent sets no source.host");
+        assert_eq!(ev.involved_object.kind.as_deref(), Some("Service"));
+        assert_eq!(ev.involved_object.namespace.as_deref(), Some("a"));
+        assert_eq!(ev.involved_object.name.as_deref(), Some("b"));
+        assert_eq!(ev.count, 1, "a single emission starts a count-1 event");
+    }
+
+    /// Upstream's isomorphic-event identity (client-go `getKey`) includes the
+    /// reporting instance: two kube-proxy instances reporting the same Service
+    /// and reason stay two events, and a repeat from one instance bumps its own.
+    #[tokio::test]
+    async fn storage_event_recorder_keeps_reporting_instances_distinct() {
+        use kubernetes_rs_common::resources::Event;
+        use kubernetes_rs_storage::{Storage, StorageBackend};
+
+        let storage = Arc::new(StorageBackend::new_memory());
+        let a = StorageEventRecorder::with_hostname(
+            Arc::clone(&storage),
+            KUBE_PROXY_COMPONENT,
+            "host-a",
+        );
+        let b = StorageEventRecorder::with_hostname(
+            Arc::clone(&storage),
+            KUBE_PROXY_COMPONENT,
+            "host-b",
+        );
+        for r in [&a, &b] {
+            r.warning(
+                "a",
+                "b",
+                "FailedToStartServiceHealthcheck",
+                "Listen",
+                "boom",
+            );
+        }
+        // a repeat from host-a updates its own event
+        a.warning(
+            "a",
+            "b",
+            "FailedToStartServiceHealthcheck",
+            "Listen",
+            "boom",
+        );
+
+        let mut events = vec![];
+        for _ in 0..300 {
+            events = storage.list::<Event>("/registry/events/a/").await.unwrap();
+            if events.len() == 2 && events.iter().map(|e| e.count).sum::<i32>() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(events.len(), 2, "one event per reporting instance");
+        let mut by_instance: Vec<(String, i32)> = events
+            .iter()
+            .map(|e| (e.reporting_instance.clone().unwrap(), e.count))
+            .collect();
+        by_instance.sort();
+        assert_eq!(
+            by_instance,
+            vec![
+                ("kube-proxy-host-a".to_string(), 2),
+                ("kube-proxy-host-b".to_string(), 1)
+            ]
+        );
+    }
+
+    /// `getKey` also includes the event type and the source host: otherwise
+    /// identical detailed events differing in either stay separate.
+    #[tokio::test]
+    async fn storage_event_recorder_identity_includes_type_and_source_host() {
+        use kubernetes_rs_common::resources::{Event, EventSource, EventType, ObjectReference};
+        use kubernetes_rs_storage::{EventDetails, EventRecorder, Storage, StorageBackend};
+
+        let storage = Arc::new(StorageBackend::new_memory());
+        let rec = EventRecorder::new(Arc::clone(&storage));
+        let involved = ObjectReference {
+            kind: Some("Service".into()),
+            namespace: Some("a".into()),
+            name: Some("b".into()),
+            ..Default::default()
+        };
+        let details = EventDetails {
+            action: Some("Listen".into()),
+            reporting_component: Some("kube-proxy".into()),
+            reporting_instance: Some("kube-proxy-h".into()),
+        };
+        let src = |host: &str| EventSource {
+            component: "kube-proxy".into(),
+            host: Some(host.into()),
+        };
+        for (t, host) in [
+            (EventType::Warning, "n1"),
+            (EventType::Normal, "n1"),
+            (EventType::Warning, "n2"),
+        ] {
+            rec.event_with_details(&involved, &src(host), t, "R", "m", &details)
+                .await
+                .unwrap();
+        }
+        let events = storage.list::<Event>("/registry/events/a/").await.unwrap();
+        assert_eq!(
+            events.len(),
+            3,
+            "type and source host are part of the identity"
+        );
     }
 
     /// service_health.go:62-74: all addresses when MatchAll, else the matched

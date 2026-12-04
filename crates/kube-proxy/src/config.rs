@@ -596,7 +596,7 @@ pub fn select_proxy_mode(mode: &str) -> Result<&'static str, String> {
             "proxy mode {mode:?} is not implemented; only {PROXY_MODE_IPTABLES:?} is supported"
         )),
         other => {
-            let errs = validate_proxy_mode(other, &Path::new("ProxyMode"), false);
+            let errs = validate_proxy_mode(other, &Path::new("ProxyMode"), cfg!(windows));
             Err(errs
                 .iter()
                 .map(|e| format!("{}: {}", e.field, e.detail))

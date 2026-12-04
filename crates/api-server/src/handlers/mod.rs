@@ -38,6 +38,7 @@ pub mod ingressclass;
 pub mod ipaddress;
 pub mod job;
 pub mod lease;
+pub mod leasecandidate;
 pub mod limitrange;
 pub mod metrics;
 pub mod mutating_admission_policy;

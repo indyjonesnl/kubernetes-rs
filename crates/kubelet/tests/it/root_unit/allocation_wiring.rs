@@ -214,6 +214,26 @@ async fn retry_waits_for_sources_ready() {
     assert!(f.lifecycle.manager.has_pending_resizes());
 }
 
+/// `HandlePodAdditions` skips `UpdatePodFromAllocation` for a pod already in a
+/// terminal phase (kubelet.go:2742): a stale checkpoint is not queued.
+#[tokio::test]
+async fn added_terminal_pod_with_stale_allocation_is_not_queued() {
+    for phase in ["Succeeded", "Failed"] {
+        let f = fixture(false);
+        f.lifecycle
+            .manager
+            .set_allocated_resources(&pod("a", "1", "1", "Running"))
+            .unwrap();
+        f.cache
+            .handle_pod_update(pod("a", "2", "2", phase), &NoOpManager);
+        f.lifecycle.handle_delta(&f.cache.take_delta()).await;
+        assert!(
+            !f.lifecycle.manager.has_pending_resizes(),
+            "{phase} pod must not be queued for a resize"
+        );
+    }
+}
+
 /// `HandlePodUpdates`: a spec update that asks for more than the node has is
 /// deferred/infeasible and reported through the pending condition.
 #[tokio::test]

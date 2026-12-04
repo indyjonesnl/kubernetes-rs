@@ -119,6 +119,18 @@ impl ResizeLifecycle {
         }
         let mut pending: Vec<&Pod> = Vec::new();
         for pod in added {
+            // `if !IsPodTerminationRequested && !IsPodPhaseTerminal(...)`
+            // (kubelet.go:2742): `AddPod` and `UpdatePodFromAllocation` only
+            // run for a pod that is not already terminal, so a terminal pod
+            // with a stale checkpoint is never queued for a resize. (The
+            // conditions are still backfilled for every added pod below, as
+            // upstream does after the loop, :2780.) The pod worker's
+            // termination-requested state is not visible here.
+            if crate::lifecycle::phase_is_terminal(
+                pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+            ) {
+                continue;
+            }
             if self.manager.update_pod_from_allocation(pod).1 {
                 pending.push(pod);
                 continue;

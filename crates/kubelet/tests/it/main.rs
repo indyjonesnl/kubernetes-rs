@@ -50,6 +50,7 @@ mod init_containers_test;
 mod kubelet_bootstrap_loadclientconfig_test;
 mod kubelet_bootstrap_test;
 mod kubelet_cert_manager;
+mod kubelet_csr_request_test;
 mod kubelet_lifecycle_test;
 mod kubelet_predicates_test;
 mod machine_info_test;

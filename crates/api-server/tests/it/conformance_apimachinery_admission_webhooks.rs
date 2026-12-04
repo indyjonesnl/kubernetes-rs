@@ -60,6 +60,22 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+/// A webhook denial is `ToStatusErr`'s Status returned as an error
+/// (`return rejectionErr.Status`); read it back as a `Deny` of its message.
+fn denial_response(
+    e: kubernetes_rs_common::Error,
+) -> kubernetes_rs_common::admission::AdmissionResponse {
+    match e {
+        kubernetes_rs_common::Error::Status(s) => {
+            assert!(s.code.is_some_and(|c| c >= 400));
+            kubernetes_rs_common::admission::AdmissionResponse::Deny(
+                s.message.clone().unwrap_or_default(),
+            )
+        }
+        other => panic!("expected a denial Status, got {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HTTP harness
 // ---------------------------------------------------------------------------
@@ -825,7 +841,7 @@ async fn should_be_able_to_deny_pod_and_configmap_creation() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 
@@ -958,7 +974,7 @@ async fn should_be_able_to_deny_attaching_pod() {
             &admin_user_info(),
         )
         .await
-        .unwrap();
+        .unwrap_or_else(denial_response);
     match resp {
         AdmissionResponse::Deny(_) => {}
         other => panic!("attach must be denied, got {other:?}"),
@@ -1066,7 +1082,7 @@ async fn should_be_able_to_deny_custom_resource_creation_update_and_deletion() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 
@@ -1891,7 +1907,7 @@ async fn should_deny_crd_creation() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 

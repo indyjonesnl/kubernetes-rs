@@ -120,6 +120,11 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
 /// remote_image.go:66 (tonic's default decode limit is 4 MiB).
 pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
 
+/// `minConnectionTimeout` (cri-client remote_runtime.go:62). With cri-client's
+/// backoff (100ms..3s) below it, grpc-go's per-attempt dial deadline
+/// `max(MinConnectTimeout, backoffFor)` (clientconn.go:1257-1272) is always 5s.
+pub const MIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
@@ -160,7 +165,21 @@ impl CriClient {
 
         // The URI is a placeholder required by Endpoint; the connector below
         // ignores its authority and always dials the fixed socket path.
-        let endpoint = Endpoint::try_from("http://[::]:50051").map_err(CriError::Endpoint)?;
+        // `minConnectionTimeout` (cri-client remote_runtime.go:59-62,108-118,
+        // `connParams.MinConnectTimeout`): a dial attempt is abandoned after 5s.
+        // grpc-go's `Backoff.BaseDelay`/`MaxDelay` (100ms/3s) also pace the
+        // redial schedule between failed attempts; tonic has no counterpart (a
+        // lazy channel redials when the next RPC drives it), so that part of
+        // the reconnect behaviour is a known parity gap, not an equivalent.
+        //
+        // Scope of the guarantee: tonic applies `connect_timeout` to the
+        // connector (the unix-socket dial), whereas grpc-go's deadline spans
+        // the whole transport attempt including the HTTP/2 handshake. A
+        // runtime that accepts the socket but never completes the handshake
+        // is therefore not bounded by this timeout (known parity gap).
+        let endpoint = Endpoint::try_from("http://[::]:50051")
+            .map_err(CriError::Endpoint)?
+            .connect_timeout(MIN_CONNECTION_TIMEOUT);
 
         // Lazy connection: like bollard's `Docker` handle, the socket is dialed
         // on the first RPC, not here — so the kubelet can construct the runtime
@@ -837,6 +856,11 @@ mod tests {
             normalize_socket_path(Path::new("/run/bare.sock")),
             PathBuf::from("/run/bare.sock")
         );
+    }
+
+    #[test]
+    fn upstream_connection_timeout() {
+        assert_eq!(MIN_CONNECTION_TIMEOUT, Duration::from_secs(5));
     }
 
     #[test]

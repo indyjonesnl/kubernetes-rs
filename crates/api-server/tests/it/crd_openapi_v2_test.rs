@@ -319,6 +319,41 @@ async fn crd_with_validation_schema_appears_in_openapi_v2() {
     assert_eq!(enum_values.len(), 2);
 }
 
+/// Upstream publishes the listKind definition next to the kind definition
+/// (builder.go `getDefinition`: `gvkToModelName(group, version, listKind)`).
+/// The builder output must reach the served v2 and v3 documents, not only the
+/// oracle.
+#[tokio::test]
+async fn crd_list_kind_definition_is_published_in_openapi_v2_and_v3() {
+    let state = spawn_state();
+    let crd = crd_with_schema("foos.example.com", "example.com", "foos", "Foo");
+    let (status, _) = post_crd(&state, &crd).await;
+    assert!((200..300).contains(&status), "CRD POST got {status}");
+
+    let list_key = def_key("example.com", "v1", "FooList");
+    let v2 = get_openapi_v2(&state).await;
+    let list = v2
+        .pointer(&format!("/definitions/{list_key}"))
+        .unwrap_or_else(|| panic!("{list_key} must be published in /openapi/v2"));
+    assert_eq!(list["type"], "object");
+    assert_eq!(list["required"], json!(["items"]));
+    assert_eq!(
+        list.pointer("/properties/items/items/$ref"),
+        Some(&json!(format!(
+            "#/definitions/{}",
+            def_key("example.com", "v1", "Foo")
+        )))
+    );
+
+    let (status, v3) = state.get("/openapi/v3/apis/example.com/v1").await;
+    assert_eq!(status.as_u16(), 200);
+    assert!(
+        v3.pointer(&format!("/components/schemas/{list_key}"))
+            .is_some(),
+        "{list_key} must be published in /openapi/v3/apis/example.com/v1"
+    );
+}
+
 /// [sig-api-machinery] CustomResourcePublishOpenAPI works for CRD without validation schema [Conformance]
 ///
 /// A CRD with no `openAPIV3Schema` must still produce a definition stub so that

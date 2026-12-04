@@ -1,7 +1,7 @@
 /// OpenAPI specification handler
 use crate::openapi::generate_openapi_spec;
 use crate::state::ApiServerState;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::gnostic;
 use axum::{
@@ -518,6 +518,10 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
                 continue;
             }
 
+            // A builder error aborts the whole CRD (controller.go buildSpec).
+            let Some(built) = build_served_crd_schemas(crd, false) else {
+                continue;
+            };
             let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
             for version in versions.into_iter().flatten() {
                 let served = version
@@ -538,22 +542,28 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
                 let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
                 let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
 
-                // Build the schema from CRD validation. Same publishing
-                // semantics as the v2 endpoint — see
-                // build_crd_schema_definition for the case analysis.
-                let crd_preserves = crd
-                    .pointer("/spec/preserveUnknownFields")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let schema_value =
-                    build_crd_schema_definition(crd_preserves, version, group, kind, ver, false);
+                // Same publishing semantics as the v2 endpoint: the kind and
+                // the listKind definitions (builder.go getDefinition).
+                let Some(schemas_built) = built.get(ver) else {
+                    continue;
+                };
+                let list_kind = crd
+                    .pointer("/spec/names/listKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
 
                 // Insert into components/schemas
                 if let Some(schemas) = spec_json
                     .pointer_mut("/components/schemas")
                     .and_then(|v| v.as_object_mut())
                 {
-                    schemas.insert(def_key.clone(), schema_value);
+                    schemas.insert(def_key.clone(), schemas_built.kind.clone());
+                    if !list_kind.is_empty() {
+                        schemas.insert(
+                            crd_model_name(group, ver, list_kind),
+                            schemas_built.list.clone(),
+                        );
+                    }
                 }
 
                 // Add OpenAPI paths for this CRD resource.
@@ -1100,13 +1110,14 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             .and_then(|v| v.as_str())
             .unwrap_or("Namespaced");
 
-        // CRD-level preserveUnknownFields applies to all versions unless
-        // overridden at the schema level. K8s ref: builder.go:392-407
-        let crd_preserves = crd
-            .pointer("/spec/preserveUnknownFields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
+        // A builder error aborts the whole CRD (controller.go buildSpec).
+        let Some(built) = build_served_crd_schemas(crd, true) else {
+            continue;
+        };
+        let list_kind = crd
+            .pointer("/spec/names/listKind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
         for version in versions.into_iter().flatten() {
             // Skip versions that are not served — they must NOT appear in the
@@ -1132,13 +1143,20 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
             let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
 
-            let schema_value =
-                build_crd_schema_definition(crd_preserves, version, group, kind, ver, true);
+            let Some(schemas_built) = built.get(ver) else {
+                continue;
+            };
             info!(
                 "OpenAPI: publishing CRD definition {} (group={}, kind={}, version={})",
                 def_key, group, kind, ver
             );
-            definitions.insert(def_key.clone(), schema_value);
+            definitions.insert(def_key.clone(), schemas_built.kind.clone());
+            if !list_kind.is_empty() {
+                definitions.insert(
+                    crd_model_name(group, ver, list_kind),
+                    schemas_built.list.clone(),
+                );
+            }
 
             // Add path entries for the CRD's API endpoints.
             let base_path = format!("/apis/{}/{}", group, ver);
@@ -1487,48 +1505,80 @@ fn rewrite_definition_refs_to_components(value: &mut serde_json::Value) {
     }
 }
 
-/// Build the per-version CRD schema definition that's inserted into the spec's
-/// definitions map. Handles the three cases that upstream kube-apiserver
-/// distinguishes:
-///   * preserveUnknownFields (CRD- or schema-level) — replace with a bare object
-///   * has openAPIV3Schema — strip Go-omitempty defaults, inject the GVK extension
-///   * no schema — emit a minimal object skeleton with the GVK extension
+/// Build the `kind` and `<kind>List` definitions of one served CRD version
+/// with the ported apiextensions OpenAPI builder (see `crd_openapi`).
 ///
-/// In all cases the standard metadata/apiVersion/kind properties are added,
-/// matching upstream conformance expectations:
-/// "works for CRD with validation schema" and
-/// "works for CRD without validation schema".
-fn build_crd_schema_definition(
-    crd_preserves: bool,
+/// Port of apiextensions-apiserver builder.go `BuildOpenAPIV2`/`buildKubeNative`;
+/// the oracle is conformance/oracle/crdopenapi. Upstream publishes both the
+/// kind and the listKind definition (builder.go `getDefinition`, keys
+/// `gvkToModelName(group, version, kind|listKind)`).
+fn build_crd_schema_definitions(
+    crd: &serde_json::Value,
     version: &serde_json::Value,
-    group: &str,
-    kind: &str,
     ver: &str,
     v2: bool,
-) -> serde_json::Value {
-    // Port of apiextensions-apiserver builder.go `generateBuilder` +
-    // `buildKubeNative`; the oracle is conformance/oracle/crdopenapi.
+) -> Result<kubernetes_rs_common::crd_openapi::BuiltSchemas, String> {
     let mut version = version.clone();
     if let Some(obj) = version.as_object_mut() {
         obj.insert("name".into(), serde_json::json!(ver));
     }
-    let crd = serde_json::json!({
-        "spec": {
-            "group": group,
-            "preserveUnknownFields": crd_preserves,
-            "names": { "kind": kind },
-            "versions": [version],
-        }
-    });
+    let mut one = serde_json::json!({ "spec": crd.get("spec").cloned().unwrap_or_default() });
+    one["spec"]["versions"] = serde_json::json!([version]);
     let opts = kubernetes_rs_common::crd_openapi::Options {
         v2,
         include_selectable_fields: true,
         ..Default::default()
     };
-    match kubernetes_rs_common::crd_openapi::build_schemas(&crd, ver, &opts) {
-        Ok(s) => s.kind,
-        Err(_) => serde_json::json!({ "type": "object" }),
+    kubernetes_rs_common::crd_openapi::build_schemas(&one, ver, &opts)
+}
+
+/// Build every served version of `crd`, or None when any fails.
+///
+/// Port of apiextensions-apiserver controller.go `buildSpec`
+/// (`BuildOpenAPIV2` error -> `return nil, "", err`): a builder error aborts
+/// the whole CRD's spec, it is never replaced by a placeholder schema.
+fn build_served_crd_schemas(
+    crd: &serde_json::Value,
+    v2: bool,
+) -> Option<std::collections::HashMap<String, kubernetes_rs_common::crd_openapi::BuiltSchemas>> {
+    let mut out = std::collections::HashMap::new();
+    let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
+    for version in versions.into_iter().flatten() {
+        if !version
+            .get("served")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let ver = version.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if ver.is_empty() {
+            continue;
+        }
+        match build_crd_schema_definitions(crd, version, ver, v2) {
+            Ok(b) => {
+                out.insert(ver.to_string(), b);
+            }
+            Err(e) => {
+                warn!(
+                    "OpenAPI: not publishing CRD {}: building version {} failed: {}",
+                    crd.pointer("/metadata/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?"),
+                    ver,
+                    e
+                );
+                return None;
+            }
+        }
     }
+    Some(out)
+}
+
+/// `gvkToModelName` (builder.go:531): reversed group + version + kind.
+fn crd_model_name(group: &str, ver: &str, kind: &str) -> String {
+    let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
+    format!("{}.{}.{}", group_parts.join("."), ver, kind)
 }
 
 /// Add standard K8s properties (metadata, apiVersion, kind) to a CRD schema definition.

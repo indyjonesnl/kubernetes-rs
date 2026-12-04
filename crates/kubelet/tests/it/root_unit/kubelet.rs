@@ -309,6 +309,70 @@ mod tests {
         assert_eq!(z.node_status_heartbeat_interval(), Duration::from_secs(10));
     }
 
+    /// `determinePodResizeStatus(pod, podIsTerminal)` (kubelet_pods.go:1875)
+    /// takes the pod worker's lifecycle flag, not the resulting phase: a pod
+    /// whose phase became `Failed` (active deadline) while its worker is still
+    /// running keeps its resize conditions; only a terminated worker clears them.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn resize_conditions_follow_pod_is_terminal_not_the_phase() {
+        use kubernetes_rs_storage::StorageBackend;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("absent.sock");
+        std::env::set_var(
+            "CONTAINER_RUNTIME_ENDPOINT",
+            format!("unix://{}", sock.display()),
+        );
+        let k = Kubelet::new(
+            "node-resize".into(),
+            std::sync::Arc::new(StorageBackend::new_memory()),
+            10,
+            dir.path().join("vols").display().to_string(),
+            "10.96.0.10".into(),
+            "cluster.local".into(),
+            "bridge".into(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+        let mut pod = make_pod("pod-r", "default", None);
+        pod.metadata.uid = "uid-r".into();
+        pod.status = Some(PodStatus::default());
+        k.resize
+            .conditions
+            .set_pod_resize_in_progress_condition("uid-r", "", "", 1);
+        let input = |phase| {
+            kubernetes_rs_kubelet::pod_status::ApiPodStatusInput::from_prior(
+                &pod,
+                phase,
+                None,
+                None,
+                (None, None),
+                chrono::Utc::now(),
+            )
+        };
+        let has_resize = |s: &PodStatus| {
+            s.conditions
+                .iter()
+                .flatten()
+                .any(|c| c.condition_type == "PodResizeInProgress")
+        };
+        let failed_running_worker =
+            k.generate_api_pod_status_for(&pod, input(Phase::Failed), false);
+        assert!(
+            has_resize(&failed_running_worker),
+            "Failed phase alone must not clear the resize conditions"
+        );
+        let terminated = k.generate_api_pod_status_for(&pod, input(Phase::Failed), true);
+        assert!(!has_resize(&terminated));
+        // and they were cleared from the lifecycle's own state
+        assert!(k
+            .resize
+            .conditions
+            .get_pod_resize_conditions("uid-r")
+            .is_empty());
+    }
+
     /// `volumeStatsAggPeriod` reaches the resource analyzer's loop period
     /// (kubelet.go:705 -> fs_resource_analyzer.go calcPeriod); 0/unset is the
     /// v1beta1 default of 1m.

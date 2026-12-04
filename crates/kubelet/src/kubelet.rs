@@ -7331,7 +7331,9 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        let mut status = self.generate_api_pod_status(&p, input);
+        // The terminal write is the stopped/terminated pod's
+        // (`generateAPIPodStatus(.., true)`, kubelet.go:2288, :2358).
+        let mut status = self.generate_api_pod_status_for(&p, input, true);
         if let Some(cs) = terminal.container_statuses {
             status.container_statuses = Some(cs);
         }
@@ -7367,16 +7369,33 @@ impl Kubelet {
 
     /// `generateAPIPodStatus` (kubelet_pods.go:1889): [`crate::pod_status::generate_api_pod_status`]
     /// with the status manager's resize conditions filled in
-    /// (`determinePodResizeStatus`, :1874-1885): a terminal pod clears them.
+    /// (`determinePodResizeStatus`, :1874-1885), for a pod whose worker is not terminal.
     pub fn generate_api_pod_status(
         &self,
         pod: &Pod,
-        mut input: crate::pod_status::ApiPodStatusInput,
+        input: crate::pod_status::ApiPodStatusInput,
     ) -> PodStatus {
-        input.resize_conditions = self.resize.resize_conditions_for_status(
-            &pod.metadata.uid,
-            crate::lifecycle::phase_is_terminal(Some(&input.phase)),
-        );
+        self.generate_api_pod_status_for(pod, input, false)
+    }
+
+    /// `generateAPIPodStatus(pod, podStatus, podIsTerminal)`
+    /// (kubelet_pods.go:1889). `pod_is_terminal` is the pod worker's lifecycle
+    /// state, NOT the resulting phase: `syncPod` and `syncTerminatingPod`
+    /// pass `false` (kubelet.go:2001, :2210), `syncTerminatedPod` and the
+    /// stopped-pod write of `syncTerminatingPod` pass `true` (:2288, :2358).
+    /// It alone decides whether `determinePodResizeStatus` clears the resize
+    /// conditions (:1965, :1875-1885), so a pod whose phase turned `Failed`
+    /// (active deadline) keeps them until its worker terminates. The plain
+    /// [`Self::generate_api_pod_status`] is the `false` case.
+    pub fn generate_api_pod_status_for(
+        &self,
+        pod: &Pod,
+        mut input: crate::pod_status::ApiPodStatusInput,
+        pod_is_terminal: bool,
+    ) -> PodStatus {
+        input.resize_conditions = self
+            .resize
+            .resize_conditions_for_status(&pod.metadata.uid, pod_is_terminal);
         crate::pod_status::generate_api_pod_status(pod, input)
     }
 

@@ -131,3 +131,38 @@ pub fn node_allocatable_reservation(
     }
     result
 }
+
+/// Port of `parseResourceList` (`cmd/kubelet/app/server.go:1326-1348`), which
+/// the kubelet runs over `systemReserved` / `kubeReserved` at startup: only
+/// cpu, memory, ephemeral-storage and pid may be reserved, and each value must
+/// be a non-negative quantity. An error aborts startup upstream; it never
+/// shrinks the reservation silently.
+pub fn parse_resource_list(
+    m: Option<&HashMap<String, String>>,
+) -> Result<HashMap<String, Quantity>, String> {
+    let mut rl = HashMap::new();
+    let Some(m) = m else {
+        return Ok(rl);
+    };
+    // Go iterates the map in random order; sort so the reported error is stable.
+    let mut keys: Vec<&String> = m.keys().collect();
+    keys.sort();
+    for k in keys {
+        let v = &m[k];
+        match k.as_str() {
+            "cpu" | "memory" | "ephemeral-storage" | "pid" => {
+                let q = Quantity::parse(v).map_err(|e| {
+                    format!("failed to parse quantity {v:?} for {k:?} resource: {e}")
+                })?;
+                if q.is_negative() {
+                    return Err(format!(
+                        "resource quantity for {k:?} cannot be negative: {v}"
+                    ));
+                }
+                rl.insert(k.clone(), q);
+            }
+            _ => return Err(format!("cannot reserve {k:?} resource")),
+        }
+    }
+    Ok(rl)
+}

@@ -301,10 +301,12 @@ pub fn generate_pod_conditions(
         c
     };
     vec![
+        // kubelet_pods.go:1992-2000 appends Initialized, Ready, ContainersReady,
+        // then PodScheduled.
         stamp(generate_pod_initialized_condition(pod, all, phase)),
-        stamp(condition(pod, "PodScheduled", "True", None, None)),
-        stamp(generate_containers_ready_condition(pod, all, phase)),
         stamp(generate_pod_ready_condition(pod, existing, all, phase)),
+        stamp(generate_containers_ready_condition(pod, all, phase)),
+        stamp(condition(pod, "PodScheduled", "True", None, None)),
     ]
 }
 

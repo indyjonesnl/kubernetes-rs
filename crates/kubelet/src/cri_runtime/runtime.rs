@@ -542,6 +542,9 @@ pub struct CriContainerRuntime {
     /// without checking who may access it.
     pub image_pull_manager:
         Option<Arc<dyn crate::image_manager::image_pull_manager_core::ImagePullManager>>,
+    /// `throttleImagePulling` (`images/helpers.go:32`): token bucket guarding
+    /// `PullImage`; `None` when `registryPullQPS` is 0.
+    pub image_pull_throttle: Option<Arc<crate::image_manager::image_pull_throttle::PullThrottle>>,
 }
 
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
@@ -573,6 +576,7 @@ impl CriContainerRuntime {
             node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
             image_pull_manager: None,
+            image_pull_throttle: None,
         })
     }
 
@@ -1191,6 +1195,12 @@ impl CriContainerRuntime {
         sandbox_cfg: Option<&v1::PodSandboxConfig>,
         creds_cell: &PullCredsCell,
     ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
+        // `throttledImageService.PullImage` (`images/helpers.go:47-52`).
+        if let Some(t) = &self.image_pull_throttle {
+            if !t.try_accept() {
+                anyhow::bail!("pull QPS exceeded");
+            }
+        }
         let creds = self
             .pull_credentials(creds_cell, pod, &spec.image)
             .await?

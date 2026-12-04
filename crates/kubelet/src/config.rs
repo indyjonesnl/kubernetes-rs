@@ -493,6 +493,17 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_image_pulls: Option<i32>,
 
+    /// `registryPullQPS` (v1beta1/types.go): limit of registry pulls per
+    /// second. 0 means no limit. Defaults to 5 (v1beta1/defaults.go:110-112).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_pull_qps: Option<i32>,
+
+    /// `registryBurst` (v1beta1/types.go): maximum size of a bursty pull,
+    /// only used when `registryPullQPS` > 0. Defaults to 10
+    /// (v1beta1/defaults.go:113-115; 0 is treated as unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_burst: Option<i32>,
+
     /// `imagePullCredentialsVerificationPolicy` (kubelet/apis/config/types.go:170,
     /// KubeletEnsureSecretPulledImages gate): one of `NeverVerify`,
     /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
@@ -987,6 +998,8 @@ impl Default for KubeletConfiguration {
             pod_pids_limit: None,
             serialize_image_pulls: None,
             max_parallel_image_pulls: None,
+            registry_pull_qps: None,
+            registry_burst: None,
             image_pull_credentials_verification_policy: None,
             preloaded_images_verification_allowlist: None,
             fail_swap_on: None,
@@ -1022,6 +1035,21 @@ impl KubeletConfiguration {
     pub fn effective_serialize_image_pulls(&self) -> bool {
         self.serialize_image_pulls
             .unwrap_or(!matches!(self.max_parallel_image_pulls, Some(n) if n >= 2))
+    }
+
+    /// `registryPullQPS` with the upstream default applied: 5
+    /// (v1beta1/defaults.go:110-112).
+    pub fn effective_registry_pull_qps(&self) -> i32 {
+        self.registry_pull_qps.unwrap_or(5)
+    }
+
+    /// `registryBurst` with the upstream default applied: 10 when unset or 0
+    /// (v1beta1/defaults.go:113-115).
+    pub fn effective_registry_burst(&self) -> i32 {
+        match self.registry_burst {
+            None | Some(0) => 10,
+            Some(n) => n,
+        }
     }
 
     /// `failSwapOn` with the upstream default applied: true
@@ -1638,6 +1666,18 @@ impl KubeletConfiguration {
         if let Some(v) = self.pods_per_core.filter(|v| *v < 0) {
             errs.push(format!(
                 "invalid configuration: podsPerCore (--pods-per-core) {v} must not be a negative number"
+            ));
+        }
+
+        // validation.go:138-143.
+        if let Some(n) = self.registry_burst.filter(|n| *n < 0) {
+            errs.push(format!(
+                "invalid configuration: registryBurst (--registry-burst) {n} must not be a negative number"
+            ));
+        }
+        if let Some(n) = self.registry_pull_qps.filter(|n| *n < 0) {
+            errs.push(format!(
+                "invalid configuration: registryPullQPS (--registry-qps) {n} must not be a negative number"
             ));
         }
 

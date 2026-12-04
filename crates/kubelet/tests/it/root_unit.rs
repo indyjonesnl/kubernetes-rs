@@ -26,6 +26,7 @@ mod image_pull_manager_wiring;
 mod image_pull_metrics;
 mod image_pull_policies;
 mod image_pull_policy_verify;
+mod image_pull_throttle;
 mod kubelet;
 mod kubelet_config_oracle;
 mod labels;

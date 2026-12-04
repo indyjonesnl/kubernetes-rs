@@ -434,6 +434,12 @@ async fn main() -> Result<()> {
     // runtimeRequestTimeout from the config file (None => upstream default 2m).
     let runtime_request_timeout = config_file.as_ref().and_then(|c| c.runtime_request_timeout);
 
+    // memorySwap.swapBehavior from the config file (empty => NoSwap).
+    let memory_swap_behavior = config_file
+        .as_ref()
+        .map(|c| c.memory_swap.swap_behavior.clone())
+        .unwrap_or_default();
+
     let node_status_max_images = config_file
         .as_ref()
         .map_or(50, |c| c.effective_node_status_max_images());
@@ -744,6 +750,7 @@ async fn main() -> Result<()> {
         .with_static_pod_url(static_pod_url.as_deref(), &static_pod_url_header)?
         .with_node_status_report_frequency(node_status_report_frequency)
         .with_runtime_request_timeout(runtime_request_timeout)
+        .with_memory_swap_behavior(&memory_swap_behavior)
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)

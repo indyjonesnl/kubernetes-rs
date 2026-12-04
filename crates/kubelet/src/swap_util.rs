@@ -237,6 +237,40 @@ pub fn is_cgroup2_unified_mode() -> bool {
     }
 }
 
+/// The cgroup v2 path from `/proc/self/cgroup` content: the `0::<path>` line
+/// (`ParseCgroupFile`'s `cm[""]`).
+fn cgroup2_path_from(proc_self_cgroup: &str) -> Option<&str> {
+    proc_self_cgroup.lines().find_map(|l| l.strip_prefix("0::"))
+}
+
+/// `checkSwapControllerAvailability`
+/// (`kuberuntime_container_linux.go:422`): the memsw limit file exists
+/// (cgroup v1) or `memory.swap.max` exists in the kubelet's own cgroup
+/// (cgroup v2; it is absent from the cgroup root).
+fn check_swap_controller_availability() -> bool {
+    let path = if is_cgroup2_unified_mode() {
+        let Ok(content) = std::fs::read_to_string("/proc/self/cgroup") else {
+            return false;
+        };
+        let Some(cg) = cgroup2_path_from(&content) else {
+            return false;
+        };
+        std::path::Path::new("/sys/fs/cgroup")
+            .join(cg.trim_start_matches('/'))
+            .join(CGROUP2_MAX_SWAP_FILENAME)
+    } else {
+        std::path::PathBuf::from("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes")
+    };
+    path.exists()
+}
+
+/// `initSwapControllerAvailabilityCheck`: `sync.OnceValue` over
+/// [`check_swap_controller_availability`].
+pub fn swap_controller_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(check_swap_controller_availability)
+}
+
 /// `calcSwapForBurstablePods`: the swap limit is
 /// `(containerMemoryRequest / nodeTotalMemory) * totalPodsSwapAvailable`
 /// (KEP-2400).

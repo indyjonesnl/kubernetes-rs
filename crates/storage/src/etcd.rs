@@ -276,6 +276,14 @@ pub const DEFAULT_KEY_PREFIX: &str = "/registry";
 /// `etcd3/store.go` `prepareKey` (`storagebackend.Config.Prefix`,
 /// `--etcd-prefix`). Callers here address keys under [`DEFAULT_KEY_PREFIX`];
 /// that leading segment is swapped for the configured prefix.
+/// `path.Join("/", prefix)` (etcd3/store.go `New`: `pathPrefix`): a leading
+/// `/`, empty and repeated separators collapsed, no trailing `/` (`"/"` for an
+/// empty prefix). `--etcd-prefix=tenant` becomes `/tenant`.
+pub fn clean_prefix(prefix: &str) -> String {
+    let parts: Vec<&str> = prefix.split('/').filter(|p| !p.is_empty()).collect();
+    format!("/{}", parts.join("/"))
+}
+
 pub fn to_etcd_key<'a>(prefix: &str, key: &'a str) -> std::borrow::Cow<'a, str> {
     if prefix == DEFAULT_KEY_PREFIX {
         return std::borrow::Cow::Borrowed(key);
@@ -305,7 +313,7 @@ pub fn from_etcd_key(prefix: &str, key: &str) -> String {
 impl EtcdStorage {
     /// Apply `--etcd-prefix` (`storagebackend.Config.Prefix`).
     pub fn with_key_prefix(mut self, prefix: &str) -> Self {
-        self.key_prefix = Arc::from(prefix);
+        self.key_prefix = Arc::from(clean_prefix(prefix));
         self
     }
 
@@ -1382,6 +1390,22 @@ mod key_prefix_tests {
 
     /// `--etcd-prefix` swaps the `/registry` segment (upstream
     /// `path.Join(prefix, key)` in `etcd3/store.go` `prepareKey`).
+    #[test]
+    fn prefix_is_joined_like_path_join() {
+        assert_eq!(clean_prefix("tenant"), "/tenant");
+        assert_eq!(clean_prefix("/tenant/"), "/tenant");
+        assert_eq!(clean_prefix("//a//b/"), "/a/b");
+        assert_eq!(clean_prefix(""), "/");
+        assert_eq!(clean_prefix("registry"), DEFAULT_KEY_PREFIX);
+        // Root prefix: keys keep a single leading slash.
+        assert_eq!(to_etcd_key("/", "/registry/pods/a"), "/pods/a");
+        assert_eq!(from_etcd_key("/", "/pods/a"), "/registry/pods/a");
+        assert_eq!(
+            to_etcd_key(&clean_prefix("tenant"), "/registry/pods/a"),
+            "/tenant/pods/a"
+        );
+    }
+
     #[test]
     fn key_prefix_round_trips() {
         assert_eq!(

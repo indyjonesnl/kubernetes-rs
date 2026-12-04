@@ -525,6 +525,11 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     leader_elect: Option<bool>,
 
+    /// `--concurrent-*-syncs` (`options/*controller.go`).
+    #[command(flatten)]
+    concurrent_syncs_flags:
+        kubernetes_rs_controller_manager::flags_concurrent_syncs::ConcurrentSyncsFlags,
+
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
     leader_elect_lease_duration: Option<String>,
@@ -687,11 +692,13 @@ impl Args {
                 "--cluster-signing-key-file",
             ),
         ];
-        given
+        let mut out: Vec<&'static str> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
-            .collect()
+            .collect();
+        out.extend(self.concurrent_syncs_flags.given());
+        out
     }
 }
 
@@ -1022,6 +1029,11 @@ async fn main() -> Result<()> {
                 "cloud provider {name:?} was specified, but built-in cloud providers are disabled. Please set --cloud-provider=external and migrate to an external cloud provider"
             );
         }
+    }
+    // options.go `Validate()`: `concurrent-*-syncs` must be > 0 where upstream checks.
+    let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
+    if !concurrent_syncs_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", concurrent_syncs_flags_errs.join("; "));
     }
     let le = args
         .leader_election_settings()

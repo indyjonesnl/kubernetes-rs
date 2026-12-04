@@ -126,6 +126,11 @@ struct Args {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     iptables_localhost_nodeports: bool,
 
+    /// Perform the initialization that needs full root privileges, then exit
+    /// (options.go:129 `--init-only`).
+    #[arg(long)]
+    init_only: bool,
+
     /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
     /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
     #[arg(long, default_value = "")]
@@ -239,6 +244,7 @@ async fn main() -> Result<()> {
     );
 
     let config = KubeProxyConfig {
+        init_only: args.init_only,
         node_name: args.node_name.clone(),
         sync_interval: args.sync_interval,
         cluster_cidr: args.cluster_cidr.clone(),
@@ -383,5 +389,19 @@ mod feature_gates_flag_tests {
                 .contains("unrecognized feature gate: fooBarBaz"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod init_only_flag_tests {
+    use super::*;
+
+    /// options.go:129 `--init-only` defaults to false and is a plain bool flag.
+    #[test]
+    fn init_only_flag_parses() {
+        let off = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
+        assert!(!off.init_only);
+        let on = Args::try_parse_from(["kube-proxy", "--node-name", "n", "--init-only"]).unwrap();
+        assert!(on.init_only);
     }
 }

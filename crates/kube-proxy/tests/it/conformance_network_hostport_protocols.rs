@@ -682,13 +682,13 @@ async fn services_endpoints_same_port_different_protocols_iptables() {
 
     // TCP service ClusterIP DNAT rule must be present.
     assert!(
-        rules.contains("-A KUBERNETES_RS-SERVICES -d 10.97.0.1/32"),
+        rules.contains("-d 10.97.0.1 --dport"),
         "TCP ClusterIP rule missing: {}",
         rules
     );
     // UDP service ClusterIP DNAT rule must be present.
     assert!(
-        rules.contains("-A KUBERNETES_RS-SERVICES -d 10.97.0.2/32"),
+        rules.contains("-d 10.97.0.2 --dport"),
         "UDP ClusterIP rule missing: {}",
         rules
     );
@@ -775,34 +775,65 @@ async fn services_same_port_dual_protocol_routes_to_correct_target() {
     // Isolate the TCP and UDP ClusterIP rules for the shared dport 80.
     let tcp_rule = rules
         .lines()
-        .find(|l| l.contains("-d 10.97.5.1/32") && l.contains("-p tcp") && l.contains("--dport 80"))
+        .find(|l| {
+            l.starts_with("-A KUBERNETES_RS-SERVICES ")
+                && l.contains("-d 10.97.5.1 --dport")
+                && l.contains("-p tcp")
+                && l.contains("--dport 80")
+        })
         .unwrap_or_else(|| panic!("TCP ClusterIP rule for dport 80 missing: {}", rules));
     let udp_rule = rules
         .lines()
-        .find(|l| l.contains("-d 10.97.5.1/32") && l.contains("-p udp") && l.contains("--dport 80"))
+        .find(|l| {
+            l.starts_with("-A KUBERNETES_RS-SERVICES ")
+                && l.contains("-d 10.97.5.1 --dport")
+                && l.contains("-p udp")
+                && l.contains("--dport 80")
+        })
         .unwrap_or_else(|| panic!("UDP ClusterIP rule for dport 80 missing: {}", rules));
 
-    // Each protocol must route to its OWN endpoint — not the other's.
-    assert!(
-        tcp_rule.contains("--to-destination 10.244.70.1:8080"),
-        "TCP rule must DNAT to the TCP backend 10.244.70.1:8080: {}",
-        tcp_rule
+    // Each protocol must route to its OWN endpoint — not the other's. The
+    // ClusterIP rule jumps to the service chain; follow it down to the DNAT.
+    let tcp_dests = dnat_destinations(&rules, tcp_rule);
+    let udp_dests = dnat_destinations(&rules, udp_rule);
+    assert_eq!(
+        tcp_dests,
+        vec!["10.244.70.1:8080".to_string()],
+        "TCP rule must DNAT only to the TCP backend: {rules}"
     );
-    assert!(
-        !tcp_rule.contains("10.244.70.2"),
-        "TCP rule must NOT route to the UDP backend: {}",
-        tcp_rule
+    assert_eq!(
+        udp_dests,
+        vec!["10.244.70.2:9090".to_string()],
+        "UDP rule must DNAT only to the UDP backend: {rules}"
     );
-    assert!(
-        udp_rule.contains("--to-destination 10.244.70.2:9090"),
-        "UDP rule must DNAT to the UDP backend 10.244.70.2:9090: {}",
-        udp_rule
-    );
-    assert!(
-        !udp_rule.contains("10.244.70.1"),
-        "UDP rule must NOT route to the TCP backend: {}",
-        udp_rule
-    );
+}
+
+/// DNAT destinations reachable from a `-A <chain> ... -j <target>` rule line,
+/// following `KUBE-SVC-`/`KUBE-SVL-`/`KUBE-SEP-` jumps.
+fn dnat_destinations(rules: &str, rule: &str) -> Vec<String> {
+    fn walk(rules: &str, line: &str, out: &mut Vec<String>) {
+        if let Some((_, dest)) = line.split_once("--to-destination ") {
+            out.push(dest.split_whitespace().next().unwrap().to_string());
+            return;
+        }
+        let Some((_, target)) = line.rsplit_once(" -j ") else {
+            return;
+        };
+        let target = target.trim();
+        if !(target.starts_with("KUBE-SVC-")
+            || target.starts_with("KUBE-SVL-")
+            || target.starts_with("KUBE-SEP-"))
+        {
+            return;
+        }
+        let prefix = format!("-A {target} ");
+        for l in rules.lines().filter(|l| l.starts_with(&prefix)) {
+            walk(rules, l, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(rules, rule, &mut out);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -859,12 +890,12 @@ async fn services_functioning_nodeport_iptables_rules_present() {
         .await;
 
     assert!(
-        rules.contains("-A KUBERNETES_RS-SERVICES -d 10.97.1.1/32"),
+        rules.contains("-d 10.97.1.1 --dport"),
         "NodePort SERVICES chain rule: {}",
         rules
     );
     assert!(
-        rules.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 31234"),
+        rules.contains("-m tcp -p tcp --dport 31234 -j KUBE-EXT-"),
         "NodePort NODEPORTS chain rule: {}",
         rules
     );

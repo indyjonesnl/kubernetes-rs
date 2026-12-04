@@ -8,6 +8,7 @@ pub mod linebuffer;
 pub mod localdetector;
 pub mod node_net;
 pub mod nodeport_addresses;
+pub mod proxier_rules;
 pub mod proxy;
 pub mod runner;
 pub mod serve_metrics;

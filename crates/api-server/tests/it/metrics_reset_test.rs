@@ -174,3 +174,22 @@ async fn delete_metrics_resets_flow_control_series() {
         "flow-control series survived reset: {b}"
     );
 }
+
+/// The custom `TimingRatioHistogramVec` (`demand_seats`) is `Resettable`
+/// upstream (timing_ratio_histogram.go `Reset`): DELETE /metrics drops its
+/// members.
+#[tokio::test]
+async fn delete_metrics_resets_timing_ratio_histogram_vec() {
+    let (app, _metrics) = app(true, true, true);
+    kubernetes_rs_api_server::flow_control_metrics::register_all();
+    kubernetes_rs_api_server::flow_control_metrics::set_seat_demand("pl-timing-reset", 3.0);
+    let (_, b) = call(&app, "GET").await;
+    assert!(b.contains("pl-timing-reset"), "{b}");
+    let (s, _) = call(&app, "DELETE").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, b) = call(&app, "GET").await;
+    assert!(
+        !b.contains("pl-timing-reset"),
+        "timing-ratio series survived reset: {b}"
+    );
+}

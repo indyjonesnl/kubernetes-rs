@@ -57,18 +57,25 @@ impl WebhookTransport for EgressWebhookTransport {
                 (Dial::Resolved(to), Some(svc)) => Some((svc.host_port(), to.clone())),
                 _ => None,
             };
-            let tls =
-                tls_client_config(req.ca_bundle, false, None).map_err(|e| WebhookHttpError {
-                    message: format!("Post \"{}\": {e}", target.url),
-                    ..Default::default()
-                })?;
+            let tls = tls_client_config(
+                req.ca_bundle,
+                false,
+                req.credentials.client_identity_pem.as_deref(),
+            )
+            .map_err(|e| WebhookHttpError {
+                message: format!("Post \"{}\": {e}", target.url),
+                ..Default::default()
+            })?;
             let client = EgressHttpClient::with_dial_override(
                 self.dialer(target.service.is_some()),
                 tls,
                 req.timeout,
                 dial_override,
             );
-            match client.post_json(&target.url, &[], req.body).await {
+            let creds = req.credentials.request_headers();
+            let headers: Vec<(&str, String)> =
+                creds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            match client.post_json(&target.url, &headers, req.body).await {
                 Ok(r) => Ok(WebhookHttpResponse {
                     status: r.status,
                     body: r.body.to_vec(),

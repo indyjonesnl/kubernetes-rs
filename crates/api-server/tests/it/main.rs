@@ -257,6 +257,7 @@ mod node_restriction_pcr_test;
 mod node_restriction_test;
 mod oidc_authenticator_test;
 mod oidc_cel_test;
+mod oidc_distributed_claims_test;
 mod oidc_es512_test;
 mod openapi_discovery_test;
 mod openapi_v3_proto_test;

@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use kubernetes_rs_common::audit::AuditLevel;
-use prometheus::{register, IntCounter, IntCounterVec, Opts};
+use prometheus::{IntCounter, IntCounterVec, Opts};
 
 fn opts(name: &str, help: &str) -> Opts {
     Opts::new(name, help)

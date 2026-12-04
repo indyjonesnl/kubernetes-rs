@@ -10,7 +10,7 @@
 
 use crate::authz::{AuthorizationOutcome, Opinion};
 use crate::Result;
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 use std::sync::LazyLock;
 use std::time::Duration;
 

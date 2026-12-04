@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 
 const NAMESPACE: &str = "apiserver";
 const SUBSYSTEM: &str = "mutating_admission_policy";

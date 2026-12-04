@@ -21,7 +21,7 @@ use kubernetes_rs_common::admission::Operation;
 use kubernetes_rs_common::Result;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::{LabelPair, Metric, MetricFamily, MetricType, Summary};
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 
 const NAMESPACE: &str = "apiserver";
 const SUBSYSTEM: &str = "admission";

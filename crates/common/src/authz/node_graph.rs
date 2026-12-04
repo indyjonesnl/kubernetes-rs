@@ -23,7 +23,7 @@
 
 use crate::resources::podcertificaterequest::PodCertificateRequest;
 use crate::resources::{PersistentVolume, Pod};
-use prometheus::{register, HistogramOpts, HistogramVec};
+use prometheus::{HistogramOpts, HistogramVec};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, RwLock};

@@ -19,8 +19,7 @@
 //! `observe_client_certificate_expiration` from the x509 authn path.
 
 use prometheus::{
-    register, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts,
-    DEFAULT_BUCKETS,
+    Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts, DEFAULT_BUCKETS,
 };
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};

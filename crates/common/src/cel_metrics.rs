@@ -7,7 +7,7 @@
 //! default buckets, registered in the process-wide registry
 //! (`legacyregistry` upstream).
 
-use prometheus::{register, Histogram, HistogramOpts};
+use prometheus::{Histogram, HistogramOpts};
 use std::sync::LazyLock;
 use std::time::Duration;
 

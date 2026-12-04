@@ -11,7 +11,7 @@
 //! so those are not ported either. The `canceled` result has no request
 //! context to inspect; a future dropped mid-call records it (#3217).
 
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 use std::sync::LazyLock;
 use std::time::Duration;
 

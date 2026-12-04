@@ -37,7 +37,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use kubernetes_rs_common::latency_trackers::{with_latency_trackers, LatencyTrackers};
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
 
 /// The request fields `RecordDroppedRequest`/`RecordRequestTermination` read
 /// from `*http.Request` and `*request.RequestInfo`.

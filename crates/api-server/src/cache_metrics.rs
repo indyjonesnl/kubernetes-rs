@@ -1,6 +1,6 @@
 //! Watch-cache metrics (`storage/cacher/metrics/metrics.go`).
 
-use prometheus::{register, IntCounterVec, Opts};
+use prometheus::{IntCounterVec, Opts};
 use std::sync::LazyLock;
 
 /// `TerminatedWatchersCounter`: `apiserver_terminated_watchers_total{group,resource}`.

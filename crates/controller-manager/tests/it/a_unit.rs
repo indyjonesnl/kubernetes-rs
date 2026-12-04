@@ -35,3 +35,4 @@ mod controllers__hpa_behavior;
 mod controllers__hpa_metrics_client;
 mod controllers__hpa_pod_grouping;
 mod controllers__hpa_replica_calculator;
+mod flags_endpoint;

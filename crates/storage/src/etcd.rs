@@ -128,6 +128,13 @@ pub struct EtcdStorage {
     /// Keeps the per-endpoint compactor reachable for the storage's lifetime
     /// (`etcd3.StartCompactorPerEndpoint`, factory/etcd3.go:427).
     _compactor: Arc<crate::etcd_compactor::Compactor>,
+    /// Encryption at rest (`--encryption-provider-config`): upstream's etcd3
+    /// store runs `transformer.TransformToStorage` before every write and
+    /// `TransformFromStorage` after every read, with the storage key as the
+    /// authenticated data (`etcd3/store.go` `Create`/`GuaranteedUpdate`
+    /// `getState`, `decoder.go`, `watcher.go` `prepareObjs`). `None` stores
+    /// values as plain JSON.
+    transformers: Option<crate::transform::TransformerHandle>,
 }
 
 /// `defaultLeaseReuseDurationSeconds` and `defaultLeaseMaxObjectCount`
@@ -459,7 +466,60 @@ impl EtcdStorage {
             _compactor: compactor,
             leases: Arc::new(LeaseManager::new()),
             sizes: Default::default(),
+            transformers: None,
         })
+    }
+
+    /// Apply the value transformers of `--encryption-provider-config` to every
+    /// read and write (see the `transformers` field).
+    pub fn with_transformers(mut self, transformers: crate::transform::TransformerHandle) -> Self {
+        self.transformers = Some(transformers);
+        self
+    }
+
+    /// `TransformToStorage` for the serialised object at `key`.
+    fn encode_value(&self, key: &str, json: &str) -> Result<Vec<u8>> {
+        match &self.transformers {
+            // Storage codec first (`--storage-media-type`), then the encryption
+            // transformers over its bytes, as upstream's codec feeds the
+            // transformer in `etcd3/store.go`.
+            Some(handle) => handle
+                .to_storage(key, &crate::codec::encode_value(json))
+                .map_err(|e| Error::Storage(format!("failed to encode {key}: {e}"))),
+            None => Ok(crate::codec::encode_value(json)),
+        }
+    }
+
+    /// [`Self::decode_value`] of an optional watch-event key-value; empty when
+    /// the event carries none (`prepareObjs`, watcher.go).
+    fn decode_kv(
+        transformers: &Option<crate::transform::TransformerHandle>,
+        key: &str,
+        kv: Option<&etcd_client::KeyValue>,
+    ) -> Result<String> {
+        match kv {
+            Some(kv) => Self::decode_value(transformers, key, kv.value()),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// `TransformFromStorage` for the stored bytes at `key`, as the JSON text
+    /// the decoders read.
+    fn decode_value(
+        transformers: &Option<crate::transform::TransformerHandle>,
+        key: &str,
+        raw: &[u8],
+    ) -> Result<String> {
+        let bytes = match transformers {
+            Some(handle) if !raw.is_empty() => {
+                handle
+                    .from_storage(key, raw)
+                    .map_err(|e| Error::Storage(format!("failed to decode {key}: {e}")))?
+                    .0
+            }
+            _ => raw.to_vec(),
+        };
+        crate::codec::decode_value(&bytes)
     }
 
     /// Override the number of keys fetched per page when listing a prefix.
@@ -492,8 +552,9 @@ impl EtcdStorage {
     /// `clientv3.OpPut(key, value, opts...)`. A put without a lease detaches
     /// the key from the one it held, which is how a TTL is removed.
     async fn put_op(&self, key: &str, json: &str, ttl: u64) -> Result<TxnOp> {
+        let value = self.encode_value(key, json)?;
         if ttl == 0 {
-            return Ok(TxnOp::put(key, crate::codec::encode_value(json), None));
+            return Ok(TxnOp::put(key, value, None));
         }
         let ttl = i64::try_from(ttl)
             .map_err(|_| Error::Storage(format!("TTL {ttl}s overflows an etcd lease")))?;
@@ -514,7 +575,7 @@ impl EtcdStorage {
         };
         Ok(TxnOp::put(
             key,
-            crate::codec::encode_value(json),
+            value,
             Some(PutOptions::new().with_lease(lease)),
         ))
     }
@@ -634,7 +695,8 @@ impl EtcdStorage {
                     .key_str()
                     .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
 
-                let json = &crate::codec::decode_value(kv.value())?;
+                let json = Self::decode_value(&self.transformers, key_str, kv.value())?;
+                let json = json.as_str();
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key_str, json.len(), mod_revision);
 
@@ -867,11 +929,11 @@ impl Storage for EtcdStorage {
                 .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
 
             if let Some(kv) = resp.kvs().first() {
-                let json = &crate::codec::decode_value(kv.value())?;
+                let json = Self::decode_value(&self.transformers, key, kv.value())?;
 
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key, json.len(), mod_revision);
-                let json_with_rv = Self::inject_resource_version(json, mod_revision);
+                let json_with_rv = Self::inject_resource_version(&json, mod_revision);
                 serde_json::from_str(&json_with_rv).map_err(|e| {
                     // `recordDecodeError` (store.go:267).
                     crate::metrics::record_decode_error_for_key(key);
@@ -1052,9 +1114,9 @@ impl Storage for EtcdStorage {
                     .first()
                     .ok_or_else(|| Error::NotFound(key.to_string()))?;
                 let expected = kv.mod_revision();
-                let json = &crate::codec::decode_value(kv.value())?;
+                let json = Self::decode_value(&self.transformers, key, kv.value())?;
                 let obj: serde_json::Value =
-                    serde_json::from_str(&Self::inject_resource_version(json, expected))
+                    serde_json::from_str(&Self::inject_resource_version(&json, expected))
                         .map_err(Error::Serialization)?;
                 preconditions.check(key, &obj)?;
 
@@ -1272,6 +1334,7 @@ impl Storage for EtcdStorage {
         // Dropping it closes the gRPC stream, which terminates the watch.
         let sizes = self.sizes.clone();
         let key_prefix = self.key_prefix.clone();
+        let transformers = self.transformers.clone();
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
@@ -1298,14 +1361,9 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                // A value the codec cannot decode is an error for
-                                // the watch, not an empty object: upstream's
-                                // `prepareObjs` returns the decode error and
-                                // `serialProcessEvents` `sendError`s it
-                                // (storage/etcd3/watcher.go).
-                                let raw_value = match event.kv() {
-                                    Some(kv) => crate::codec::decode_value(kv.value())?,
-                                    None => String::new(),
+                                let raw_value = match Self::decode_kv(&transformers, &key, event.kv()) {
+                                    Ok(v) => v,
+                                    Err(e) => return Err(e),
                                 };
                                 let mod_revision = event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let value = Self::inject_resource_version(&raw_value, mod_revision);
@@ -1337,7 +1395,10 @@ impl Storage for EtcdStorage {
                                 // minimal JSON object with just metadata so watchers
                                 // can still deliver the DELETE event.
                                 let prev_value = if let Some(prev_kv) = event.prev_kv() {
-                                    let raw = crate::codec::decode_value(prev_kv.value())?;
+                                    let raw = match Self::decode_kv(&transformers, &key, Some(prev_kv)) {
+                                        Ok(v) => v,
+                                        Err(e) => return Err(e),
+                                    };
                                     Self::inject_resource_version(&raw, mod_revision)
                                 } else {
                                     // Extract name from key: /registry/{type}/{ns}/{name}
@@ -1381,6 +1442,7 @@ impl Storage for EtcdStorage {
         // Dropping it closes the gRPC stream, which terminates the watch.
         let sizes = self.sizes.clone();
         let key_prefix = self.key_prefix.clone();
+        let transformers = self.transformers.clone();
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
@@ -1410,12 +1472,11 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                // See `watch_from_revision`: a decode failure is
-                                // sent as an error, not an empty object.
-                                let raw_value = match event.kv() {
-                                    Some(kv) => crate::codec::decode_value(kv.value())?,
-                                    None => String::new(),
-                                };
+                                let raw_value =
+                                    match Self::decode_kv(&transformers, &key, event.kv()) {
+                                        Ok(v) => v,
+                                        Err(e) => return Err(e),
+                                    };
 
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
@@ -1438,10 +1499,11 @@ impl Storage for EtcdStorage {
                                 }
                             }
                             etcd_client::EventType::Delete => {
-                                let raw_prev = match event.prev_kv() {
-                                    Some(kv) => crate::codec::decode_value(kv.value())?,
-                                    None => String::new(),
-                                };
+                                let raw_prev =
+                                    match Self::decode_kv(&transformers, &key, event.prev_kv()) {
+                                        Ok(v) => v,
+                                        Err(e) => return Err(e),
+                                    };
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =

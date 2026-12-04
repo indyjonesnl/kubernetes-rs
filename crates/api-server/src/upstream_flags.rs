@@ -33,8 +33,8 @@ pub struct UpstreamCompatArgs {
     pub secure_port: Option<u16>,
 
     /// `--encryption-provider-config` (etcd.go:186). Loaded by
-    /// `encryption_config` and applied by the SQLite/Redis storage backends;
-    /// the etcd backend refuses it at startup.
+    /// `encryption_config` and applied by the etcd, SQLite and Redis storage
+    /// backends.
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
 

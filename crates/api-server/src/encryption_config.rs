@@ -10,8 +10,8 @@
 //! (`ValidateEncryptionConfiguration`).
 //!
 //! Not ported yet (tracked in the PR): the `kms` provider (the config is
-//! rejected rather than silently ignored), the file-hash reload controller
-//! (`encryptionconfig/controller`), and `stale`-driven re-encryption on update.
+//! rejected rather than silently ignored). The file-hash reload controller
+//! (`encryptionconfig/controller`) is in `encryption_reload`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -482,17 +482,45 @@ pub fn build_transformers(c: &EncryptionConfiguration) -> Result<StaticTransform
     Ok(StaticTransformers::new(overrides))
 }
 
-/// `LoadEncryptionConfig` (config.go:226) for a file path.
-pub fn load_encryption_config(path: &str) -> Result<StaticTransformers, String> {
+/// `loadDataAndHash` (config.go:535): the file's bytes and
+/// `computeEncryptionConfigHash` of them.
+fn load_data_and_hash(path: &str) -> Result<(Vec<u8>, String), String> {
     let data = std::fs::read(path).map_err(|e| {
-        format!("error while parsing file: error while loading file: error reading encryption provider configuration file {path:?}: {e}")
+        format!("error reading encryption provider configuration file {path:?}: {e}")
     })?;
     if data.is_empty() {
         return Err(format!(
-            "error while parsing file: error while loading file: encryption provider configuration file {path:?} is empty"
+            "encryption provider configuration file {path:?} is empty"
         ));
     }
-    parse_and_build(&data, path)
+    let hash = compute_encryption_config_hash(&data);
+    Ok((data, hash))
+}
+
+/// `computeEncryptionConfigHash` (config.go:913).
+pub fn compute_encryption_config_hash(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{:x}", Sha256::digest(data))
+}
+
+/// `GetEncryptionConfigHash` (config.go:556): the cheap "has the file
+/// changed" check, with no decoding.
+pub fn get_encryption_config_hash(path: &str) -> Result<String, String> {
+    load_data_and_hash(path).map(|(_, hash)| hash)
+}
+
+/// `LoadEncryptionConfig` (config.go:226) for a file path.
+pub fn load_encryption_config(path: &str) -> Result<StaticTransformers, String> {
+    load_encryption_config_with_hash(path).map(|(set, _)| set)
+}
+
+/// [`load_encryption_config`] plus `EncryptionConfiguration.EncryptionFileContentHash`.
+pub fn load_encryption_config_with_hash(
+    path: &str,
+) -> Result<(StaticTransformers, String), String> {
+    let (data, hash) = load_data_and_hash(path)
+        .map_err(|e| format!("error while parsing file: error while loading file: {e}"))?;
+    parse_and_build(&data, path).map(|set| (set, hash))
 }
 
 /// Decode + validate + build, for already-read bytes.

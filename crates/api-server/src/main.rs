@@ -951,12 +951,29 @@ async fn main() -> Result<()> {
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
-            let set = kubernetes_rs_api_server::encryption_config::load_encryption_config(path)
-                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+            let (set, hash) =
+                kubernetes_rs_api_server::encryption_config::load_encryption_config_with_hash(path)
+                    .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
             info!("Encryption at rest configured from {path}");
-            Some(kubernetes_rs_storage::transform::TransformerHandle::new(
-                Arc::new(set),
-            ))
+            let handle = kubernetes_rs_storage::transform::TransformerHandle::new(Arc::new(set));
+            // etcd.go:304 `start-encryption-provider-config-automatic-reload`.
+            if args.upstream.encryption_provider_config_automatic_reload == Some(true) {
+                use kubernetes_rs_api_server::encryption_reload as er;
+                let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
+                kubernetes_rs_api_server::encryption_config_metrics::record_encryption_config_last_config_info(
+                    &api_server_id,
+                    &hash,
+                );
+                let controller = er::DynamicEncryptionConfigContent::new(
+                    "encryption-provider-config-automatic-reload-controller",
+                    path,
+                    handle.clone(),
+                    &hash,
+                    &api_server_id,
+                );
+                tokio::spawn(controller.run(er::FILE_CHANGE_POLL_DURATION));
+            }
+            Some(handle)
         }
         None => None,
     };

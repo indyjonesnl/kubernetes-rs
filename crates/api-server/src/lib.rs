@@ -20,6 +20,8 @@ pub mod authorization_webhook;
 pub mod authorization_webhook_metrics;
 pub mod authorizer;
 pub mod encryption_config;
+pub mod encryption_config_metrics;
+pub mod encryption_reload;
 pub mod lifecycle;
 pub mod negotiated_error;
 pub mod node_graph_populator;

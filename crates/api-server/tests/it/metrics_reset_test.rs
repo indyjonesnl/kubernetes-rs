@@ -127,3 +127,21 @@ async fn delete_metrics_resets_process_global_vec_and_keeps_plain_counters() {
     );
     assert!(b.contains("test_global_plain_total 1"), "{b}");
 }
+
+/// A `*Vec` registered through `register_tracked` in a PRIVATE registry is not
+/// part of the process-global reset list: `DELETE /metrics` leaves it alone.
+#[tokio::test]
+async fn delete_metrics_does_not_reset_private_registry_vecs() {
+    let (app, _metrics) = app(true, true, true);
+    let private = prometheus::Registry::new();
+    let vec = prometheus::IntCounterVec::new(
+        prometheus::Opts::new("test_private_registry_total", "test"),
+        &["l"],
+    )
+    .unwrap();
+    kubernetes_rs_common::observability::register_tracked(&private, &vec).unwrap();
+    vec.with_label_values(&["x"]).inc();
+    let (s, _) = call(&app, "DELETE").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(vec.with_label_values(&["x"]).get(), 1);
+}

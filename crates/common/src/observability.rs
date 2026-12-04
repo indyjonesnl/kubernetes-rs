@@ -322,7 +322,13 @@ where
     C: prometheus::core::Collector + TrackReset + Clone + 'static,
 {
     registry.register(Box::new(collector.clone()))?;
-    collector.track_reset();
+    // The hook list is process-wide, so only the process-global registry
+    // (`legacyregistry`) joins it; a private registry's vectors are reset by
+    // their owner (`MetricsRegistry::reset`) and must not be retained here or
+    // reset by an unrelated `DELETE /metrics`.
+    if std::ptr::eq(registry, prometheus::default_registry()) {
+        collector.track_reset();
+    }
     Ok(())
 }
 

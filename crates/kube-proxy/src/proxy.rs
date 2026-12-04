@@ -340,40 +340,44 @@ impl<S: Storage> KubeProxy<S> {
             current_hash ^= h.finish();
         }
 
-        for svc in &services {
+        // Everything the renderer reads: the Service port map (ClusterIP,
+        // ports, affinity, external IPs, LB VIPs and source ranges, traffic
+        // policies, health check port) and the endpoint map (readiness,
+        // locality), both deterministic BTreeMaps.
+        let svc_port_map =
+            crate::service_map::service_port_map_from_services(&services, IpFamily::V4);
+        let ep_map = crate::endpointslice_cache::endpoints_map_from_slices(
+            &self.node_name,
+            "IPv4",
+            &all_endpointslices,
+        );
+        let mut maps_hash = std::collections::hash_map::DefaultHasher::new();
+        format!("{svc_port_map:?}").hash(&mut maps_hash);
+        format!("{ep_map:?}").hash(&mut maps_hash);
+        current_hash ^= maps_hash.finish();
+        let node = self
+            .storage
+            .get::<kubernetes_rs_common::resources::Node>(&format!(
+                "/registry/nodes/{}",
+                self.node_name
+            ))
+            .await
+            .ok();
+        let topology_labels: BTreeMap<String, String> = node
+            .as_ref()
+            .and_then(|n| n.metadata.labels.clone())
+            .map(|l| l.into_iter().collect())
+            .unwrap_or_default();
+        let node_ip = node
+            .as_ref()
+            .and_then(crate::node_net::internal_ip_for)
+            .and_then(crate::service_map::parse_ip_sloppy)
+            .filter(|ip| ip.is_ipv4());
+        self.iptables.set_node_ip(node_ip);
+        {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            svc.spec.cluster_ip.hash(&mut h);
-            svc.spec.session_affinity.hash(&mut h);
-            // Include session affinity timeout in hash so config changes trigger resync
-            svc.spec
-                .session_affinity_config
-                .as_ref()
-                .and_then(|c| c.client_ip.as_ref())
-                .and_then(|c| c.timeout_seconds)
-                .hash(&mut h);
-            for port in &svc.spec.ports {
-                port.port.hash(&mut h);
-                port.name.hash(&mut h);
-                port.protocol.hash(&mut h);
-                port.node_port.hash(&mut h);
-            }
-            // XOR makes it order-independent
-            current_hash ^= h.finish();
-        }
-        for (key, entries) in &endpointslice_map {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            key.hash(&mut h);
-            entries.len().hash(&mut h);
-            // XOR individual entry hashes for order-independence within entries
-            let mut entries_hash: u64 = 0;
-            for (ip, name, port) in entries {
-                let mut eh = std::collections::hash_map::DefaultHasher::new();
-                ip.hash(&mut eh);
-                name.hash(&mut eh);
-                port.hash(&mut eh);
-                entries_hash ^= eh.finish();
-            }
-            entries_hash.hash(&mut h);
+            topology_labels.hash(&mut h);
+            node_ip.hash(&mut h);
             current_hash ^= h.finish();
         }
 
@@ -404,10 +408,13 @@ impl<S: Storage> KubeProxy<S> {
             services.len(),
             endpointslice_map.len()
         );
-        let nat_rules = self
-            .iptables
-            .build_nat_rules(&services, &endpointslice_map, &all_pods, &self.node_name)
-            .await;
+        let (nat_rules, filter_rules) = self.iptables.build_proxier_rules(
+            &svc_port_map,
+            &ep_map,
+            &topology_labels,
+            &all_pods,
+            &self.node_name,
+        );
         info!("Kube-proxy built {} bytes of NAT rules", nat_rules.len());
 
         // Apply atomically via iptables-restore --noflush
@@ -436,9 +443,6 @@ impl<S: Storage> KubeProxy<S> {
 
         // The filter-table REJECT rules for services without endpoints
         // (proxier.go:1056-1160), restored right after the nat table.
-        let filter_rules = self
-            .iptables
-            .build_filter_rules(&services, &endpointslice_map);
         if let Err(e) = self.iptables.apply_filter_rules_atomic(&filter_rules) {
             error!("Failed filter-table iptables-restore: {}", e);
             return Err(e);

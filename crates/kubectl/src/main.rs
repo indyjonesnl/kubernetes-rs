@@ -707,13 +707,18 @@ enum Commands {
         /// Resource type and name (e.g., pod/mypod)
         resource: Vec<String>,
 
-        /// Condition to wait for
-        #[arg(long)]
+        /// The condition to wait on: [create|delete|condition=condition-name[=condition-value]|jsonpath='{JSONPath expression}'=[JSONPath value]].
+        /// The default condition-value is true.
+        #[arg(long = "for")]
         for_condition: Option<String>,
 
-        /// Wait for deletion
+        /// Select all resources of the given type in the namespace
         #[arg(long)]
-        for_delete: bool,
+        all: bool,
+
+        /// If present, wait across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
 
         /// Namespace
         #[arg(skip)]
@@ -726,6 +731,10 @@ enum Commands {
         /// Label selector
         #[arg(short = 'l', long)]
         selector: Option<String>,
+
+        /// Output format. One of: (json, yaml, name).
+        #[arg(short = 'o', long = "output")]
+        output: Option<String>,
     },
 
     /// Show difference between current and applied configuration
@@ -1658,19 +1667,25 @@ async fn main() -> Result<()> {
         Commands::Wait {
             resource,
             for_condition,
-            for_delete,
+            all,
+            all_namespaces,
             namespace,
             timeout,
             selector,
+            output,
         } => {
             commands::wait::execute(
                 &client,
-                &resource,
-                for_condition.as_deref(),
-                for_delete,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &timeout,
-                selector.as_deref(),
+                &commands::wait::WaitArgs {
+                    resources: &resource,
+                    for_condition: for_condition.as_deref().unwrap_or(""),
+                    namespace: namespace.as_deref().unwrap_or(&default_namespace),
+                    all_namespaces,
+                    all,
+                    timeout: &timeout,
+                    selector: selector.as_deref(),
+                    output: output.as_deref().unwrap_or(""),
+                },
             )
             .await?;
         }

@@ -6,8 +6,8 @@ use crate::advanced::toleration_matches_taint;
 use crate::framework_runtime::names;
 use crate::fwk::{
     BindPlugin, ClaimWriteError, Code, CycleState, FilterPlugin, Handle, NodeInfo, NodeScore,
-    Plugin, PreBindPlugin, PreFilterExtensions, PreFilterPlugin, PreFilterResult, PreScorePlugin,
-    ReservePlugin, ScorePlugin, SignFragment, SignPlugin, Status,
+    Plugin, PostFilterPlugin, PreBindPlugin, PreFilterExtensions, PreFilterPlugin, PreFilterResult,
+    PreScorePlugin, ReservePlugin, ScorePlugin, SignFragment, SignPlugin, Status,
 };
 use crate::signers;
 use async_trait::async_trait;
@@ -1345,6 +1345,10 @@ struct DynamicResourcesState {
     allocations: std::sync::Mutex<
         std::collections::HashMap<usize, kubernetes_rs_common::resources::dra::AllocationResult>,
     >,
+    /// `stateData.unavailableClaims`: claims whose allocation is not usable
+    /// on some node (node selector mismatch, binding failure or timeout),
+    /// which PostFilter may deallocate.
+    unavailable_claims: std::sync::Mutex<std::collections::BTreeSet<usize>>,
     /// `state.claims.set(index, claim)` (dynamicresources.go:1100-1101): the
     /// claims as PreBind updated them, for Unreserve.
     updated: std::sync::Mutex<
@@ -1730,6 +1734,7 @@ impl PreFilterPlugin for DynamicResources {
                 allocator,
                 node_allocations: Default::default(),
                 allocations: Default::default(),
+                unavailable_claims: Default::default(),
                 updated: Default::default(),
             },
         );
@@ -2093,19 +2098,19 @@ impl FilterPlugin for DynamicResources {
             return missing_state(DYNAMIC_RESOURCES_STATE_KEY);
         };
         let node = node_info.node();
-        for claim in &s.claims {
+        let mut unavailable = Vec::new();
+        for (index, claim) in s.claims.iter().enumerate() {
             let Some(allocation) = claim.status.as_ref().and_then(|st| st.allocation.as_ref())
             else {
-                // Not allocated yet: the allocator below decides.
+                // The claim is not allocated yet, don't have to check
+                // anything else (:666-669).
                 continue;
             };
             // This node selector only gets set if the claim is allocated.
             if let Some(selector) = &allocation.node_selector {
                 if !kubernetes_rs_common::affinity::matches_node_selector(node, selector) {
-                    return Status::new(
-                        Code::UnschedulableAndUnresolvable,
-                        vec!["resourceclaim not available on the node".to_string()],
-                    );
+                    unavailable.push(index);
+                    continue;
                 }
             }
             for result in &allocation.devices.results {
@@ -2120,6 +2125,17 @@ impl FilterPlugin for DynamicResources {
                         Code::UnschedulableAndUnresolvable,
                         vec!["resourceclaim not available on the node".to_string()],
                     );
+                }
+            }
+            // The claim is allocated, check whether it is ready for binding
+            // (:672-681). If the claim is not ready yet (ready false, no
+            // error) and binding has timed out or binding has failed (err
+            // non-nil), then the scheduler should consider deallocating this
+            // claim in PostFilter to unblock trying other devices.
+            if Self::binding_conditions_enabled() {
+                let ready = is_claim_ready_for_binding(claim);
+                if ready.is_err() || ready == Ok(false) && self.is_claim_timeout(claim) {
+                    unavailable.push(index);
                 }
             }
         }
@@ -2155,6 +2171,9 @@ impl FilterPlugin for DynamicResources {
                 // all-or-nothing.
                 Ok(a) => match a {
                     Some(a) if a.len() == to_allocate.len() => {
+                        if !unavailable.is_empty() {
+                            return remember_unavailable(s, unavailable);
+                        }
                         // Reserve uses this information.
                         s.node_allocations
                             .lock()
@@ -2170,7 +2189,82 @@ impl FilterPlugin for DynamicResources {
                 },
             }
         }
+        if !unavailable.is_empty() {
+            return remember_unavailable(s, unavailable);
+        }
         Status::success()
+    }
+}
+
+/// Filter's tail (dynamicresources.go:743-760): remember all unavailable
+/// claims, observed concurrently by PostFilter, and fail the node.
+fn remember_unavailable(s: &DynamicResourcesState, unavailable: Vec<usize>) -> Status {
+    s.unavailable_claims
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(unavailable);
+    Status::new(
+        Code::UnschedulableAndUnresolvable,
+        vec!["resourceclaim not available on the node".to_string()],
+    )
+}
+
+#[async_trait]
+impl PostFilterPlugin for DynamicResources {
+    /// `PostFilter` (dynamicresources.go:777-830): "checks whether there are
+    /// allocated claims that could get deallocated to help get the Pod
+    /// schedulable. If yes, it picks one and requests its deallocation." The
+    /// special claim of extended resources (DRAExtendedResource) is not
+    /// handled here yet.
+    async fn post_filter(&self, state: &CycleState, pod: &Pod, handle: &dyn Handle) -> Status {
+        let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
+            return missing_state(DYNAMIC_RESOURCES_STATE_KEY);
+        };
+        // If a Pod doesn't have any resource claims attached to it, there is
+        // no need for further processing.
+        if s.claims.is_empty() {
+            return Status::new(
+                Code::Unschedulable,
+                vec!["no new claims to deallocate".to_string()],
+            );
+        }
+        let unavailable: Vec<usize> = s
+            .unavailable_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        // Upstream picks one claim randomly "because there is no better
+        // heuristic" (map iteration order); the lowest index is as good.
+        for index in unavailable {
+            let claim = &s.claims[index];
+            let reserved = claim
+                .status
+                .as_ref()
+                .map(|st| st.reserved_for.as_slice())
+                .unwrap_or_default();
+            if reserved.is_empty() || reserved.len() == 1 && reserved[0].uid == pod.metadata.uid {
+                let mut claim = claim.clone();
+                if let Some(st) = claim.status.as_mut() {
+                    st.reserved_for.clear();
+                    st.allocation = None;
+                    st.devices.clear();
+                }
+                tracing::debug!(pod = %pod.metadata.name, claim = %claim.metadata.name, "Deallocation of ResourceClaim");
+                return match handle.update_resource_claim_status(&claim).await {
+                    Ok(_) => Status::new(
+                        Code::Unschedulable,
+                        vec!["deallocation of ResourceClaim completed".to_string()],
+                    ),
+                    Err(e) => Status::from_error(e.to_string()),
+                };
+            }
+        }
+        Status::new(
+            Code::Unschedulable,
+            vec!["still not schedulable".to_string()],
+        )
     }
 }
 

@@ -1352,18 +1352,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
-                        let reason = response
-                            .status
-                            .as_ref()
-                            .and_then(|s| {
-                                s.message
-                                    .as_ref()
-                                    .filter(|m| !m.is_empty())
-                                    .or(s.reason.as_ref())
-                            })
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| format!("Denied by webhook {}", webhook_name));
-                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(reason)));
+                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(
+                            webhook_match::webhook_denial_message(
+                                &webhook_name,
+                                response.status.as_ref(),
+                            ),
+                        )));
                     }
                 }
                 Err(e) => match failure_policy {
@@ -1925,20 +1919,15 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
                     // Check if request was denied
                     if !response.allowed {
-                        // K8s uses status.message first, then status.reason, then fallback
-                        let reason = response
-                            .status
-                            .as_ref()
-                            .and_then(|s| {
-                                s.message
-                                    .as_ref()
-                                    .filter(|m| !m.is_empty())
-                                    .or(s.reason.as_ref())
-                            })
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| format!("Denied by webhook {}", webhook.name));
-
-                        return Ok((AdmissionResponse::Deny(reason), object, should_reinvoke));
+                        // `ToStatusErr` (webhook/errors/statuserror.go:28-56).
+                        return Ok((
+                            AdmissionResponse::Deny(webhook_match::webhook_denial_message(
+                                &webhook.name,
+                                response.status.as_ref(),
+                            )),
+                            object,
+                            should_reinvoke,
+                        ));
                     }
 
                     // Apply patches. The call is observed once this is done
@@ -4906,7 +4895,12 @@ mod tests {
         handle.abort();
 
         match resp {
-            AdmissionResponse::Deny(reason) => assert_eq!(reason, "this webhook denies all pods"),
+            AdmissionResponse::Deny(reason) => {
+                assert!(
+                    reason.contains("\" denied the request: this webhook denies all pods"),
+                    "got {reason}"
+                )
+            }
             other => panic!("expected Deny, got {:?}", other),
         }
     }
@@ -4971,7 +4965,9 @@ mod tests {
             .unwrap();
         handle.abort();
 
-        assert!(matches!(resp, AdmissionResponse::Deny(ref r) if r == "no configmaps for you"));
+        assert!(
+            matches!(resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": no configmaps for you"))
+        );
     }
 
     /// Reproduces the conformance "waiting for webhook configuration to be
@@ -5071,7 +5067,7 @@ mod tests {
         handle.abort();
 
         assert!(
-            matches!(resp, AdmissionResponse::Deny(ref r) if r == "marker denied"),
+            matches!(resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": marker denied")),
             "webhook with namespaceSelector should fire for a marker in a label-matching namespace, got {:?}",
             resp
         );
@@ -5339,7 +5335,9 @@ mod tests {
             .unwrap();
         handle.abort();
 
-        assert!(matches!(resp, AdmissionResponse::Deny(ref r) if r == "attach not allowed"));
+        assert!(
+            matches!(resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": attach not allowed"))
+        );
     }
 
     #[tokio::test]
@@ -5404,7 +5402,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(create_resp, AdmissionResponse::Deny(ref r) if r == "CR rejected"));
+        assert!(
+            matches!(create_resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": CR rejected"))
+        );
 
         // UPDATE
         let update_resp = manager

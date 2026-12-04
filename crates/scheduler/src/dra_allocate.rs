@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use kubernetes_rs_common::resources::dra::{
     AllocationConfigSource, AllocationResult, DeviceAllocationConfiguration,
-    DeviceAllocationResult, DeviceRequestAllocationResult, ResourceClaim,
+    DeviceAllocationResult, DeviceRequestAllocationResult, DeviceToleration, ResourceClaim,
 };
 use kubernetes_rs_common::resources::Node;
 
@@ -18,6 +18,7 @@ use crate::dra_allocator::{
     kobj, Allocator, DeviceIndices, DeviceWithId, Req, Run, ALLOCATION_RESULTS_MAX_SIZE,
 };
 use crate::dra_constraints::DeviceId;
+use crate::dra_pools::Tier;
 use crate::dra_request::{create_node_selector, RequestAccessor, SelectedDevice};
 use crate::dra_selectors::RequestIndices;
 use kubernetes_rs_common::resources::dra::DeviceAllocationMode;
@@ -70,6 +71,9 @@ impl<'r> Run<'r> {
             self.timed_out = true;
             return Err("filter operation aborted: context deadline exceeded".to_string());
         }
+        // The incubating and experimental tiers differ from stable in how
+        // they back off from the allocation result size limit.
+        let incubating = self.alloc.tier != Tier::Stable;
         let claims = self.claims_to_allocate;
         if r.claim_index >= claims.len() {
             // Done! Without scoring the first solution is used.
@@ -79,13 +83,23 @@ impl<'r> Run<'r> {
         let claim = &claims[r.claim_index];
         if r.request_index >= claim.spec.devices.requests.len() {
             // Done with the claim, continue with the next one.
-            return self.allocate_one(
+            let result = self.allocate_one(
                 DeviceIndices {
                     claim_index: r.claim_index + 1,
                     ..Default::default()
                 },
                 false,
             );
+            if incubating && matches!(&result, Err(e) if is_max_size_exceeded(e)) {
+                // We don't need to propagate this further because this is not
+                // a fatal error. Retrying the claim under different
+                // circumstances may succeed if it uses subrequests and
+                // changing the allocation of some prior claim enables
+                // allocating a subrequest here which needs fewer devices
+                // (allocator_incubating.go:776-786).
+                return Ok(false);
+            }
+            return result;
         }
 
         // `r.sub_request_index` is zero unless the loop below is in the
@@ -98,6 +112,13 @@ impl<'r> Run<'r> {
         // the first subrequest, but not if we are already working on a
         // specific subrequest.
         if !allocate_sub_request && has_parent {
+            // Keep track of whether all attempts to do allocation with the
+            // subrequests result in the allocation result limit exceeded. If
+            // so, there is no need to make attempts with other devices in the
+            // previous request (if any), except when it is a firstAvailable
+            // request where some sub-requests need less devices than others
+            // (allocator_incubating.go:800-851).
+            let mut all_allocation_exceeded = true;
             let mut sub_request_index = 0;
             loop {
                 let next = RequestIndices {
@@ -106,11 +127,25 @@ impl<'r> Run<'r> {
                 };
                 if !self.request_data.contains_key(&next) {
                     // Past the end of the subrequests without finding a
-                    // solution -> give up.
+                    // solution -> give up. In the incubating tier, report the
+                    // size limit if that is what stopped every attempt.
+                    if incubating && all_allocation_exceeded {
+                        return Err(MAX_SIZE_EXCEEDED.to_string());
+                    }
                     return Ok(false);
                 }
                 r.sub_request_index = sub_request_index;
-                let success = self.allocate_one(r, true /* prevent infinite recursion */)?;
+                let success = match self.allocate_one(r, true /* prevent infinite recursion */) {
+                    // If we reached the allocation result limit, we can try
+                    // with the next subrequest if there is one. It might
+                    // request fewer devices, so it might succeed.
+                    Err(e) if incubating && is_max_size_exceeded(&e) => {
+                        sub_request_index += 1;
+                        continue;
+                    }
+                    other => other?,
+                };
+                all_allocation_exceeded = false;
                 // If allocation with a subrequest succeeds, return without
                 // attempting the remaining subrequests.
                 if success {
@@ -157,6 +192,11 @@ impl<'r> Run<'r> {
         let available =
             ALLOCATION_RESULTS_MAX_SIZE.saturating_sub(self.result[r.claim_index].len());
         if remaining > available {
+            if incubating {
+                // Return a special error so we can identify this situation in
+                // the callers and do more aggressive backtracking.
+                return Err(MAX_SIZE_EXCEEDED.to_string());
+            }
             // Don't return an error here since we want to keep searching for a
             // solution that works.
             return Ok(false);
@@ -181,7 +221,20 @@ impl<'r> Run<'r> {
                     ..Default::default()
                 },
                 allocate_sub_request,
-            )?;
+            );
+            if incubating {
+                // On an error or an incomplete result we need to backtrack.
+                // Depending on the situation we might be able to retry, so we
+                // make sure we deallocate (:899-905).
+                return match done {
+                    Ok(true) => Ok(true),
+                    other => {
+                        self.deallocate(rollback);
+                        other
+                    }
+                };
+            }
+            let done = done?;
             if !done {
                 // Backtrack.
                 self.deallocate(rollback);
@@ -236,7 +289,26 @@ impl<'r> Run<'r> {
                             ..r
                         },
                         allocate_sub_request,
-                    )?;
+                    );
+                    if incubating {
+                        // If we found a solution, we can stop.
+                        if matches!(done, Ok(true)) {
+                            return done;
+                        }
+                        // Otherwise we didn't find a solution, and we need to
+                        // deallocate so the temporary allocation is correct
+                        // for trying other devices.
+                        self.deallocate(rollback);
+                        // This might be that we reached the allocation
+                        // size limit; if so, it is caught further up the
+                        // stack and other subrequests are attempted
+                        // (:965-980).
+                        if let Err(e) = done {
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                    let done = done?;
 
                     // If we found a solution, then we can stop.
                     if done {
@@ -252,6 +324,46 @@ impl<'r> Run<'r> {
         // If we get here without finding a solution, then there is none.
         Ok(false)
     }
+}
+
+/// `errAllocationResultMaxSizeExceeded` (allocator_incubating.go:486-492): a
+/// special error that `allocate_one` returns when the number of allocated
+/// devices exceeds the maximum allowed, used by earlier invocations in the
+/// recursion to backtrack more aggressively.
+const MAX_SIZE_EXCEEDED: &str = "allocation max size exceeded";
+
+fn is_max_size_exceeded(e: &str) -> bool {
+    e == MAX_SIZE_EXCEEDED
+}
+
+/// `internalDeviceResult.lookupRequest(claim).tolerations()`
+/// (allocator_incubating.go:600-621).
+fn lookup_request_tolerations(
+    claim: &ResourceClaim,
+    d: &crate::dra_allocator::InternalDeviceResult<'_>,
+) -> Vec<DeviceToleration> {
+    let name = if d.parent_request.is_empty() {
+        &d.request
+    } else {
+        &d.parent_request
+    };
+    let Some(request) = claim.spec.devices.requests.iter().find(|r| &r.name == name) else {
+        return Vec::new();
+    };
+    if d.parent_request.is_empty() {
+        // No need to check sub-requests.
+        return request
+            .exactly
+            .as_ref()
+            .map(|e| e.tolerations.clone())
+            .unwrap_or_default();
+    }
+    request
+        .first_available
+        .iter()
+        .find(|s| s.name == d.request)
+        .map(|s| s.tolerations.clone())
+        .unwrap_or_default()
 }
 
 impl<'a> Allocator<'a> {
@@ -400,6 +512,13 @@ impl<'a> Allocator<'a> {
                             pool: d.id.pool.clone(),
                             device: d.id.device.clone(),
                             admin_access: d.admin_access,
+                            // The incubating tier records the tolerations of
+                            // the request in the result (:300).
+                            tolerations: if self.tier != Tier::Stable {
+                                lookup_request_tolerations(claim, d)
+                            } else {
+                                Vec::new()
+                            },
                             ..Default::default()
                         })
                         .collect(),
@@ -809,5 +928,89 @@ mod timeout_tests {
         assert!(e.deadline_exceeded, "{e}");
         // Without a deadline the same claim allocates.
         assert!(alloc.allocate(None, &claims).unwrap().is_some());
+    }
+
+    fn feature_set(incubating: bool) -> Features {
+        if incubating {
+            Features {
+                admin_access: true,
+                prioritized_list: true,
+                device_taints: true,
+                ..Features::default()
+            }
+        } else {
+            Features {
+                prioritized_list: true,
+                ..Features::default()
+            }
+        }
+    }
+
+    /// A subrequest that needs more devices than a result can hold is skipped
+    /// in favour of the next one (`errAllocationResultMaxSizeExceeded` in the
+    /// incubating tier, `return false` in stable): both end up with `big`'s
+    /// fallback.
+    #[test]
+    fn a_subrequest_beyond_the_result_limit_falls_back_to_the_next() {
+        let class: DeviceClass =
+            serde_json::from_value(json!({"metadata": {"name": "gpu"}, "spec": {}})).unwrap();
+        let devices: Vec<_> = (0..40).map(|i| json!({"name": format!("d{i}")})).collect();
+        let slices: Vec<ResourceSlice> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "s"},
+            "spec": {"driver": "d", "allNodes": true,
+                "pool": {"name": "p", "generation": 1, "resourceSliceCount": 1},
+                "devices": devices}
+        }))
+        .unwrap()];
+        let claims: Vec<ResourceClaim> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "c", "namespace": "ns"},
+            "spec": {"devices": {"requests": [{"name": "r", "firstAvailable": [
+                {"name": "big", "deviceClassName": "gpu", "allocationMode": "ExactCount", "count": 33},
+                {"name": "small", "deviceClassName": "gpu"}]}]}}
+        }))
+        .unwrap()];
+        let cl = One(Arc::new(class));
+        let cel = CelCache::default();
+        // Subrequests need DRAPrioritizedList, which only the incubating
+        // tier supports.
+        let alloc = Allocator::new(feature_set(true), HashSet::new(), &cl, &slices, &cel);
+        assert_eq!(alloc.tier, Tier::Incubating);
+        let r = alloc.allocate(None, &claims).unwrap().unwrap();
+        let results = &r[0].devices.results;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].request, "r/small");
+    }
+
+    /// The incubating tier copies the request's tolerations into the result.
+    #[test]
+    fn incubating_results_carry_the_request_tolerations() {
+        let class: DeviceClass =
+            serde_json::from_value(json!({"metadata": {"name": "gpu"}, "spec": {}})).unwrap();
+        let slices: Vec<ResourceSlice> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "s"},
+            "spec": {"driver": "d", "allNodes": true,
+                "pool": {"name": "p", "generation": 1, "resourceSliceCount": 1},
+                "devices": [{"name": "a", "taints": [{"key": "k", "effect": "None"}]}]}
+        }))
+        .unwrap()];
+        let claims: Vec<ResourceClaim> = vec![serde_json::from_value(json!({
+            "metadata": {"name": "c", "namespace": "ns"},
+            "spec": {"devices": {"requests": [{"name": "r", "exactly": {
+                "deviceClassName": "gpu",
+                "tolerations": [{"key": "other", "operator": "Exists"}]}}]}}
+        }))
+        .unwrap()];
+        let cl = One(Arc::new(class));
+        let cel = CelCache::default();
+        let alloc = Allocator::new(feature_set(true), HashSet::new(), &cl, &slices, &cel);
+        // The None-effect taint does not prevent allocation (unknown effects
+        // are ignored), and the toleration is recorded.
+        let r = alloc.allocate(None, &claims).unwrap().unwrap();
+        assert_eq!(r[0].devices.results[0].tolerations.len(), 1);
+        assert_eq!(r[0].devices.results[0].tolerations[0].key, "other");
+        // Stable (taints not considered, no tolerations recorded).
+        let stable = Allocator::new(Features::default(), HashSet::new(), &cl, &slices, &cel);
+        let r = stable.allocate(None, &claims).unwrap().unwrap();
+        assert!(r[0].devices.results[0].tolerations.is_empty());
     }
 }

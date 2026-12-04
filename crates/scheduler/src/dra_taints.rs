@@ -50,6 +50,19 @@ pub fn all_taints_tolerated(device: &Device, tolerations: &[DeviceToleration]) -
         .all(|taint| taint_tolerated(taint, tolerations))
 }
 
+/// `taintPreventsAllocation` (allocator_incubating.go:1202-1213): only known
+/// effects (NoExecute, NoSchedule) prevent allocation, others (including None)
+/// are ignored.
+pub fn taint_prevents_allocation(device: &Device, tolerations: &[DeviceToleration]) -> bool {
+    use kubernetes_rs_common::resources::dra::DeviceTaintEffect;
+    device.taints.iter().any(|taint| {
+        matches!(
+            taint.effect,
+            Some(DeviceTaintEffect::NoExecute) | Some(DeviceTaintEffect::NoSchedule)
+        ) && !taint_tolerated(taint, tolerations)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,6 +13,63 @@ use crate::conntrack::{
 use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
 
+/// The `ip_family` label of the (IPv4-only) proxier.
+const IP_FAMILY_LABEL: &str = "IPv4";
+
+/// The deferred latency observations of `syncProxyRules`
+/// (iptables/proxier.go:752-758), always as a full sync.
+fn observe_sync_latency(start: std::time::Instant) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    let secs = start.elapsed().as_secs_f64();
+    m.sync_proxy_rules_latency
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .observe(secs);
+    m.sync_full_proxy_rules_latency
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .observe(secs);
+}
+
+/// `IPTablesRestoreFailuresTotal` (proxier.go:1505) and the deferred latency
+/// observation of the failed sync.
+fn record_restore_failure(start: std::time::Instant) {
+    crate::serve_metrics::kube_proxy_metrics()
+        .iptables_restore_failures_total
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .inc();
+    observe_sync_latency(start);
+}
+
+/// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473).
+/// Upstream counts the rule lines written to each table's buffer; every sync
+/// here writes all of them, so both gauges carry the same value.
+fn record_rule_counts(nat: &str, filter: &str) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    for (table, text) in [("filter", filter), ("nat", nat)] {
+        let rules = text.lines().filter(|l| l.starts_with("-A ")).count() as f64;
+        m.iptables_rules_total
+            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .set(rules);
+        m.iptables_rules_last_sync
+            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .set(rules);
+    }
+}
+
+/// proxier.go:1519-1524.
+fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    m.sync_proxy_rules_no_local_endpoints_total
+        .with_label_values(&["internal", IP_FAMILY_LABEL])
+        .set(no_local.internal as f64);
+    m.sync_proxy_rules_no_local_endpoints_total
+        .with_label_values(&["external", IP_FAMILY_LABEL])
+        .set(no_local.external as f64);
+    crate::serve_metrics::set_to_current_time(
+        &m.sync_proxy_rules_last_timestamp
+            .with_label_values(&[IP_FAMILY_LABEL]),
+    );
+}
+
 /// KubeProxy manages service networking through iptables rules.
 ///
 /// Generic over the storage seam so the SAME proxy runs against either a real
@@ -186,6 +243,8 @@ impl<S: Storage> KubeProxy<S> {
     /// Sync all services and their endpoints
     pub async fn sync(&mut self) -> Result<()> {
         info!("Starting kube-proxy sync");
+        // `start := time.Now()` (iptables/proxier.go:735).
+        let sync_start = std::time::Instant::now();
 
         // Get all services
         let services: Vec<Service> = self
@@ -391,14 +450,16 @@ impl<S: Storage> KubeProxy<S> {
             services.len(),
             endpointslice_map.len()
         );
-        let (nat_rules, filter_rules) = self.iptables.build_proxier_rules(
-            &svc_port_map,
-            &ep_map,
-            &topology_labels,
-            &all_pods,
-            &self.node_name,
-        );
+        let (nat_rules, filter_rules, no_local_endpoints) =
+            self.iptables.build_proxier_rules_with_stats(
+                &svc_port_map,
+                &ep_map,
+                &topology_labels,
+                &all_pods,
+                &self.node_name,
+            );
         info!("Kube-proxy built {} bytes of NAT rules", nat_rules.len());
+        record_rule_counts(&nat_rules, &filter_rules);
 
         // Apply atomically via iptables-restore --noflush
         if let Err(e) = self.iptables.apply_nat_rules_atomic(&nat_rules) {
@@ -421,6 +482,8 @@ impl<S: Storage> KubeProxy<S> {
             // A best-effort fallback is not a successful atomic restore.
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
+            record_restore_failure(sync_start);
+            record_restore_failure(sync_start);
             return Err(e);
         }
 
@@ -428,6 +491,7 @@ impl<S: Storage> KubeProxy<S> {
         // (proxier.go:1056-1160), restored right after the nat table.
         if let Err(e) = self.iptables.apply_filter_rules_atomic(&filter_rules) {
             error!("Failed filter-table iptables-restore: {}", e);
+            record_restore_failure(sync_start);
             return Err(e);
         }
 
@@ -436,12 +500,20 @@ impl<S: Storage> KubeProxy<S> {
         // state, so a failed retry cannot masquerade as a successful no-op.
         self.last_sync_hash = current_hash;
 
+        // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
+        // last-sync timestamp are only updated after a successful restore.
+        record_sync_success(no_local_endpoints);
+
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
         self.sync_service_health(&services, &all_endpointslices);
 
         // iptables/proxier.go:1536-1539.
         self.reconcile_conntrack(&services, &all_endpointslices)
             .await;
+
+        // The deferred `SyncProxyRulesLatency` observation (:753-758); every
+        // sync here is a full one.
+        observe_sync_latency(sync_start);
 
         debug!("Kube-proxy sync completed");
         Ok(())
@@ -648,6 +720,7 @@ impl<S: Storage> Drop for KubeProxy<S> {
 
 #[cfg(test)]
 mod tests {
+    use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};
     use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
     use kubernetes_rs_common::resources::{Endpoint, EndpointConditions, EndpointSlice};
     use kubernetes_rs_common::types::ObjectMeta;
@@ -786,6 +859,62 @@ mod tests {
         let ips: Vec<&str> = entries.iter().map(|(ip, _, _)| ip.as_str()).collect();
         assert!(ips.contains(&"10.0.0.1"));
         assert!(ips.contains(&"10.0.0.2"));
+    }
+
+    /// The recording hooks of `syncProxyRules` land in the kube-proxy
+    /// collectors (pkg/proxy/metrics/metrics.go).
+    #[test]
+    fn sync_metrics_are_recorded() {
+        let m = crate::serve_metrics::kube_proxy_metrics();
+        record_rule_counts(
+            "*nat\n:A - [0:0]\n-A A -j B\n-A A -j C\nCOMMIT\n",
+            "*filter\n-A X -j DROP\nCOMMIT\n",
+        );
+        assert_eq!(
+            m.iptables_rules_total
+                .with_label_values(&["nat", IP_FAMILY_LABEL])
+                .get(),
+            2.0
+        );
+        assert_eq!(
+            m.iptables_rules_last_sync
+                .with_label_values(&["filter", IP_FAMILY_LABEL])
+                .get(),
+            1.0
+        );
+        record_sync_success(crate::proxier_rules::NoLocalEndpoints {
+            internal: 3,
+            external: 4,
+        });
+        assert_eq!(
+            m.sync_proxy_rules_no_local_endpoints_total
+                .with_label_values(&["external", IP_FAMILY_LABEL])
+                .get(),
+            4.0
+        );
+        assert!(
+            m.sync_proxy_rules_last_timestamp
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get()
+                > 1.0e9
+        );
+        let before = m
+            .iptables_restore_failures_total
+            .with_label_values(&[IP_FAMILY_LABEL])
+            .get();
+        record_restore_failure(std::time::Instant::now());
+        assert_eq!(
+            m.iptables_restore_failures_total
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get(),
+            before + 1
+        );
+        assert!(
+            m.sync_full_proxy_rules_latency
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get_sample_count()
+                >= 1
+        );
     }
 }
 

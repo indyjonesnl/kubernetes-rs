@@ -38,6 +38,20 @@ pub fn allocator_features() -> Features {
     }
 }
 
+/// The filter timeout in effect: `DynamicResourcesArgs.FilterTimeout`
+/// defaults to `DynamicResourcesFilterTimeoutDefault` (10s,
+/// kube-scheduler/config/v1/types.go:463) with `DRASchedulerFilterTimeout`
+/// (default on) and a non-positive value means none
+/// (dynamicresources.go:693).
+///
+/// Deviation: the profile's `filterTimeout` argument is not plumbed to the
+/// plugin object yet, so the default always applies.
+pub fn default_filter_timeout() -> Option<std::time::Duration> {
+    gate_enabled("DRASchedulerFilterTimeout")
+        .unwrap_or(false)
+        .then(|| std::time::Duration::from_secs(10))
+}
+
 /// The pre-fetched DeviceClasses, as the `DeviceClassLister` the allocator
 /// reads.
 #[derive(Default)]
@@ -60,6 +74,8 @@ pub struct AllocatorSetup {
     pub slices: Vec<ResourceSlice>,
     pub cel_cache: CelCache,
     pub available_counters: Arc<AvailableCounters>,
+    /// `pl.filterTimeout`, applied when `DRASchedulerFilterTimeout` is on.
+    pub filter_timeout: Option<std::time::Duration>,
 }
 
 impl AllocatorSetup {
@@ -76,6 +92,7 @@ impl AllocatorSetup {
             slices,
             cel_cache: CelCache::default(),
             available_counters: Arc::default(),
+            filter_timeout: None,
         }
     }
 
@@ -93,7 +110,7 @@ impl AllocatorSetup {
             &self.cel_cache,
         );
         allocator.available_counters = Arc::clone(&self.available_counters);
-        allocator.allocate(Some(node), claims)
+        allocator.allocate_with_timeout(Some(node), claims, self.filter_timeout)
     }
 }
 

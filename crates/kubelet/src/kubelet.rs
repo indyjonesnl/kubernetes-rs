@@ -508,7 +508,7 @@ pub struct Kubelet {
     reboot_event_recorded: std::sync::atomic::AtomicBool,
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
     /// Upstream: `Kubelet.runtimeState` (pkg/kubelet/runtime.go).
-    pub runtime_state: crate::runtime_state::RuntimeState,
+    pub runtime_state: Arc<crate::runtime_state::RuntimeState>,
     /// `Kubelet.recorder` for `recordNodeStatusEvent` (kubelet_node_status.go:632).
     pub node_event_recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
     pub sync_interval: Duration,
@@ -1185,10 +1185,28 @@ impl Kubelet {
         } else {
             kubernetes_service_host
         };
+        let runtime_state = Arc::new(crate::runtime_state::RuntimeState::new(
+            crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
+        ));
+        // `userns.MakeUserNsManager(klet, kubeCfg.UserNamespaces.IDsPerPod)`
+        // (`kubelet.go:1108-1116`). The kubelet config carries no
+        // `userNamespaces.idsPerPod` yet, so the default applies.
+        let userns_manager = crate::userns::UsernsManager::make(
+            Arc::new(crate::userns::KubeletUsernsHost {
+                root_dir: volume_dir.clone(),
+                runtime_state: runtime_state.clone(),
+                max_pods: crate::machine_info::MAX_PODS_DEFAULT as usize,
+            }),
+            None,
+            crate::userns::user_namespaces_support_enabled(),
+        )
+        .map_err(|e| anyhow::anyhow!("create user namespace manager: {e}"))?
+        .map(Arc::new);
         let runtime = CriContainerRuntime::connect(&socket, log_root)
             .await
             .map_err(|e| anyhow::anyhow!("connecting to CRI runtime at {socket}: {e}"))?
             .with_volumes(volumes)
+            .with_userns_manager(userns_manager)
             .with_event_recorder(storage.clone())
             .with_service_host(service_host, "443")
             .with_cluster_dns(&cluster_dns, &cluster_domain)
@@ -1234,9 +1252,7 @@ impl Kubelet {
             node_capacity_info,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
-            runtime_state: crate::runtime_state::RuntimeState::new(
-                crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
-            ),
+            runtime_state,
             node_event_recorder,
             sync_interval: Duration::from_secs(sync_interval_secs),
             eviction_root_dir,
@@ -3193,6 +3209,13 @@ impl Kubelet {
         // directory with a mounted volume (`kubelet_volumes.go:169`).
         self.runtime.cleanup_orphaned_pod_dirs(&live_pod_uids);
 
+        // `CleanupOrphanedPodUsernsAllocations(allPods, runningRuntimePods)`
+        // (`kubelet_pods.go:1294-1297`).
+        let uids: Vec<String> = live_pod_uids.iter().cloned().collect();
+        self.runtime
+            .cleanup_orphaned_userns_allocations(&uids)
+            .await;
+
         // Garbage-collect terminal pods (Succeeded/Failed) from storage.
         // K8s has a terminated-pod-gc-threshold (default 12500) and the kubelet
         // periodically cleans up terminal pods. This prevents accumulation of
@@ -3833,6 +3856,9 @@ impl Kubelet {
             // them (`kubelet.go:2364`, `WaitForUnmount`). An error is retried
             // by the next sync, as upstream's pod worker retries.
             self.volume_manager.wait_for_unmount(pod).await?;
+
+            // `kl.usernsManager.Release(pod.UID)` (`kubelet.go:2404`).
+            self.runtime.release_userns(pod_uid);
 
             let has_finalizers = pod
                 .metadata

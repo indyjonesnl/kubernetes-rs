@@ -41,6 +41,7 @@ mod csi_fake;
 mod dirs_unit;
 mod ephemeral_containers_test;
 mod etc_hosts_hostaliases_test;
+mod eviction_notifier;
 mod eviction_test;
 mod graceful_shutdown_wiring;
 mod hosts_file_test;

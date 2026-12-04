@@ -533,6 +533,18 @@ mod tests {
         );
     }
 
+    // delete.go:420-430: Status.details.uid, else metadata.uid.
+    #[test]
+    fn delete_response_uid_reads_status_details_or_metadata() {
+        let status = serde_json::json!({"kind":"Status","details":{"name":"a","uid":"u-1"}});
+        assert_eq!(delete_response_uid(&status).as_deref(), Some("u-1"));
+        let obj = serde_json::json!({"kind":"Pod","metadata":{"name":"a","uid":"u-2"}});
+        assert_eq!(delete_response_uid(&obj).as_deref(), Some("u-2"));
+        // A Status without details falls through to metadata (none): no UID.
+        let bare = serde_json::json!({"kind":"Status","status":"Success"});
+        assert_eq!(delete_response_uid(&bare), None);
+    }
+
     // builder.go visitorResult / visitByPaths / visitBySelector argument errors.
     #[test]
     fn validate_inputs_matches_the_builder() {

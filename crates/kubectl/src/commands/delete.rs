@@ -620,6 +620,23 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     Ok(())
 }
 
+/// `uidMap[resourceLocation]` of `DeleteResult` (delete.go:420-430): a `Status`
+/// response with `details` carries the UID in `details.uid`, any other object in
+/// `metadata.uid`.
+pub fn delete_response_uid(response: &serde_json::Value) -> Option<String> {
+    let is_status = response.get("kind").and_then(|k| k.as_str()) == Some("Status");
+    if is_status && response.get("details").is_some_and(|d| !d.is_null()) {
+        return response
+            .pointer("/details/uid")
+            .and_then(|u| u.as_str())
+            .map(String::from);
+    }
+    response
+        .pointer("/metadata/uid")
+        .and_then(|u| u.as_str())
+        .map(String::from)
+}
+
 /// Delete one object; `Ok(None)` when it was NotFound and ignored. Returns the
 /// object's API path (for `--wait`) otherwise.
 async fn delete_one(
@@ -654,11 +671,7 @@ async fn delete_one(
         None
     };
     // `uidMap[resourceLocation] = metadata.uid` from the delete response.
-    let uid = response
-        .as_ref()
-        .and_then(|r| r.pointer("/metadata/uid"))
-        .and_then(|u| u.as_str())
-        .map(String::from);
+    let uid = response.as_ref().and_then(delete_response_uid);
     Ok(Some((
         crate::ops::build_path(mapping, ns.as_deref(), Some(name)),
         uid,

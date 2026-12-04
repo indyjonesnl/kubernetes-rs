@@ -405,7 +405,7 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
                 .into_iter()
                 .find(|c| c.spec.group == r.group && c.spec.names.plural == r.resource)
             else {
-                return Vec::new();
+                return builtin_equivalents(r);
             };
             crd.spec
                 .versions
@@ -438,17 +438,148 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
         std::result::Result<serde_json::Value, String>,
     > {
         Box::pin(async move {
-            let crd = self
+            let Some(crd) = self
                 .crds()
                 .await
                 .into_iter()
                 .find(|c| c.spec.group == to.group && c.spec.names.kind == to.kind)
-                .ok_or_else(|| format!("unable to convert to {}: unknown kind", to.kind))?;
+            else {
+                return builtin_convert(object, to);
+            };
             let cr: CustomResource = serde_json::from_value(object).map_err(|e| e.to_string())?;
             let out = convert_custom_resource(&crd, cr, &to.version, &self.storage)
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(out).map_err(|e| e.to_string())
         })
+    }
+}
+
+/// Built-in resources whose served versions share one schema, so the
+/// equivalent version is the same object under another `apiVersion`
+/// (upstream converts through the scheme's generated conversion functions,
+/// which for these types are field-for-field). Versions whose schemas differ
+/// (autoscaling v1/v2 HPA, resource.k8s.io v1/v1alpha3, ...) are left out:
+/// without a real conversion they stay Exact rather than send a mangled object.
+const SAME_SCHEMA_BUILTINS: &[(&str, &str)] = &[
+    (
+        "admissionregistration.k8s.io",
+        "validatingadmissionpolicies",
+    ),
+    (
+        "admissionregistration.k8s.io",
+        "validatingadmissionpolicybindings",
+    ),
+    ("admissionregistration.k8s.io", "mutatingadmissionpolicies"),
+    (
+        "admissionregistration.k8s.io",
+        "mutatingadmissionpolicybindings",
+    ),
+    ("certificates.k8s.io", "clustertrustbundles"),
+];
+
+/// `EquivalentResourcesFor` + `KindFor` for the allow-listed built-ins, from
+/// the served group versions.
+fn builtin_equivalents(
+    r: &kubernetes_rs_common::admission::GroupVersionResource,
+) -> Vec<(
+    kubernetes_rs_common::admission::GroupVersionResource,
+    kubernetes_rs_common::admission::GroupVersionKind,
+)> {
+    use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+    if !SAME_SCHEMA_BUILTINS.contains(&(r.group.as_str(), r.resource.as_str())) {
+        return Vec::new();
+    }
+    kubernetes_rs_discovery::registered_kinds()
+        .into_iter()
+        .filter(|k| {
+            k.subresource.is_empty()
+                && k.group == r.group
+                && k.resource == r.resource
+                && k.version != r.version
+        })
+        .map(|k| {
+            (
+                GroupVersionResource {
+                    group: k.group.clone(),
+                    version: k.version.clone(),
+                    resource: k.resource.clone(),
+                },
+                GroupVersionKind {
+                    group: k.kind_group,
+                    version: k.kind_version,
+                    kind: k.kind,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Convert an allow-listed built-in by rewriting its `apiVersion`.
+fn builtin_convert(
+    mut object: serde_json::Value,
+    to: &kubernetes_rs_common::admission::GroupVersionKind,
+) -> std::result::Result<serde_json::Value, String> {
+    let known = kubernetes_rs_discovery::registered_kinds()
+        .into_iter()
+        .any(|k| {
+            k.subresource.is_empty()
+                && k.kind_group == to.group
+                && k.kind_version == to.version
+                && k.kind == to.kind
+                && SAME_SCHEMA_BUILTINS.contains(&(k.group.as_str(), k.resource.as_str()))
+        });
+    if !known {
+        return Err(format!("unable to convert to {}: unknown kind", to.kind));
+    }
+    let api_version = if to.group.is_empty() {
+        to.version.clone()
+    } else {
+        format!("{}/{}", to.group, to.version)
+    };
+    object["apiVersion"] = serde_json::Value::String(api_version);
+    Ok(object)
+}
+
+#[cfg(test)]
+mod equivalence_tests {
+    use super::*;
+    use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+
+    #[test]
+    fn built_in_equivalents_are_other_served_versions_of_same_schema_types() {
+        let r = GroupVersionResource {
+            group: "admissionregistration.k8s.io".into(),
+            version: "v1".into(),
+            resource: "validatingadmissionpolicies".into(),
+        };
+        let eq = builtin_equivalents(&r);
+        assert!(eq
+            .iter()
+            .all(|(g, k)| g.version != "v1" && k.kind == "ValidatingAdmissionPolicy"));
+        // pods have no other version.
+        let pods = GroupVersionResource {
+            group: String::new(),
+            version: "v1".into(),
+            resource: "pods".into(),
+        };
+        assert!(builtin_equivalents(&pods).is_empty());
+        if let Some((_, k)) = eq.first() {
+            let out = builtin_convert(
+                serde_json::json!({"apiVersion": "admissionregistration.k8s.io/v1", "kind": k.kind}),
+                k,
+            )
+            .unwrap();
+            assert_eq!(
+                out["apiVersion"],
+                format!("admissionregistration.k8s.io/{}", k.version)
+            );
+        }
+        let bad = GroupVersionKind {
+            group: String::new(),
+            version: "v1".into(),
+            kind: "Pod".into(),
+        };
+        assert!(builtin_convert(serde_json::json!({}), &bad).is_err());
     }
 }

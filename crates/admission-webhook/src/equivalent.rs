@@ -136,6 +136,31 @@ pub async fn match_equivalent(
     None
 }
 
+/// `VersionedAttributes.ConvertToGVK` for the object and the old object.
+pub async fn convert_objects(
+    eq: &EquivalentMatch,
+    object: Option<&Value>,
+    old_object: Option<&Value>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    let provider = equivalence_provider().ok_or("no equivalence provider")?;
+    let mut out = [None, None];
+    for (slot, o) in out.iter_mut().zip([object, old_object]) {
+        if let Some(v) = o {
+            *slot = Some(provider.convert(v.clone(), &eq.gvk).await?);
+        }
+    }
+    let [new, old] = out;
+    Ok((new, old))
+}
+
+/// Convert `object` back to `to` (the request's own kind) after a mutating
+/// webhook patched its equivalent version (`ConvertVersionedAttributes`
+/// back to the request GVK at the end of `Dispatch`).
+pub async fn convert_back(object: Value, to: &GroupVersionKind) -> Result<Value, String> {
+    let provider = equivalence_provider().ok_or("no equivalence provider")?;
+    provider.convert(object, to).await
+}
+
 /// `matchesResourceRules` (policy/matching/matching.go): the rules of a
 /// `NamedRuleWithOperations` list (as JSON), each honouring `resourceNames`,
 /// first against the request's own resource and, when `matchPolicy` is

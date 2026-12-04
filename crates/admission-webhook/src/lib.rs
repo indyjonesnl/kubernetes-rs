@@ -1234,41 +1234,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 .resource
                                 .split_once('/')
                                 .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string());
-                            let converted = match equivalent::equivalence_provider() {
-                                Some(p) => {
-                                    let mut out = Vec::new();
-                                    let mut err = None;
-                                    for o in [object.as_ref(), old_object.as_ref()] {
-                                        match o {
-                                            None => out.push(None),
-                                            Some(v) => match p.convert(v.clone(), &eq.gvk).await {
-                                                Ok(c) => out.push(Some(c)),
-                                                Err(e) => {
-                                                    err = Some(e);
-                                                    break;
-                                                }
-                                            },
-                                        }
-                                    }
-                                    err.map_or(Ok(out), Err)
-                                }
-                                None => Err("no equivalence provider".to_string()),
-                            };
+                            let converted = equivalent::convert_objects(
+                                &eq,
+                                object.as_ref(),
+                                old_object.as_ref(),
+                            )
+                            .await;
                             match converted {
-                                Ok(mut c) => {
-                                    let old = c.pop().flatten();
-                                    let new = c.pop().flatten();
-                                    (
-                                        eq.gvk,
-                                        GroupVersionResource {
-                                            group: eq.gvr.group,
-                                            version: eq.gvr.version,
-                                            resource: eq_resource,
-                                        },
-                                        new,
-                                        old,
-                                    )
-                                }
+                                Ok((new, old)) => (
+                                    eq.gvk,
+                                    GroupVersionResource {
+                                        group: eq.gvr.group,
+                                        version: eq.gvr.version,
+                                        resource: eq_resource,
+                                    },
+                                    new,
+                                    old,
+                                ),
                                 Err(e) => {
                                     // `ErrCallingWebhook` "could not create
                                     // admission objects": failurePolicy applies.
@@ -1639,9 +1621,24 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         .count();
                     let webhook_uid =
                         format!("{}/{}/{}", config.metadata.name, webhook.name, duplicates);
-                    // Check if this webhook applies to this request
+                    // `ShouldCallHook` (generic/webhook.go): exact match, else
+                    // matchPolicy Equivalent through the other served versions.
+                    let mut equivalent_match: Option<equivalent::EquivalentMatch> = None;
                     if !self.webhook_matches(&webhook.rules, operation, gvk, gvr, namespace) {
-                        continue;
+                        if let Some(provider) = equivalent::equivalence_provider() {
+                            equivalent_match = equivalent::match_equivalent(
+                                provider.as_ref(),
+                                &webhook.rules,
+                                webhook.match_policy.as_ref(),
+                                operation,
+                                gvr,
+                                namespace,
+                            )
+                            .await;
+                        }
+                        if equivalent_match.is_none() {
+                            continue;
+                        }
                     }
 
                     // Check namespaceSelector for mutating webhooks
@@ -1832,10 +1829,67 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         (gvr.clone(), None)
                     };
 
+                    // `CreateAdmissionObjects`: an equivalent match sends the
+                    // object converted to the matched version; requestKind /
+                    // requestResource stay the original. The patch is applied to
+                    // that version and converted back (see below).
+                    let mut eq_object: Option<Value> = None;
+                    let (req_kind, req_resource, req_object, req_old) = match &equivalent_match {
+                        None => (
+                            gvk.clone(),
+                            wire_gvr.clone(),
+                            object.clone(),
+                            old_object.clone(),
+                        ),
+                        Some(eq) => {
+                            match equivalent::convert_objects(
+                                eq,
+                                object.as_ref(),
+                                old_object.as_ref(),
+                            )
+                            .await
+                            {
+                                Ok((new, old)) => {
+                                    eq_object = new.clone();
+                                    let r = eq
+                                        .gvr
+                                        .resource
+                                        .split_once('/')
+                                        .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string());
+                                    (
+                                        eq.gvk.clone(),
+                                        GroupVersionResource {
+                                            group: eq.gvr.group.clone(),
+                                            version: eq.gvr.version.clone(),
+                                            resource: r,
+                                        },
+                                        new,
+                                        old,
+                                    )
+                                }
+                                Err(e) => {
+                                    // `ErrCallingWebhook` "could not create admission
+                                    // objects": failurePolicy applies.
+                                    if matches!(webhook.failure_policy, Some(FailurePolicy::Ignore))
+                                    {
+                                        warn!(
+                                            "Failed calling webhook, failing open {}: could not create admission objects: {e}",
+                                            webhook.name
+                                        );
+                                        continue;
+                                    }
+                                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                                        "failed calling webhook \"{}\": could not create admission objects: {e}",
+                                        webhook.name
+                                    )));
+                                }
+                            }
+                        }
+                    };
                     let request = AdmissionReviewRequest {
                         uid: uuid::Uuid::new_v4().to_string(),
-                        kind: gvk.clone(),
-                        resource: wire_gvr.clone(),
+                        kind: req_kind,
+                        resource: req_resource,
                         sub_resource: sub_resource.clone(),
                         request_kind: Some(gvk.clone()),
                         request_resource: Some(wire_gvr),
@@ -1844,8 +1898,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         namespace: namespace.map(|s| s.to_string()),
                         operation: operation.clone(),
                         user_info: user_info.clone(),
-                        object: object.clone(),
-                        old_object: old_object.clone(),
+                        object: req_object,
+                        old_object: req_old,
                         dry_run: if dry_run { Some(true) } else { None },
                         options: None,
                     };
@@ -2083,14 +2137,38 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             },
                         )?;
 
-                        // Apply patches to object
-                        if let Some(ref mut obj) = object {
+                        // Apply patches to the matched version's object (the
+                        // converted copy for an equivalent match, else the
+                        // object itself).
+                        let target = if equivalent_match.is_some() {
+                            &mut eq_object
+                        } else {
+                            &mut object
+                        };
+                        if let Some(obj) = target.as_mut() {
                             for patch in &patches {
                                 apply_json_patch(obj, patch).map_err(|e| (e, None))?;
                             }
                         }
                         Ok(patches)
                     })();
+                    // Back to the request's version
+                    // (`ConvertVersionedAttributes` to the request GVK).
+                    if let (Some(_), Ok(p), Some(eqo)) =
+                        (&equivalent_match, &patch_outcome, eq_object.take())
+                    {
+                        if !p.is_empty() {
+                            match equivalent::convert_back(eqo, gvk).await {
+                                Ok(back) => object = Some(back),
+                                Err(e) => {
+                                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                                        "failed converting {} back to {}: {e}",
+                                        webhook.name, gvk.version
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     let patches = match patch_outcome {
                         Ok(p) => p,
                         Err((e, calling_webhook_code)) => {
@@ -5358,6 +5436,115 @@ mod tests {
         assert!(matches!(delete_resp, AdmissionResponse::Deny(_)));
 
         handle.abort();
+    }
+
+    /// Test provider: `example.com/foos` is served as v1 and v2; conversion
+    /// rewrites `apiVersion`.
+    struct FoosV1V2;
+    impl equivalent::EquivalenceProvider for FoosV1V2 {
+        fn equivalents<'a>(
+            &'a self,
+            r: &'a GroupVersionResource,
+        ) -> equivalent::EquivFuture<'a, Vec<(GroupVersionResource, GroupVersionKind)>> {
+            let out = if r.group == "example.com" && r.resource == "foos" {
+                ["v1", "v2"]
+                    .iter()
+                    .filter(|v| **v != r.version)
+                    .map(|v| {
+                        (
+                            GroupVersionResource {
+                                group: r.group.clone(),
+                                version: v.to_string(),
+                                resource: r.resource.clone(),
+                            },
+                            GroupVersionKind {
+                                group: r.group.clone(),
+                                version: v.to_string(),
+                                kind: "Foo".into(),
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move { out })
+        }
+        fn convert<'a>(
+            &'a self,
+            mut o: Value,
+            to: &'a GroupVersionKind,
+        ) -> equivalent::EquivFuture<'a, std::result::Result<Value, String>> {
+            o["apiVersion"] = json!(format!("{}/{}", to.group, to.version));
+            Box::pin(async move { Ok(o) })
+        }
+    }
+
+    /// matchPolicy Equivalent (generic/webhook.go ShouldCallHook): a v1 request
+    /// reaches a mutating webhook registered for v2; the patch is applied to the
+    /// v2 object and the result is converted back to v1.
+    #[tokio::test]
+    async fn test_mutating_webhook_matches_equivalent_version_and_converts_back() {
+        use base64::Engine;
+        equivalent::set_equivalence_provider(Arc::new(FoosV1V2));
+        let patch = json!([{"op": "add", "path": "/metadata/labels", "value": {"m": "1"}}]);
+        let resp = AdmissionReviewResponse {
+            uid: String::new(),
+            allowed: true,
+            status: None,
+            patch: Some(
+                base64::engine::general_purpose::STANDARD.encode(patch.to_string().as_bytes()),
+            ),
+            patch_type: Some("JSONPatch".to_string()),
+            audit_annotations: None,
+            warnings: None,
+        };
+        let (url, handle) = spawn_webhook_server(resp).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let mut rule = cr_rule();
+        rule.rule.api_versions = vec!["v2".into()];
+        storage
+            .create(
+                "/registry/mutatingwebhookconfigurations/eq",
+                &make_mutating_config("eq", &url, rule),
+            )
+            .await
+            .unwrap();
+        let manager = AdmissionWebhookManager::new(storage);
+        let gvk = GroupVersionKind {
+            group: "example.com".into(),
+            version: "v1".into(),
+            kind: "Foo".into(),
+        };
+        let gvr = GroupVersionResource {
+            group: "example.com".into(),
+            version: "v1".into(),
+            resource: "foos".into(),
+        };
+        let user = UserInfo {
+            username: "a".into(),
+            uid: "1".into(),
+            groups: vec![],
+        };
+        let obj = json!({"apiVersion": "example.com/v1", "kind": "Foo", "metadata": {"name": "f"}});
+        let (r, mutated) = manager
+            .run_mutating_webhooks(
+                &Operation::Create,
+                &gvk,
+                &gvr,
+                Some("default"),
+                "f",
+                Some(obj),
+                None,
+                &user,
+            )
+            .await
+            .unwrap();
+        handle.abort();
+        assert!(r.is_allowed());
+        let m = mutated.expect("mutated");
+        assert_eq!(m["metadata"]["labels"]["m"], "1");
+        assert_eq!(m["apiVersion"], "example.com/v1");
     }
 
     #[tokio::test]

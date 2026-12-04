@@ -729,6 +729,23 @@ impl IptablesManager {
         }
     }
 
+    /// The sysctl work `NewProxier` does before its `initOnly` return
+    /// (iptables/proxier.go:236-246): only `route_localnet=1`, and only when
+    /// localhost NodePorts are enabled (`EnsureSysctl`, pkg/proxy/util/utils.go).
+    /// A write failure is returned, as upstream returns the error, so
+    /// `--init-only` exits non-zero. No bridge sysctls and no modprobe: upstream
+    /// has neither.
+    pub fn init_only_sysctls(&self) -> Result<()> {
+        if !self.localhost_nodeports() {
+            return Ok(());
+        }
+        let sysctl = "/proc/sys/net/ipv4/conf/all/route_localnet";
+        info!("Setting route_localnet=1 to allow node-ports on localhost");
+        std::fs::write(sysctl, "1")
+            .map_err(|e| anyhow::anyhow!("can't set sysctl {sysctl}: {e}"))?;
+        Ok(())
+    }
+
     /// Initialize iptables chains and jump rules
     pub fn initialize(&self) -> Result<()> {
         info!("Initializing iptables chains for kube-proxy");

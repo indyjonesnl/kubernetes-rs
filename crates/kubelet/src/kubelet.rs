@@ -5863,7 +5863,7 @@ impl Kubelet {
                             // the per-sync readiness status through the generator
                             // over the re-read pod.
                             if new_pod.status.is_some() {
-                                new_pod.status = Some(Self::running_branch_api_status(
+                                let mut status = Self::running_branch_api_status(
                                     &new_pod,
                                     RunningBranchInput {
                                         container_statuses,
@@ -5875,7 +5875,17 @@ impl Kubelet {
                                         pod_ips: pod_i_ps,
                                         now: chrono::Utc::now(),
                                     },
-                                ));
+                                );
+                                // `determinePodResizeStatus(pod, podIsTerminal)`
+                                // (kubelet_pods.go:1875, :1965): a Running pod
+                                // is not terminal, so its resize conditions are
+                                // appended after the generated ones, as the
+                                // generator does for the other write sites.
+                                status.conditions.get_or_insert_with(Vec::new).extend(
+                                    self.resize
+                                        .resize_conditions_for_status(&new_pod.metadata.uid, false),
+                                );
+                                new_pod.status = Some(status);
                             }
 
                             // Skip update if status hasn't changed — avoids unnecessary
@@ -6912,6 +6922,9 @@ impl Kubelet {
                 qos_class: prior.and_then(|s| s.qos_class.clone()),
                 start_time: preserved_start_time(prior.and_then(|s| s.start_time), now),
                 should_evict: None,
+                // Filled in by the caller, which owns the resize lifecycle
+                // (`determinePodResizeStatus`, kubelet_pods.go:1965).
+                resize_conditions: Vec::new(),
             },
         )
     }

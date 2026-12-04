@@ -56,7 +56,7 @@ finds.
 | selectable-fields (field label whitelist, `ToSelectableFields`) | P1 | done |
 | kubelet config | - | PR #4733 (`conformance/kubelet-config/`); move under here after it merges |
 | API error responses (`metav1.Status`) | P0 | done (`api-errors/`, ~1,470 cases, 245 pinned live-helper divergences) |
-| API defaulting | P0 | next |
+| API defaulting | P0 | done (`defaulting/`, ~400 cases, 0 pinned divergences, 6 bug groups fixed) |
 | CRD structural schema (prune, default, list-type, validate decision) | P1 | done (`crd/`, 195 cases, 0 pinned) |
 | CRD schema validation exact error text (`ValidateCustomResource`, formats, combinators) | P1 | done (`crdvalidate/`, 6843 cases, 0 pinned, 16 Go panics skipped) |
 | CRD schema validation on UPDATE with ratcheting (`ValidateCustomResourceUpdate`, `CorrelatedObject`) | P1 | done (`crdratchet/`, 4156 cases, 0 pinned) |

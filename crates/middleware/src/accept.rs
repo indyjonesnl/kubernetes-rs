@@ -114,13 +114,25 @@ pub fn parse_accept(header: &str) -> Vec<AcceptClause> {
         }
         accept.push(a);
     }
-    // Insertion sort with `less`, as `sort.Sort` does for fewer than 13 items.
-    for i in 1..accept.len() {
-        let mut j = i;
-        while j > 0 && less(&accept[j], &accept[j - 1]) {
-            accept.swap(j, j - 1);
-            j -= 1;
+    // `sort.Sort` runs a plain insertion sort for up to 12 elements
+    // (`insertionSort` in zsortinterface.go), which is where `less`'s quirks
+    // are observable; keep it for those. A larger, client-controlled header
+    // gets a stable O(n log n) sort on the same (q desc, concrete type,
+    // concrete subtype) ordering, so it cannot burn quadratic CPU.
+    if accept.len() <= 12 {
+        for i in 1..accept.len() {
+            let mut j = i;
+            while j > 0 && less(&accept[j], &accept[j - 1]) {
+                accept.swap(j, j - 1);
+                j -= 1;
+            }
         }
+    } else {
+        accept.sort_by(|a, b| {
+            b.q.total_cmp(&a.q)
+                .then_with(|| (a.typ == "*").cmp(&(b.typ == "*")))
+                .then_with(|| (a.sub == "*").cmp(&(b.sub == "*")))
+        });
     }
     accept
 }
@@ -368,6 +380,17 @@ mod tests {
         assert_eq!(parse_accept("application/json;q=abc")[0].q, 0.0);
         // Three path parts: dropped.
         assert_eq!(parse_accept("a/b/c").len(), 0);
+    }
+
+    #[test]
+    fn a_long_header_is_sorted_by_q_without_quadratic_work() {
+        // 5000 clauses; the q=1 Table clause is last and must still win.
+        let mut h = String::new();
+        for i in 0..5000 {
+            h.push_str(&format!("application/json;q=0.{};x=y,", 1 + i % 9));
+        }
+        h.push_str("application/json;as=Table;v=v1;g=meta.k8s.io");
+        assert!(wants_table(&h));
     }
 
     #[test]

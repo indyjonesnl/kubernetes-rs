@@ -15,6 +15,29 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
+/// See the layer above: any non-read request that touches a
+/// `validatingwebhookconfigurations` / `mutatingwebhookconfigurations` path
+/// drops the cached configurations once the handler has written.
+async fn invalidate_webhook_config_cache(
+    State(state): State<Arc<ApiServerState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let touches = !matches!(
+        req.method(),
+        &axum::http::Method::GET | &axum::http::Method::HEAD
+    ) && {
+        let p = req.uri().path();
+        p.contains("/validatingwebhookconfigurations")
+            || p.contains("/mutatingwebhookconfigurations")
+    };
+    let resp = next.run(req).await;
+    if touches {
+        state.webhook_manager.invalidate_configurations();
+    }
+    resp
+}
+
 /// Serve the `/apis` discovery document, then (for the aggregated
 /// `apidiscovery.k8s.io/v2` inline-resources format) inline each
 /// aggregated/extension API group's resources.
@@ -3039,6 +3062,13 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             state.clone(),
             handlers::aggregator::legacy_api_proxy,
         ));
+        // A write to a webhook configuration invalidates the admission
+        // webhook configuration cache at once, so the next request sees it
+        // without waiting for the cache's watch event.
+        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            invalidate_webhook_config_cache,
+        ));
         // WithAuthorization is the innermost filter: after authentication,
         // audit, impersonation and priority-and-fairness, around the handler
         // (server/config.go:1015-1043).
@@ -3141,6 +3171,13 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
             state.clone(),
             handlers::aggregator::legacy_api_proxy,
+        ));
+        // A write to a webhook configuration invalidates the admission
+        // webhook configuration cache at once, so the next request sees it
+        // without waiting for the cache's watch event.
+        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            invalidate_webhook_config_cache,
         ));
         // WithAuthorization is the innermost filter: after authentication,
         // audit, impersonation and priority-and-fairness, around the handler

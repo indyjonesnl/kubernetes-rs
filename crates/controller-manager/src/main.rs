@@ -801,11 +801,20 @@ async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here `/healthz` and `/metrics`).
+    // and the listed paths of the mux (here `/healthz`, `/metrics` and, with `ComponentFlagz`, `/flagz`).
+    //
+    // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
+    // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
+    let mut listed_paths = vec!["/healthz".to_string(), "/metrics".to_string()];
+    if kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+    ) {
+        listed_paths.push("/flagz".to_string());
+    }
     let app =
         kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
             kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(vec!["/healthz".to_string(), "/metrics".to_string()])
+                .with_listed_paths(listed_paths)
         });
     component
         .serve(app)

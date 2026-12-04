@@ -35,10 +35,13 @@ pub use memory::MemoryStorage;
 pub use event_bus::EventBus;
 
 // Re-export the unified event recorder
-pub use event_recorder::EventRecorder;
+pub use event_recorder::{EventDetails, EventRecorder};
 
 // Re-export work queue types
 pub use workqueue::{extract_key, WorkQueue, WorkQueueConfig, RECONCILE_ALL_SENTINEL};
+
+// Re-export the etcd TLS client configuration type.
+pub use etcd::EtcdTlsConfig;
 
 // Re-export RhinoStorage when sqlite or redis features are enabled
 #[cfg(feature = "sqlite")]
@@ -1251,6 +1254,9 @@ pub enum StorageConfig {
     Etcd {
         /// Etcd endpoint URLs (e.g. `["http://localhost:2379"]`).
         endpoints: Vec<String>,
+        /// Client TLS configuration from `--etcd-certfile` / `--etcd-keyfile` /
+        /// `--etcd-cafile`; `None` connects without TLS.
+        tls: Option<etcd::EtcdTlsConfig>,
     },
     /// Use an embedded SQLite database via rhino (requires `sqlite` feature).
     #[cfg(feature = "sqlite")]
@@ -1322,10 +1328,11 @@ impl StorageBackend {
         etcd_compaction_interval: std::time::Duration,
     ) -> Result<Self> {
         match config {
-            StorageConfig::Etcd { endpoints } => {
+            StorageConfig::Etcd { endpoints, tls } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
                     endpoints,
                     etcd_compaction_interval,
+                    tls,
                 )
                 .await?;
                 Ok(StorageBackend::Etcd(storage))

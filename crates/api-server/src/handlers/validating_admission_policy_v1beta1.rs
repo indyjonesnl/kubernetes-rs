@@ -190,7 +190,15 @@ pub async fn list_validating_admission_policies(
         &params,
     )
     .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1beta1",
+            "ValidatingAdmissionPolicy",
+        ),
+    )?;
 
     let mut list = List::new("ValidatingAdmissionPolicyList", SERVED_API_VERSION, items);
     list.metadata.resource_version = Some(
@@ -347,7 +355,15 @@ pub async fn list_validating_admission_policy_bindings(
             &params,
         )
         .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1beta1",
+            "ValidatingAdmissionPolicyBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "ValidatingAdmissionPolicyBindingList",

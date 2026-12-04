@@ -7,7 +7,10 @@
 //! Add a new test file as `tests/it/<name>.rs` plus a `mod <name>;` line
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
+mod anonymous_auth_disabled;
+mod audiences_filter;
 mod auth_unauthorized_status;
+mod authentication_metrics_client_cert_expiration;
 mod authentication_metrics_test;
 mod authentication_metrics_wiring;
 mod body_limit_mw;
@@ -18,11 +21,19 @@ mod filter_latency;
 mod gzip_response;
 mod healthz_handler;
 mod hsts_filter;
+mod http2_connection_close;
+mod http_logging_chain;
 mod legacy_token_observations;
 mod lifecycle_filters;
 mod lifecycle_signals;
 mod mw_unit;
 mod retry_after_filter;
 mod secure_serving;
+mod secure_serving_sni_ip;
+mod token_auth_file;
 mod upstream_golden;
 mod warning_request_recorder;
+
+/// Serializes the tests that read or flip the process-global
+/// `UnauthenticatedHTTP2DOSMitigation` gate (read per request, like upstream).
+pub(crate) static HTTP2_DOS_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());

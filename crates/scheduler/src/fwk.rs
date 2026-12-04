@@ -534,6 +534,16 @@ pub trait Handle: Send + Sync {
         Err("no cluster access".to_string())
     }
 
+    /// DeviceTaintRules from `resource.k8s.io/v1alpha3` (alpha), read by the
+    /// DynamicResources plugin when `DRADeviceTaintRules` is on to patch
+    /// ResourceSlices (the tracker's `ListPatchedResourceSlices`).
+    async fn device_taint_rules(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
+    {
+        Err("no cluster access".to_string())
+    }
+
     /// `ClientSet().ResourceV1().ResourceClaims(ns).UpdateStatus(claim)`
     /// (dynamicresources.go `bindClaim`, `Unreserve`): the updated claim.
     async fn update_resource_claim_status(

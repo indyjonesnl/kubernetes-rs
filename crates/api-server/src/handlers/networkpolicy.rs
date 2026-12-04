@@ -220,7 +220,15 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut network_policies, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut network_policies,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "networking.k8s.io",
+            "v1",
+            "NetworkPolicy",
+        ),
+    )?;
 
     let mut list = List::new(
         "NetworkPolicyList",
@@ -297,7 +305,15 @@ pub async fn list_all_networkpolicies(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut network_policies, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut network_policies,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "networking.k8s.io",
+            "v1",
+            "NetworkPolicy",
+        ),
+    )?;
 
     let mut list = List::new(
         "NetworkPolicyList",

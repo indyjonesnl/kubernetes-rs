@@ -396,7 +396,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut events, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut events,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
+    )?;
 
     Ok(crate::audit::json_response(EventList {
         api_version: "v1".to_string(),
@@ -466,7 +470,11 @@ pub async fn list_all(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut events, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut events,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
+    )?;
 
     Ok(crate::audit::json_response(EventList {
         api_version: "v1".to_string(),
@@ -549,7 +557,11 @@ pub async fn list_events_v1(
     let prefix = build_prefix("events", Some(&namespace));
     let mut events: Vec<Event> =
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
-    crate::handlers::filtering::apply_selectors(&mut events, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut events,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
+    )?;
 
     // Answer in the events.k8s.io/v1 schema, not the stored core one with a
     // rewritten `apiVersion` (#1926).
@@ -618,7 +630,11 @@ pub async fn list_all_events_v1(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut events, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut events,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
+    )?;
 
     Ok(crate::audit::json_response(EventV1List {
         api_version: "events.k8s.io/v1".to_string(),

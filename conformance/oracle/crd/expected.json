@@ -1,0 +1,8128 @@
+[
+ {
+  "defaulted": {},
+  "id": "basic-0",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "mode": "a",
+    "name": "ab",
+    "replicas": 1
+   }
+  },
+  "id": "basic-1",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "name": "ab"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "name": "ab"
+   }
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "mode": "a",
+    "replicas": 1
+   }
+  },
+  "id": "basic-2",
+  "listType": [],
+  "nullPruned": {
+   "spec": {}
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {}
+  },
+  "validation": [
+   "spec.name: Required value"
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "mode": "a",
+    "name": "x",
+    "replicas": 1
+   }
+  },
+  "id": "basic-3",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "name": "x"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "name": "x"
+   }
+  },
+  "validation": [
+   "spec.name: Invalid value: \"x\": spec.name in body should be at least 2 chars long"
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "mode": "a",
+    "name": "abc",
+    "replicas": 1,
+    "tags": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "id": "basic-4",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "name": "abc",
+    "tags": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "name": "abc",
+    "tags": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "validation": [
+   "spec.tags: Invalid value: \"\": spec.tags in body shouldn't contain duplicates"
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "flag": null,
+    "mode": "a",
+    "name": "abc",
+    "opt": null,
+    "replicas": 1
+   }
+  },
+  "id": "basic-5",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "name": "abc",
+    "opt": null
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": null,
+    "name": "abc",
+    "opt": null
+   }
+  },
+  "validation": [
+   "spec.flag: Invalid value: \"null\": spec.flag in body must be of type boolean: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "mode": "a",
+    "name": "abc",
+    "ratio": 1.25,
+    "replicas": 1
+   }
+  },
+  "id": "basic-6",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "name": "abc",
+    "ratio": 1.25
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "name": "abc",
+    "ratio": 1.25
+   }
+  },
+  "validation": [
+   "spec.ratio: Invalid value: 1.25: spec.ratio in body should be a multiple of 0.5"
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "extra": 1,
+    "mode": "a",
+    "name": "abc",
+    "replicas": 1
+   },
+   "zzz": {}
+  },
+  "id": "basic-7",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "extra": 1,
+    "name": "abc"
+   },
+   "zzz": {}
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "name": "abc"
+   }
+  },
+  "prunedPaths": [
+   "spec.extra",
+   "zzz"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "q": {
+    "nul": 11
+   },
+   "spec": [
+    "a",
+    "a"
+   ],
+   "status": {
+    "n": "abc",
+    "v": true
+   }
+  },
+  "id": "basic-8",
+  "listType": [],
+  "nullPruned": {
+   "q": {
+    "nul": 11
+   },
+   "spec": [
+    "a",
+    "a"
+   ],
+   "status": {
+    "n": "abc",
+    "v": true
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": [
+    "a",
+    "a"
+   ],
+   "status": {}
+  },
+  "prunedPaths": [
+   "q",
+   "status.n",
+   "status.v"
+  ],
+  "validation": [
+   "spec: Invalid value: \"array\": spec in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": "2020-01-01T00:00:00Z",
+   "spec": {
+    "flag": "abcdefghij",
+    "labels": {
+     "metadata": [],
+     "p": []
+    },
+    "mode": "a",
+    "nn": "a",
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "replicas": 1,
+    "tags": [
+     null
+    ]
+   },
+   "status": {
+    "n": "bad",
+    "phase": ""
+   },
+   "x": {
+    "flag": [],
+    "q": 0.3
+   }
+  },
+  "id": "basic-9",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": "2020-01-01T00:00:00Z",
+   "spec": {
+    "flag": "abcdefghij",
+    "labels": {
+     "metadata": [],
+     "p": []
+    },
+    "nn": "a",
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     null
+    ]
+   },
+   "status": {
+    "n": "bad",
+    "phase": ""
+   },
+   "x": {
+    "flag": [],
+    "q": 0.3
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "abcdefghij",
+    "labels": {
+     "metadata": [],
+     "p": []
+    },
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     null
+    ]
+   },
+   "status": {
+    "phase": ""
+   }
+  },
+  "prunedPaths": [
+   "spec.nn",
+   "status.n",
+   "x"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.labels.metadata: Invalid value: \"array\": spec.labels.metadata in body must be of type string: \"array\"",
+   "spec.labels.p: Invalid value: \"array\": spec.labels.p in body must be of type string: \"array\"",
+   "spec.name: Required value",
+   "spec.ratio: Invalid value: \"array\": spec.ratio in body must be of type number: \"array\"",
+   "spec.tags[0]: Invalid value: \"null\": spec.tags[0] in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "any": -1,
+    "flag": "a",
+    "labels": {
+     "arr": {
+      "k": "v"
+     }
+    },
+    "mode": 0,
+    "opt": 3,
+    "phase": true,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     [
+      "a"
+     ]
+    ]
+   },
+   "status": {
+    "phase": -1,
+    "raw": 2.5,
+    "v": 0.3
+   }
+  },
+  "id": "basic-10",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "any": -1,
+    "flag": "a",
+    "labels": {
+     "arr": {
+      "k": "v"
+     }
+    },
+    "mode": 0,
+    "opt": 3,
+    "phase": true,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     [
+      "a"
+     ]
+    ]
+   },
+   "status": {
+    "phase": -1,
+    "raw": 2.5,
+    "v": 0.3
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "a",
+    "labels": {
+     "arr": {}
+    },
+    "mode": 0,
+    "opt": 3,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     [
+      "a"
+     ]
+    ]
+   },
+   "status": {
+    "phase": -1
+   }
+  },
+  "prunedPaths": [
+   "spec.any",
+   "spec.labels.arr.k",
+   "spec.phase",
+   "status.raw",
+   "status.v"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.labels.arr: Invalid value: \"object\": spec.labels.arr in body must be of type string: \"object\"",
+   "spec.mode: Invalid value: \"integer\": spec.mode in body must be of type string: \"integer\"",
+   "spec.mode: Unsupported value: 0: supported values: \"a\", \"b\"",
+   "spec.name: Required value",
+   "spec.opt: Invalid value: \"integer\": spec.opt in body must be of type string: \"integer\"",
+   "spec.replicas: Invalid value: \"array\": spec.replicas in body must be of type integer: \"array\"",
+   "spec.tags[0]: Invalid value: \"array\": spec.tags[0] in body must be of type string: \"array\"",
+   "spec.tags[1]: Invalid value: \"array\": spec.tags[1] in body must be of type string: \"array\"",
+   "status.phase: Invalid value: \"integer\": status.phase in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "ratio": "2020-01-01T00:00:00Z",
+   "spec": {
+    "flag": "ab",
+    "labels": {
+     "arr": null,
+     "inner": [
+      "a",
+      "a"
+     ],
+     "r": [
+      1
+     ]
+    },
+    "mode": [],
+    "name": {},
+    "opt": "a",
+    "ratio": -1,
+    "replicas": 1,
+    "tags": [
+     3
+    ]
+   },
+   "status": {}
+  },
+  "id": "basic-11",
+  "listType": [],
+  "nullPruned": {
+   "ratio": "2020-01-01T00:00:00Z",
+   "spec": {
+    "flag": "ab",
+    "labels": {
+     "inner": [
+      "a",
+      "a"
+     ],
+     "r": [
+      1
+     ]
+    },
+    "mode": [],
+    "name": {},
+    "opt": "a",
+    "ratio": -1,
+    "tags": [
+     3
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "ab",
+    "labels": {
+     "arr": null,
+     "inner": [
+      "a",
+      "a"
+     ],
+     "r": [
+      1
+     ]
+    },
+    "mode": [],
+    "name": {},
+    "opt": "a",
+    "ratio": -1,
+    "tags": [
+     3
+    ]
+   },
+   "status": {}
+  },
+  "prunedPaths": [
+   "ratio"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.labels.arr: Invalid value: \"null\": spec.labels.arr in body must be of type string: \"null\"",
+   "spec.labels.inner: Invalid value: \"array\": spec.labels.inner in body must be of type string: \"array\"",
+   "spec.labels.r: Invalid value: \"array\": spec.labels.r in body must be of type string: \"array\"",
+   "spec.mode: Invalid value: \"array\": spec.mode in body must be of type string: \"array\"",
+   "spec.mode: Unsupported value: []: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"object\": spec.name in body must be of type string: \"object\"",
+   "spec.ratio: Invalid value: 0: factor MultipleOf declared for spec.ratio must be positive: 0",
+   "spec.tags[0]: Invalid value: \"integer\": spec.tags[0] in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "m": true,
+   "spec": {
+    "atomic": 0,
+    "d": true,
+    "flag": "a",
+    "labels": 2.5,
+    "mode": 2.5,
+    "name": true,
+    "ratio": "1.2.3.4",
+    "replicas": 2.5
+   },
+   "status": {
+    "apiVersion": "a",
+    "items": null,
+    "phase": {}
+   },
+   "x": [
+    "a",
+    "a"
+   ]
+  },
+  "id": "basic-12",
+  "listType": [],
+  "nullPruned": {
+   "m": true,
+   "spec": {
+    "atomic": 0,
+    "d": true,
+    "flag": "a",
+    "labels": 2.5,
+    "mode": 2.5,
+    "name": true,
+    "ratio": "1.2.3.4",
+    "replicas": 2.5
+   },
+   "status": {
+    "apiVersion": "a",
+    "items": null,
+    "phase": {}
+   },
+   "x": [
+    "a",
+    "a"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "a",
+    "labels": 2.5,
+    "mode": 2.5,
+    "name": true,
+    "ratio": "1.2.3.4",
+    "replicas": 2.5
+   },
+   "status": {
+    "phase": {}
+   }
+  },
+  "prunedPaths": [
+   "m",
+   "spec.atomic",
+   "spec.d",
+   "status.apiVersion",
+   "status.items",
+   "x"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.labels: Invalid value: \"number\": spec.labels in body must be of type object: \"number\"",
+   "spec.mode: Invalid value: \"number\": spec.mode in body must be of type string: \"number\"",
+   "spec.mode: Unsupported value: 2.5: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"boolean\": spec.name in body must be of type string: \"boolean\"",
+   "spec.ratio: Invalid value: \"string\": spec.ratio in body must be of type number: \"string\"",
+   "spec.replicas: Invalid value: \"number\": spec.replicas in body must be of type integer: \"number\"",
+   "status.phase: Invalid value: \"object\": status.phase in body must be of type string: \"object\""
+  ]
+ },
+ {
+  "defaulted": "2020-01-01T00:00:00Z",
+  "id": "basic-13",
+  "listType": [],
+  "nullPruned": "2020-01-01T00:00:00Z",
+  "ok": true,
+  "pruned": "2020-01-01T00:00:00Z",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": "x@y.z",
+  "id": "basic-14",
+  "listType": [],
+  "nullPruned": "x@y.z",
+  "ok": true,
+  "pruned": "x@y.z",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "status": {
+    "name": [],
+    "phase": [
+     1
+    ]
+   },
+   "v": -1
+  },
+  "id": "basic-15",
+  "listType": [],
+  "nullPruned": {
+   "status": {
+    "name": [],
+    "phase": [
+     1
+    ]
+   },
+   "v": -1
+  },
+  "ok": true,
+  "pruned": {
+   "status": {
+    "phase": [
+     1
+    ]
+   }
+  },
+  "prunedPaths": [
+   "status.name",
+   "v"
+  ],
+  "validation": [
+   "status.phase: Invalid value: \"array\": status.phase in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "extra": "bad",
+   "spec": {
+    "extra": 0,
+    "known": false,
+    "mode": "1.2.3.4",
+    "name": "a",
+    "opt": 1,
+    "replicas": true,
+    "tags": [
+     {
+      "k": "v"
+     },
+     true,
+     -1
+    ]
+   }
+  },
+  "id": "basic-16",
+  "listType": [],
+  "nullPruned": {
+   "extra": "bad",
+   "spec": {
+    "extra": 0,
+    "known": false,
+    "mode": "1.2.3.4",
+    "name": "a",
+    "opt": 1,
+    "replicas": true,
+    "tags": [
+     {
+      "k": "v"
+     },
+     true,
+     -1
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "mode": "1.2.3.4",
+    "name": "a",
+    "opt": 1,
+    "replicas": true,
+    "tags": [
+     {},
+     true,
+     -1
+    ]
+   }
+  },
+  "prunedPaths": [
+   "extra",
+   "spec.extra",
+   "spec.known",
+   "spec.tags[0].k"
+  ],
+  "validation": [
+   "spec.mode: Unsupported value: \"1.2.3.4\": supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"a\": spec.name in body should be at least 2 chars long",
+   "spec.opt: Invalid value: \"integer\": spec.opt in body must be of type string: \"integer\"",
+   "spec.replicas: Invalid value: \"boolean\": spec.replicas in body must be of type integer: \"boolean\"",
+   "spec.tags[0]: Invalid value: \"object\": spec.tags[0] in body must be of type string: \"object\"",
+   "spec.tags[1]: Invalid value: \"boolean\": spec.tags[1] in body must be of type string: \"boolean\"",
+   "spec.tags[2]: Invalid value: \"integer\": spec.tags[2] in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": true,
+   "status": {}
+  },
+  "id": "basic-17",
+  "listType": [],
+  "nullPruned": {
+   "spec": true,
+   "status": {}
+  },
+  "ok": true,
+  "pruned": {
+   "spec": true,
+   "status": {}
+  },
+  "validation": [
+   "spec: Invalid value: \"boolean\": spec in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "labels": "abc",
+   "status": {
+    "k": {},
+    "v": "a"
+   },
+   "v": {}
+  },
+  "id": "basic-18",
+  "listType": [],
+  "nullPruned": {
+   "labels": "abc",
+   "status": {
+    "k": {},
+    "v": "a"
+   },
+   "v": {}
+  },
+  "ok": true,
+  "pruned": {
+   "status": {}
+  },
+  "prunedPaths": [
+   "labels",
+   "status.k",
+   "status.v",
+   "v"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": "a",
+  "id": "basic-19",
+  "listType": [],
+  "nullPruned": "a",
+  "ok": true,
+  "pruned": "a",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "b": false,
+    "flag": "abc",
+    "k": {
+     "replicas": 0.3
+    },
+    "labels": {},
+    "mode": "a",
+    "name": 11,
+    "opt": [
+     1
+    ],
+    "ratio": "a",
+    "replicas": "abc"
+   },
+   "status": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "id": "basic-20",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "b": false,
+    "flag": "abc",
+    "k": {
+     "replicas": 0.3
+    },
+    "labels": {},
+    "name": 11,
+    "opt": [
+     1
+    ],
+    "ratio": "a",
+    "replicas": "abc"
+   },
+   "status": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "abc",
+    "labels": {},
+    "name": 11,
+    "opt": [
+     1
+    ],
+    "ratio": "a",
+    "replicas": "abc"
+   },
+   "status": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "prunedPaths": [
+   "spec.b",
+   "spec.k"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.name: Invalid value: \"integer\": spec.name in body must be of type string: \"integer\"",
+   "spec.opt: Invalid value: \"array\": spec.opt in body must be of type string: \"array\"",
+   "spec.ratio: Invalid value: \"string\": spec.ratio in body must be of type number: \"string\"",
+   "spec.replicas: Invalid value: \"string\": spec.replicas in body must be of type integer: \"string\"",
+   "status: Invalid value: \"array\": status in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": {
+    "apiVersion": "abcdefghij"
+   },
+   "status": {
+    "k": {},
+    "n": "bad",
+    "phase": "bad"
+   }
+  },
+  "id": "basic-21",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": {
+    "apiVersion": "abcdefghij"
+   },
+   "status": {
+    "k": {},
+    "n": "bad",
+    "phase": "bad"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "status": {
+    "phase": "bad"
+   }
+  },
+  "prunedPaths": [
+   "status.k",
+   "status.n"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "flag": 0,
+    "labels": {
+     "q": {
+      "k": "v"
+     }
+    },
+    "mode": false,
+    "name": [
+     1
+    ],
+    "opt": true,
+    "ratio": "x@y.z",
+    "replicas": true,
+    "tags": [
+     [],
+     "abc",
+     11
+    ]
+   },
+   "status": {
+    "phase": 2.5
+   }
+  },
+  "id": "basic-22",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "flag": 0,
+    "labels": {
+     "q": {
+      "k": "v"
+     }
+    },
+    "mode": false,
+    "name": [
+     1
+    ],
+    "opt": true,
+    "ratio": "x@y.z",
+    "replicas": true,
+    "tags": [
+     [],
+     "abc",
+     11
+    ]
+   },
+   "status": {
+    "phase": 2.5
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": 0,
+    "labels": {
+     "q": {}
+    },
+    "mode": false,
+    "name": [
+     1
+    ],
+    "opt": true,
+    "ratio": "x@y.z",
+    "replicas": true,
+    "tags": [
+     [],
+     "abc",
+     11
+    ]
+   },
+   "status": {
+    "phase": 2.5
+   }
+  },
+  "prunedPaths": [
+   "spec.labels.q.k"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"integer\": spec.flag in body must be of type boolean: \"integer\"",
+   "spec.labels.q: Invalid value: \"object\": spec.labels.q in body must be of type string: \"object\"",
+   "spec.mode: Invalid value: \"boolean\": spec.mode in body must be of type string: \"boolean\"",
+   "spec.mode: Unsupported value: false: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"array\": spec.name in body must be of type string: \"array\"",
+   "spec.opt: Invalid value: \"boolean\": spec.opt in body must be of type string: \"boolean\"",
+   "spec.ratio: Invalid value: \"string\": spec.ratio in body must be of type number: \"string\"",
+   "spec.replicas: Invalid value: \"boolean\": spec.replicas in body must be of type integer: \"boolean\"",
+   "spec.tags[0]: Invalid value: \"array\": spec.tags[0] in body must be of type string: \"array\"",
+   "spec.tags[2]: Invalid value: \"integer\": spec.tags[2] in body must be of type string: \"integer\"",
+   "status.phase: Invalid value: \"number\": status.phase in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "metadata": [
+    "a"
+   ],
+   "ratio": {
+    "flag": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   "status": {}
+  },
+  "id": "basic-23",
+  "listType": [],
+  "nullPruned": {
+   "metadata": [
+    "a"
+   ],
+   "ratio": {
+    "flag": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pruned": {
+   "status": {}
+  },
+  "prunedPaths": [
+   "ratio"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "flag": {
+     "k": "v"
+    },
+    "labels": {
+     "free": [],
+     "name": 11
+    },
+    "mode": -1,
+    "name": 0,
+    "opt": 0.3,
+    "ratio": [],
+    "replicas": 1
+   }
+  },
+  "id": "basic-24",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "flag": {
+     "k": "v"
+    },
+    "labels": {
+     "free": [],
+     "name": 11
+    },
+    "mode": -1,
+    "name": 0,
+    "opt": 0.3,
+    "ratio": []
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": {},
+    "labels": {
+     "free": [],
+     "name": 11
+    },
+    "mode": -1,
+    "name": 0,
+    "opt": 0.3,
+    "ratio": []
+   }
+  },
+  "prunedPaths": [
+   "spec.flag.k"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"object\": spec.flag in body must be of type boolean: \"object\"",
+   "spec.labels.free: Invalid value: \"array\": spec.labels.free in body must be of type string: \"array\"",
+   "spec.labels.name: Invalid value: \"integer\": spec.labels.name in body must be of type string: \"integer\"",
+   "spec.mode: Invalid value: \"integer\": spec.mode in body must be of type string: \"integer\"",
+   "spec.mode: Unsupported value: -1: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"integer\": spec.name in body must be of type string: \"integer\"",
+   "spec.opt: Invalid value: \"number\": spec.opt in body must be of type string: \"number\"",
+   "spec.ratio: Invalid value: \"array\": spec.ratio in body must be of type number: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "flag": [
+     1
+    ],
+    "k": "1.2.3.4",
+    "labels": {
+     "opt": [
+      "a",
+      "a"
+     ],
+     "r": null
+    },
+    "metadata": {
+     "nn": "",
+     "tmpl": "abc"
+    },
+    "mode": [],
+    "name": 1,
+    "opt": {},
+    "ratio": "a",
+    "replicas": "1.2.3.4"
+   },
+   "status": {
+    "flag": "A1",
+    "kind": {
+     "name": {
+      "k": "v"
+     }
+    },
+    "phase": 0.3
+   }
+  },
+  "id": "basic-25",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "flag": [
+     1
+    ],
+    "k": "1.2.3.4",
+    "labels": {
+     "opt": [
+      "a",
+      "a"
+     ]
+    },
+    "metadata": {
+     "nn": "",
+     "tmpl": "abc"
+    },
+    "mode": [],
+    "name": 1,
+    "opt": {},
+    "ratio": "a",
+    "replicas": "1.2.3.4"
+   },
+   "status": {
+    "flag": "A1",
+    "kind": {
+     "name": {
+      "k": "v"
+     }
+    },
+    "phase": 0.3
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": [
+     1
+    ],
+    "labels": {
+     "opt": [
+      "a",
+      "a"
+     ],
+     "r": null
+    },
+    "mode": [],
+    "name": 1,
+    "opt": {},
+    "ratio": "a",
+    "replicas": "1.2.3.4"
+   },
+   "status": {
+    "phase": 0.3
+   }
+  },
+  "prunedPaths": [
+   "spec.k",
+   "spec.metadata",
+   "status.flag",
+   "status.kind"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"array\": spec.flag in body must be of type boolean: \"array\"",
+   "spec.labels.opt: Invalid value: \"array\": spec.labels.opt in body must be of type string: \"array\"",
+   "spec.labels.r: Invalid value: \"null\": spec.labels.r in body must be of type string: \"null\"",
+   "spec.mode: Invalid value: \"array\": spec.mode in body must be of type string: \"array\"",
+   "spec.mode: Unsupported value: []: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"integer\": spec.name in body must be of type string: \"integer\"",
+   "spec.opt: Invalid value: \"object\": spec.opt in body must be of type string: \"object\"",
+   "spec.ratio: Invalid value: \"string\": spec.ratio in body must be of type number: \"string\"",
+   "spec.replicas: Invalid value: \"string\": spec.replicas in body must be of type integer: \"string\"",
+   "status.phase: Invalid value: \"number\": status.phase in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": [],
+   "spec": {
+    "flag": {},
+    "labels": {
+     "q": ""
+    },
+    "mode": "a",
+    "opt": [
+     "a",
+     "a"
+    ],
+    "ratio": [
+     "a"
+    ],
+    "replicas": 1,
+    "tags": []
+   },
+   "status": {
+    "phase": [
+     1
+    ]
+   }
+  },
+  "id": "basic-26",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": [],
+   "spec": {
+    "flag": {},
+    "labels": {
+     "q": ""
+    },
+    "opt": [
+     "a",
+     "a"
+    ],
+    "ratio": [
+     "a"
+    ],
+    "tags": []
+   },
+   "status": {
+    "phase": [
+     1
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "apiVersion": [],
+   "spec": {
+    "flag": {},
+    "labels": {
+     "q": ""
+    },
+    "opt": [
+     "a",
+     "a"
+    ],
+    "ratio": [
+     "a"
+    ],
+    "tags": []
+   },
+   "status": {
+    "phase": [
+     1
+    ]
+   }
+  },
+  "validation": [
+   "spec.flag: Invalid value: \"object\": spec.flag in body must be of type boolean: \"object\"",
+   "spec.name: Required value",
+   "spec.opt: Invalid value: \"array\": spec.opt in body must be of type string: \"array\"",
+   "spec.ratio: Invalid value: \"array\": spec.ratio in body must be of type number: \"array\"",
+   "spec.tags: Invalid value: 0: spec.tags in body should have at least 1 items",
+   "status.phase: Invalid value: \"array\": status.phase in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "nul": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "spec": {
+    "d": "bad",
+    "flag": "ab",
+    "m": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "mode": {
+     "k": "v"
+    },
+    "name": "abcdefghij",
+    "opt": 3,
+    "ratio": "a",
+    "replicas": {
+     "k": "v"
+    }
+   },
+   "status": {
+    "kind": null,
+    "phase": "1.2.3.4"
+   },
+   "x": {
+    "tmpl": 11,
+    "unknown": "2020-01-01T00:00:00Z"
+   }
+  },
+  "id": "basic-27",
+  "listType": [],
+  "nullPruned": {
+   "nul": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "spec": {
+    "d": "bad",
+    "flag": "ab",
+    "m": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "mode": {
+     "k": "v"
+    },
+    "name": "abcdefghij",
+    "opt": 3,
+    "ratio": "a",
+    "replicas": {
+     "k": "v"
+    }
+   },
+   "status": {
+    "kind": null,
+    "phase": "1.2.3.4"
+   },
+   "x": {
+    "tmpl": 11,
+    "unknown": "2020-01-01T00:00:00Z"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": "ab",
+    "mode": {},
+    "name": "abcdefghij",
+    "opt": 3,
+    "ratio": "a",
+    "replicas": {}
+   },
+   "status": {
+    "phase": "1.2.3.4"
+   }
+  },
+  "prunedPaths": [
+   "nul",
+   "spec.d",
+   "spec.m",
+   "spec.mode.k",
+   "spec.replicas.k",
+   "status.kind",
+   "x"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"string\": spec.flag in body must be of type boolean: \"string\"",
+   "spec.mode: Invalid value: \"object\": spec.mode in body must be of type string: \"object\"",
+   "spec.mode: Unsupported value: {\"k\":\"v\"}: supported values: \"a\", \"b\"",
+   "spec.name: Too long: may not be more than 8 bytes",
+   "spec.opt: Invalid value: \"integer\": spec.opt in body must be of type string: \"integer\"",
+   "spec.ratio: Invalid value: \"string\": spec.ratio in body must be of type number: \"string\"",
+   "spec.replicas: Invalid value: \"object\": spec.replicas in body must be of type integer: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "d": "abc",
+   "inner": {
+    "flag": "a"
+   },
+   "spec": {
+    "flag": 3,
+    "labels": 0,
+    "mode": {},
+    "name": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "ratio": false,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     "x@y.z",
+     {}
+    ]
+   },
+   "status": {
+    "items": 3,
+    "phase": {
+     "k": "v"
+    }
+   }
+  },
+  "id": "basic-28",
+  "listType": [],
+  "nullPruned": {
+   "d": "abc",
+   "inner": {
+    "flag": "a"
+   },
+   "spec": {
+    "flag": 3,
+    "labels": 0,
+    "mode": {},
+    "name": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "ratio": false,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     "x@y.z",
+     {}
+    ]
+   },
+   "status": {
+    "items": 3,
+    "phase": {
+     "k": "v"
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": 3,
+    "labels": 0,
+    "mode": {},
+    "name": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "ratio": false,
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     "x@y.z",
+     {}
+    ]
+   },
+   "status": {
+    "phase": {}
+   }
+  },
+  "prunedPaths": [
+   "d",
+   "inner",
+   "status.items",
+   "status.phase.k"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"integer\": spec.flag in body must be of type boolean: \"integer\"",
+   "spec.labels: Invalid value: \"integer\": spec.labels in body must be of type object: \"integer\"",
+   "spec.mode: Invalid value: \"object\": spec.mode in body must be of type string: \"object\"",
+   "spec.mode: Unsupported value: {}: supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"array\": spec.name in body must be of type string: \"array\"",
+   "spec.ratio: Invalid value: \"boolean\": spec.ratio in body must be of type number: \"boolean\"",
+   "spec.replicas: Invalid value: \"array\": spec.replicas in body must be of type integer: \"array\"",
+   "spec.tags[1]: Invalid value: \"object\": spec.tags[1] in body must be of type string: \"object\"",
+   "status.phase: Invalid value: \"object\": status.phase in body must be of type string: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "mode": null,
+   "spec": {
+    "flag": 0,
+    "mode": {},
+    "name": "abcdefghij",
+    "nn": "",
+    "opt": "abcdefghij",
+    "phase": {
+     "d": "ab"
+    },
+    "ratio": -1,
+    "replicas": 1
+   }
+  },
+  "id": "basic-29",
+  "listType": [],
+  "nullPruned": {
+   "mode": null,
+   "spec": {
+    "flag": 0,
+    "mode": {},
+    "name": "abcdefghij",
+    "nn": "",
+    "opt": "abcdefghij",
+    "phase": {
+     "d": "ab"
+    },
+    "ratio": -1,
+    "replicas": 1
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "flag": 0,
+    "mode": {},
+    "name": "abcdefghij",
+    "opt": "abcdefghij",
+    "ratio": -1,
+    "replicas": 1
+   }
+  },
+  "prunedPaths": [
+   "mode",
+   "spec.nn",
+   "spec.phase"
+  ],
+  "validation": [
+   "spec.flag: Invalid value: \"integer\": spec.flag in body must be of type boolean: \"integer\"",
+   "spec.mode: Invalid value: \"object\": spec.mode in body must be of type string: \"object\"",
+   "spec.mode: Unsupported value: {}: supported values: \"a\", \"b\"",
+   "spec.name: Too long: may not be more than 8 bytes",
+   "spec.ratio: Invalid value: 0: factor MultipleOf declared for spec.ratio must be positive: 0"
+  ]
+ },
+ {
+  "defaulted": [
+   "a",
+   "a"
+  ],
+  "id": "basic-30",
+  "listType": [],
+  "nullPruned": [
+   "a",
+   "a"
+  ],
+  "ok": true,
+  "pruned": [
+   "a",
+   "a"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"array\":  in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "n": [
+    "a"
+   ],
+   "spec": {
+    "kind": {
+     "ratio": [
+      "a"
+     ]
+    },
+    "labels": 0,
+    "mode": "2020-01-01T00:00:00Z",
+    "name": 0.3,
+    "nn": {
+     "q": 2.5
+    },
+    "opt": "abcdefghij",
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "replicas": 1,
+    "tags": [
+     null,
+     11,
+     2.5
+    ]
+   },
+   "status": {
+    "flag": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "id": "basic-31",
+  "listType": [],
+  "nullPruned": {
+   "n": [
+    "a"
+   ],
+   "spec": {
+    "kind": {
+     "ratio": [
+      "a"
+     ]
+    },
+    "labels": 0,
+    "mode": "2020-01-01T00:00:00Z",
+    "name": 0.3,
+    "nn": {
+     "q": 2.5
+    },
+    "opt": "abcdefghij",
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     null,
+     11,
+     2.5
+    ]
+   },
+   "status": {
+    "flag": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "labels": 0,
+    "mode": "2020-01-01T00:00:00Z",
+    "name": 0.3,
+    "opt": "abcdefghij",
+    "ratio": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "tags": [
+     null,
+     11,
+     2.5
+    ]
+   },
+   "status": {}
+  },
+  "prunedPaths": [
+   "n",
+   "spec.kind",
+   "spec.nn",
+   "status.flag"
+  ],
+  "validation": [
+   "spec.labels: Invalid value: \"integer\": spec.labels in body must be of type object: \"integer\"",
+   "spec.mode: Unsupported value: \"2020-01-01T00:00:00Z\": supported values: \"a\", \"b\"",
+   "spec.name: Invalid value: \"number\": spec.name in body must be of type string: \"number\"",
+   "spec.ratio: Invalid value: \"array\": spec.ratio in body must be of type number: \"array\"",
+   "spec.tags[0]: Invalid value: \"null\": spec.tags[0] in body must be of type string: \"null\"",
+   "spec.tags[1]: Invalid value: \"integer\": spec.tags[1] in body must be of type string: \"integer\"",
+   "spec.tags[2]: Invalid value: \"number\": spec.tags[2] in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "labels": {
+     "labels": [
+      "a",
+      "a"
+     ],
+     "q": []
+    },
+    "mode": "a",
+    "r": "x@y.z",
+    "ratio": 0.3,
+    "replicas": false,
+    "tags": [
+     []
+    ],
+    "x": {}
+   },
+   "status": {
+    "k": 2.5,
+    "tags": {
+     "any": "1.2.3.4",
+     "mode": null
+    }
+   }
+  },
+  "id": "basic-32",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "labels": {
+     "labels": [
+      "a",
+      "a"
+     ],
+     "q": []
+    },
+    "r": "x@y.z",
+    "ratio": 0.3,
+    "replicas": false,
+    "tags": [
+     []
+    ],
+    "x": {}
+   },
+   "status": {
+    "k": 2.5,
+    "tags": {
+     "any": "1.2.3.4",
+     "mode": null
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "labels": {
+     "labels": [
+      "a",
+      "a"
+     ],
+     "q": []
+    },
+    "ratio": 0.3,
+    "replicas": false,
+    "tags": [
+     []
+    ]
+   },
+   "status": {}
+  },
+  "prunedPaths": [
+   "spec.r",
+   "spec.x",
+   "status.k",
+   "status.tags"
+  ],
+  "validation": [
+   "spec.labels.labels: Invalid value: \"array\": spec.labels.labels in body must be of type string: \"array\"",
+   "spec.labels.q: Invalid value: \"array\": spec.labels.q in body must be of type string: \"array\"",
+   "spec.name: Required value",
+   "spec.ratio: Invalid value: 0.3: spec.ratio in body should be a multiple of 0.5",
+   "spec.replicas: Invalid value: \"boolean\": spec.replicas in body must be of type integer: \"boolean\"",
+   "spec.tags[0]: Invalid value: \"array\": spec.tags[0] in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "a": {
+     "b": 1
+    }
+   },
+   "inner": {
+    "x": 1,
+    "y": 2
+   },
+   "known": "a",
+   "u": 1
+  },
+  "id": "preserve-0",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "a": {
+     "b": 1
+    }
+   },
+   "inner": {
+    "x": 1,
+    "y": 2
+   },
+   "known": "a",
+   "u": 1
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "a": {
+     "b": 1
+    }
+   },
+   "inner": {
+    "x": 1
+   },
+   "known": "a",
+   "u": 1
+  },
+  "prunedPaths": [
+   "inner.y"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "free": {},
+   "inner": {
+    "x": 3
+   },
+   "known": 2.5,
+   "n": 0
+  },
+  "id": "preserve-1",
+  "listType": [],
+  "nullPruned": {
+   "free": {},
+   "inner": {
+    "x": 3
+   },
+   "known": 2.5,
+   "n": 0
+  },
+  "ok": true,
+  "pruned": {
+   "free": {},
+   "inner": {
+    "x": 3
+   },
+   "known": 2.5,
+   "n": 0
+  },
+  "validation": [
+   "known: Invalid value: \"number\": known in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": "A1",
+  "id": "preserve-2",
+  "listType": [],
+  "nullPruned": "A1",
+  "ok": true,
+  "pruned": "A1",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": "2020-01-01T00:00:00Z",
+  "id": "preserve-3",
+  "listType": [],
+  "nullPruned": "2020-01-01T00:00:00Z",
+  "ok": true,
+  "pruned": "2020-01-01T00:00:00Z",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "kind": -1
+   },
+   "known": true
+  },
+  "id": "preserve-4",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "kind": -1
+   },
+   "known": true
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "kind": -1
+   },
+   "known": true
+  },
+  "validation": [
+   "known: Invalid value: \"boolean\": known in body must be of type string: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "a": "abc",
+    "tmpl": {
+     "phase": 2.5,
+     "ratio": [
+      "a"
+     ]
+    }
+   },
+   "inner": {
+    "any": {
+     "n": [
+      "a",
+      "a"
+     ]
+    },
+    "x": -1
+   },
+   "known": "a",
+   "labels": [
+    "a",
+    "a"
+   ],
+   "unknown": {}
+  },
+  "id": "preserve-5",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "a": "abc",
+    "tmpl": {
+     "phase": 2.5,
+     "ratio": [
+      "a"
+     ]
+    }
+   },
+   "inner": {
+    "any": {
+     "n": [
+      "a",
+      "a"
+     ]
+    },
+    "x": -1
+   },
+   "known": "a",
+   "labels": [
+    "a",
+    "a"
+   ],
+   "unknown": {}
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "a": "abc",
+    "tmpl": {
+     "phase": 2.5,
+     "ratio": [
+      "a"
+     ]
+    }
+   },
+   "inner": {
+    "x": -1
+   },
+   "known": "a",
+   "labels": [
+    "a",
+    "a"
+   ],
+   "unknown": {}
+  },
+  "prunedPaths": [
+   "inner.any"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": "ab",
+  "id": "preserve-6",
+  "listType": [],
+  "nullPruned": "ab",
+  "ok": true,
+  "pruned": "ab",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "metadata": 3
+  },
+  "id": "preserve-7",
+  "listType": [],
+  "nullPruned": {
+   "metadata": 3
+  },
+  "ok": true,
+  "pruned": {
+   "metadata": 3
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "free": {},
+   "inner": {
+    "x": 11
+   },
+   "known": "1.2.3.4"
+  },
+  "id": "preserve-8",
+  "listType": [],
+  "nullPruned": {
+   "free": {},
+   "inner": {
+    "x": 11
+   },
+   "known": "1.2.3.4"
+  },
+  "ok": true,
+  "pruned": {
+   "free": {},
+   "inner": {
+    "x": 11
+   },
+   "known": "1.2.3.4"
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "free": {
+    "k": {
+     "free": "bad"
+    },
+    "n": null
+   },
+   "inner": {
+    "set": {}
+   },
+   "known": null
+  },
+  "id": "preserve-9",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "k": {
+     "free": "bad"
+    },
+    "n": null
+   },
+   "inner": {
+    "set": {}
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "k": {
+     "free": "bad"
+    },
+    "n": null
+   },
+   "inner": {},
+   "known": null
+  },
+  "prunedPaths": [
+   "inner.set"
+  ],
+  "validation": [
+   "known: Invalid value: \"null\": known in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "labels": null
+   },
+   "inner": {
+    "b": {},
+    "x": 2.5
+   },
+   "known": "bad"
+  },
+  "id": "preserve-10",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "labels": null
+   },
+   "inner": {
+    "b": {},
+    "x": 2.5
+   },
+   "known": "bad"
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "labels": null
+   },
+   "inner": {
+    "x": 2.5
+   },
+   "known": "bad"
+  },
+  "prunedPaths": [
+   "inner.b"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"number\": inner.x in body must be of type integer: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": "2020-01-01T00:00:00Z",
+   "inner": [
+    "a",
+    "a"
+   ],
+   "known": 0,
+   "status": "1.2.3.4"
+  },
+  "id": "preserve-11",
+  "listType": [],
+  "nullPruned": {
+   "free": "2020-01-01T00:00:00Z",
+   "inner": [
+    "a",
+    "a"
+   ],
+   "known": 0,
+   "status": "1.2.3.4"
+  },
+  "ok": true,
+  "pruned": {
+   "free": "2020-01-01T00:00:00Z",
+   "inner": [
+    "a",
+    "a"
+   ],
+   "known": 0,
+   "status": "1.2.3.4"
+  },
+  "validation": [
+   "free: Invalid value: \"string\": free in body must be of type object: \"string\"",
+   "inner: Invalid value: \"array\": inner in body must be of type object: \"array\"",
+   "known: Invalid value: \"integer\": known in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "atomic": ""
+   },
+   "inner": {},
+   "known": "abc"
+  },
+  "id": "preserve-12",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "atomic": ""
+   },
+   "inner": {},
+   "known": "abc"
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "atomic": ""
+   },
+   "inner": {},
+   "known": "abc"
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "a": "a",
+   "free": {
+    "free": false,
+    "m": "abcdefghij"
+   },
+   "inner": {
+    "labels": 1,
+    "x": ""
+   },
+   "known": null
+  },
+  "id": "preserve-13",
+  "listType": [],
+  "nullPruned": {
+   "a": "a",
+   "free": {
+    "free": false,
+    "m": "abcdefghij"
+   },
+   "inner": {
+    "labels": 1,
+    "x": ""
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "a": "a",
+   "free": {
+    "free": false,
+    "m": "abcdefghij"
+   },
+   "inner": {
+    "x": ""
+   },
+   "known": null
+  },
+  "prunedPaths": [
+   "inner.labels"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\"",
+   "known: Invalid value: \"null\": known in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {
+    "b": "abc"
+   },
+   "inner": {
+    "nn": 0.3
+   },
+   "known": "1.2.3.4",
+   "opt": {}
+  },
+  "id": "preserve-14",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "b": "abc"
+   },
+   "inner": {
+    "nn": 0.3
+   },
+   "known": "1.2.3.4",
+   "opt": {}
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "b": "abc"
+   },
+   "inner": {},
+   "known": "1.2.3.4",
+   "opt": {}
+  },
+  "prunedPaths": [
+   "inner.nn"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "free": {
+    "raw": "A1"
+   },
+   "inner": {
+    "phase": "",
+    "set": {
+     "n": "a",
+     "nul": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "x": 1
+   },
+   "known": "abcdefghij"
+  },
+  "id": "preserve-15",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "raw": "A1"
+   },
+   "inner": {
+    "phase": "",
+    "set": {
+     "n": "a",
+     "nul": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "x": 1
+   },
+   "known": "abcdefghij"
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "raw": "A1"
+   },
+   "inner": {
+    "x": 1
+   },
+   "known": "abcdefghij"
+  },
+  "prunedPaths": [
+   "inner.phase",
+   "inner.set"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "free": {
+    "arr": {}
+   },
+   "inner": {
+    "metadata": {},
+    "x": 1
+   },
+   "tmpl": 0
+  },
+  "id": "preserve-16",
+  "listType": [],
+  "nullPruned": {
+   "free": {
+    "arr": {}
+   },
+   "inner": {
+    "metadata": {},
+    "x": 1
+   },
+   "tmpl": 0
+  },
+  "ok": true,
+  "pruned": {
+   "free": {
+    "arr": {}
+   },
+   "inner": {
+    "x": 1
+   },
+   "tmpl": 0
+  },
+  "prunedPaths": [
+   "inner.metadata"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": -1,
+  "id": "preserve-17",
+  "listType": [],
+  "nullPruned": -1,
+  "ok": true,
+  "pruned": -1,
+  "validation": [
+   "<nil>: Invalid value: \"integer\":  in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "free": {},
+   "inner": {
+    "m": {},
+    "metadata": [
+     1
+    ],
+    "x": "a"
+   },
+   "known": "abc",
+   "unknown": {}
+  },
+  "id": "preserve-18",
+  "listType": [],
+  "nullPruned": {
+   "free": {},
+   "inner": {
+    "m": {},
+    "metadata": [
+     1
+    ],
+    "x": "a"
+   },
+   "known": "abc",
+   "unknown": {}
+  },
+  "ok": true,
+  "pruned": {
+   "free": {},
+   "inner": {
+    "x": "a"
+   },
+   "known": "abc",
+   "unknown": {}
+  },
+  "prunedPaths": [
+   "inner.m",
+   "inner.metadata"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "inner": {
+    "m": {
+     "nul": 0
+    },
+    "raw": null,
+    "x": null
+   },
+   "known": ""
+  },
+  "id": "preserve-19",
+  "listType": [],
+  "nullPruned": {
+   "inner": {
+    "m": {
+     "nul": 0
+    },
+    "raw": null
+   },
+   "known": ""
+  },
+  "ok": true,
+  "pruned": {
+   "inner": {
+    "x": null
+   },
+   "known": ""
+  },
+  "prunedPaths": [
+   "inner.m",
+   "inner.raw"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"null\": inner.x in body must be of type integer: \"null\""
+  ]
+ },
+ {
+  "defaulted": "a",
+  "id": "preserve-20",
+  "listType": [],
+  "nullPruned": "a",
+  "ok": true,
+  "pruned": "a",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "inner": {
+    "b": {},
+    "unknown": {
+     "d": 0.3,
+     "name": "1.2.3.4"
+    },
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": "2020-01-01T00:00:00Z"
+  },
+  "id": "preserve-21",
+  "listType": [],
+  "nullPruned": {
+   "inner": {
+    "b": {},
+    "unknown": {
+     "d": 0.3,
+     "name": "1.2.3.4"
+    },
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": "2020-01-01T00:00:00Z"
+  },
+  "ok": true,
+  "pruned": {
+   "inner": {
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": "2020-01-01T00:00:00Z"
+  },
+  "prunedPaths": [
+   "inner.b",
+   "inner.unknown"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "d": {
+    "d": [],
+    "x": [
+     "a"
+    ]
+   },
+   "free": {},
+   "inner": {
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": 2.5,
+   "labels": 0
+  },
+  "id": "preserve-22",
+  "listType": [],
+  "nullPruned": {
+   "d": {
+    "d": [],
+    "x": [
+     "a"
+    ]
+   },
+   "free": {},
+   "inner": {
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": 2.5,
+   "labels": 0
+  },
+  "ok": true,
+  "pruned": {
+   "d": {
+    "d": [],
+    "x": [
+     "a"
+    ]
+   },
+   "free": {},
+   "inner": {
+    "x": "2020-01-01T00:00:00Z"
+   },
+   "known": 2.5,
+   "labels": 0
+  },
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\"",
+   "known: Invalid value: \"number\": known in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "flag": {},
+   "free": {
+    "set": {
+     "status": 3,
+     "v": false
+    }
+   },
+   "inner": {
+    "inner": [
+     "a"
+    ],
+    "raw": "abc",
+    "x": "abc"
+   },
+   "known": 2.5
+  },
+  "id": "preserve-23",
+  "listType": [],
+  "nullPruned": {
+   "flag": {},
+   "free": {
+    "set": {
+     "status": 3,
+     "v": false
+    }
+   },
+   "inner": {
+    "inner": [
+     "a"
+    ],
+    "raw": "abc",
+    "x": "abc"
+   },
+   "known": 2.5
+  },
+  "ok": true,
+  "pruned": {
+   "flag": {},
+   "free": {
+    "set": {
+     "status": 3,
+     "v": false
+    }
+   },
+   "inner": {
+    "x": "abc"
+   },
+   "known": 2.5
+  },
+  "prunedPaths": [
+   "inner.inner",
+   "inner.raw"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\"",
+   "known: Invalid value: \"number\": known in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "inner": {
+    "items": null
+   },
+   "known": 3,
+   "n": "bad"
+  },
+  "id": "preserve-24",
+  "listType": [],
+  "nullPruned": {
+   "inner": {
+    "items": null
+   },
+   "known": 3,
+   "n": "bad"
+  },
+  "ok": true,
+  "pruned": {
+   "inner": {},
+   "known": 3,
+   "n": "bad"
+  },
+  "prunedPaths": [
+   "inner.items"
+  ],
+  "validation": [
+   "known: Invalid value: \"integer\": known in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "inner": {
+    "metadata": {},
+    "x": "x@y.z"
+   },
+   "items": 2.5,
+   "k": {
+    "arr": {},
+    "tmpl": ""
+   }
+  },
+  "id": "preserve-25",
+  "listType": [],
+  "nullPruned": {
+   "inner": {
+    "metadata": {},
+    "x": "x@y.z"
+   },
+   "items": 2.5,
+   "k": {
+    "arr": {},
+    "tmpl": ""
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "inner": {
+    "x": "x@y.z"
+   },
+   "items": 2.5,
+   "k": {
+    "arr": {},
+    "tmpl": ""
+   }
+  },
+  "prunedPaths": [
+   "inner.metadata"
+  ],
+  "validation": [
+   "inner.x: Invalid value: \"string\": inner.x in body must be of type integer: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": "a/v1",
+   "kind": "K",
+   "metadata": {
+    "name": "n"
+   },
+   "spec": {
+    "any": 1,
+    "raw": {
+     "a": [
+      1,
+      {
+       "b": 2
+      }
+     ]
+    },
+    "tmpl": {
+     "apiVersion": "v1",
+     "kind": "Pod",
+     "metadata": {
+      "junk": 1,
+      "name": "n"
+     },
+     "other": 1,
+     "spec": {
+      "a": "b",
+      "c": "d"
+     }
+    }
+   }
+  },
+  "id": "embedded-0",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": "a/v1",
+   "kind": "K",
+   "metadata": {
+    "name": "n"
+   },
+   "spec": {
+    "any": 1,
+    "raw": {
+     "a": [
+      1,
+      {
+       "b": 2
+      }
+     ]
+    },
+    "tmpl": {
+     "apiVersion": "v1",
+     "kind": "Pod",
+     "metadata": {
+      "junk": 1,
+      "name": "n"
+     },
+     "other": 1,
+     "spec": {
+      "a": "b",
+      "c": "d"
+     }
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "apiVersion": "a/v1",
+   "kind": "K",
+   "metadata": {
+    "name": "n"
+   },
+   "spec": {
+    "any": 1,
+    "raw": {
+     "a": [
+      1,
+      {
+       "b": 2
+      }
+     ]
+    },
+    "tmpl": {
+     "apiVersion": "v1",
+     "kind": "Pod",
+     "metadata": {
+      "junk": 1,
+      "name": "n"
+     },
+     "spec": {
+      "a": "b"
+     }
+    }
+   }
+  },
+  "prunedPaths": [
+   "spec.tmpl.other",
+   "spec.tmpl.spec.c"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "extra": {
+    "name": -1
+   },
+   "spec": {
+    "a": {
+     "any": 2.5,
+     "atomic": "A1"
+    },
+    "any": "abcdefghij",
+    "flag": "ab",
+    "raw": 11
+   }
+  },
+  "id": "embedded-1",
+  "listType": [],
+  "nullPruned": {
+   "extra": {
+    "name": -1
+   },
+   "spec": {
+    "a": {
+     "any": 2.5,
+     "atomic": "A1"
+    },
+    "any": "abcdefghij",
+    "flag": "ab",
+    "raw": 11
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": "abcdefghij",
+    "raw": 11
+   }
+  },
+  "prunedPaths": [
+   "extra",
+   "spec.a",
+   "spec.flag"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "nul": false,
+   "spec": {
+    "any": {
+     "k": "v"
+    },
+    "raw": "2020-01-01T00:00:00Z",
+    "tmpl": "a"
+   }
+  },
+  "id": "embedded-2",
+  "listType": [],
+  "nullPruned": {
+   "nul": false,
+   "spec": {
+    "any": {
+     "k": "v"
+    },
+    "raw": "2020-01-01T00:00:00Z",
+    "tmpl": "a"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": {},
+    "raw": "2020-01-01T00:00:00Z",
+    "tmpl": "a"
+   }
+  },
+  "prunedPaths": [
+   "nul",
+   "spec.any.k"
+  ],
+  "validation": [
+   "spec.any: Invalid value: \"object\": spec.any in body must be of type integer,string: \"object\"",
+   "spec.tmpl: Invalid value: \"string\": spec.tmpl in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "any": "A1",
+    "raw": [
+     "a"
+    ],
+    "tmpl": "x@y.z"
+   }
+  },
+  "id": "embedded-3",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "any": "A1",
+    "raw": [
+     "a"
+    ],
+    "tmpl": "x@y.z"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": "A1",
+    "raw": [
+     "a"
+    ],
+    "tmpl": "x@y.z"
+   }
+  },
+  "validation": [
+   "spec.tmpl: Invalid value: \"string\": spec.tmpl in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": "1.2.3.4",
+  "id": "embedded-4",
+  "listType": [],
+  "nullPruned": "1.2.3.4",
+  "ok": true,
+  "pruned": "1.2.3.4",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": {
+    "nn": {},
+    "unknown": "1.2.3.4"
+   },
+   "r": {},
+   "spec": {
+    "phase": 11,
+    "tmpl": {
+     "metadata": "bad",
+     "spec": true
+    }
+   }
+  },
+  "id": "embedded-5",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": {
+    "nn": {},
+    "unknown": "1.2.3.4"
+   },
+   "r": {},
+   "spec": {
+    "phase": 11,
+    "tmpl": {
+     "metadata": "bad",
+     "spec": true
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "tmpl": {
+     "metadata": "bad",
+     "spec": true
+    }
+   }
+  },
+  "prunedPaths": [
+   "r",
+   "spec.phase"
+  ],
+  "validation": [
+   "spec.tmpl.spec: Invalid value: \"boolean\": spec.tmpl.spec in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": true
+  },
+  "id": "embedded-6",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": true
+  },
+  "ok": true,
+  "pruned": {
+   "apiVersion": true
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "items": false,
+   "kind": {
+    "a": 0.3,
+    "labels": 3
+   },
+   "spec": {
+    "any": 1,
+    "nul": -1,
+    "raw": "abc",
+    "tmpl": {
+     "arr": null,
+     "k": "1.2.3.4"
+    }
+   }
+  },
+  "id": "embedded-7",
+  "listType": [],
+  "nullPruned": {
+   "items": false,
+   "kind": {
+    "a": 0.3,
+    "labels": 3
+   },
+   "spec": {
+    "any": 1,
+    "nul": -1,
+    "raw": "abc",
+    "tmpl": {
+     "arr": null,
+     "k": "1.2.3.4"
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": 1,
+    "raw": "abc",
+    "tmpl": {}
+   }
+  },
+  "prunedPaths": [
+   "items",
+   "spec.nul",
+   "spec.tmpl.arr",
+   "spec.tmpl.k"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "any": "A1",
+    "k": [
+     "a",
+     "a"
+    ],
+    "raw": "a",
+    "v": 0
+   }
+  },
+  "id": "embedded-8",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "any": "A1",
+    "k": [
+     "a",
+     "a"
+    ],
+    "raw": "a",
+    "v": 0
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": "A1",
+    "raw": "a"
+   }
+  },
+  "prunedPaths": [
+   "spec.k",
+   "spec.v"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "raw": 3,
+   "spec": {
+    "tmpl": {
+     "inner": "abcdefghij",
+     "opt": "a",
+     "spec": {}
+    },
+    "unknown": {
+     "a": "A1",
+     "b": [
+      "a"
+     ]
+    }
+   },
+   "v": -1
+  },
+  "id": "embedded-9",
+  "listType": [],
+  "nullPruned": {
+   "raw": 3,
+   "spec": {
+    "tmpl": {
+     "inner": "abcdefghij",
+     "opt": "a",
+     "spec": {}
+    },
+    "unknown": {
+     "a": "A1",
+     "b": [
+      "a"
+     ]
+    }
+   },
+   "v": -1
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "tmpl": {
+     "spec": {}
+    }
+   }
+  },
+  "prunedPaths": [
+   "raw",
+   "spec.tmpl.inner",
+   "spec.tmpl.opt",
+   "spec.unknown",
+   "v"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "raw": "abc",
+    "tmpl": {
+     "any": false,
+     "mode": "A1",
+     "spec": {
+      "a": "ab",
+      "q": "abcdefghij"
+     }
+    }
+   }
+  },
+  "id": "embedded-10",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "raw": "abc",
+    "tmpl": {
+     "any": false,
+     "mode": "A1",
+     "spec": {
+      "a": "ab",
+      "q": "abcdefghij"
+     }
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "raw": "abc",
+    "tmpl": {
+     "spec": {
+      "a": "ab"
+     }
+    }
+   }
+  },
+  "prunedPaths": [
+   "spec.tmpl.any",
+   "spec.tmpl.mode",
+   "spec.tmpl.spec.q"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "inner": {
+     "items": [
+      1
+     ],
+     "raw": ""
+    },
+    "raw": 3
+   }
+  },
+  "id": "embedded-11",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "inner": {
+     "items": [
+      1
+     ],
+     "raw": ""
+    },
+    "raw": 3
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "raw": 3
+   }
+  },
+  "prunedPaths": [
+   "spec.inner"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "q": {},
+   "spec": {
+    "any": [
+     1
+    ],
+    "raw": 0,
+    "tmpl": {
+     "replicas": false,
+     "spec": {
+      "a": true,
+      "raw": "abcdefghij",
+      "status": "2020-01-01T00:00:00Z"
+     }
+    }
+   }
+  },
+  "id": "embedded-12",
+  "listType": [],
+  "nullPruned": {
+   "q": {},
+   "spec": {
+    "any": [
+     1
+    ],
+    "raw": 0,
+    "tmpl": {
+     "replicas": false,
+     "spec": {
+      "a": true,
+      "raw": "abcdefghij",
+      "status": "2020-01-01T00:00:00Z"
+     }
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": [
+     1
+    ],
+    "raw": 0,
+    "tmpl": {
+     "spec": {
+      "a": true
+     }
+    }
+   }
+  },
+  "prunedPaths": [
+   "q",
+   "spec.tmpl.replicas",
+   "spec.tmpl.spec.raw",
+   "spec.tmpl.spec.status"
+  ],
+  "validation": [
+   "spec.any: Invalid value: \"array\": spec.any in body must be of type integer,string: \"array\"",
+   "spec.tmpl.spec.a: Invalid value: \"boolean\": spec.tmpl.spec.a in body must be of type string: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": "",
+   "labels": 0.3,
+   "spec": {
+    "m": null,
+    "tmpl": {
+     "items": "",
+     "x": 3
+    }
+   }
+  },
+  "id": "embedded-13",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": "",
+   "labels": 0.3,
+   "spec": {
+    "m": null,
+    "tmpl": {
+     "items": "",
+     "x": 3
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "tmpl": {}
+   }
+  },
+  "prunedPaths": [
+   "labels",
+   "spec.m",
+   "spec.tmpl.items",
+   "spec.tmpl.x"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {},
+  "id": "embedded-14",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "kind": [],
+    "tmpl": {
+     "free": [
+      1
+     ],
+     "spec": {}
+    }
+   }
+  },
+  "id": "embedded-15",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "kind": [],
+    "tmpl": {
+     "free": [
+      1
+     ],
+     "spec": {}
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "tmpl": {
+     "spec": {}
+    }
+   }
+  },
+  "prunedPaths": [
+   "spec.kind",
+   "spec.tmpl.free"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {},
+  "id": "embedded-16",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {},
+  "id": "embedded-17",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": "x@y.z",
+  "id": "embedded-18",
+  "listType": [],
+  "nullPruned": "x@y.z",
+  "ok": true,
+  "pruned": "x@y.z",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "ratio": [],
+   "spec": {
+    "any": "abcdefghij",
+    "d": {
+     "tmpl": []
+    },
+    "raw": [
+     "a",
+     "a"
+    ]
+   },
+   "v": ""
+  },
+  "id": "embedded-19",
+  "listType": [],
+  "nullPruned": {
+   "ratio": [],
+   "spec": {
+    "any": "abcdefghij",
+    "d": {
+     "tmpl": []
+    },
+    "raw": [
+     "a",
+     "a"
+    ]
+   },
+   "v": ""
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": "abcdefghij",
+    "raw": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "ratio",
+   "spec.d",
+   "v"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "k": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "kind": 11,
+   "spec": {
+    "any": "2020-01-01T00:00:00Z",
+    "atomic": 11,
+    "r": {
+     "nul": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "v": {}
+    },
+    "raw": "a",
+    "tmpl": {
+     "spec": ""
+    }
+   }
+  },
+  "id": "embedded-20",
+  "listType": [],
+  "nullPruned": {
+   "k": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "kind": 11,
+   "spec": {
+    "any": "2020-01-01T00:00:00Z",
+    "atomic": 11,
+    "r": {
+     "nul": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "v": {}
+    },
+    "raw": "a",
+    "tmpl": {
+     "spec": ""
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "kind": 11,
+   "spec": {
+    "any": "2020-01-01T00:00:00Z",
+    "raw": "a",
+    "tmpl": {
+     "spec": ""
+    }
+   }
+  },
+  "prunedPaths": [
+   "k",
+   "spec.atomic",
+   "spec.r"
+  ],
+  "validation": [
+   "spec.tmpl.spec: Invalid value: \"string\": spec.tmpl.spec in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "kind": {
+    "a": false,
+    "d": "bad"
+   },
+   "metadata": 1
+  },
+  "id": "embedded-21",
+  "listType": [],
+  "nullPruned": {
+   "kind": {
+    "a": false,
+    "d": "bad"
+   },
+   "metadata": 1
+  },
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "m": [
+    "a"
+   ],
+   "q": {
+    "a": [
+     "a",
+     "a"
+    ]
+   },
+   "spec": {
+    "any": 0,
+    "nn": "a",
+    "tmpl": {
+     "name": 11,
+     "replicas": [
+      1
+     ],
+     "spec": {
+      "a": 11,
+      "v": 11
+     }
+    }
+   }
+  },
+  "id": "embedded-22",
+  "listType": [],
+  "nullPruned": {
+   "m": [
+    "a"
+   ],
+   "q": {
+    "a": [
+     "a",
+     "a"
+    ]
+   },
+   "spec": {
+    "any": 0,
+    "nn": "a",
+    "tmpl": {
+     "name": 11,
+     "replicas": [
+      1
+     ],
+     "spec": {
+      "a": 11,
+      "v": 11
+     }
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "any": 0,
+    "tmpl": {
+     "spec": {
+      "a": 11
+     }
+    }
+   }
+  },
+  "prunedPaths": [
+   "m",
+   "q",
+   "spec.nn",
+   "spec.tmpl.name",
+   "spec.tmpl.replicas",
+   "spec.tmpl.spec.v"
+  ],
+  "validation": [
+   "spec.tmpl.spec.a: Invalid value: \"integer\": spec.tmpl.spec.a in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "metadata": {
+    "apiVersion": {
+     "k": "v"
+    }
+   },
+   "spec": 3,
+   "tags": [
+    1
+   ]
+  },
+  "id": "embedded-23",
+  "listType": [],
+  "nullPruned": {
+   "metadata": {
+    "apiVersion": {
+     "k": "v"
+    }
+   },
+   "spec": 3,
+   "tags": [
+    1
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": 3
+  },
+  "prunedPaths": [
+   "tags"
+  ],
+  "validation": [
+   "spec: Invalid value: \"integer\": spec in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "replicas": "abcdefghij"
+   },
+   "tags": {
+    "a": "abc"
+   }
+  },
+  "id": "embedded-24",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "replicas": "abcdefghij"
+   },
+   "tags": {
+    "a": "abc"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {}
+  },
+  "prunedPaths": [
+   "spec.replicas",
+   "tags"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {},
+  "id": "embedded-25",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "atomic": [
+     1,
+     1
+    ],
+    "items": [
+     {
+      "k": "a",
+      "v": 5
+     },
+     {
+      "k": "a",
+      "v": 5
+     }
+    ],
+    "set": [
+     "x",
+     "x"
+    ]
+   }
+  },
+  "id": "listmap-0",
+  "listType": [
+   "spec.items[1]: Duplicate value: {\"k\":\"a\"}",
+   "spec.set[1]: Duplicate value: \"x\""
+  ],
+  "nullPruned": {
+   "spec": {
+    "atomic": [
+     1,
+     1
+    ],
+    "items": [
+     {
+      "k": "a"
+     },
+     {
+      "k": "a"
+     }
+    ],
+    "set": [
+     "x",
+     "x"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     1,
+     1
+    ],
+    "items": [
+     {
+      "k": "a"
+     },
+     {
+      "k": "a"
+     }
+    ],
+    "set": [
+     "x",
+     "x"
+    ]
+   }
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": [
+     {
+      "k": "a",
+      "v": 5
+     },
+     {
+      "v": 1
+     },
+     {
+      "k": 1,
+      "v": 5
+     }
+    ],
+    "set": [
+     1,
+     {
+      "a": 1
+     }
+    ]
+   }
+  },
+  "id": "listmap-1",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": [
+     {
+      "k": "a"
+     },
+     {
+      "v": 1
+     },
+     {
+      "k": 1
+     }
+    ],
+    "set": [
+     1,
+     {
+      "a": 1
+     }
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [
+     {
+      "k": "a"
+     },
+     {
+      "v": 1
+     },
+     {
+      "k": 1
+     }
+    ],
+    "set": [
+     1,
+     {}
+    ]
+   }
+  },
+  "prunedPaths": [
+   "spec.set[1].a"
+  ],
+  "validation": [
+   "spec.items[1].k: Required value",
+   "spec.items[2].k: Invalid value: \"integer\": spec.items[2].k in body must be of type string: \"integer\"",
+   "spec.set[0]: Invalid value: \"integer\": spec.set[0] in body must be of type string: \"integer\"",
+   "spec.set[1]: Invalid value: \"object\": spec.set[1] in body must be of type string: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": [
+     {
+      "k": "a",
+      "v": 5
+     }
+    ]
+   }
+  },
+  "id": "listmap-2",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": [
+     {
+      "k": "a",
+      "v": null
+     }
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [
+     {
+      "k": "a",
+      "v": null
+     }
+    ]
+   }
+  },
+  "validation": [
+   "spec.items[0].v: Invalid value: \"null\": spec.items[0].v in body must be of type integer: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "set": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "spec": {
+    "atomic": [
+     [],
+     2.5
+    ],
+    "r": 3,
+    "set": [
+     [
+      "a",
+      "a"
+     ],
+     0
+    ]
+   },
+   "tags": 0
+  },
+  "id": "listmap-3",
+  "listType": [],
+  "nullPruned": {
+   "set": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "spec": {
+    "atomic": [
+     [],
+     2.5
+    ],
+    "r": 3,
+    "set": [
+     [
+      "a",
+      "a"
+     ],
+     0
+    ]
+   },
+   "tags": 0
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     [],
+     2.5
+    ],
+    "set": [
+     [
+      "a",
+      "a"
+     ],
+     0
+    ]
+   }
+  },
+  "prunedPaths": [
+   "set",
+   "spec.r",
+   "tags"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"array\": spec.atomic[0] in body must be of type integer: \"array\"",
+   "spec.atomic[1]: Invalid value: \"number\": spec.atomic[1] in body must be of type integer: \"number\"",
+   "spec.set[0]: Invalid value: \"array\": spec.set[0] in body must be of type string: \"array\"",
+   "spec.set[1]: Invalid value: \"integer\": spec.set[1] in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "k": "v"
+  },
+  "id": "listmap-4",
+  "listType": [],
+  "nullPruned": {
+   "k": "v"
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "k"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "metadata": {
+    "a": {
+     "k": "v"
+    }
+   },
+   "r": 3,
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ],
+    "items": "abc",
+    "set": [
+     "a",
+     "a"
+    ],
+    "spec": "x@y.z"
+   }
+  },
+  "id": "listmap-5",
+  "listType": [
+   "spec.set[1]: Duplicate value: \"a\""
+  ],
+  "nullPruned": {
+   "metadata": {
+    "a": {
+     "k": "v"
+    }
+   },
+   "r": 3,
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ],
+    "items": "abc",
+    "set": [
+     "a",
+     "a"
+    ],
+    "spec": "x@y.z"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ],
+    "items": "abc",
+    "set": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "r",
+   "spec.spec"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"array\": spec.atomic[0] in body must be of type integer: \"array\"",
+   "spec.items: Invalid value: \"string\": spec.items in body must be of type array: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "atomic": [
+     3,
+     3
+    ],
+    "extra": {
+     "unknown": "ab"
+    },
+    "items": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   }
+  },
+  "id": "listmap-6",
+  "listType": [
+   "spec.items[0]: Invalid value: \"a\": must be an object for an array of list-type map"
+  ],
+  "nullPruned": {
+   "spec": {
+    "atomic": [
+     3,
+     3
+    ],
+    "extra": {
+     "unknown": "ab"
+    },
+    "items": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     3,
+     3
+    ],
+    "items": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "spec.extra"
+  ],
+  "validation": [
+   "spec.items[0]: Invalid value: \"string\": spec.items[0] in body must be of type object: \"string\"",
+   "spec.items[1]: Invalid value: \"string\": spec.items[1] in body must be of type object: \"string\"",
+   "spec.items[2]: Invalid value: \"string\": spec.items[2] in body must be of type object: \"string\"",
+   "spec.items[3]: Invalid value: \"string\": spec.items[3] in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ]
+    ],
+    "n": "2020-01-01T00:00:00Z",
+    "set": []
+   }
+  },
+  "id": "listmap-7",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ]
+    ],
+    "n": "2020-01-01T00:00:00Z",
+    "set": []
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ]
+    ],
+    "set": []
+   }
+  },
+  "prunedPaths": [
+   "spec.n"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"array\": spec.atomic[0] in body must be of type integer: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "x": 0.3
+  },
+  "id": "listmap-8",
+  "listType": [],
+  "nullPruned": {
+   "x": 0.3
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "x"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "apiVersion": {
+    "known": "x@y.z"
+   },
+   "items": {},
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ],
+     false
+    ],
+    "items": [
+     {
+      "k": true,
+      "replicas": "a",
+      "v": 5
+     },
+     true
+    ],
+    "replicas": "x@y.z",
+    "set": [
+     "a",
+     11
+    ]
+   }
+  },
+  "id": "listmap-9",
+  "listType": [
+   "spec.items[1]: Invalid value: true: must be an object for an array of list-type map"
+  ],
+  "nullPruned": {
+   "apiVersion": {
+    "known": "x@y.z"
+   },
+   "items": {},
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ],
+     false
+    ],
+    "items": [
+     {
+      "k": true,
+      "replicas": "a"
+     },
+     true
+    ],
+    "replicas": "x@y.z",
+    "set": [
+     "a",
+     11
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     [
+      "a",
+      "a"
+     ],
+     false
+    ],
+    "items": [
+     {
+      "k": true
+     },
+     true
+    ],
+    "set": [
+     "a",
+     11
+    ]
+   }
+  },
+  "prunedPaths": [
+   "items",
+   "spec.items[0].replicas",
+   "spec.replicas"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"array\": spec.atomic[0] in body must be of type integer: \"array\"",
+   "spec.atomic[1]: Invalid value: \"boolean\": spec.atomic[1] in body must be of type integer: \"boolean\"",
+   "spec.items[0].k: Invalid value: \"boolean\": spec.items[0].k in body must be of type string: \"boolean\"",
+   "spec.items[1]: Invalid value: \"boolean\": spec.items[1] in body must be of type object: \"boolean\"",
+   "spec.set[1]: Invalid value: \"integer\": spec.set[1] in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "set": {},
+   "spec": {
+    "atomic": [],
+    "name": [
+     "a"
+    ],
+    "set": []
+   }
+  },
+  "id": "listmap-10",
+  "listType": [],
+  "nullPruned": {
+   "set": {},
+   "spec": {
+    "atomic": [],
+    "name": [
+     "a"
+    ],
+    "set": []
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [],
+    "set": []
+   }
+  },
+  "prunedPaths": [
+   "set",
+   "spec.name"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "items": "2020-01-01T00:00:00Z",
+   "spec": {
+    "atomic": [
+     0,
+     0
+    ],
+    "set": "ab"
+   }
+  },
+  "id": "listmap-11",
+  "listType": [],
+  "nullPruned": {
+   "items": "2020-01-01T00:00:00Z",
+   "spec": {
+    "atomic": [
+     0,
+     0
+    ],
+    "set": "ab"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     0,
+     0
+    ],
+    "set": "ab"
+   }
+  },
+  "prunedPaths": [
+   "items"
+  ],
+  "validation": [
+   "spec.set: Invalid value: \"string\": spec.set in body must be of type array: \"string\""
+  ]
+ },
+ {
+  "defaulted": [
+   "a",
+   "b",
+   "c",
+   "d"
+  ],
+  "id": "listmap-12",
+  "listType": [],
+  "nullPruned": [
+   "a",
+   "b",
+   "c",
+   "d"
+  ],
+  "ok": true,
+  "pruned": [
+   "a",
+   "b",
+   "c",
+   "d"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"array\":  in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "raw": {
+    "v": 11
+   },
+   "spec": {
+    "atomic": [
+     2.5
+    ],
+    "items": [
+     {
+      "k": "x@y.z",
+      "v": 0
+     }
+    ],
+    "k": 11
+   }
+  },
+  "id": "listmap-13",
+  "listType": [],
+  "nullPruned": {
+   "raw": {
+    "v": 11
+   },
+   "spec": {
+    "atomic": [
+     2.5
+    ],
+    "items": [
+     {
+      "k": "x@y.z",
+      "v": 0
+     }
+    ],
+    "k": 11
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     2.5
+    ],
+    "items": [
+     {
+      "k": "x@y.z",
+      "v": 0
+     }
+    ]
+   }
+  },
+  "prunedPaths": [
+   "raw",
+   "spec.k"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"number\": spec.atomic[0] in body must be of type integer: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "d": null,
+   "r": {},
+   "spec": {
+    "arr": 11,
+    "atomic": [
+     0.3
+    ],
+    "items": [
+     {
+      "k": false,
+      "v": 5
+     }
+    ],
+    "set": [
+     "x@y.z",
+     [
+      "a",
+      "a"
+     ],
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ]
+   }
+  },
+  "id": "listmap-14",
+  "listType": [],
+  "nullPruned": {
+   "d": null,
+   "r": {},
+   "spec": {
+    "arr": 11,
+    "atomic": [
+     0.3
+    ],
+    "items": [
+     {
+      "k": false
+     }
+    ],
+    "set": [
+     "x@y.z",
+     [
+      "a",
+      "a"
+     ],
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     0.3
+    ],
+    "items": [
+     {
+      "k": false
+     }
+    ],
+    "set": [
+     "x@y.z",
+     [
+      "a",
+      "a"
+     ],
+     [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    ]
+   }
+  },
+  "prunedPaths": [
+   "d",
+   "r",
+   "spec.arr"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"number\": spec.atomic[0] in body must be of type integer: \"number\"",
+   "spec.items[0].k: Invalid value: \"boolean\": spec.items[0].k in body must be of type string: \"boolean\"",
+   "spec.set[1]: Invalid value: \"array\": spec.set[1] in body must be of type string: \"array\"",
+   "spec.set[2]: Invalid value: \"array\": spec.set[2] in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": [
+     {
+      "atomic": "",
+      "opt": "x@y.z",
+      "v": 2.5
+     }
+    ],
+    "nn": {},
+    "replicas": "1.2.3.4",
+    "set": [
+     0.3
+    ]
+   }
+  },
+  "id": "listmap-15",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": [
+     {
+      "atomic": "",
+      "opt": "x@y.z",
+      "v": 2.5
+     }
+    ],
+    "nn": {},
+    "replicas": "1.2.3.4",
+    "set": [
+     0.3
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [
+     {
+      "v": 2.5
+     }
+    ],
+    "set": [
+     0.3
+    ]
+   }
+  },
+  "prunedPaths": [
+   "spec.items[0].atomic",
+   "spec.items[0].opt",
+   "spec.nn",
+   "spec.replicas"
+  ],
+  "validation": [
+   "spec.items[0].k: Required value",
+   "spec.items[0].v: Invalid value: \"number\": spec.items[0].v in body must be of type integer: \"number\"",
+   "spec.set[0]: Invalid value: \"number\": spec.set[0] in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "labels": true,
+   "spec": 3
+  },
+  "id": "listmap-16",
+  "listType": [],
+  "nullPruned": {
+   "labels": true,
+   "spec": 3
+  },
+  "ok": true,
+  "pruned": {
+   "spec": 3
+  },
+  "prunedPaths": [
+   "labels"
+  ],
+  "validation": [
+   "spec: Invalid value: \"integer\": spec in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": [],
+    "set": []
+   },
+   "x": 11
+  },
+  "id": "listmap-17",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": [],
+    "set": []
+   },
+   "x": 11
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [],
+    "set": []
+   }
+  },
+  "prunedPaths": [
+   "x"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": [
+     {
+      "m": "bad",
+      "nul": "x@y.z",
+      "v": "x@y.z"
+     },
+     {
+      "apiVersion": [],
+      "arr": "x@y.z",
+      "k": null,
+      "v": "x@y.z"
+     }
+    ],
+    "set": []
+   }
+  },
+  "id": "listmap-18",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": [
+     {
+      "m": "bad",
+      "nul": "x@y.z",
+      "v": "x@y.z"
+     },
+     {
+      "apiVersion": [],
+      "arr": "x@y.z",
+      "v": "x@y.z"
+     }
+    ],
+    "set": []
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [
+     {
+      "v": "x@y.z"
+     },
+     {
+      "k": null,
+      "v": "x@y.z"
+     }
+    ],
+    "set": []
+   }
+  },
+  "prunedPaths": [
+   "spec.items[0].m",
+   "spec.items[0].nul",
+   "spec.items[1].apiVersion",
+   "spec.items[1].arr"
+  ],
+  "validation": [
+   "spec.items[0].k: Required value",
+   "spec.items[0].v: Invalid value: \"string\": spec.items[0].v in body must be of type integer: \"string\"",
+   "spec.items[1].k: Invalid value: \"null\": spec.items[1].k in body must be of type string: \"null\"",
+   "spec.items[1].v: Invalid value: \"string\": spec.items[1].v in body must be of type integer: \"string\""
+  ]
+ },
+ {
+  "defaulted": {},
+  "id": "listmap-19",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": null
+  },
+  "id": "listmap-20",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {
+   "spec": null
+  },
+  "validation": [
+   "spec: Invalid value: \"null\": spec in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "opt": "abcdefghij",
+   "spec": ""
+  },
+  "id": "listmap-21",
+  "listType": [],
+  "nullPruned": {
+   "opt": "abcdefghij",
+   "spec": ""
+  },
+  "ok": true,
+  "pruned": {
+   "spec": ""
+  },
+  "prunedPaths": [
+   "opt"
+  ],
+  "validation": [
+   "spec: Invalid value: \"string\": spec in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "any": "bad",
+   "spec": {
+    "items": [
+     {
+      "arr": "a",
+      "free": "2020-01-01T00:00:00Z",
+      "v": true
+     },
+     {
+      "items": "2020-01-01T00:00:00Z",
+      "k": [
+       "a",
+       "b",
+       "c",
+       "d"
+      ],
+      "r": false,
+      "v": 5
+     }
+    ],
+    "set": [
+     0,
+     null
+    ],
+    "v": 3
+   },
+   "x": [
+    "a"
+   ]
+  },
+  "id": "listmap-22",
+  "listType": [],
+  "nullPruned": {
+   "any": "bad",
+   "spec": {
+    "items": [
+     {
+      "arr": "a",
+      "free": "2020-01-01T00:00:00Z",
+      "v": true
+     },
+     {
+      "items": "2020-01-01T00:00:00Z",
+      "k": [
+       "a",
+       "b",
+       "c",
+       "d"
+      ],
+      "r": false
+     }
+    ],
+    "set": [
+     0,
+     null
+    ],
+    "v": 3
+   },
+   "x": [
+    "a"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": [
+     {
+      "v": true
+     },
+     {
+      "k": [
+       "a",
+       "b",
+       "c",
+       "d"
+      ]
+     }
+    ],
+    "set": [
+     0,
+     null
+    ]
+   }
+  },
+  "prunedPaths": [
+   "any",
+   "spec.items[0].arr",
+   "spec.items[0].free",
+   "spec.items[1].items",
+   "spec.items[1].r",
+   "spec.v",
+   "x"
+  ],
+  "validation": [
+   "spec.items[0].k: Required value",
+   "spec.items[0].v: Invalid value: \"boolean\": spec.items[0].v in body must be of type integer: \"boolean\"",
+   "spec.items[1].k: Invalid value: \"array\": spec.items[1].k in body must be of type string: \"array\"",
+   "spec.set[0]: Invalid value: \"integer\": spec.set[0] in body must be of type string: \"integer\"",
+   "spec.set[1]: Invalid value: \"null\": spec.set[1] in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "items": 11
+   }
+  },
+  "id": "listmap-23",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "items": 11
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "items": 11
+   }
+  },
+  "validation": [
+   "spec.items: Invalid value: \"integer\": spec.items in body must be of type array: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "opt": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "q": "ab",
+   "spec": {
+    "atomic": [
+     "A1",
+     1,
+     3
+    ],
+    "free": [],
+    "set": [
+     0,
+     -1,
+     3
+    ]
+   }
+  },
+  "id": "listmap-24",
+  "listType": [],
+  "nullPruned": {
+   "opt": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "q": "ab",
+   "spec": {
+    "atomic": [
+     "A1",
+     1,
+     3
+    ],
+    "free": [],
+    "set": [
+     0,
+     -1,
+     3
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [
+     "A1",
+     1,
+     3
+    ],
+    "set": [
+     0,
+     -1,
+     3
+    ]
+   }
+  },
+  "prunedPaths": [
+   "opt",
+   "q",
+   "spec.free"
+  ],
+  "validation": [
+   "spec.atomic[0]: Invalid value: \"string\": spec.atomic[0] in body must be of type integer: \"string\"",
+   "spec.set[0]: Invalid value: \"integer\": spec.set[0] in body must be of type string: \"integer\"",
+   "spec.set[1]: Invalid value: \"integer\": spec.set[1] in body must be of type string: \"integer\"",
+   "spec.set[2]: Invalid value: \"integer\": spec.set[2] in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "b": {},
+   "spec": [
+    "a"
+   ],
+   "x": "abcdefghij"
+  },
+  "id": "listmap-25",
+  "listType": [],
+  "nullPruned": {
+   "b": {},
+   "spec": [
+    "a"
+   ],
+   "x": "abcdefghij"
+  },
+  "ok": true,
+  "pruned": {
+   "spec": [
+    "a"
+   ]
+  },
+  "prunedPaths": [
+   "b",
+   "x"
+  ],
+  "validation": [
+   "spec: Invalid value: \"array\": spec in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "arr": {
+    "nul": -1
+   },
+   "r": {},
+   "spec": {
+    "any": -1,
+    "atomic": [],
+    "items": [
+     {
+      "k": false,
+      "v": ""
+     },
+     {
+      "k": "ab",
+      "v": "x@y.z"
+     }
+    ],
+    "q": "x@y.z",
+    "set": {
+     "k": "v"
+    }
+   }
+  },
+  "id": "listmap-26",
+  "listType": [],
+  "nullPruned": {
+   "arr": {
+    "nul": -1
+   },
+   "r": {},
+   "spec": {
+    "any": -1,
+    "atomic": [],
+    "items": [
+     {
+      "k": false,
+      "v": ""
+     },
+     {
+      "k": "ab",
+      "v": "x@y.z"
+     }
+    ],
+    "q": "x@y.z",
+    "set": {
+     "k": "v"
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": [],
+    "items": [
+     {
+      "k": false,
+      "v": ""
+     },
+     {
+      "k": "ab",
+      "v": "x@y.z"
+     }
+    ],
+    "set": {}
+   }
+  },
+  "prunedPaths": [
+   "arr",
+   "r",
+   "spec.any",
+   "spec.q",
+   "spec.set.k"
+  ],
+  "validation": [
+   "spec.items[0].k: Invalid value: \"boolean\": spec.items[0].k in body must be of type string: \"boolean\"",
+   "spec.items[0].v: Invalid value: \"string\": spec.items[0].v in body must be of type integer: \"string\"",
+   "spec.items[1].v: Invalid value: \"string\": spec.items[1].v in body must be of type integer: \"string\"",
+   "spec.set: Invalid value: \"object\": spec.set in body must be of type array: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "set": {
+    "d": "x@y.z",
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   "spec": {
+    "atomic": "",
+    "items": [
+     "a"
+    ]
+   },
+   "status": {}
+  },
+  "id": "listmap-27",
+  "listType": [
+   "spec.items[0]: Invalid value: \"a\": must be an object for an array of list-type map"
+  ],
+  "nullPruned": {
+   "set": {
+    "d": "x@y.z",
+    "replicas": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   "spec": {
+    "atomic": "",
+    "items": [
+     "a"
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "atomic": "",
+    "items": [
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "set",
+   "status"
+  ],
+  "validation": [
+   "spec.atomic: Invalid value: \"string\": spec.atomic in body must be of type array: \"string\"",
+   "spec.items[0]: Invalid value: \"string\": spec.items[0] in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-0",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-1",
+  "listType": [],
+  "nullPruned": {
+   "spec": null
+  },
+  "ok": true,
+  "pruned": {
+   "spec": null
+  },
+  "validation": [
+   "spec: Invalid value: \"null\": spec in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "arr": [
+     {
+      "d": "dd"
+     },
+     {
+      "d": "dd"
+     }
+    ],
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": null
+   }
+  },
+  "id": "defaults-2",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "arr": [
+     {},
+     {
+      "d": null
+     }
+    ],
+    "n": null,
+    "nn": null,
+    "nul": null
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "arr": [
+     {},
+     {
+      "d": null
+     }
+    ],
+    "n": null,
+    "nn": null,
+    "nul": null
+   }
+  },
+  "validation": [
+   "spec.arr[1].d: Invalid value: \"null\": spec.arr[1].d in body must be of type string: \"null\"",
+   "spec.n: Invalid value: \"null\": spec.n in body must be of type object: \"null\"",
+   "spec.nn: Invalid value: \"null\": spec.nn in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-3",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "n": {}
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "n": {}
+   }
+  },
+  "validation": []
+ },
+ {
+  "id": "defaults-4",
+  "listType": [],
+  "ok": true,
+  "validation": [
+   "<nil>: Invalid value: \"null\":  in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": false,
+  "id": "defaults-5",
+  "listType": [],
+  "nullPruned": false,
+  "ok": true,
+  "pruned": false,
+  "validation": [
+   "<nil>: Invalid value: \"boolean\":  in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "arr": [
+     {
+      "d": "dd",
+      "k": "v"
+     },
+     "x@y.z"
+    ],
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "A1",
+    "nul": null
+   }
+  },
+  "id": "defaults-6",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "arr": [
+     {
+      "k": "v"
+     },
+     "x@y.z"
+    ],
+    "nn": "A1",
+    "nul": null
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "arr": [
+     {},
+     "x@y.z"
+    ],
+    "nn": "A1",
+    "nul": null
+   }
+  },
+  "prunedPaths": [
+   "spec.arr[0].k"
+  ],
+  "validation": [
+   "spec.arr[1]: Invalid value: \"string\": spec.arr[1] in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "apiVersion": "ab",
+   "n": "A1",
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-7",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": "ab",
+   "n": "A1"
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "n"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "mode": "abc",
+   "spec": {
+    "a": [
+     "a",
+     "a"
+    ],
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   },
+   "tmpl": 0.3
+  },
+  "id": "defaults-8",
+  "listType": [],
+  "nullPruned": {
+   "mode": "abc",
+   "spec": {
+    "a": [
+     "a",
+     "a"
+    ]
+   },
+   "tmpl": 0.3
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "a": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "mode",
+   "tmpl"
+  ],
+  "validation": [
+   "spec.a: Invalid value: \"array\": spec.a in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": 1,
+  "id": "defaults-9",
+  "listType": [],
+  "nullPruned": 1,
+  "ok": true,
+  "pruned": 1,
+  "validation": [
+   "<nil>: Invalid value: \"integer\":  in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": [
+   1
+  ],
+  "id": "defaults-10",
+  "listType": [],
+  "nullPruned": [
+   1
+  ],
+  "ok": true,
+  "pruned": [
+   1
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"array\":  in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": "2020-01-01T00:00:00Z"
+  },
+  "id": "defaults-11",
+  "listType": [],
+  "nullPruned": {
+   "spec": "2020-01-01T00:00:00Z"
+  },
+  "ok": true,
+  "pruned": {
+   "spec": "2020-01-01T00:00:00Z"
+  },
+  "validation": [
+   "spec: Invalid value: \"string\": spec in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "items": {},
+   "known": "ab",
+   "spec": -1
+  },
+  "id": "defaults-12",
+  "listType": [],
+  "nullPruned": {
+   "items": {},
+   "known": "ab",
+   "spec": -1
+  },
+  "ok": true,
+  "pruned": {
+   "spec": -1
+  },
+  "prunedPaths": [
+   "items",
+   "known"
+  ],
+  "validation": [
+   "spec: Invalid value: \"integer\": spec in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": [
+   "a",
+   "a"
+  ],
+  "id": "defaults-13",
+  "listType": [],
+  "nullPruned": [
+   "a",
+   "a"
+  ],
+  "ok": true,
+  "pruned": [
+   "a",
+   "a"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"array\":  in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "q": {
+    "items": "bad",
+    "nul": 0
+   },
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-14",
+  "listType": [],
+  "nullPruned": {
+   "q": {
+    "items": "bad",
+    "nul": 0
+   }
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "q"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-15",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "atomic": 2.5,
+   "opt": {
+    "x": 2.5
+   },
+   "spec": "abc"
+  },
+  "id": "defaults-16",
+  "listType": [],
+  "nullPruned": {
+   "atomic": 2.5,
+   "opt": {
+    "x": 2.5
+   },
+   "spec": "abc"
+  },
+  "ok": true,
+  "pruned": {
+   "spec": "abc"
+  },
+  "prunedPaths": [
+   "atomic",
+   "opt"
+  ],
+  "validation": [
+   "spec: Invalid value: \"string\": spec in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-17",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-18",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "opt": {},
+   "ratio": {
+    "k": "v"
+   },
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-19",
+  "listType": [],
+  "nullPruned": {
+   "opt": {},
+   "ratio": {
+    "k": "v"
+   }
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "opt",
+   "ratio"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": 1,
+  "id": "defaults-20",
+  "listType": [],
+  "nullPruned": 1,
+  "ok": true,
+  "pruned": 1,
+  "validation": [
+   "<nil>: Invalid value: \"integer\":  in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": "bad",
+    "kind": false,
+    "n": {
+     "q": -1,
+     "r": 0
+    },
+    "nn": {
+     "k": "v"
+    },
+    "nul": "a",
+    "tmpl": 11
+   }
+  },
+  "id": "defaults-21",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "a": "bad",
+    "kind": false,
+    "n": {
+     "q": -1,
+     "r": 0
+    },
+    "nn": {
+     "k": "v"
+    },
+    "nul": "a",
+    "tmpl": 11
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "a": "bad",
+    "n": {
+     "q": -1,
+     "r": 0
+    },
+    "nn": {},
+    "nul": "a"
+   }
+  },
+  "prunedPaths": [
+   "spec.kind",
+   "spec.nn.k",
+   "spec.tmpl"
+  ],
+  "validation": [
+   "spec.nn: Invalid value: \"object\": spec.nn in body must be of type string: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": true,
+    "n": {
+     "r": [
+      "a",
+      "a"
+     ]
+    },
+    "nn": "z",
+    "nul": [
+     "a"
+    ],
+    "unknown": "ab"
+   }
+  },
+  "id": "defaults-22",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "a": true,
+    "n": {
+     "r": [
+      "a",
+      "a"
+     ]
+    },
+    "nul": [
+     "a"
+    ],
+    "unknown": "ab"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "a": true,
+    "n": {
+     "r": [
+      "a",
+      "a"
+     ]
+    },
+    "nul": [
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "spec.unknown"
+  ],
+  "validation": [
+   "spec.a: Invalid value: \"boolean\": spec.a in body must be of type string: \"boolean\"",
+   "spec.n.r: Invalid value: \"array\": spec.n.r in body must be of type integer: \"array\"",
+   "spec.nul: Invalid value: \"array\": spec.nul in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "id": "defaults-23",
+  "listType": [],
+  "ok": true,
+  "validation": [
+   "<nil>: Invalid value: \"null\":  in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "k": "v",
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-24",
+  "listType": [],
+  "nullPruned": {
+   "k": "v"
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "k"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": [
+     "a"
+    ],
+    "arr": [],
+    "n": {
+     "r": 1
+    },
+    "nn": "bad",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-25",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "a": [
+     "a"
+    ],
+    "arr": [],
+    "n": {
+     "r": 1
+    },
+    "nn": "bad"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "a": [
+     "a"
+    ],
+    "arr": [],
+    "n": {
+     "r": 1
+    },
+    "nn": "bad"
+   }
+  },
+  "validation": [
+   "spec.a: Invalid value: \"array\": spec.a in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "q": "1.2.3.4",
+   "spec": {
+    "a": "x",
+    "n": {
+     "q": 1,
+     "r": 2
+    },
+    "nn": "z",
+    "nul": "z"
+   }
+  },
+  "id": "defaults-26",
+  "listType": [],
+  "nullPruned": {
+   "q": "1.2.3.4"
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "q"
+  ],
+  "validation": []
+ },
+ {
+  "id": "defaults-27",
+  "listType": [],
+  "ok": true,
+  "validation": [
+   "<nil>: Invalid value: \"null\":  in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "any": {
+    "extra": []
+   },
+   "labels": {},
+   "spec": {
+    "a": "ab",
+    "arr": [],
+    "n": {
+     "arr": "abc",
+     "opt": "x@y.z",
+     "r": -1
+    },
+    "nn": "bad",
+    "nul": false,
+    "r": 0.3
+   }
+  },
+  "id": "defaults-28",
+  "listType": [],
+  "nullPruned": {
+   "any": {
+    "extra": []
+   },
+   "labels": {},
+   "spec": {
+    "a": "ab",
+    "arr": [],
+    "n": {
+     "arr": "abc",
+     "opt": "x@y.z",
+     "r": -1
+    },
+    "nn": "bad",
+    "nul": false,
+    "r": 0.3
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "a": "ab",
+    "arr": [],
+    "n": {
+     "r": -1
+    },
+    "nn": "bad",
+    "nul": false
+   }
+  },
+  "prunedPaths": [
+   "any",
+   "labels",
+   "spec.n.arr",
+   "spec.n.opt",
+   "spec.r"
+  ],
+  "validation": [
+   "spec.nul: Invalid value: \"boolean\": spec.nul in body must be of type string: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "labels": "abcdefghij"
+  },
+  "id": "combinators-0",
+  "listType": [],
+  "nullPruned": {
+   "labels": "abcdefghij"
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "labels"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "a": 0.3,
+    "all": "A1",
+    "fmt": "a",
+    "ip": "A1",
+    "o": {
+     "nn": {
+      "k": "v"
+     }
+    },
+    "v": null,
+    "x": {}
+   },
+   "status": [
+    1
+   ],
+   "v": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "id": "combinators-1",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "a": 0.3,
+    "all": "A1",
+    "fmt": "a",
+    "ip": "A1",
+    "o": {
+     "nn": {
+      "k": "v"
+     }
+    },
+    "x": {}
+   },
+   "status": [
+    1
+   ],
+   "v": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": "A1",
+    "fmt": "a",
+    "ip": "A1",
+    "o": {},
+    "v": null
+   }
+  },
+  "prunedPaths": [
+   "spec.a",
+   "spec.o.nn",
+   "spec.x",
+   "status",
+   "v"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.o\" must validate one and only one schema (oneOf). Found none valid",
+   "spec.fmt: Invalid value: \"a\": spec.fmt in body must be of type date-time: \"a\"",
+   "spec.ip: Invalid value: \"A1\": spec.ip in body must be of type ipv4: \"A1\"",
+   "spec.o.a: Required value",
+   "spec.v: Invalid value: \"null\": spec.v in body must be of type integer,string: \"null\""
+  ]
+ },
+ {
+  "defaulted": {
+   "labels": {
+    "metadata": 0.3
+   },
+   "metadata": 1,
+   "spec": [
+    "a"
+   ]
+  },
+  "id": "combinators-2",
+  "listType": [],
+  "nullPruned": {
+   "labels": {
+    "metadata": 0.3
+   },
+   "metadata": 1,
+   "spec": [
+    "a"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "metadata": 1,
+   "spec": [
+    "a"
+   ]
+  },
+  "prunedPaths": [
+   "labels"
+  ],
+  "validation": [
+   "spec: Invalid value: \"array\": spec in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "known": []
+  },
+  "id": "combinators-3",
+  "listType": [],
+  "nullPruned": {
+   "known": []
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "known"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "b": {},
+   "spec": {
+    "all": false,
+    "email": 1,
+    "fmt": "2020-01-01T00:00:00Z",
+    "ip": "ab",
+    "k": "abcdefghij",
+    "known": {
+     "b": {},
+     "nn": 11
+    },
+    "o": {
+     "a": 2.5,
+     "ratio": false
+    },
+    "v": "x@y.z"
+   }
+  },
+  "id": "combinators-4",
+  "listType": [],
+  "nullPruned": {
+   "b": {},
+   "spec": {
+    "all": false,
+    "email": 1,
+    "fmt": "2020-01-01T00:00:00Z",
+    "ip": "ab",
+    "k": "abcdefghij",
+    "known": {
+     "b": {},
+     "nn": 11
+    },
+    "o": {
+     "a": 2.5,
+     "ratio": false
+    },
+    "v": "x@y.z"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": false,
+    "email": 1,
+    "fmt": "2020-01-01T00:00:00Z",
+    "ip": "ab",
+    "o": {
+     "a": 2.5
+    },
+    "v": "x@y.z"
+   }
+  },
+  "prunedPaths": [
+   "b",
+   "spec.k",
+   "spec.known",
+   "spec.o.ratio"
+  ],
+  "validation": [
+   "spec.all: Invalid value: \"boolean\": spec.all in body must be of type string: \"boolean\"",
+   "spec.email: Invalid value: \"int64\": spec.email in body must be of type email: \"int64\"",
+   "spec.ip: Invalid value: \"ab\": spec.ip in body must be of type ipv4: \"ab\"",
+   "spec.o.a: Invalid value: \"number\": spec.o.a in body must be of type string: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "unknown": false,
+   "x": [
+    "a"
+   ]
+  },
+  "id": "combinators-5",
+  "listType": [],
+  "nullPruned": {
+   "unknown": false,
+   "x": [
+    "a"
+   ]
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "unknown",
+   "x"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "nul": {},
+   "raw": {
+    "tmpl": "1.2.3.4",
+    "x": [
+     "a",
+     "a"
+    ]
+   },
+   "spec": {
+    "all": "2020-01-01T00:00:00Z",
+    "flag": 1,
+    "fmt": -1,
+    "ip": 11,
+    "items": "a",
+    "o": {
+     "b": 11,
+     "r": -1
+    }
+   }
+  },
+  "id": "combinators-6",
+  "listType": [],
+  "nullPruned": {
+   "nul": {},
+   "raw": {
+    "tmpl": "1.2.3.4",
+    "x": [
+     "a",
+     "a"
+    ]
+   },
+   "spec": {
+    "all": "2020-01-01T00:00:00Z",
+    "flag": 1,
+    "fmt": -1,
+    "ip": 11,
+    "items": "a",
+    "o": {
+     "b": 11,
+     "r": -1
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": "2020-01-01T00:00:00Z",
+    "fmt": -1,
+    "ip": 11,
+    "o": {
+     "b": 11
+    }
+   }
+  },
+  "prunedPaths": [
+   "nul",
+   "raw",
+   "spec.flag",
+   "spec.items",
+   "spec.o.r"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.all\" must validate all the schemas (allOf)",
+   "spec.all: Too long: may not be more than 4 bytes",
+   "spec.fmt: Invalid value: \"int64\": spec.fmt in body must be of type date-time: \"int64\"",
+   "spec.ip: Invalid value: \"int64\": spec.ip in body must be of type ipv4: \"int64\"",
+   "spec.o.b: Invalid value: \"integer\": spec.o.b in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {},
+  "id": "combinators-7",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "n": "A1",
+   "phase": 0.3,
+   "spec": {
+    "all": {},
+    "email": true,
+    "ip": false,
+    "o": {
+     "a": -1
+    }
+   }
+  },
+  "id": "combinators-8",
+  "listType": [],
+  "nullPruned": {
+   "n": "A1",
+   "phase": 0.3,
+   "spec": {
+    "all": {},
+    "email": true,
+    "ip": false,
+    "o": {
+     "a": -1
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": {},
+    "email": true,
+    "ip": false,
+    "o": {
+     "a": -1
+    }
+   }
+  },
+  "prunedPaths": [
+   "n",
+   "phase"
+  ],
+  "validation": [
+   "spec.all: Invalid value: \"object\": spec.all in body must be of type string: \"object\"",
+   "spec.email: Invalid value: \"\": spec.email in body must be of type email: \"\"",
+   "spec.ip: Invalid value: \"\": spec.ip in body must be of type ipv4: \"\"",
+   "spec.o.a: Invalid value: \"integer\": spec.o.a in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "name": "a",
+   "replicas": [
+    1
+   ],
+   "spec": {
+    "a": "abcdefghij",
+    "all": -1,
+    "email": "2020-01-01T00:00:00Z",
+    "fmt": false,
+    "ip": "bad",
+    "n": "",
+    "status": 2.5,
+    "v": false
+   }
+  },
+  "id": "combinators-9",
+  "listType": [],
+  "nullPruned": {
+   "name": "a",
+   "replicas": [
+    1
+   ],
+   "spec": {
+    "a": "abcdefghij",
+    "all": -1,
+    "email": "2020-01-01T00:00:00Z",
+    "fmt": false,
+    "ip": "bad",
+    "n": "",
+    "status": 2.5,
+    "v": false
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": -1,
+    "email": "2020-01-01T00:00:00Z",
+    "fmt": false,
+    "ip": "bad",
+    "n": "",
+    "v": false
+   }
+  },
+  "prunedPaths": [
+   "name",
+   "replicas",
+   "spec.a",
+   "spec.status"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.v\" must validate at least one schema (anyOf)",
+   "spec.all: Invalid value: \"integer\": spec.all in body must be of type string: \"integer\"",
+   "spec.email: Invalid value: \"2020-01-01T00:00:00Z\": spec.email in body must be of type email: \"2020-01-01T00:00:00Z\"",
+   "spec.fmt: Invalid value: \"\": spec.fmt in body must be of type date-time: \"\"",
+   "spec.ip: Invalid value: \"bad\": spec.ip in body must be of type ipv4: \"bad\"",
+   "spec.v: Invalid value: \"boolean\": spec.v in body must be of type integer,string: \"boolean\"",
+   "spec.v: Invalid value: \"boolean\": spec.v in body must be of type integer: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "any": 0
+  },
+  "id": "combinators-10",
+  "listType": [],
+  "nullPruned": {
+   "any": 0
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "any"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "k": [
+    1
+   ],
+   "spec": {
+    "all": "1.2.3.4",
+    "fmt": "abc",
+    "ip": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "kind": {
+     "b": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "tmpl": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "n": 11,
+    "tags": "abcdefghij",
+    "v": "x@y.z"
+   },
+   "x": {
+    "name": "a",
+    "tmpl": ""
+   }
+  },
+  "id": "combinators-11",
+  "listType": [],
+  "nullPruned": {
+   "k": [
+    1
+   ],
+   "spec": {
+    "all": "1.2.3.4",
+    "fmt": "abc",
+    "ip": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "kind": {
+     "b": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "tmpl": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "n": 11,
+    "tags": "abcdefghij",
+    "v": "x@y.z"
+   },
+   "x": {
+    "name": "a",
+    "tmpl": ""
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": "1.2.3.4",
+    "fmt": "abc",
+    "ip": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "n": 11,
+    "v": "x@y.z"
+   }
+  },
+  "prunedPaths": [
+   "k",
+   "spec.kind",
+   "spec.tags",
+   "x"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.all\" must validate all the schemas (allOf)",
+   "spec.all: Too long: may not be more than 4 bytes",
+   "spec.fmt: Invalid value: \"abc\": spec.fmt in body must be of type date-time: \"abc\"",
+   "spec.n: Invalid value: \"integer\": spec.n in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "all": [
+     "a",
+     "a"
+    ],
+    "atomic": {
+     "k": "v"
+    },
+    "email": [],
+    "n": 1,
+    "o": ""
+   }
+  },
+  "id": "combinators-12",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "all": [
+     "a",
+     "a"
+    ],
+    "atomic": {
+     "k": "v"
+    },
+    "email": [],
+    "n": 1,
+    "o": ""
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": [
+     "a",
+     "a"
+    ],
+    "email": [],
+    "n": 1,
+    "o": ""
+   }
+  },
+  "prunedPaths": [
+   "spec.atomic"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.o\" must validate one and only one schema (oneOf). Found 2 valid alternatives",
+   "spec.all: Invalid value: \"array\": spec.all in body must be of type string: \"array\"",
+   "spec.n: Invalid value: \"integer\": spec.n in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": 11,
+  "id": "combinators-13",
+  "listType": [],
+  "nullPruned": 11,
+  "ok": true,
+  "pruned": 11,
+  "validation": [
+   "<nil>: Invalid value: \"integer\":  in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "atomic": {
+    "labels": {},
+    "x": "abc"
+   },
+   "spec": {
+    "all": 0.3,
+    "email": [
+     1
+    ],
+    "fmt": {
+     "k": "v"
+    },
+    "o": {},
+    "v": [
+     "a",
+     "a"
+    ]
+   },
+   "v": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "id": "combinators-14",
+  "listType": [],
+  "nullPruned": {
+   "atomic": {
+    "labels": {},
+    "x": "abc"
+   },
+   "spec": {
+    "all": 0.3,
+    "email": [
+     1
+    ],
+    "fmt": {
+     "k": "v"
+    },
+    "o": {},
+    "v": [
+     "a",
+     "a"
+    ]
+   },
+   "v": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": 0.3,
+    "email": [
+     1
+    ],
+    "fmt": {},
+    "o": {},
+    "v": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "prunedPaths": [
+   "atomic",
+   "spec.fmt.k",
+   "v"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.o\" must validate one and only one schema (oneOf). Found none valid",
+   "<nil>: Invalid value: \"\": \"spec.v\" must validate at least one schema (anyOf)",
+   "spec.all: Invalid value: \"number\": spec.all in body must be of type string: \"number\"",
+   "spec.fmt: Invalid value: \"\": spec.fmt in body must be of type date-time: \"\"",
+   "spec.o.a: Required value",
+   "spec.v: Invalid value: \"array\": spec.v in body must be of type integer,string: \"array\"",
+   "spec.v: Invalid value: \"array\": spec.v in body must be of type integer: \"array\""
+  ]
+ },
+ {
+  "defaulted": true,
+  "id": "combinators-15",
+  "listType": [],
+  "nullPruned": true,
+  "ok": true,
+  "pruned": true,
+  "validation": [
+   "<nil>: Invalid value: \"boolean\":  in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "all": 0,
+    "email": true,
+    "n": 2.5,
+    "o": {
+     "b": true,
+     "inner": {
+      "k": "v"
+     },
+     "phase": 11
+    }
+   }
+  },
+  "id": "combinators-16",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "all": 0,
+    "email": true,
+    "n": 2.5,
+    "o": {
+     "b": true,
+     "inner": {
+      "k": "v"
+     },
+     "phase": 11
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": 0,
+    "email": true,
+    "n": 2.5,
+    "o": {
+     "b": true
+    }
+   }
+  },
+  "prunedPaths": [
+   "spec.o.inner",
+   "spec.o.phase"
+  ],
+  "validation": [
+   "spec.all: Invalid value: \"integer\": spec.all in body must be of type string: \"integer\"",
+   "spec.email: Invalid value: \"\": spec.email in body must be of type email: \"\"",
+   "spec.n: Invalid value: \"number\": spec.n in body must be of type string: \"number\"",
+   "spec.o.b: Invalid value: \"boolean\": spec.o.b in body must be of type string: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "b": [
+    "a"
+   ],
+   "replicas": true,
+   "spec": {
+    "all": "ab",
+    "any": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "email": {
+     "k": "v"
+    },
+    "fmt": "bad",
+    "ip": 0.3,
+    "kind": {},
+    "n": 1,
+    "o": {
+     "a": [
+      1
+     ],
+     "free": null
+    },
+    "v": {}
+   }
+  },
+  "id": "combinators-17",
+  "listType": [],
+  "nullPruned": {
+   "b": [
+    "a"
+   ],
+   "replicas": true,
+   "spec": {
+    "all": "ab",
+    "any": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "email": {
+     "k": "v"
+    },
+    "fmt": "bad",
+    "ip": 0.3,
+    "kind": {},
+    "n": 1,
+    "o": {
+     "a": [
+      1
+     ],
+     "free": null
+    },
+    "v": {}
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": "ab",
+    "email": {},
+    "fmt": "bad",
+    "ip": 0.3,
+    "n": 1,
+    "o": {
+     "a": [
+      1
+     ]
+    },
+    "v": {}
+   }
+  },
+  "prunedPaths": [
+   "b",
+   "replicas",
+   "spec.any",
+   "spec.email.k",
+   "spec.kind",
+   "spec.o.free"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.v\" must validate at least one schema (anyOf)",
+   "spec.email: Invalid value: \"\": spec.email in body must be of type email: \"\"",
+   "spec.fmt: Invalid value: \"bad\": spec.fmt in body must be of type date-time: \"bad\"",
+   "spec.ip: Invalid value: \"float64\": spec.ip in body must be of type ipv4: \"float64\"",
+   "spec.n: Invalid value: \"integer\": spec.n in body must be of type string: \"integer\"",
+   "spec.o.a: Invalid value: \"array\": spec.o.a in body must be of type string: \"array\"",
+   "spec.v: Invalid value: \"object\": spec.v in body must be of type integer,string: \"object\"",
+   "spec.v: Invalid value: \"object\": spec.v in body must be of type integer: \"object\""
+  ]
+ },
+ {
+  "defaulted": {
+   "extra": [],
+   "name": {
+    "extra": {},
+    "raw": "a"
+   },
+   "spec": {
+    "all": {
+     "k": "v"
+    },
+    "fmt": "",
+    "ip": null,
+    "n": [],
+    "o": {
+     "b": "bad"
+    },
+    "q": 1,
+    "ratio": {},
+    "v": "abc"
+   }
+  },
+  "id": "combinators-18",
+  "listType": [],
+  "nullPruned": {
+   "extra": [],
+   "name": {
+    "extra": {},
+    "raw": "a"
+   },
+   "spec": {
+    "all": {
+     "k": "v"
+    },
+    "fmt": "",
+    "n": [],
+    "o": {
+     "b": "bad"
+    },
+    "q": 1,
+    "ratio": {},
+    "v": "abc"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": {},
+    "fmt": "",
+    "ip": null,
+    "n": [],
+    "o": {
+     "b": "bad"
+    },
+    "v": "abc"
+   }
+  },
+  "prunedPaths": [
+   "extra",
+   "name",
+   "spec.all.k",
+   "spec.q",
+   "spec.ratio"
+  ],
+  "validation": [
+   "spec.all: Invalid value: \"object\": spec.all in body must be of type string: \"object\"",
+   "spec.fmt: Invalid value: \"\": spec.fmt in body must be of type date-time: \"\"",
+   "spec.ip: Invalid value: \"null\": spec.ip in body must be of type string: \"null\"",
+   "spec.n: Invalid value: \"array\": spec.n in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": true,
+  "id": "combinators-19",
+  "listType": [],
+  "nullPruned": true,
+  "ok": true,
+  "pruned": true,
+  "validation": [
+   "<nil>: Invalid value: \"boolean\":  in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "labels": "A1",
+   "nn": {
+    "labels": "bad",
+    "tmpl": -1
+   },
+   "spec": {
+    "all": true,
+    "ip": "bad",
+    "k": "x@y.z",
+    "raw": 1
+   }
+  },
+  "id": "combinators-20",
+  "listType": [],
+  "nullPruned": {
+   "labels": "A1",
+   "nn": {
+    "labels": "bad",
+    "tmpl": -1
+   },
+   "spec": {
+    "all": true,
+    "ip": "bad",
+    "k": "x@y.z",
+    "raw": 1
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": true,
+    "ip": "bad"
+   }
+  },
+  "prunedPaths": [
+   "labels",
+   "nn",
+   "spec.k",
+   "spec.raw"
+  ],
+  "validation": [
+   "spec.all: Invalid value: \"boolean\": spec.all in body must be of type string: \"boolean\"",
+   "spec.ip: Invalid value: \"bad\": spec.ip in body must be of type ipv4: \"bad\""
+  ]
+ },
+ {
+  "defaulted": {
+   "spec": {
+    "all": 0,
+    "email": 3,
+    "fmt": -1,
+    "n": true,
+    "o": {
+     "a": 0,
+     "b": "2020-01-01T00:00:00Z",
+     "spec": 0.3
+    },
+    "phase": {},
+    "v": false
+   }
+  },
+  "id": "combinators-21",
+  "listType": [],
+  "nullPruned": {
+   "spec": {
+    "all": 0,
+    "email": 3,
+    "fmt": -1,
+    "n": true,
+    "o": {
+     "a": 0,
+     "b": "2020-01-01T00:00:00Z",
+     "spec": 0.3
+    },
+    "phase": {},
+    "v": false
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": 0,
+    "email": 3,
+    "fmt": -1,
+    "n": true,
+    "o": {
+     "a": 0,
+     "b": "2020-01-01T00:00:00Z"
+    },
+    "v": false
+   }
+  },
+  "prunedPaths": [
+   "spec.o.spec",
+   "spec.phase"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.o\" must validate one and only one schema (oneOf). Found 2 valid alternatives",
+   "<nil>: Invalid value: \"\": \"spec.v\" must validate at least one schema (anyOf)",
+   "spec.all: Invalid value: \"integer\": spec.all in body must be of type string: \"integer\"",
+   "spec.email: Invalid value: \"int64\": spec.email in body must be of type email: \"int64\"",
+   "spec.fmt: Invalid value: \"int64\": spec.fmt in body must be of type date-time: \"int64\"",
+   "spec.n: Invalid value: \"boolean\": spec.n in body must be of type string: \"boolean\"",
+   "spec.o.a: Invalid value: \"integer\": spec.o.a in body must be of type string: \"integer\"",
+   "spec.v: Invalid value: \"boolean\": spec.v in body must be of type integer,string: \"boolean\"",
+   "spec.v: Invalid value: \"boolean\": spec.v in body must be of type integer: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {},
+  "id": "combinators-22",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "n": {
+    "extra": "bad",
+    "phase": []
+   },
+   "set": null
+  },
+  "id": "combinators-23",
+  "listType": [],
+  "nullPruned": {
+   "n": {
+    "extra": "bad",
+    "phase": []
+   },
+   "set": null
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "n",
+   "set"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "q": "a",
+   "spec": {
+    "all": "",
+    "email": 1,
+    "fmt": "abc",
+    "ip": -1,
+    "items": "2020-01-01T00:00:00Z",
+    "n": "abcdefghij",
+    "o": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "v": {
+     "k": "v"
+    }
+   }
+  },
+  "id": "combinators-24",
+  "listType": [],
+  "nullPruned": {
+   "q": "a",
+   "spec": {
+    "all": "",
+    "email": 1,
+    "fmt": "abc",
+    "ip": -1,
+    "items": "2020-01-01T00:00:00Z",
+    "n": "abcdefghij",
+    "o": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "v": {
+     "k": "v"
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "spec": {
+    "all": "",
+    "email": 1,
+    "fmt": "abc",
+    "ip": -1,
+    "n": "abcdefghij",
+    "o": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "v": {}
+   }
+  },
+  "prunedPaths": [
+   "q",
+   "spec.items",
+   "spec.v.k"
+  ],
+  "validation": [
+   "<nil>: Invalid value: \"\": \"spec.all\" must validate all the schemas (allOf)",
+   "<nil>: Invalid value: \"\": \"spec.o\" must validate one and only one schema (oneOf). Found 2 valid alternatives",
+   "<nil>: Invalid value: \"\": \"spec.v\" must validate at least one schema (anyOf)",
+   "spec.all: Invalid value: \"\": spec.all in body should be at least 2 chars long",
+   "spec.email: Invalid value: \"int64\": spec.email in body must be of type email: \"int64\"",
+   "spec.fmt: Invalid value: \"abc\": spec.fmt in body must be of type date-time: \"abc\"",
+   "spec.ip: Invalid value: \"int64\": spec.ip in body must be of type ipv4: \"int64\"",
+   "spec.v: Invalid value: \"object\": spec.v in body must be of type integer,string: \"object\"",
+   "spec.v: Invalid value: \"object\": spec.v in body must be of type integer: \"object\""
+  ]
+ },
+ {
+  "defaulted": {},
+  "id": "bad-nonstructural-0",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "error": "OpenAPIV3Schema '$ref' is not supported",
+  "id": "bad-ref-0",
+  "listType": [],
+  "ok": false,
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "m": {
+    "a": {
+     "x": "d"
+    },
+    "b": {
+     "x": "d"
+    }
+   },
+   "n": {
+    "z": 1
+   }
+  },
+  "id": "props-addl-0",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "a": {},
+    "b": {
+     "x": null
+    }
+   },
+   "n": {
+    "z": 1
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "a": {},
+    "b": {
+     "x": null
+    }
+   },
+   "n": {
+    "z": 1
+   }
+  },
+  "validation": [
+   "m.b.x: Invalid value: \"null\": m.b.x in body must be of type string: \"null\""
+  ]
+ },
+ {
+  "defaulted": "abc",
+  "id": "props-addl-1",
+  "listType": [],
+  "nullPruned": "abc",
+  "ok": true,
+  "pruned": "abc",
+  "validation": [
+   "<nil>: Invalid value: \"string\":  in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "n": {
+    "a": "1.2.3.4"
+   }
+  },
+  "id": "props-addl-2",
+  "listType": [],
+  "nullPruned": {
+   "n": {
+    "a": "1.2.3.4"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "n": {
+    "a": "1.2.3.4"
+   }
+  },
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "m": {},
+   "n": {
+    "b": {
+     "k": "x@y.z",
+     "raw": 11
+    },
+    "n": -1
+   },
+   "r": {
+    "raw": [
+     1
+    ]
+   }
+  },
+  "id": "props-addl-3",
+  "listType": [],
+  "nullPruned": {
+   "m": {},
+   "n": {
+    "b": {
+     "k": "x@y.z",
+     "raw": 11
+    },
+    "n": -1
+   },
+   "r": {
+    "raw": [
+     1
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": {},
+   "n": {
+    "b": {},
+    "n": -1
+   }
+  },
+  "prunedPaths": [
+   "n.b.k",
+   "n.b.raw",
+   "r"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "atomic": "a",
+   "m": {
+    "r": {
+     "arr": -1,
+     "ratio": false,
+     "x": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "raw": {
+     "d": "ab",
+     "x": "d"
+    }
+   },
+   "n": {
+    "q": [
+     1
+    ]
+   },
+   "r": {}
+  },
+  "id": "props-addl-4",
+  "listType": [],
+  "nullPruned": {
+   "atomic": "a",
+   "m": {
+    "r": {
+     "arr": -1,
+     "ratio": false,
+     "x": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "raw": {
+     "d": "ab"
+    }
+   },
+   "n": {
+    "q": [
+     1
+    ]
+   },
+   "r": {}
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "r": {
+     "x": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "raw": {}
+   },
+   "n": {
+    "q": [
+     1
+    ]
+   }
+  },
+  "prunedPaths": [
+   "atomic",
+   "m.r.arr",
+   "m.r.ratio",
+   "m.raw.d",
+   "r"
+  ],
+  "validation": [
+   "m.r.x: Invalid value: \"array\": m.r.x in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "extra": {
+    "any": 0,
+    "tmpl": 0.3
+   },
+   "kind": {},
+   "m": {
+    "labels": "",
+    "p": {
+     "x": [
+      "a",
+      "a"
+     ]
+    },
+    "status": 1
+   },
+   "n": 2.5
+  },
+  "id": "props-addl-5",
+  "listType": [],
+  "nullPruned": {
+   "extra": {
+    "any": 0,
+    "tmpl": 0.3
+   },
+   "kind": {},
+   "m": {
+    "labels": "",
+    "p": {
+     "x": [
+      "a",
+      "a"
+     ]
+    },
+    "status": 1
+   },
+   "n": 2.5
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "labels": "",
+    "p": {
+     "x": [
+      "a",
+      "a"
+     ]
+    },
+    "status": 1
+   },
+   "n": 2.5
+  },
+  "prunedPaths": [
+   "extra"
+  ],
+  "validation": [
+   "m.labels: Invalid value: \"string\": m.labels in body must be of type object: \"string\"",
+   "m.p.x: Invalid value: \"array\": m.p.x in body must be of type string: \"array\"",
+   "m.status: Invalid value: \"integer\": m.status in body must be of type object: \"integer\"",
+   "n: Invalid value: \"number\": n in body must be of type object: \"number\""
+  ]
+ },
+ {
+  "defaulted": 1,
+  "id": "props-addl-6",
+  "listType": [],
+  "nullPruned": 1,
+  "ok": true,
+  "pruned": 1,
+  "validation": [
+   "<nil>: Invalid value: \"integer\":  in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": true,
+  "id": "props-addl-7",
+  "listType": [],
+  "nullPruned": true,
+  "ok": true,
+  "pruned": true,
+  "validation": [
+   "<nil>: Invalid value: \"boolean\":  in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "m": {
+    "d": "A1",
+    "p": {
+     "x": "d"
+    }
+   },
+   "name": 0,
+   "raw": null
+  },
+  "id": "props-addl-8",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "d": "A1",
+    "p": {}
+   },
+   "name": 0,
+   "raw": null
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "d": "A1",
+    "p": {}
+   }
+  },
+  "prunedPaths": [
+   "name",
+   "raw"
+  ],
+  "validation": [
+   "m.d: Invalid value: \"string\": m.d in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "kind": {
+    "n": "",
+    "spec": {}
+   },
+   "m": 3,
+   "tags": {
+    "metadata": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "id": "props-addl-9",
+  "listType": [],
+  "nullPruned": {
+   "kind": {
+    "n": "",
+    "spec": {}
+   },
+   "m": 3,
+   "tags": {
+    "metadata": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": 3
+  },
+  "prunedPaths": [
+   "tags"
+  ],
+  "validation": [
+   "m: Invalid value: \"integer\": m in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "extra": "2020-01-01T00:00:00Z",
+   "spec": 2.5
+  },
+  "id": "props-addl-10",
+  "listType": [],
+  "nullPruned": {
+   "extra": "2020-01-01T00:00:00Z",
+   "spec": 2.5
+  },
+  "ok": true,
+  "pruned": {},
+  "prunedPaths": [
+   "extra",
+   "spec"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "n": [
+    "a",
+    "a"
+   ],
+   "phase": [
+    1
+   ],
+   "status": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "id": "props-addl-11",
+  "listType": [],
+  "nullPruned": {
+   "n": [
+    "a",
+    "a"
+   ],
+   "phase": [
+    1
+   ],
+   "status": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ]
+  },
+  "ok": true,
+  "pruned": {
+   "n": [
+    "a",
+    "a"
+   ]
+  },
+  "prunedPaths": [
+   "phase",
+   "status"
+  ],
+  "validation": [
+   "n: Invalid value: \"array\": n in body must be of type object: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "atomic": "2020-01-01T00:00:00Z",
+   "m": {
+    "k": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "q": {
+     "b": "ab",
+     "unknown": 11,
+     "x": "d"
+    },
+    "v": "ab"
+   },
+   "n": {},
+   "replicas": "2020-01-01T00:00:00Z"
+  },
+  "id": "props-addl-12",
+  "listType": [],
+  "nullPruned": {
+   "atomic": "2020-01-01T00:00:00Z",
+   "m": {
+    "k": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "q": {
+     "b": "ab",
+     "unknown": 11
+    },
+    "v": "ab"
+   },
+   "n": {},
+   "replicas": "2020-01-01T00:00:00Z"
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "k": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "q": {},
+    "v": "ab"
+   },
+   "n": {}
+  },
+  "prunedPaths": [
+   "atomic",
+   "m.q.b",
+   "m.q.unknown",
+   "replicas"
+  ],
+  "validation": [
+   "m.k: Invalid value: \"array\": m.k in body must be of type object: \"array\"",
+   "m.v: Invalid value: \"string\": m.v in body must be of type object: \"string\""
+  ]
+ },
+ {
+  "defaulted": {
+   "m": {
+    "apiVersion": {
+     "x": "d"
+    },
+    "extra": -1,
+    "p": {
+     "nul": [
+      "a"
+     ],
+     "x": 1
+    }
+   },
+   "n": {}
+  },
+  "id": "props-addl-13",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "apiVersion": {},
+    "extra": -1,
+    "p": {
+     "nul": [
+      "a"
+     ],
+     "x": 1
+    }
+   },
+   "n": {}
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "apiVersion": {},
+    "extra": -1,
+    "p": {
+     "x": 1
+    }
+   },
+   "n": {}
+  },
+  "prunedPaths": [
+   "m.p.nul"
+  ],
+  "validation": [
+   "m.extra: Invalid value: \"integer\": m.extra in body must be of type object: \"integer\"",
+   "m.p.x: Invalid value: \"integer\": m.p.x in body must be of type string: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "items": "bad",
+   "m": {
+    "p": {
+     "free": "abc",
+     "k": 1,
+     "x": -1
+    },
+    "status": {
+     "opt": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ],
+     "x": "d"
+    },
+    "unknown": 11
+   },
+   "n": {
+    "status": {
+     "flag": false,
+     "kind": 2.5
+    }
+   },
+   "x": []
+  },
+  "id": "props-addl-14",
+  "listType": [],
+  "nullPruned": {
+   "items": "bad",
+   "m": {
+    "p": {
+     "free": "abc",
+     "k": 1,
+     "x": -1
+    },
+    "status": {
+     "opt": [
+      "a",
+      "b",
+      "c",
+      "d"
+     ]
+    },
+    "unknown": 11
+   },
+   "n": {
+    "status": {
+     "flag": false,
+     "kind": 2.5
+    }
+   },
+   "x": []
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "p": {
+     "x": -1
+    },
+    "status": {},
+    "unknown": 11
+   },
+   "n": {
+    "status": {}
+   }
+  },
+  "prunedPaths": [
+   "items",
+   "m.p.free",
+   "m.p.k",
+   "m.status.opt",
+   "n.status.flag",
+   "n.status.kind",
+   "x"
+  ],
+  "validation": [
+   "m.p.x: Invalid value: \"integer\": m.p.x in body must be of type string: \"integer\"",
+   "m.unknown: Invalid value: \"integer\": m.unknown in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": 0.3,
+  "id": "props-addl-15",
+  "listType": [],
+  "nullPruned": 0.3,
+  "ok": true,
+  "pruned": 0.3,
+  "validation": [
+   "<nil>: Invalid value: \"number\":  in body must be of type object: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "any": "2020-01-01T00:00:00Z",
+   "m": {
+    "any": "x@y.z",
+    "q": -1,
+    "r": null
+   },
+   "n": {
+    "a": "bad"
+   },
+   "q": 0
+  },
+  "id": "props-addl-16",
+  "listType": [],
+  "nullPruned": {
+   "any": "2020-01-01T00:00:00Z",
+   "m": {
+    "any": "x@y.z",
+    "q": -1
+   },
+   "n": {
+    "a": "bad"
+   },
+   "q": 0
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "any": "x@y.z",
+    "q": -1,
+    "r": null
+   },
+   "n": {
+    "a": "bad"
+   }
+  },
+  "prunedPaths": [
+   "any",
+   "q"
+  ],
+  "validation": [
+   "m.any: Invalid value: \"string\": m.any in body must be of type object: \"string\"",
+   "m.q: Invalid value: \"integer\": m.q in body must be of type object: \"integer\"",
+   "m.r: Invalid value: \"null\": m.r in body must be of type object: \"null\""
+  ]
+ },
+ {
+  "defaulted": 0.3,
+  "id": "props-addl-17",
+  "listType": [],
+  "nullPruned": 0.3,
+  "ok": true,
+  "pruned": 0.3,
+  "validation": [
+   "<nil>: Invalid value: \"number\":  in body must be of type object: \"number\""
+  ]
+ },
+ {
+  "defaulted": {
+   "n": {},
+   "nn": true
+  },
+  "id": "props-addl-18",
+  "listType": [],
+  "nullPruned": {
+   "n": {},
+   "nn": true
+  },
+  "ok": true,
+  "pruned": {
+   "n": {}
+  },
+  "prunedPaths": [
+   "nn"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "apiVersion": {},
+   "m": true,
+   "n": {
+    "q": "bad",
+    "replicas": {}
+   },
+   "x": {
+    "arr": 0,
+    "q": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "id": "props-addl-19",
+  "listType": [],
+  "nullPruned": {
+   "apiVersion": {},
+   "m": true,
+   "n": {
+    "q": "bad",
+    "replicas": {}
+   },
+   "x": {
+    "arr": 0,
+    "q": [
+     "a",
+     "a"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": true,
+   "n": {
+    "q": "bad",
+    "replicas": {}
+   }
+  },
+  "prunedPaths": [
+   "x"
+  ],
+  "validation": [
+   "m: Invalid value: \"boolean\": m in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {},
+  "id": "props-addl-20",
+  "listType": [],
+  "nullPruned": {},
+  "ok": true,
+  "pruned": {},
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "m": {
+    "inner": 11
+   },
+   "n": {
+    "atomic": {},
+    "extra": "x@y.z"
+   }
+  },
+  "id": "props-addl-21",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "inner": 11
+   },
+   "n": {
+    "atomic": {},
+    "extra": "x@y.z"
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "inner": 11
+   },
+   "n": {
+    "atomic": {},
+    "extra": "x@y.z"
+   }
+  },
+  "validation": [
+   "m.inner: Invalid value: \"integer\": m.inner in body must be of type object: \"integer\""
+  ]
+ },
+ {
+  "defaulted": {
+   "flag": 3,
+   "n": {}
+  },
+  "id": "props-addl-22",
+  "listType": [],
+  "nullPruned": {
+   "flag": 3,
+   "n": {}
+  },
+  "ok": true,
+  "pruned": {
+   "n": {}
+  },
+  "prunedPaths": [
+   "flag"
+  ],
+  "validation": []
+ },
+ {
+  "defaulted": {
+   "m": {
+    "a": 1,
+    "r": {
+     "ratio": "1.2.3.4",
+     "x": [
+      "a",
+      "a"
+     ]
+    }
+   },
+   "n": {}
+  },
+  "id": "props-addl-23",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "a": 1,
+    "r": {
+     "ratio": "1.2.3.4",
+     "x": [
+      "a",
+      "a"
+     ]
+    }
+   },
+   "n": {}
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "a": 1,
+    "r": {
+     "x": [
+      "a",
+      "a"
+     ]
+    }
+   },
+   "n": {}
+  },
+  "prunedPaths": [
+   "m.r.ratio"
+  ],
+  "validation": [
+   "m.a: Invalid value: \"integer\": m.a in body must be of type object: \"integer\"",
+   "m.r.x: Invalid value: \"array\": m.r.x in body must be of type string: \"array\""
+  ]
+ },
+ {
+  "defaulted": {
+   "m": {
+    "r": {
+     "x": ""
+    },
+    "tmpl": true
+   },
+   "n": {},
+   "opt": {
+    "inner": "",
+    "labels": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   }
+  },
+  "id": "props-addl-24",
+  "listType": [],
+  "nullPruned": {
+   "m": {
+    "r": {
+     "x": ""
+    },
+    "tmpl": true
+   },
+   "n": {},
+   "opt": {
+    "inner": "",
+    "labels": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "r": {
+     "x": ""
+    },
+    "tmpl": true
+   },
+   "n": {}
+  },
+  "prunedPaths": [
+   "opt"
+  ],
+  "validation": [
+   "m.tmpl: Invalid value: \"boolean\": m.tmpl in body must be of type object: \"boolean\""
+  ]
+ },
+ {
+  "defaulted": {
+   "flag": {},
+   "m": {
+    "arr": "abc",
+    "q": {
+     "q": [],
+     "x": 0
+    }
+   }
+  },
+  "id": "props-addl-25",
+  "listType": [],
+  "nullPruned": {
+   "flag": {},
+   "m": {
+    "arr": "abc",
+    "q": {
+     "q": [],
+     "x": 0
+    }
+   }
+  },
+  "ok": true,
+  "pruned": {
+   "m": {
+    "arr": "abc",
+    "q": {
+     "x": 0
+    }
+   }
+  },
+  "prunedPaths": [
+   "flag",
+   "m.q.q"
+  ],
+  "validation": [
+   "m.arr: Invalid value: \"string\": m.arr in body must be of type object: \"string\"",
+   "m.q.x: Invalid value: \"integer\": m.q.x in body must be of type string: \"integer\""
+  ]
+ }
+]

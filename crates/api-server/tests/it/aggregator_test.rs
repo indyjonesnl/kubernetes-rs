@@ -550,6 +550,284 @@ async fn forward_to_aggregator_returns_503_when_backend_down() {
     );
 }
 
+// ----- unusable caBundle fails closed -----------------------------------------
+
+/// Malformed caBundle (not PEM) with `insecureSkipTLSVerify` off must fail
+/// closed: the reqwest path returns 500 (upstream `transportBuildingError`,
+/// handler_proxy.go:127-130), never an insecure client.
+#[tokio::test]
+async fn forward_to_aggregator_fails_closed_on_unusable_ca_bundle() {
+    let target = AggregatorTarget {
+        host: "127.0.0.1".to_string(),
+        port: 80,
+        insecure_skip_tls_verify: false,
+        ca_bundle: Some(b"### not a PEM ###".to_vec()),
+        scheme: "https",
+        server_name: None,
+    };
+    let auth = test_user("system:anonymous", &[], &[]);
+    let resp = forward_to_aggregator(
+        &target,
+        &auth,
+        Method::GET,
+        "/apis/wardle.example.com/v1alpha1",
+        &HeaderMap::new(),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body_str = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        body_str.contains("aggregator client error: unable to load root certificates"),
+        "unexpected body: {body_str}"
+    );
+}
+
+// ----- caBundle is the exclusive trust set ------------------------------------
+
+/// A throwaway CA (upstream `rootCertPool` builds a fresh pool from `CAData`).
+struct TestCa {
+    cert: rcgen::Certificate,
+    key: rcgen::KeyPair,
+}
+
+impl TestCa {
+    fn new(cn: &str) -> Self {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, cn);
+        let cert = params.self_signed(&key).unwrap();
+        Self { cert, key }
+    }
+
+    fn pem(&self) -> Vec<u8> {
+        self.cert.pem().into_bytes()
+    }
+}
+
+/// An HTTPS backend serving `localhost` with a leaf signed by `ca`; answers
+/// every request `200 ok`.
+async fn tls_backend(ca: &TestCa) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .signed_by(&leaf_key, &ca.cert, &ca.key)
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((sock, _)) = listener.accept().await else {
+                return;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(sock).await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
+/// A target for [`tls_backend`]: connect to the loopback address, verify the
+/// certificate against `localhost`.
+fn tls_target(addr: std::net::SocketAddr, ca_bundle: Option<Vec<u8>>) -> AggregatorTarget {
+    AggregatorTarget {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+        insecure_skip_tls_verify: false,
+        ca_bundle,
+        scheme: "https",
+        server_name: Some("localhost".to_string()),
+    }
+}
+
+async fn forward_get(target: &AggregatorTarget) -> axum::response::Response {
+    forward_to_aggregator(
+        target,
+        &test_user("system:anonymous", &[], &[]),
+        Method::GET,
+        "/apis/wardle.example.com/v1alpha1",
+        &HeaderMap::new(),
+        Vec::new(),
+    )
+    .await
+}
+
+/// A bundle holding several CAs trusts a backend signed by any of them
+/// (`AppendCertsFromPEM` appends every block).
+#[tokio::test]
+async fn reqwest_path_trusts_every_cert_in_a_multi_ca_bundle() {
+    let decoy = TestCa::new("decoy");
+    let real = TestCa::new("real");
+    let addr = tls_backend(&real).await;
+    let mut bundle = decoy.pem();
+    bundle.extend_from_slice(&real.pem());
+    let resp = forward_get(&tls_target(addr, Some(bundle))).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+}
+
+/// The caBundle is the ONLY trust set (`rootCertPool` returns a fresh pool;
+/// system roots are used only when `CAData` is empty): a backend whose
+/// certificate chains to a CA that is not in the bundle is rejected, as an
+/// unavailable backend (503), not accepted.
+#[tokio::test]
+async fn reqwest_path_rejects_backend_signed_by_a_ca_outside_the_bundle() {
+    let pinned = TestCa::new("pinned");
+    let other = TestCa::new("other");
+    let addr = tls_backend(&other).await;
+    let resp = forward_get(&tls_target(addr, Some(pinned.pem()))).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// Same through `forward_to_aggregator_with_dialer` (the egress-selector
+/// path): pooled hyper client, exclusive trust.
+#[tokio::test]
+async fn dialer_path_trusts_bundle_and_rejects_outside_ca() {
+    use kubernetes_rs_api_server::egress_selector::Dialer;
+    let pinned = TestCa::new("pinned");
+    let other = TestCa::new("other");
+    let good = tls_backend(&pinned).await;
+    let bad = tls_backend(&other).await;
+    let auth = test_user("system:anonymous", &[], &[]);
+    let send = |t: AggregatorTarget| {
+        let auth = auth.clone();
+        async move {
+            kubernetes_rs_api_server::handlers::aggregator::forward_to_aggregator_with_dialer(
+                &t,
+                &auth,
+                Method::GET,
+                "/apis/wardle.example.com/v1alpha1",
+                &HeaderMap::new(),
+                Vec::new(),
+                Some(Dialer::Direct),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        send(tls_target(good, Some(pinned.pem()))).await.status(),
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        send(tls_target(bad, Some(pinned.pem()))).await.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    // An unusable bundle never builds a transport: 500.
+    assert_eq!(
+        send(tls_target(good, Some(b"### not a PEM ###".to_vec())))
+            .await
+            .status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+/// The dialer path runs the same `TLSConfigFor` check (transport.go:81) through
+/// `proxy_tls_config()`: insecure + CA data is a transport build error (500),
+/// before any dial. Guards the `ca_trust(target)?` call in `proxy_tls_config`.
+#[tokio::test]
+async fn dialer_path_rejects_insecure_with_ca_bundle() {
+    use kubernetes_rs_api_server::egress_selector::Dialer;
+    let ca = TestCa::new("pinned");
+    let addr = tls_backend(&ca).await;
+    let mut target = tls_target(addr, Some(ca.pem()));
+    target.insecure_skip_tls_verify = true;
+    let resp = kubernetes_rs_api_server::handlers::aggregator::forward_to_aggregator_with_dialer(
+        &target,
+        &test_user("system:anonymous", &[], &[]),
+        Method::GET,
+        "/apis/wardle.example.com/v1alpha1",
+        &HeaderMap::new(),
+        Vec::new(),
+        Some(Dialer::Direct),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("insecure flag is not allowed"));
+}
+
+/// The discovery client follows the same rules: valid bundle -> a client
+/// that verifies against it only; unusable bundle -> `None` (group skipped).
+#[tokio::test]
+async fn discovery_client_uses_bundle_exclusively_and_skips_unusable() {
+    use kubernetes_rs_api_server::handlers::aggregator::build_aggregator_client;
+    let pinned = TestCa::new("pinned");
+    let other = TestCa::new("other");
+    let good = tls_backend(&pinned).await;
+    let bad = tls_backend(&other).await;
+    let get = |c: reqwest::Client, addr: std::net::SocketAddr| async move {
+        c.get(format!("https://localhost:{}/", addr.port()))
+            .send()
+            .await
+    };
+    let client = build_aggregator_client(&tls_target(good, Some(pinned.pem()))).unwrap();
+    assert_eq!(get(client, good).await.unwrap().status(), 200);
+    let client = build_aggregator_client(&tls_target(bad, Some(pinned.pem()))).unwrap();
+    assert!(get(client, bad).await.is_err());
+    assert!(
+        build_aggregator_client(&tls_target(good, Some(b"### not a PEM ###".to_vec()))).is_none()
+    );
+    // PEM-looking but with no certificate block.
+    assert!(build_aggregator_client(&tls_target(
+        good,
+        Some(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_vec())
+    ))
+    .is_none());
+}
+
+/// `TLSConfigFor` (client-go transport.go:81) rejects CA data together with
+/// the insecure flag as a transport build error -> 500, on the reqwest path.
+#[tokio::test]
+async fn forward_to_aggregator_rejects_insecure_with_ca_bundle() {
+    let ca = TestCa::new("pinned");
+    let addr = tls_backend(&ca).await;
+    let mut target = tls_target(addr, Some(ca.pem()));
+    target.insecure_skip_tls_verify = true;
+    let resp = forward_get(&target).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("insecure flag is not allowed"));
+}
+
 // ----- egress selector `Cluster` dial (#3466) --------------------------------
 
 /// A konnectivity-like proxier: records the address asked for and tunnels to
@@ -1125,5 +1403,99 @@ mod upgrade_aware_proxy {
             assert_eq!(resp.status(), 200);
         }
         assert!(cached_transport_count() >= before + 300);
+    }
+
+    // The pooled transport verifies against the caBundle only: a multi-CA
+    // bundle trusts a backend signed by any member; a backend signed by a CA
+    // outside the bundle is an unreachable backend (503), not accepted.
+    #[tokio::test]
+    async fn pooled_path_uses_bundle_exclusively() {
+        let decoy = TestCa::new("decoy");
+        let real = TestCa::new("real");
+        let other = TestCa::new("other");
+        let good = tls_backend(&real).await;
+        let bad = tls_backend(&other).await;
+        let mut bundle = decoy.pem();
+        bundle.extend_from_slice(&real.pem());
+        let user = test_user("alice", &["dev"], &[]).user;
+        let req = || {
+            Request::builder()
+                .uri("/apis/x.io/v1/things")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let resp = serve_proxy_with(
+            &tls_target(good, Some(bundle.clone())),
+            &user,
+            req(),
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(body_string(resp).await, "ok");
+        let resp = serve_proxy_with(&tls_target(bad, Some(bundle)), &user, req(), None, true).await;
+        assert_eq!(resp.status(), 503);
+        assert!(body_string(resp)
+            .await
+            .contains("error trying to reach service"));
+    }
+
+    // The upgrade (`tryUpgrade`) path also reports a transport that cannot be
+    // built as a 500 before dialing, like `proxyHandler.ServeHTTP`.
+    #[tokio::test]
+    async fn upgrade_path_unusable_ca_bundle_is_500() {
+        let (addr, seen) = backend("HTTP/1.1 101 Switching Protocols\r\n\r\n").await;
+        let mut t = target(addr);
+        t.insecure_skip_tls_verify = false;
+        t.ca_bundle = Some(b"### not a PEM ###".to_vec());
+        let user = test_user("alice", &["dev"], &[]).user;
+        let req = Request::builder()
+            .uri("/apis/x.io/v1/things")
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "SPDY/3.1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = serve_proxy_with(&t, &user, req, None, true).await;
+        assert_eq!(resp.status(), 500);
+        assert!(body_string(resp)
+            .await
+            .contains("aggregator client error: unable to load root certificates"));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "backend must not be dialed"
+        );
+    }
+
+    // A malformed caBundle (not PEM) with insecureSkipTLSVerify off fails
+    // closed: the transport is never built, never cached, and every request
+    // fails with the same error. (Upstream `rootCertPool` + `tlsCache.get`:
+    // `transport.New` propagates the TLS config error and caches nothing.)
+    //
+    // Note: the global transport-cache count can't be asserted here because
+    // parallel tests in this binary insert transports into the same cache;
+    // the failure itself is observable in the response.
+    #[tokio::test]
+    async fn fails_closed_on_unusable_ca_bundle() {
+        let (addr, _seen) = backend("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        let mut t = target(addr);
+        t.insecure_skip_tls_verify = false;
+        t.ca_bundle = Some(b"### not a PEM ###".to_vec());
+        let user = test_user("alice", &["dev"], &[]).user;
+        for _ in 0..2 {
+            let req = Request::builder()
+                .uri("/apis/x.io/v1/things")
+                .body(Body::empty())
+                .unwrap();
+            let resp = serve_proxy_with(&t, &user, req, None, true).await;
+            // `transportBuildingError` -> 500, not the 503 of an unreachable
+            // backend (handler_proxy.go:127-130).
+            assert_eq!(resp.status(), 500);
+            let body = body_string(resp).await;
+            assert!(
+                body.contains("aggregator client error: unable to load root certificates"),
+                "unexpected body: {body}"
+            );
+        }
     }
 }

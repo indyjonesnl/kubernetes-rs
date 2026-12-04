@@ -142,6 +142,12 @@ struct Args {
     /// Exit after a diagnostic listener bind failure (options.go:120).
     #[arg(long)]
     bind_address_hard_fail: bool,
+
+    /// Install `/debug/pprof/` and `/debug/flags/v` on the metrics server
+    /// (options.go `--profiling`). Ignored when `--config` is specified
+    /// (the config file wins).
+    #[arg(long)]
+    profiling: bool,
 }
 
 /// `Options.Complete` (options.go:205-241) for `--config`: load the file,
@@ -169,6 +175,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.nodeport_addresses = cfg.node_port_addresses.clone();
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
+    args.profiling = cfg.enable_profiling;
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -251,6 +258,7 @@ async fn main() -> Result<()> {
         metrics_bind_address: kubernetes_rs_kube_proxy::serve_metrics::default_metrics_bind_address(
             &args.metrics_bind_address,
         ),
+        enable_profiling: args.profiling,
         nodeport_addresses: args.nodeport_addresses.clone(),
         localhost_nodeports: args.iptables_localhost_nodeports,
         detect_local_mode: args.detect_local_mode.clone(),
@@ -330,7 +338,10 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd at: {:?}", endpoints);
-            StorageConfig::Etcd { endpoints }
+            StorageConfig::Etcd {
+                endpoints,
+                tls: None,
+            }
         }
     };
     let storage = Arc::new(StorageBackend::new(storage_config).await?);

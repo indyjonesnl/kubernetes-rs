@@ -1,0 +1,438 @@
+{
+ "strategy/create/013-generatename-mismatch#status": {
+  "reason": "InternalError Status lacks details.causes: upstream NewInternalError carries `metadata.name was not generated` as a cause (rest.rs internal_error; error constructors are ported by #4800, see #4798)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 500,
+   "kind": "Status",
+   "message": "Internal error occurred: metadata.name was not generated",
+   "reason": "InternalError",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 500,
+   "details": {
+    "causes": [
+     {
+      "message": "metadata.name was not generated"
+     }
+    ]
+   },
+   "kind": "Status",
+   "message": "Internal error occurred: metadata.name was not generated",
+   "reason": "InternalError",
+   "status": "Failure"
+  }
+ },
+ "strategy/create/028-cabundle-not-base64#outcome": {
+  "reason": "spec.caBundle ([]byte) is not base64-validated at decode; upstream answers 400 (#5005)",
+  "rust": "ok",
+  "upstream": "decode"
+ },
+ "strategy/create/055-seeded#status": {
+  "reason": "MaxLenError wording: upstream 1.35 `must be no more than N characters`, Rust says `bytes` (crates/common/src/validation/metav1.rs; the same wording divergence is pinned by the validation oracle, tracked in #4802)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.group",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 bytes",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\" is invalid: spec.group: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 bytes",
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.group",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 characters",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\" is invalid: spec.group: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 characters",
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ "strategy/create/079-seeded#status": {
+  "reason": "MaxLenError wording: upstream 1.35 `must be no more than N characters`, Rust says `bytes` (crates/common/src/validation/metav1.rs; the same wording divergence is pinned by the validation oracle, tracked in #4802)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v2.\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.group",
+      "message": "Required value: only v1 may have an empty group and it better be legacy kube",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: -1: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: 0: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.service.port",
+      "message": "Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v2."
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v2.\" is invalid: [metadata.name: Invalid value: \"v2.\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.\", spec.group: Required value: only v1 may have an empty group and it better be legacy kube, spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes, spec.groupPriorityMinimum: Invalid value: -1: must be positive and less than 20000, spec.versionPriority: Invalid value: 0: must be positive and less than 1000, spec.service.namespace: Required value, spec.service.port: Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive]",
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v2.\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.group",
+      "message": "Required value: only v1 may have an empty group and it better be legacy kube",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: -1: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: 0: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.service.port",
+      "message": "Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v2."
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v2.\" is invalid: [metadata.name: Invalid value: \"v2.\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.\", spec.group: Required value: only v1 may have an empty group and it better be legacy kube, spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters, spec.groupPriorityMinimum: Invalid value: -1: must be positive and less than 20000, spec.versionPriority: Invalid value: 0: must be positive and less than 1000, spec.service.namespace: Required value, spec.service.port: Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive]",
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ "strategy/create/098-seeded#status": {
+  "reason": "MaxLenError wording: upstream 1.35 `must be no more than N characters`, Rust says `bytes` (crates/common/src/validation/metav1.rs; the same wording divergence is pinned by the validation oracle, tracked in #4802)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: 0: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: -1: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.caBundle",
+      "message": "Invalid value: \"3 bytes\": local APIServices may not have a caBundle",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.insecureSkipTLSVerify",
+      "message": "Invalid value: true: local APIServices may not have insecureSkipTLSVerify",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.g"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.g\" is invalid: [spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes, spec.groupPriorityMinimum: Invalid value: 0: must be positive and less than 20000, spec.versionPriority: Invalid value: -1: must be positive and less than 1000, spec.caBundle: Invalid value: \"3 bytes\": local APIServices may not have a caBundle, spec.insecureSkipTLSVerify: Invalid value: true: local APIServices may not have insecureSkipTLSVerify]",
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: 0: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: -1: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.caBundle",
+      "message": "Invalid value: \"3 bytes\": local APIServices may not have a caBundle",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.insecureSkipTLSVerify",
+      "message": "Invalid value: true: local APIServices may not have insecureSkipTLSVerify",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.g"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.g\" is invalid: [spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters, spec.groupPriorityMinimum: Invalid value: 0: must be positive and less than 20000, spec.versionPriority: Invalid value: -1: must be positive and less than 1000, spec.caBundle: Invalid value: \"3 bytes\": local APIServices may not have a caBundle, spec.insecureSkipTLSVerify: Invalid value: true: local APIServices may not have insecureSkipTLSVerify]",
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ "strategy/create/130-seeded#status": {
+  "reason": "MaxLenError wording: upstream 1.35 `must be no more than N characters`, Rust says `bytes` (crates/common/src/validation/metav1.rs; the same wording divergence is pinned by the validation oracle, tracked in #4802)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v1alpha1.example.com\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.example.com\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: -1: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1alpha1.example.com"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1alpha1.example.com\" is invalid: [metadata.name: Invalid value: \"v1alpha1.example.com\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.example.com\", spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 bytes, spec.groupPriorityMinimum: Invalid value: -1: must be positive and less than 20000, spec.service.namespace: Required value]",
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v1alpha1.example.com\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.example.com\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: -1: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1alpha1.example.com"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1alpha1.example.com\" is invalid: [metadata.name: Invalid value: \"v1alpha1.example.com\": must be `spec.version+\".\"+spec.group`: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv.example.com\", spec.version: Invalid value: \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\": must be no more than 63 characters, spec.groupPriorityMinimum: Invalid value: -1: must be positive and less than 20000, spec.service.namespace: Required value]",
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ },
+ "strategy/create/133-seeded#status": {
+  "reason": "MaxLenError wording: upstream 1.35 `must be no more than N characters`, Rust says `bytes` (crates/common/src/validation/metav1.rs; the same wording divergence is pinned by the validation oracle, tracked in #4802)",
+  "rust": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v1.G\": must be `spec.version+\".\"+spec.group`: \".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.group",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 bytes",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"\": a DNS-1035 label must consist of lower case alphanumeric characters or '-', start with an alphabetic character, and end with an alphanumeric character (e.g. 'my-name',  or 'abc-123', regex used for validation is '[a-z]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: 0: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: 1001: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.service.port",
+      "message": "Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1.G"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1.G\" is invalid: [metadata.name: Invalid value: \"v1.G\": must be `spec.version+\".\"+spec.group`: \".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\", spec.group: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 bytes, spec.version: Invalid value: \"\": a DNS-1035 label must consist of lower case alphanumeric characters or '-', start with an alphabetic character, and end with an alphanumeric character (e.g. 'my-name',  or 'abc-123', regex used for validation is '[a-z]([-a-z0-9]*[a-z0-9])?'), spec.groupPriorityMinimum: Invalid value: 0: must be positive and less than 20000, spec.versionPriority: Invalid value: 1001: must be positive and less than 1000, spec.service.namespace: Required value, spec.service.port: Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive]",
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "upstream": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "metadata.name",
+      "message": "Invalid value: \"v1.G\": must be `spec.version+\".\"+spec.group`: \".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\"",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.group",
+      "message": "Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 characters",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.version",
+      "message": "Invalid value: \"\": a DNS-1035 label must consist of lower case alphanumeric characters or '-', start with an alphabetic character, and end with an alphanumeric character (e.g. 'my-name',  or 'abc-123', regex used for validation is '[a-z]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.groupPriorityMinimum",
+      "message": "Invalid value: 0: must be positive and less than 20000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.versionPriority",
+      "message": "Invalid value: 1001: must be positive and less than 1000",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.service.namespace",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.service.port",
+      "message": "Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "group": "apiregistration.k8s.io",
+    "kind": "APIService",
+    "name": "v1.G"
+   },
+   "kind": "Status",
+   "message": "APIService.apiregistration.k8s.io \"v1.G\" is invalid: [metadata.name: Invalid value: \"v1.G\": must be `spec.version+\".\"+spec.group`: \".aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\", spec.group: Invalid value: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b\": must be no more than 253 characters, spec.version: Invalid value: \"\": a DNS-1035 label must consist of lower case alphanumeric characters or '-', start with an alphabetic character, and end with an alphanumeric character (e.g. 'my-name',  or 'abc-123', regex used for validation is '[a-z]([-a-z0-9]*[a-z0-9])?'), spec.groupPriorityMinimum: Invalid value: 0: must be positive and less than 20000, spec.versionPriority: Invalid value: 1001: must be positive and less than 1000, spec.service.namespace: Required value, spec.service.port: Invalid value: 65536: port is not valid: must be between 1 and 65535, inclusive]",
+   "reason": "Invalid",
+   "status": "Failure"
+  }
+ }
+}

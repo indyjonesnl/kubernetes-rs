@@ -19,6 +19,7 @@ pub mod authorization_reload;
 pub mod authorization_webhook;
 pub mod authorization_webhook_metrics;
 pub mod authorizer;
+pub mod lifecycle;
 pub mod negotiated_error;
 pub mod node_graph_populator;
 pub mod request_scope;

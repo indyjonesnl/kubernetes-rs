@@ -10,6 +10,7 @@ mod config_k3;
 mod credentialprovider;
 mod credentialprovider_plugin;
 mod credentialprovider_plugin_sa_cachekey;
+mod credentialprovider_plugin_sa_token;
 mod downward_api;
 mod events;
 mod eviction;

@@ -69,7 +69,8 @@ fn service_account_cache_key() {
         ("domain.io/annotation-2", "value2"),
         ("domain.io/annotation-1", "value1"),
     ]);
-    let cases: Vec<(&str, BTreeMap<String, String>, &str, Vec<u8>)> = vec![
+    type Case<'a> = (&'a str, BTreeMap<String, String>, &'a str, Vec<u8>);
+    let cases: Vec<Case> = vec![
         (
             "no annotations",
             ann(&[]),

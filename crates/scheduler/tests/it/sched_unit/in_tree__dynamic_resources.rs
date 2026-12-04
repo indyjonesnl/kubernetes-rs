@@ -123,12 +123,12 @@ fn slice(node: &str) -> ResourceSlice {
 
 async fn filter(handle: &Dra, p: &Pod, n: &Node) -> (Code, Vec<String>) {
     let mut state = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut state, p, &[], &[], handle)
         .await;
     assert!(s.is_success(), "{s:?}");
     let pods: Vec<Pod> = vec![];
-    let s = DynamicResources
+    let s = DynamicResources::default()
         .filter(&state, p, &NodeInfo::new(n, &pods))
         .await;
     (s.code(), s.reasons())
@@ -136,7 +136,7 @@ async fn filter(handle: &Dra, p: &Pod, n: &Node) -> (Code, Vec<String>) {
 
 #[tokio::test]
 async fn pod_without_claims_is_skipped() {
-    let (r, s) = DynamicResources
+    let (r, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod(None), &[], &[], &NoHandle)
         .await;
     assert!(r.is_none() && s.is_skip());
@@ -144,7 +144,7 @@ async fn pod_without_claims_is_skipped() {
 
 #[tokio::test]
 async fn missing_claim_is_unresolvable() {
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(
             &mut CycleState::new(),
             &pod(Some("c")),
@@ -197,7 +197,7 @@ async fn missing_device_class_is_unschedulable_in_prefilter() {
         claims: vec![requesting_claim("c")],
         ..Default::default()
     };
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod(Some("c")), &[], &[], &h)
         .await;
     assert_eq!(s.code(), Code::Unschedulable);
@@ -244,26 +244,28 @@ async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
     };
     let p = pod(Some("c"));
     let mut state = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut state, &p, &[], &[], &h)
         .await;
     assert!(s.is_success());
     let pods: Vec<Pod> = vec![];
     let n = node("n", "a");
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .filter(&state, &p, &NodeInfo::new(&n, &pods))
         .await
         .is_success());
     // Reserve on a node Filter did not pass: no allocation recorded.
-    let s = DynamicResources.reserve(&state, &p, "other", &h).await;
+    let s = DynamicResources::default()
+        .reserve(&state, &p, "other", &h)
+        .await;
     assert_eq!(s.code(), Code::Error);
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .reserve(&state, &p, "n", &h)
         .await
         .is_success());
     assert!(h.claim_has_pending_allocation("u-c"));
     // The devices are now in flight: another pod's PreFilter must wait.
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &p, &[], &[], &h)
         .await;
     assert_eq!(s.code(), Code::Unschedulable);
@@ -271,7 +273,9 @@ async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
         s.reasons(),
         vec!["resource claim default/c is in the process of being allocated"]
     );
-    DynamicResources.unreserve(&state, &p, "n", &h).await;
+    DynamicResources::default()
+        .unreserve(&state, &p, "n", &h)
+        .await;
     assert!(!h.claim_has_pending_allocation("u-c"));
 }
 
@@ -287,22 +291,24 @@ async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
     let mut p = pod(Some("c"));
     p.metadata.uid = "pod-uid".into();
     let mut state = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut state, &p, &[], &[], &h)
         .await;
     assert!(s.is_success());
     let pods: Vec<Pod> = vec![];
     let n = node("n", "a");
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .filter(&state, &p, &NodeInfo::new(&n, &pods))
         .await
         .is_success());
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .reserve(&state, &p, "n", &h)
         .await
         .is_success());
     assert!(h.claim_has_pending_allocation("u-c"));
-    let s = DynamicResources.pre_bind(&state, &p, "n", &h).await;
+    let s = DynamicResources::default()
+        .pre_bind(&state, &p, "n", &h)
+        .await;
     assert!(s.is_success(), "{s:?}");
     // Finalizer first (normal update), then allocation + reservedFor (status).
     let written = h.written.lock().unwrap();
@@ -317,4 +323,26 @@ async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
     assert_eq!(st.reserved_for[0].uid, "pod-uid");
     // No longer in flight.
     assert!(!h.claim_has_pending_allocation("u-c"));
+}
+
+#[test]
+fn profile_args_set_the_filter_timeout() {
+    use kubernetes_rs_scheduler::scheduler_config::DynamicResourcesArgs;
+    let a = DynamicResourcesArgs {
+        filter_timeout: Some(3_000_000_000),
+        ..Default::default()
+    };
+    let p = DynamicResources::new(Some(&a));
+    assert_eq!(p.filter_timeout, Some(std::time::Duration::from_secs(3)));
+    // Zero disables the timeout (dynamicresources.go:693 `filterTimeout > 0`).
+    let z = DynamicResourcesArgs {
+        filter_timeout: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(DynamicResources::new(Some(&z)).filter_timeout, None);
+    // No pluginConfig: scheme default (10s, gate on by default).
+    assert_eq!(
+        DynamicResources::default().filter_timeout,
+        Some(std::time::Duration::from_secs(10))
+    );
 }

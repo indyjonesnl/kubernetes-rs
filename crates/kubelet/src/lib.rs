@@ -224,6 +224,8 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
             kubelet::service_account_token_manager(&config.service_account)?,
         )
         .await?
+        .with_image_pull_manager(&config::KubeletConfiguration::default())
+        .await?
         .with_hostname(&hostname)
         // Upstream defaults (imageGC{High,Low}ThresholdPercent 85/80,
         // imageMinimumGCAge 2m, imageMaximumGCAge 0); the all-in-one binary

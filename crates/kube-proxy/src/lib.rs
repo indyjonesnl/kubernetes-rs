@@ -174,7 +174,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     if config.init_only {
         iptables::IptablesManager::new(config.cluster_cidr.clone(), config.nodeport_range.clone())
             .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
-            .init_sysctls();
+            .init_only_sysctls()?;
         info!("System initialized and --init-only specified");
         return Ok(());
     }

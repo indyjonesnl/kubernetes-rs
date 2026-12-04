@@ -13,6 +13,8 @@ async fn init_only_returns_without_running() {
     let storage = Arc::new(StorageBackend::Memory(Arc::new(MemoryStorage::new())));
     let config = KubeProxyConfig {
         init_only: true,
+        // Keep the test off the host: no route_localnet write.
+        localhost_nodeports: false,
         node_name: "n".into(),
         ..Default::default()
     };

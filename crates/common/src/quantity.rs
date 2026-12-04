@@ -428,6 +428,27 @@ impl Quantity {
         self.scaled_value(-3)
     }
 
+    /// `Quantity.RoundUp(scale)` (quantity.go:579-597): round away from zero
+    /// to `scale` (a quantity already at least that coarse is untouched).
+    /// Returns `false` when precision was lost.
+    pub fn round_up(&mut self, scale: i32) -> bool {
+        if self.mantissa == 0 || self.scale >= scale {
+            return true;
+        }
+        let rounded = self.scaled_value(scale);
+        let exact = {
+            let back = Quantity {
+                mantissa: rounded,
+                scale,
+                format: self.format,
+            };
+            back.scaled_value(self.scale) == self.mantissa
+        };
+        self.mantissa = rounded;
+        self.scale = scale;
+        exact
+    }
+
     /// Canonical-form string for this quantity. Matches upstream
     /// `Quantity.String()`.
     pub fn canonical_string(&self) -> String {

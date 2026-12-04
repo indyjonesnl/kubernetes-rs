@@ -16,8 +16,7 @@
 //! Scope: the wire client only. The provisioning loop (PVC -> request,
 //! capacity re-check, orphan cleanup) is separate work.
 
-use crate::{normalize_endpoint, proto};
-use hyper_util::rt::TokioIo;
+use crate::proto;
 use proto::controller_client::ControllerClient;
 use proto::controller_service_capability::rpc::Type as ControllerRpc;
 use proto::group_controller_client::GroupControllerClient;
@@ -37,9 +36,9 @@ use proto::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
-use tonic::transport::{Channel, Endpoint, Uri};
-use tower::service_fn;
+use tonic::transport::Channel;
 
 /// Maximum gRPC message size the controller client will decode, 16 MiB.
 ///
@@ -235,6 +234,8 @@ pub struct CsiControllerClient {
     timeout: Duration,
     /// `driver_name` label of `csi_sidecar_operations_seconds`.
     driver_name: String,
+    on_connection_loss: Option<crate::connection::ConnectionLossCallback>,
+    channel: std::sync::OnceLock<Channel>,
 }
 
 impl CsiControllerClient {
@@ -243,6 +244,8 @@ impl CsiControllerClient {
             endpoint: endpoint.into(),
             timeout: DEFAULT_OPERATION_TIMEOUT,
             driver_name: crate::metrics::UNKNOWN_DRIVER_NAME.to_string(),
+            on_connection_loss: None,
+            channel: std::sync::OnceLock::new(),
         }
     }
 
@@ -259,20 +262,35 @@ impl CsiControllerClient {
         self
     }
 
-    /// Lazily dial the driver's unix socket (same connector as the Node client).
+    /// `OnConnectionLoss` (csi-lib-utils `connection.go`): invoked once when
+    /// the driver socket connection is lost; returning `true` reconnects,
+    /// `false` fails every later call with `Unavailable`. See
+    /// [`crate::connection::exit_on_connection_loss`] for `ExitOnConnectionLoss`.
+    ///
+    /// Must be set before the first call.
+    pub fn with_on_connection_loss(
+        mut self,
+        cb: crate::connection::ConnectionLossCallback,
+    ) -> Self {
+        self.on_connection_loss = Some(cb);
+        self
+    }
+
+    /// Lazily dial the driver's unix socket through the csi-lib-utils dialer.
+    /// The channel is cached so connection-loss state spans calls; tonic
+    /// redials through the same dialer after a loss.
     fn channel(&self) -> Result<Channel, ControllerError> {
-        let path = normalize_endpoint(&self.endpoint);
-        let endpoint = Endpoint::try_from("http://[::]:50051")
+        if let Some(ch) = self.channel.get() {
+            return Ok(ch.clone());
+        }
+        let dialer = Arc::new(crate::connection::UnixDialer::new(
+            &self.endpoint,
+            self.on_connection_loss.clone(),
+        ));
+        let ch = dialer
+            .lazy_channel()
             .map_err(|e| ControllerError::InvalidArgument(format!("invalid CSI endpoint: {e}")))?;
-        Ok(
-            endpoint.connect_with_connector_lazy(service_fn(move |_: Uri| {
-                let path = path.clone();
-                async move {
-                    let stream = tokio::net::UnixStream::connect(path).await?;
-                    Ok::<_, std::io::Error>(TokioIo::new(stream))
-                }
-            })),
-        )
+        Ok(self.channel.get_or_init(|| ch).clone())
     }
 
     /// One operation under its own timeout (`context.WithTimeout(.., p.timeout)`),

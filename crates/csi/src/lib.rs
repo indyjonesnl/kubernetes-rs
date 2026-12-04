@@ -2,6 +2,7 @@
 //! service client, usable by both the kubelet (Node service) and the
 //! controller-manager (external-provisioner role).
 
+pub mod connection;
 pub mod controller_client;
 pub mod metrics;
 

@@ -512,7 +512,10 @@ async fn async_main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Storage: etcd at {:?}", endpoints);
-            StorageConfig::Etcd { endpoints }
+            StorageConfig::Etcd {
+                endpoints,
+                tls: None,
+            }
         }
         #[cfg(feature = "redis")]
         "redis" => {

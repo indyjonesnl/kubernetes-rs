@@ -3236,9 +3236,10 @@ async fn should_deny_configmap_deletion_via_http_handler() {
         "delete must be denied by webhook: {body}"
     );
     let msg = body["message"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("denied the request") && msg.contains("nope, keep it"),
-        "deny message should carry the webhook reason: {body}"
+    // `ToStatusErr` (statuserror.go:28-56): the exact message.
+    assert_eq!(
+        msg, "admission webhook \"deny.delete.io\" denied the request: nope, keep it",
+        "deny message should name the webhook and carry its reason: {body}"
     );
 
     // The configmap must still exist (deletion was rejected pre-storage).

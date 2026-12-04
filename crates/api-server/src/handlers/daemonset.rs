@@ -298,7 +298,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut daemonsets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut daemonsets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "DaemonSet"),
+    )?;
 
     let mut list = List::new("DaemonSetList", "apps/v1", daemonsets);
     list.metadata.resource_version = Some(
@@ -371,7 +375,11 @@ pub async fn list_all_daemonsets(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut daemonsets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut daemonsets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "DaemonSet"),
+    )?;
 
     let mut list = List::new("DaemonSetList", "apps/v1", daemonsets);
     list.metadata.resource_version = Some(

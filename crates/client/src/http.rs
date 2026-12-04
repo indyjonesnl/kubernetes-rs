@@ -85,6 +85,57 @@ pub struct ApiClient {
     /// Exec credential plugin (`exec.roundTripper`, client-go
     /// plugin/pkg/client/auth/exec/exec.go:346).
     exec_auth: Option<Arc<crate::exec_auth::Authenticator>>,
+    /// The TLS trust settings the clients above were built with, so a client
+    /// presenting an exec plugin's certificate trusts the same servers.
+    base_tls: Arc<BaseTls>,
+    /// A static client certificate/key is configured (`HasCertAuth`): it takes
+    /// precedence over the exec plugin (`UpdateTransportConfig`, exec.go:312-321).
+    static_cert_auth: bool,
+    /// The clients built for the exec plugin's current client certificate
+    /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
+    exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
+}
+
+/// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA).
+struct BaseTls {
+    insecure_skip_tls_verify: bool,
+    ca_pem: Option<Vec<u8>>,
+}
+
+/// CRUD and stream clients presenting one exec-provided client certificate.
+/// Replacing them on rotation drops the old connection pools, which is
+/// `connTracker.CloseAll()` on a rotated certificate (exec.go:326-331).
+struct ExecIdentityClients {
+    /// Certificate chain followed by key, PEM: the identity they present.
+    identity_pem: String,
+    client: Client,
+    stream_client: Client,
+}
+
+/// A reqwest client: `with_tls`'s connect timeout and keepalive, the trust
+/// settings, an optional client identity and, for CRUD, a total timeout.
+fn build_reqwest_client(
+    tls: &BaseTls,
+    identity: Option<&reqwest::Identity>,
+    total_timeout: Option<std::time::Duration>,
+) -> Result<Client> {
+    let mut builder = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(60));
+    if tls.insecure_skip_tls_verify {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(ref ca) = tls.ca_pem {
+        let cert = reqwest::Certificate::from_pem(ca)
+            .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
+        builder = builder.add_root_certificate(cert);
+    }
+    if let Some(id) = identity {
+        builder = builder.identity(id.clone());
+    }
+    if let Some(t) = total_timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().context("Failed to build HTTP client")
 }
 
 #[derive(Debug)]
@@ -587,24 +638,12 @@ impl ApiClient {
         // for long-lived watches. Both get a connect-timeout and TCP keepalive
         // so a dead connection surfaces as an error instead of hanging forever
         // (#1165).
+        let base_tls = Arc::new(BaseTls {
+            insecure_skip_tls_verify,
+            ca_pem,
+        });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
-            let mut builder = Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .tcp_keepalive(std::time::Duration::from_secs(60));
-            if insecure_skip_tls_verify {
-                builder = builder.danger_accept_invalid_certs(true);
-            } else if let Some(ref ca) = ca_pem {
-                let cert = reqwest::Certificate::from_pem(ca)
-                    .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
-                builder = builder.add_root_certificate(cert);
-            }
-            if let Some(ref id) = identity {
-                builder = builder.identity(id.clone());
-            }
-            if let Some(t) = total_timeout {
-                builder = builder.timeout(t);
-            }
-            builder.build().context("Failed to build HTTP client")
+            build_reqwest_client(&base_tls, identity.as_ref(), total_timeout)
         };
 
         let client = build_client(Some(std::time::Duration::from_secs(60)))?;
@@ -622,6 +661,9 @@ impl ApiClient {
             basic_auth: None,
             extra_headers: Vec::new(),
             exec_auth: None,
+            base_tls,
+            static_cert_auth: identity.is_some(),
+            exec_identity: Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -699,6 +741,9 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            base_tls: self.base_tls.clone(),
+            static_cert_auth: self.static_cert_auth,
+            exec_identity: self.exec_identity.clone(),
         }
     }
 
@@ -749,6 +794,7 @@ impl ApiClient {
     async fn with_exec_creds(
         &self,
         request: reqwest::RequestBuilder,
+        stream: bool,
     ) -> Result<(
         reqwest::RequestBuilder,
         Option<Arc<crate::exec_auth::Credentials>>,
@@ -756,20 +802,27 @@ impl ApiClient {
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
+        // `HasTokenAuth() || HasBasicAuth() || HasCertAuth()`: explicitly
+        // configured credentials win and the exec transport is not installed
+        // at all (exec.go:312-321).
+        if self.static_cert_auth || self.token.is_some() || self.basic_auth.is_some() {
+            return Ok((request, None));
+        }
+        // `roundTripper.RoundTrip` (exec.go:346-366) leaves a request that
+        // already carries an `Authorization` header alone, but the TLS
+        // certificate callback is independent of it: the plugin still supplies
+        // the client certificate for the connection.
         let has_auth = request
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.headers().contains_key(reqwest::header::AUTHORIZATION))
             .unwrap_or(false);
-        if has_auth {
-            return Ok((request, None));
-        }
         let a = auth.clone();
         let creds = tokio::task::spawn_blocking(move || a.get_creds())
             .await
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?;
-        let request = if creds.token.is_empty() {
+        let request = if creds.token.is_empty() || has_auth {
             request
         } else {
             request.header(
@@ -777,7 +830,58 @@ impl ApiClient {
                 format!("Bearer {}", creds.token),
             )
         };
-        Ok((request, Some(creds)))
+        // `UpdateTransportConfig` (exec.go:176-214) presents the plugin's client
+        // certificate on the connection: send the request through a client
+        // whose identity is it.
+        let request = match &creds.cert {
+            Some(cert) => {
+                let client = self.exec_identity_client(cert, stream)?;
+                let built = request
+                    .build()
+                    .context("building request for the exec client certificate")?;
+                reqwest::RequestBuilder::from_parts(client, built)
+            }
+            None => request,
+        };
+        // No 401 refresh for a request that carried its own `Authorization`.
+        Ok((request, (!has_auth).then_some(creds)))
+    }
+
+    /// The client presenting `cert`. A changed certificate replaces the
+    /// clients, closing the old connections (`connTracker.CloseAll`, exec.go:326).
+    fn exec_identity_client(
+        &self,
+        cert: &crate::exec_auth::ClientCert,
+        stream: bool,
+    ) -> Result<Client> {
+        let mut identity_pem = cert.certificate_pem.clone();
+        if !identity_pem.ends_with('\n') {
+            identity_pem.push('\n');
+        }
+        identity_pem.push_str(&cert.key_pem);
+        let mut guard = self.exec_identity.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_none_or(|c| c.identity_pem != identity_pem)
+        {
+            let identity = reqwest::Identity::from_pem(identity_pem.as_bytes())
+                .context("building client identity from the exec plugin's certificate")?;
+            *guard = Some(ExecIdentityClients {
+                client: build_reqwest_client(
+                    &self.base_tls,
+                    Some(&identity),
+                    Some(std::time::Duration::from_secs(60)),
+                )?,
+                stream_client: build_reqwest_client(&self.base_tls, Some(&identity), None)?,
+                identity_pem,
+            });
+        }
+        let c = guard.as_ref().expect("just set");
+        Ok(if stream {
+            c.stream_client.clone()
+        } else {
+            c.client.clone()
+        })
     }
 
     /// `RoundTrip` (exec.go:376-381), response half: a 401 makes
@@ -836,6 +940,16 @@ impl ApiClient {
     /// updated after each, `Before`/`After` :195-279). The final error
     /// carries the previous attempt's error (`WrapPreviousError`).
     async fn send_retrying(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        self.send_retrying_on(request, false).await
+    }
+
+    /// [`Self::send_retrying`] for a request built on the stream client when
+    /// `stream` (no total timeout).
+    async fn send_retrying_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
         use crate::with_retry::{AttemptError, RetryResponse, WithRetry, Wrapped};
         use std::error::Error as _;
 
@@ -849,7 +963,7 @@ impl ApiClient {
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
-        let (request, exec_creds) = self.with_exec_creds(request).await?;
+        let (request, exec_creds) = self.with_exec_creds(request, stream).await?;
         let mut retry = WithRetry::new(MAX_RETRIES);
         let mut current = request;
         // `Before` for the first attempt (with_retry.go:206-212): a backoff
@@ -1006,7 +1120,7 @@ impl ApiClient {
         request = self.with_auth(request);
 
         let response = self
-            .send_retrying(request)
+            .send_retrying_on(request, true)
             .await
             .map_err(|e| GetError::Other(anyhow::anyhow!("Failed to send GET request: {}", e)))?;
 
@@ -1116,6 +1230,20 @@ impl ApiClient {
         query_params: &[(String, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<StatusCode> {
+        self.delete_with_options_value(path, query_params, body)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// `delete_with_options` that also returns the decoded response body
+    /// (the deleted object, or a `Status`), as client-go's `Helper.
+    /// DeleteWithOptions` returns it; `kubectl delete --wait` reads the UID.
+    pub async fn delete_with_options_value(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
         let mut url = format!("{}{}", self.base_url, path);
 
         if !query_params.is_empty() {
@@ -1155,7 +1283,11 @@ impl ApiClient {
             ));
         }
 
-        Ok(status)
+        if !status.is_success() {
+            return Ok((status, None));
+        }
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.

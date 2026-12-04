@@ -1378,23 +1378,24 @@ impl Admission<'_> {
         // dispatcher.go:106-113: this plugin's context lives in the shared
         // reinvocation context, so it survives into the second pass.
         let mut webhook_ctx = reinvocation.take_webhook_context();
-        let result = self
-            .state
-            .webhook_manager
-            .run_mutating_webhooks_pass(
+        let old_value = old.map(to_value).transpose()?;
+        let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+            self.state.webhook_manager.run_mutating_webhooks_pass(
                 op,
                 self.kind,
                 &self.request_resource(),
                 self.namespace,
                 &name,
                 Some(before_webhooks.clone()),
-                old.map(to_value).transpose()?,
+                old_value,
                 &self.user_info(),
                 self.dry_run,
                 reinvocation.is_reinvoke(),
                 &mut webhook_ctx,
-            )
-            .await;
+            ),
+        )
+        .await;
+        forward_webhook_side_effects(side_effects);
         let (response, mutated, changed) = match result {
             Ok(r) => r,
             Err(e) => {
@@ -1475,23 +1476,25 @@ impl Admission<'_> {
         }
         let name = old.meta().name.clone();
         let mut webhook_ctx = kubernetes_rs_admission_webhook::WebhookReinvokeContext::default();
-        let (response, _, _) = self
-            .state
-            .webhook_manager
-            .run_mutating_webhooks_pass(
+        let old_value = Some(to_value(old)?);
+        let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+            self.state.webhook_manager.run_mutating_webhooks_pass(
                 &op,
                 self.kind,
                 &self.request_resource(),
                 self.namespace,
                 &name,
                 None,
-                Some(to_value(old)?),
+                old_value,
                 &self.user_info(),
                 self.dry_run,
                 false,
                 &mut webhook_ctx,
-            )
-            .await?;
+            ),
+        )
+        .await;
+        forward_webhook_side_effects(side_effects);
+        let (response, _, _) = result?;
         if let AdmissionResponse::Deny(reason) = &response {
             return Err(denied(reason));
         }
@@ -1588,22 +1591,24 @@ impl Admission<'_> {
         }
 
         if plugin_enabled("ValidatingAdmissionWebhook") {
-            if let AdmissionResponse::Deny(reason) = self
-                .state
-                .webhook_manager
-                .run_validating_webhooks_with_dryrun(
-                    &op,
-                    self.kind,
-                    &self.request_resource(),
-                    self.namespace,
-                    &name,
-                    obj.clone(),
-                    old.clone(),
-                    &self.user_info(),
-                    self.dry_run,
-                )
-                .await?
-            {
+            let (response, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+                self.state
+                    .webhook_manager
+                    .run_validating_webhooks_with_dryrun(
+                        &op,
+                        self.kind,
+                        &self.request_resource(),
+                        self.namespace,
+                        &name,
+                        obj.clone(),
+                        old.clone(),
+                        &self.user_info(),
+                        self.dry_run,
+                    ),
+            )
+            .await;
+            forward_webhook_side_effects(side_effects);
+            if let AdmissionResponse::Deny(reason) = response? {
                 return Err(denied(&reason));
             }
         }
@@ -1773,5 +1778,17 @@ impl<T: Object> TransformFunc<T> for MutatingAdmission<'_, T> {
         // update.go:185-189 and patch.go:691-697 (`patch` only dedups here).
         super::rest::dedup_owner_references_and_add_warning(&mut obj, ctx, true);
         Ok(obj)
+    }
+}
+
+/// Hands the warnings and audit annotations a webhook dispatch recorded to the
+/// request: `warning.AddWarning(ctx, "", w)` and `attr.AddAnnotation`
+/// (validating/dispatcher.go:233-244, mutating/dispatcher.go:333-345).
+fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effects::SideEffects) {
+    for w in &fx.warnings {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request("", w);
+    }
+    if !fx.audit_annotations.is_empty() {
+        crate::audit::add_audit_annotations(&fx.audit_annotations);
     }
 }

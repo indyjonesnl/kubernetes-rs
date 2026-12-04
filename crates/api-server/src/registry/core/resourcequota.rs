@@ -22,6 +22,17 @@ use crate::registry::rest::{
 /// checked against their limit.
 const KNOWN_RESOURCE_NAMES: &[&str] = &["cpu", "memory", "storage", "ephemeral-storage"];
 
+/// `SetObjectDefaults_ResourceQuota` (zz_generated.defaults.go:1258-1262): the
+/// ResourceList rounding of `spec.hard`, `status.hard` and `status.used`.
+pub fn convert_to_internal(rq: &mut ResourceQuota) {
+    let d = crate::handlers::defaults::default_resource_list;
+    d(&mut rq.spec.hard);
+    if let Some(status) = rq.status.as_mut() {
+        d(&mut status.hard);
+        d(&mut status.used);
+    }
+}
+
 /// `resourcequotaStrategy` (strategy.go:33-40).
 pub struct Strategy;
 
@@ -164,7 +175,8 @@ pub fn new_store(storage: Arc<StorageBackend>) -> Store<ResourceQuota, StorageBa
         storage,
         GroupResource::new("", "resourcequotas"),
         Arc::new(Strategy),
-    );
+    )
+    .with_decode_defaulter(convert_to_internal);
     store.return_deleted_object = true;
     store
 }

@@ -409,7 +409,7 @@ impl SchedulerMetrics {
     ) -> prometheus::Result<()> {
         macro_rules! reg {
             ($($f:ident),+ $(,)?) => {
-                $( registry.register(Box::new(self.$f.clone()))?; )+
+                $( kubernetes_rs_common::observability::register_tracked(registry, &self.$f)?; )+
             };
         }
         // metricsList (metrics.go, end of InitMetrics).

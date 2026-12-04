@@ -89,6 +89,13 @@ pub struct RenderInput<'a> {
     pub recent_available: bool,
 }
 
+/// The no-local-endpoints counts published by `sync_proxy_rules_no_local_endpoints_total`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NoLocalEndpoints {
+    pub internal: usize,
+    pub external: usize,
+}
+
 /// The rendered per-service parts of the two tables.
 #[derive(Debug, Default, Clone)]
 pub struct ServiceRules {
@@ -98,6 +105,10 @@ pub struct ServiceRules {
     pub nat_rules: String,
     /// `filterRules`.
     pub filter_rules: String,
+    /// `serviceNoLocalEndpointsTotalInternal` (proxier.go:991).
+    pub no_local_endpoints_internal: usize,
+    /// `serviceNoLocalEndpointsTotalExternal` (proxier.go:992).
+    pub no_local_endpoints_external: usize,
 }
 
 fn cidr_string(c: &IpNet) -> String {
@@ -257,10 +268,12 @@ pub fn render_service_rules(
             if !has_internal_endpoints {
                 internal_filter_target = "DROP";
                 internal_filter_comment = format!("\"{spn} has no local endpoints\"");
+                r.no_local_endpoints_internal += 1;
             }
             if !has_external_endpoints {
                 external_filter_target = "DROP";
                 external_filter_comment = format!("\"{spn} has no local endpoints\"");
+                r.no_local_endpoints_external += 1;
             }
         }
 

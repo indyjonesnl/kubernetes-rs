@@ -324,6 +324,15 @@ pub fn kube_proxy_metrics() -> &'static KubeProxyMetrics {
 /// metrics.go:309-358 `RegisterMetrics(mode)`: register the collectors for
 /// `mode` in the legacy registry, once per process. The healthz/livez
 /// counters (also registered there) are registered by [`metrics`].
+/// `Gauge.SetToCurrentTime`: seconds since the Unix epoch.
+pub fn set_to_current_time(gauge: &prometheus::Gauge) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    gauge.set(now);
+}
+
 pub fn register_metrics(mode: &str) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {

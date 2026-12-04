@@ -467,7 +467,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -484,7 +491,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -501,7 +515,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -518,7 +539,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {

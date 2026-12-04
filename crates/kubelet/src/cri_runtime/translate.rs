@@ -1695,6 +1695,7 @@ pub fn container_config_with_allocatable(
         &HashMap::new(),
         false,
         &HashMap::new(),
+        None,
     )
 }
 
@@ -1712,6 +1713,7 @@ pub fn container_config_with_mounts(
     mount_attrs: &HashMap<String, MountAttrs>,
     supports_rro: bool,
     image_volumes: &HashMap<String, v1::ImageSpec>,
+    swap: Option<&crate::swap_util::SwapEnvironment>,
 ) -> Result<v1::ContainerConfig, String> {
     let mut labels = pod_labels(pod);
     labels.insert(labels::CONTAINER_NAME.to_string(), container.name.clone());
@@ -1726,6 +1728,12 @@ pub fn container_config_with_mounts(
         if let (Some(r), true) = (resources.as_mut(), memory_capacity > 0) {
             r.oom_score_adj =
                 crate::qos_policy::get_container_oom_score_adjust(pod, container, memory_capacity);
+        }
+        // `m.configureContainerSwapResources(ctx, lcr, pod, container)`
+        // (kuberuntime_container_linux.go:151): sets `memory_swap_limit_in_bytes`
+        // (cgroup v1) or the unified `memory.swap.max` (cgroup v2).
+        if let (Some(r), Some(env)) = (resources.as_mut(), swap) {
+            crate::swap_util::configure_container_swap_resources(env, r, pod, container);
         }
         let security_context = linux_security_context(pod, container);
         if resources.is_some() || security_context.is_some() {

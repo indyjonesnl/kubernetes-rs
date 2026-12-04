@@ -1,18 +1,20 @@
-//! Service health inputs: `ServicePortMap.HealthCheckNodePorts`
-//! (pkg/proxy/servicechangetracker.go:119) and
-//! `EndpointsMap.LocalReadyEndpoints` (pkg/proxy/endpointschangetracker.go:276).
-//! Cases follow `TestHealthCheckNodePorts`/`TestLocalReadyEndpoints`-style
-//! expectations: only LoadBalancer+Local with a port, distinct local IPs,
-//! ready only.
+//! Service health inputs wired through the ported `ServicePortMap` /
+//! `EndpointsMap` builders (`crate::service_map` / `crate::endpointslice_cache`),
+//! replacing the retired `svc_maps` stand-in in `proxy.rs sync_service_health`.
+//! Cases follow the old tests: only LoadBalancer+Local with a port, distinct
+//! local IPs, ready only.
 
 use kubernetes_rs_common::resources::endpointslice::EndpointPort;
 use kubernetes_rs_common::resources::service::ServiceExternalTrafficPolicy;
 use kubernetes_rs_common::resources::{
     Endpoint, EndpointConditions, EndpointSlice, Service, ServicePort, ServiceSpec, ServiceType,
 };
+use kubernetes_rs_kube_proxy::endpoints_map::local_ready_endpoints;
+use kubernetes_rs_kube_proxy::endpointslice_cache::{endpoints_map_from_slices, NamespacedName};
 use kubernetes_rs_kube_proxy::iptables::IpFamily;
-use kubernetes_rs_kube_proxy::service_health::NamespacedName;
-use kubernetes_rs_kube_proxy::svc_maps::{health_check_node_ports, local_ready_endpoints};
+use kubernetes_rs_kube_proxy::service_map::{
+    health_check_node_ports, service_port_map_from_services,
+};
 use std::collections::HashMap;
 
 fn svc(
@@ -45,7 +47,10 @@ fn svc(
 }
 
 fn nsn(name: &str) -> NamespacedName {
-    NamespacedName::new("ns", name)
+    NamespacedName {
+        namespace: "ns".into(),
+        name: name.into(),
+    }
 }
 
 #[test]
@@ -107,8 +112,12 @@ fn health_check_node_ports_only_for_loadbalancer_local() {
             "fd00::1",
         ),
     ];
-    let got = health_check_node_ports(&services, IpFamily::V4);
-    assert_eq!(got, HashMap::from([(nsn("lb-local"), 30001)]));
+    let map = service_port_map_from_services(&services, IpFamily::V4);
+    let got = health_check_node_ports(&map);
+    assert_eq!(
+        got,
+        std::collections::BTreeMap::from([(nsn("lb-local"), 30001)])
+    );
 }
 
 fn endpoint(ip: &str, node: Option<&str>, ready: Option<bool>) -> Endpoint {
@@ -129,7 +138,16 @@ fn endpoint(ip: &str, node: Option<&str>, ready: Option<bool>) -> Endpoint {
 }
 
 fn slice(svc_name: &str, ports: &[i32], endpoints: Vec<Endpoint>) -> EndpointSlice {
-    let mut s = EndpointSlice::new(format!("{svc_name}-abc"), "IPv4");
+    slice_named(&format!("{svc_name}-abc"), svc_name, ports, endpoints)
+}
+
+fn slice_named(
+    name: &str,
+    svc_name: &str,
+    ports: &[i32],
+    endpoints: Vec<Endpoint>,
+) -> EndpointSlice {
+    let mut s = EndpointSlice::new(name, "IPv4");
     s.metadata.namespace = Some("ns".into());
     s.metadata.labels = Some(HashMap::from([(
         "kubernetes.io/service-name".to_string(),
@@ -179,36 +197,47 @@ fn local_ready_endpoints_counts_distinct_local_ready_ips() {
             vec![endpoint("10.0.3.1", Some("me"), Some(true))],
         ),
     ];
-    let got = local_ready_endpoints(&slices, "me", IpFamily::V4);
-    assert_eq!(got, HashMap::from([(nsn("a"), 1), (nsn("b"), 1)]));
+    let map = endpoints_map_from_slices("me", "IPv4", &slices);
+    let got = local_ready_endpoints(&map);
+    assert_eq!(
+        got,
+        std::collections::BTreeMap::from([(nsn("a"), 1), (nsn("b"), 1)])
+    );
 }
 
 #[test]
 fn local_ready_endpoints_dedupes_across_slices_and_filters_family_and_label() {
-    let mut v6 = slice(
+    // Slices are name-unique (upstream keys by slice name), so give the
+    // same service's slices distinct names.
+    let mut v6 = slice_named(
+        "a-v6",
         "a",
         &[80],
         vec![endpoint("fd00::5", Some("me"), Some(true))],
     );
     v6.address_type = "IPv6".into();
-    let mut unlabeled = slice(
+    let mut unlabeled = slice_named(
+        "a-unlabeled",
         "a",
         &[80],
         vec![endpoint("10.0.0.9", Some("me"), Some(true))],
     );
     unlabeled.metadata.labels = None;
     let slices = vec![
-        slice(
+        slice_named(
+            "a-1",
             "a",
             &[80],
             vec![endpoint("10.0.0.1", Some("me"), Some(true))],
         ),
-        slice(
+        slice_named(
+            "a-2",
             "a",
             &[80],
             vec![endpoint("10.0.0.1", Some("me"), Some(true))],
         ),
-        slice(
+        slice_named(
+            "a-3",
             "a",
             &[80],
             vec![endpoint("10.0.0.2", Some("me"), Some(true))],
@@ -216,14 +245,17 @@ fn local_ready_endpoints_dedupes_across_slices_and_filters_family_and_label() {
         v6,
         unlabeled,
     ];
+    let v4_map = endpoints_map_from_slices("me", "IPv4", &slices);
     assert_eq!(
-        local_ready_endpoints(&slices, "me", IpFamily::V4),
-        HashMap::from([(nsn("a"), 2)])
+        local_ready_endpoints(&v4_map),
+        std::collections::BTreeMap::from([(nsn("a"), 2)])
     );
+    let v6_map = endpoints_map_from_slices("me", "IPv6", &slices);
     assert_eq!(
-        local_ready_endpoints(&slices, "me", IpFamily::V6),
-        HashMap::from([(nsn("a"), 1)])
+        local_ready_endpoints(&v6_map),
+        std::collections::BTreeMap::from([(nsn("a"), 1)])
     );
     // An empty node name never matches (EndpointSliceCache.isLocal).
-    assert!(local_ready_endpoints(&slices, "", IpFamily::V4).is_empty());
+    let empty_node_map = endpoints_map_from_slices("", "IPv4", &slices);
+    assert!(local_ready_endpoints(&empty_node_map).is_empty());
 }

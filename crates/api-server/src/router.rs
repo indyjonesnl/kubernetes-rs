@@ -3000,6 +3000,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage
     // provider), so it is a 404 after authn/authz. Innermost layer.
     protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
+    // Disabled resources are also absent from the per-version resource lists.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(
+        runtime_config_filter_resource_list,
+    ));
 
     // Conditionally apply authentication middleware
     if skip_auth {
@@ -3315,4 +3319,43 @@ async fn runtime_config_gate(
         )
         .into_response()
     }
+}
+
+/// Remove `--runtime-config`-disabled resources from the JSON `APIResourceList`
+/// of `/api/<v>` and `/apis/<g>/<v>` (upstream never installs, so never lists,
+/// them: `APIGroupVersion.InstallREST` after `NewRESTStorage`'s `ResourceEnabled`).
+async fn runtime_config_filter_resource_list(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_string();
+    let gv = kubernetes_rs_discovery::resource_list_path_gv(&path)
+        .map(|(g, v)| (g.to_string(), v.to_string()));
+    let resp = next.run(req).await;
+    let Some((group, version)) = gv else {
+        return resp;
+    };
+    let is_json = resp.status().is_success()
+        && resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"));
+    if !is_json {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut out = bytes.to_vec();
+    if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if kubernetes_rs_discovery::filter_resource_list(&group, &version, &mut doc) {
+            if let Ok(v) = serde_json::to_vec(&doc) {
+                out = v;
+            }
+        }
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    axum::response::Response::from_parts(parts, axum::body::Body::from(out))
 }

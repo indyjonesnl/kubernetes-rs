@@ -262,6 +262,83 @@ mod gating_tests {
     }
 }
 
+/// `DefaultAPIResourceConfigSource` (pkg/controlplane/instance.go): the stable
+/// versions of `stableAPIGroupVersionsEnabledByDefault` on, the beta
+/// (`betaAPIGroupVersionsDisabledByDefault`) and alpha
+/// (`alphaAPIGroupVersionsDisabledByDefault`) versions explicitly off so the
+/// config lists everything that could be served. `--runtime-config` is merged
+/// over this (`MergeAPIResourceConfigs`).
+pub fn default_api_resource_config_source() -> ResourceConfig {
+    const STABLE: &[(&str, &str)] = &[
+        ("admissionregistration.k8s.io", "v1"),
+        ("", "v1"),
+        ("apps", "v1"),
+        ("authentication.k8s.io", "v1"),
+        ("authorization.k8s.io", "v1"),
+        ("autoscaling", "v1"),
+        ("autoscaling", "v2"),
+        ("batch", "v1"),
+        ("certificates.k8s.io", "v1"),
+        ("coordination.k8s.io", "v1"),
+        ("discovery.k8s.io", "v1"),
+        ("events.k8s.io", "v1"),
+        ("networking.k8s.io", "v1"),
+        ("node.k8s.io", "v1"),
+        ("policy", "v1"),
+        ("rbac.authorization.k8s.io", "v1"),
+        ("resource.k8s.io", "v1"),
+        ("storage.k8s.io", "v1"),
+        ("scheduling.k8s.io", "v1"),
+        ("flowcontrol.apiserver.k8s.io", "v1"),
+    ];
+    const BETA: &[(&str, &str)] = &[
+        ("admissionregistration.k8s.io", "v1beta1"),
+        ("authentication.k8s.io", "v1beta1"),
+        ("certificates.k8s.io", "v1beta1"),
+        ("coordination.k8s.io", "v1beta1"),
+        ("storage.k8s.io", "v1beta1"),
+        ("flowcontrol.apiserver.k8s.io", "v1beta1"),
+        ("flowcontrol.apiserver.k8s.io", "v1beta2"),
+        ("flowcontrol.apiserver.k8s.io", "v1beta3"),
+        ("networking.k8s.io", "v1beta1"),
+        ("resource.k8s.io", "v1beta1"),
+        ("resource.k8s.io", "v1beta2"),
+        ("storagemigration.k8s.io", "v1beta1"),
+    ];
+    const ALPHA: &[(&str, &str)] = &[
+        ("admissionregistration.k8s.io", "v1alpha1"),
+        ("internal.apiserver.k8s.io", "v1alpha1"),
+        ("authentication.k8s.io", "v1alpha1"),
+        ("coordination.k8s.io", "v1alpha2"),
+        ("resource.k8s.io", "v1alpha3"),
+        ("certificates.k8s.io", "v1alpha1"),
+        ("scheduling.k8s.io", "v1alpha1"),
+        ("storage.k8s.io", "v1alpha1"),
+    ];
+    let list = |l: &[(&str, &str)]| -> Vec<Gv> { l.iter().map(|(g, v)| gv(g, v)).collect() };
+    let mut ret = ResourceConfig::new();
+    ret.enable_versions(&list(STABLE));
+    ret.disable_versions(&list(BETA));
+    ret.disable_versions(&list(ALPHA));
+    ret
+}
+
+#[cfg(test)]
+mod default_source_tests {
+    use super::*;
+
+    #[test]
+    fn stable_on_beta_and_alpha_off() {
+        let c = default_api_resource_config_source();
+        assert!(c.version_enabled(&gv("apps", "v1")));
+        assert!(c.version_enabled(&gv("", "v1")));
+        assert!(!c.version_enabled(&gv("flowcontrol.apiserver.k8s.io", "v1beta3")));
+        assert!(c.version_disabled("storage.k8s.io", "v1alpha1"));
+        // Not in upstream's lists: untracked, so served.
+        assert!(!c.version_disabled("example.com", "v1"));
+    }
+}
+
 impl deleted_kinds::ResourceConfig for ResourceConfig {
     /// `ResourceExplicitlyEnabled`.
     fn resource_explicitly_enabled(&self, group: &str, version: &str, resource: &str) -> bool {

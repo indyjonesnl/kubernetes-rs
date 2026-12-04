@@ -2812,6 +2812,7 @@ mod tests {
             all_ready,
             pod_ip,
             pod_ips,
+            resize_conditions: Vec::new(),
             now: chrono::Utc::now(),
         }
     }
@@ -2859,12 +2860,35 @@ mod tests {
     /// (unmanaged prior kubelet-owned conditions) and exactly once.
     #[test]
     fn running_branch_keeps_resize_conditions() {
+        // The resize conditions come from the allocation lifecycle
+        // (`determinePodResizeStatus`), not from the prior status: stale
+        // copies on the pod are dropped and the supplied ones appear once.
         let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let held = chrono::Utc::now() - chrono::Duration::seconds(5);
         let pod = running_branch_pod(running_prior_status(vec![
             cond("PodResizeInProgress", "True", stale),
             cond("PodResizePending", "True", stale),
             cond("Ready", "True", stale),
         ]));
+        let mut input = running_branch_input(
+            vec![make_running_container_status("app")],
+            true,
+            true,
+            None,
+            None,
+        );
+        input.resize_conditions = vec![
+            cond("PodResizeInProgress", "True", held),
+            cond("PodResizePending", "True", held),
+        ];
+        let status = Kubelet::running_branch_api_status(&pod, input);
+        let conds = status.conditions.unwrap();
+        for t in ["PodResizeInProgress", "PodResizePending"] {
+            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
+            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
+            assert_eq!(found[0].last_transition_time, Some(held));
+        }
+        // With nothing held by the lifecycle, none are published.
         let status = Kubelet::running_branch_api_status(
             &pod,
             running_branch_input(
@@ -2875,12 +2899,11 @@ mod tests {
                 None,
             ),
         );
-        let conds = status.conditions.unwrap();
-        for t in ["PodResizeInProgress", "PodResizePending"] {
-            let found: Vec<_> = conds.iter().filter(|c| c.condition_type == t).collect();
-            assert_eq!(found.len(), 1, "{t} must appear exactly once: {conds:?}");
-            assert_eq!(found[0].last_transition_time, Some(stale));
-        }
+        assert!(!status
+            .conditions
+            .unwrap()
+            .iter()
+            .any(|c| c.condition_type.starts_with("PodResize")));
     }
 
     #[test]

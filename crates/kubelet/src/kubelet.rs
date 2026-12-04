@@ -1033,6 +1033,9 @@ pub struct RunningBranchInput {
     pub all_ready: bool,
     pub pod_ip: Option<String>,
     pub pod_ips: Option<Vec<PodIP>>,
+    /// `determinePodResizeStatus` (kubelet_pods.go:1875): the resize
+    /// conditions the allocation lifecycle currently holds for the pod.
+    pub resize_conditions: Vec<PodCondition>,
     pub now: chrono::DateTime<chrono::Utc>,
 }
 
@@ -5863,7 +5866,13 @@ impl Kubelet {
                             // the per-sync readiness status through the generator
                             // over the re-read pod.
                             if new_pod.status.is_some() {
-                                let mut status = Self::running_branch_api_status(
+                                // `determinePodResizeStatus(pod, podIsTerminal)`
+                                // (kubelet_pods.go:1875, :1965): a Running pod
+                                // is not terminal.
+                                let resize_conditions = self
+                                    .resize
+                                    .resize_conditions_for_status(&new_pod.metadata.uid, false);
+                                new_pod.status = Some(Self::running_branch_api_status(
                                     &new_pod,
                                     RunningBranchInput {
                                         container_statuses,
@@ -5873,19 +5882,10 @@ impl Kubelet {
                                         all_ready,
                                         pod_ip,
                                         pod_ips: pod_i_ps,
+                                        resize_conditions,
                                         now: chrono::Utc::now(),
                                     },
-                                );
-                                // `determinePodResizeStatus(pod, podIsTerminal)`
-                                // (kubelet_pods.go:1875, :1965): a Running pod
-                                // is not terminal, so its resize conditions are
-                                // appended after the generated ones, as the
-                                // generator does for the other write sites.
-                                status.conditions.get_or_insert_with(Vec::new).extend(
-                                    self.resize
-                                        .resize_conditions_for_status(&new_pod.metadata.uid, false),
-                                );
-                                new_pod.status = Some(status);
+                                ));
                             }
 
                             // Skip update if status hasn't changed — avoids unnecessary
@@ -6849,6 +6849,7 @@ impl Kubelet {
             all_ready,
             pod_ip,
             pod_ips,
+            resize_conditions,
             now,
         } = input;
         let prior = pod.status.as_ref();
@@ -6922,9 +6923,7 @@ impl Kubelet {
                 qos_class: prior.and_then(|s| s.qos_class.clone()),
                 start_time: preserved_start_time(prior.and_then(|s| s.start_time), now),
                 should_evict: None,
-                // Filled in by the caller, which owns the resize lifecycle
-                // (`determinePodResizeStatus`, kubelet_pods.go:1965).
-                resize_conditions: Vec::new(),
+                resize_conditions,
             },
         )
     }

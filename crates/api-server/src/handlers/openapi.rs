@@ -539,8 +539,8 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
 
                 // Build definition key matching K8s ToRESTFriendlyName format:
                 // group/version/kind -> reverse group domain parts, join with dots
-                let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-                let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
+                let def_key =
+                    kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, kind);
 
                 // Same publishing semantics as the v2 endpoint: the kind and
                 // the listKind definitions (builder.go getDefinition).
@@ -560,7 +560,9 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
                     schemas.insert(def_key.clone(), schemas_built.kind.clone());
                     if !list_kind.is_empty() {
                         schemas.insert(
-                            crd_model_name(group, ver, list_kind),
+                            kubernetes_rs_common::crd_openapi::gvk_to_model_name(
+                                group, ver, list_kind,
+                            ),
                             schemas_built.list.clone(),
                         );
                     }
@@ -1140,8 +1142,7 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             // Build definition key like "io.example.stable.v1.CronTab"
             // (reverse-domain group + version + kind), matching K8s
             // ToRESTFriendlyName format.
-            let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-            let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
+            let def_key = kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, kind);
 
             let Some(schemas_built) = built.get(ver) else {
                 continue;
@@ -1153,7 +1154,7 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             definitions.insert(def_key.clone(), schemas_built.kind.clone());
             if !list_kind.is_empty() {
                 definitions.insert(
-                    crd_model_name(group, ver, list_kind),
+                    kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, list_kind),
                     schemas_built.list.clone(),
                 );
             }
@@ -1573,12 +1574,6 @@ fn build_served_crd_schemas(
         }
     }
     Some(out)
-}
-
-/// `gvkToModelName` (builder.go:531): reversed group + version + kind.
-fn crd_model_name(group: &str, ver: &str, kind: &str) -> String {
-    let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-    format!("{}.{}.{}", group_parts.join("."), ver, kind)
 }
 
 /// Add standard K8s properties (metadata, apiVersion, kind) to a CRD schema definition.

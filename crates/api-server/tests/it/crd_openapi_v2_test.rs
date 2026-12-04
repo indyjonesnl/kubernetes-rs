@@ -266,7 +266,8 @@ fn crd_multi_version(name: &str, group: &str, plural: &str, kind: &str) -> Value
 /// Compute the reverse-domain definition key used in the published spec, e.g.
 /// `"example.com"` + `"v1"` + `"Foo"` → `"com.example.v1.Foo"`.
 fn def_key(group: &str, version: &str, kind: &str) -> String {
-    let parts: Vec<&str> = group.rsplitn(10, '.').collect();
+    let mut parts: Vec<&str> = group.split('.').collect();
+    parts.reverse();
     format!("{}.{}.{}", parts.join("."), version, kind)
 }
 
@@ -351,6 +352,29 @@ async fn crd_list_kind_definition_is_published_in_openapi_v2_and_v3() {
         v3.pointer(&format!("/components/schemas/{list_key}"))
             .is_some(),
         "{list_key} must be published in /openapi/v3/apis/example.com/v1"
+    );
+}
+
+/// `gvkToModelName` (builder.go:531) reverses every DNS label of the group; a
+/// valid group may have far more than ten of them.
+#[tokio::test]
+async fn crd_group_with_more_than_ten_labels_gets_the_upstream_model_name() {
+    let state = spawn_state();
+    let group = "a.b.c.d.e.f.g.h.i.j.k.example.com";
+    let crd = crd_with_schema(&format!("foos.{group}"), group, "foos", "Foo");
+    let (status, _) = post_crd(&state, &crd).await;
+    assert!((200..300).contains(&status), "CRD POST got {status}");
+
+    let v2 = get_openapi_v2(&state).await;
+    let expected = "com.example.k.j.i.h.g.f.e.d.c.b.a.v1.Foo";
+    assert!(
+        v2.pointer(&format!("/definitions/{expected}")).is_some(),
+        "{expected} must be published in /openapi/v2"
+    );
+    assert!(
+        v2.pointer(&format!("/definitions/{expected}List"))
+            .is_some(),
+        "{expected}List must be published in /openapi/v2"
     );
 }
 

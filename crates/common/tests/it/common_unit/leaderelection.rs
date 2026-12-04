@@ -428,4 +428,70 @@ mod tests {
         assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
         assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
     }
+
+    /// TestLeaderElectionHealthChecker (healthzadaptor_test.go:64).
+    #[test]
+    fn healthz_adaptor_check() {
+        let current = Utc::now();
+        // (description, expect error, holder, clock offset from observedTime)
+        let cases: [(&str, bool, &str, chrono::Duration); 4] = [
+            (
+                "lease far expired",
+                true,
+                "healthTest",
+                chrono::Duration::hours(1),
+            ),
+            (
+                "lease far expired but held by another server",
+                false,
+                "otherServer",
+                chrono::Duration::hours(1),
+            ),
+            (
+                "lease not expired",
+                false,
+                "healthTest",
+                chrono::Duration::zero(),
+            ),
+            (
+                "lease expired but inside the timeout",
+                false,
+                "healthTest",
+                chrono::Duration::seconds(61),
+            ),
+        ];
+
+        // "call check before leader elector initialized"
+        assert!(HealthzAdaptor::new(Duration::from_secs(20)).check().is_ok());
+
+        for (desc, want_err, holder, offset) in cases {
+            let lock = FakeLock::new("healthTest", None);
+            let mut cfg = config(lock);
+            cfg.name = "foo".into();
+            cfg.lease_duration = Duration::from_secs(60);
+            let mut e = LeaderElector::new(cfg).unwrap();
+            e.clock = Arc::new(move || current + offset);
+            {
+                let mut o = e.observed.lock().unwrap();
+                o.record = rec(holder, 60);
+                o.time = current;
+            }
+            let adaptor = HealthzAdaptor::new(Duration::from_secs(20));
+            adaptor.set_leader_election(Arc::new(e));
+            let got = adaptor.check();
+            if want_err {
+                let msg = got.expect_err(desc).to_string();
+                assert!(
+                    msg.contains("failed election to renew leadership on lease foo"),
+                    "{desc}: {msg}"
+                );
+            } else {
+                assert!(got.is_ok(), "{desc}: {got:?}");
+            }
+        }
+        assert_eq!(
+            HealthzAdaptor::new(Duration::from_secs(1)).name(),
+            "leaderElection"
+        );
+    }
 }

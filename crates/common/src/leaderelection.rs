@@ -8,9 +8,14 @@
 //! `JitterFactor`), `release` (`ReleaseOnCancel`) and the
 //! `OnStartedLeading` / `OnStoppedLeading` / `OnNewLeader` callbacks.
 //!
+//! The watchdog health check (`Check`, leaderelection.go:507, and
+//! `HealthzAdaptor`, healthzadaptor.go) is ported as
+//! [`LeaderElector::check`] and [`HealthzAdaptor`].
+//!
 //! Not ported: coordinated leader election (`tryCoordinatedRenew`,
-//! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields),
-//! the watchdog health check, and metrics.
+//! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields;
+//! it needs the CoordinatedLeaderElection feature gate and LeaseCandidate
+//! API, both alpha in 1.35) and metrics.
 
 use crate::signal::ShutdownContext;
 use crate::{Error, Result};
@@ -384,6 +389,29 @@ impl LeaderElector {
         }
     }
 
+    /// `Check` (leaderelection.go:507): fails when this elector holds the lease
+    /// but has not renewed it for more than `LeaseDuration +
+    /// maxTolerableExpiredLease`, i.e. the process should have died (#70819).
+    pub fn check(&self, max_tolerable_expired_lease: Duration) -> Result<()> {
+        if !self.is_leader() {
+            // Currently not concerned with the case that we are hot standby.
+            return Ok(());
+        }
+        let observed_time = self.observed.lock().unwrap().time;
+        // `clock.Since(observedTime)`; a negative span cannot exceed the limit.
+        let since = (self.clock)()
+            .signed_duration_since(observed_time)
+            .to_std()
+            .unwrap_or(Duration::ZERO);
+        if since > self.config.lease_duration + max_tolerable_expired_lease {
+            return Err(Error::Internal(format!(
+                "failed election to renew leadership on lease {}",
+                self.config.name
+            )));
+        }
+        Ok(())
+    }
+
     /// `isLeaseValid`.
     fn is_lease_valid(&self, now: DateTime<Utc>) -> bool {
         let o = self.observed.lock().unwrap();
@@ -395,5 +423,42 @@ impl LeaderElector {
         let mut o = self.observed.lock().unwrap();
         o.record = record.clone();
         o.time = (self.clock)();
+    }
+}
+
+/// `leaderelection.HealthzAdaptor` (healthzadaptor.go): associates a `/healthz`
+/// check with a [`LeaderElector`] that may be created after the endpoint.
+pub struct HealthzAdaptor {
+    le: Mutex<Option<Arc<LeaderElector>>>,
+    timeout: Duration,
+}
+
+impl HealthzAdaptor {
+    /// `NewLeaderHealthzAdaptor`: `timeout` is the time beyond the lease expiry
+    /// that is still reported healthy.
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            le: Mutex::new(None),
+            timeout,
+        }
+    }
+
+    /// `Name`.
+    pub fn name(&self) -> &'static str {
+        "leaderElection"
+    }
+
+    /// `SetLeaderElection`.
+    pub fn set_leader_election(&self, le: Arc<LeaderElector>) {
+        *self.le.lock().unwrap() = Some(le);
+    }
+
+    /// `Check`: healthy before an elector is set, otherwise
+    /// [`LeaderElector::check`] with the adaptor's timeout.
+    pub fn check(&self) -> Result<()> {
+        match self.le.lock().unwrap().as_ref() {
+            None => Ok(()),
+            Some(le) => le.check(self.timeout),
+        }
     }
 }

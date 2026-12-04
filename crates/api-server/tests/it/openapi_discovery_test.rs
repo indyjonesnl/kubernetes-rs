@@ -77,6 +77,18 @@ async fn test_openapi_v2_shape() {
 /// kubernetes-rs publishes hand-written stubs for the most commonly referenced
 /// built-in GVKs (Pod, Service, Node, Deployment, ...). See
 /// `core_v1_builtin_definitions` in `crates/api-server/src/handlers/openapi.rs`.
+/// Upstream registers only `/openapi/v2`
+/// (`staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go`); the
+/// kube-aggregator downloader requests only `/openapi/v2`
+/// (`kube-aggregator/.../aggregator/downloader.go` `Download`), so
+/// `/swagger.json` is not served and must stay a 404.
+#[tokio::test]
+async fn test_swagger_json_alias_is_not_served() {
+    let router = spawn_router();
+    let (status, _) = get_json(&router, "/swagger.json").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "GET /swagger.json must 404");
+}
+
 #[tokio::test]
 async fn test_openapi_v2_shape_includes_core_pod_definition() {
     let router = spawn_router();

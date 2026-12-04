@@ -119,10 +119,11 @@ fn nosniff(mut resp: Response) -> Response {
 
 /// `handlePprofEndpoint` (server.go:712-726): dispatch on the path under
 /// `PPROF_BASE_PATH`; anything else falls through to the index.
-async fn handle_pprof_endpoint(method: Method, uri: Uri) -> Response {
-    if method != Method::GET {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
+async fn handle_pprof_endpoint(uri: Uri) -> Response {
+    // No method gate: upstream mounts `pprof.Index/Cmdline/Profile/Symbol/
+    // Trace` with `http.HandlerFunc` on a ServeMux (debugsocket.go /
+    // profiling.go), which dispatches every method; `Symbol` explicitly serves
+    // GET (PCs in the query) and POST (PCs in the body).
     let name = uri.path().strip_prefix(PPROF_BASE_PATH).unwrap_or("");
     match name {
         // pprof.Cmdline: NUL-joined os.Args.

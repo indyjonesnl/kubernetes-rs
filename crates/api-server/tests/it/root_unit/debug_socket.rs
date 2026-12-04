@@ -129,6 +129,24 @@ mod tests {
         assert!(b.contains("value out of range"));
     }
 
+    /// `pprof.Symbol` serves GET and POST (PCs in the body); the ServeMux has
+    /// no method filter, so no pprof route answers 405.
+    #[tokio::test]
+    async fn pprof_routes_accept_any_method_like_servemux() {
+        let app = build_debug_socket_router(false);
+        let (s, _, b) = call(
+            app.clone(),
+            Method::POST,
+            "/debug/pprof/symbol",
+            "0x1234+0x5678",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.starts_with("num_symbols:"), "{b}");
+        let (s, _, _) = call(app, Method::POST, "/debug/pprof/cmdline", "").await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
     #[test]
     fn parse_uint32_is_pure() {
         assert_eq!(parse_uint32("0").unwrap(), 0);

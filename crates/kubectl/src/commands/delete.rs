@@ -519,7 +519,14 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
             .resolve(&t)
             .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{t}\""))?;
         match name {
-            Some(n) => targets.push((m.clone(), Some(a.namespace.clone()), n)),
+            Some(n) => {
+                // `visitByName` (cli-runtime builder.go:1091-1101): a namespaced
+                // resource cannot be addressed by name across all namespaces.
+                if m.namespaced && a.all_namespaces {
+                    anyhow::bail!("a resource cannot be retrieved by name across all namespaces");
+                }
+                targets.push((m.clone(), Some(a.namespace.clone()), n))
+            }
             None => {
                 if !a.all && !selector_given {
                     anyhow::bail!("resource(s) were provided, but no name was specified");

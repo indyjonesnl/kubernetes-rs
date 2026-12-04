@@ -79,3 +79,35 @@ fn request_body_garbage_inside_a_valid_envelope_is_not_stored_as_empty() {
     body.extend_from_slice(&[0x12, 0x03, 0xff, 0xff, 0xff]);
     assert!(decode_k8s_protobuf_request_body(&body).is_err());
 }
+
+fn envelope(api_version: &str, kind: &str, raw: &[u8]) -> Vec<u8> {
+    let mut tm = vec![0x0a, api_version.len() as u8];
+    tm.extend_from_slice(api_version.as_bytes());
+    tm.extend_from_slice(&[0x12, kind.len() as u8]);
+    tm.extend_from_slice(kind.as_bytes());
+    let mut body = b"k8s\0".to_vec();
+    body.extend_from_slice(&[0x0a, tm.len() as u8]);
+    body.extend_from_slice(&tm);
+    body.extend_from_slice(&[0x12, raw.len() as u8]);
+    body.extend_from_slice(raw);
+    body
+}
+
+#[test]
+fn request_body_surfaces_the_generated_unmarshal_error_of_a_known_kind() {
+    // Pod.metadata (field 1) claims 5 bytes, has 1.
+    assert_eq!(
+        decode_k8s_protobuf_request_body(&envelope("v1", "Pod", &[0x0a, 0x05, b'a'])),
+        Err("unexpected EOF".into())
+    );
+    // Pod.metadata sent as a varint.
+    assert_eq!(
+        decode_k8s_protobuf_request_body(&envelope("v1", "Pod", &[0x08, 0x01])),
+        Err("proto: wrong wireType = 0 for field Metadata".into())
+    );
+    // Error inside a nested leaf (ObjectMeta.labels entry with wire type 6).
+    assert_eq!(
+        decode_k8s_protobuf_request_body(&envelope("v1", "Pod", &[0x0a, 0x03, 0x5a, 0x01, 0x0e])),
+        Err("proto: illegal wireType 6".into())
+    );
+}

@@ -8885,6 +8885,15 @@ impl ProtoRegistry {
     /// Decode a full K8s protobuf-encoded resource (with k8s\0 prefix) to JSON.
     /// Returns (apiVersion, kind, json_bytes) on success.
     pub fn decode_k8s_resource(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.decode_k8s_resource_checked(data)?.ok()
+    }
+
+    /// Like [`Self::decode_k8s_resource`], but a malformed resource payload is
+    /// `Some(Err(..))` carrying the generated-`Unmarshal` error text, so the
+    /// request path can answer 400 with it (`handlers/create.go` ->
+    /// `errors.NewBadRequest(err.Error())`). `None` still means "cannot decode
+    /// here" (not an envelope, no TypeMeta, unknown kind).
+    pub fn decode_k8s_resource_checked(&self, data: &[u8]) -> Option<Result<Vec<u8>, DecodeError>> {
         if data.len() < 5 || &data[0..4] != b"k8s\0" {
             return None;
         }
@@ -8974,7 +8983,7 @@ impl ProtoRegistry {
 
         // Check if raw is already JSON
         if !raw.is_empty() && (raw[0] == b'{' || raw[0] == b'[') {
-            return Some(raw.to_vec());
+            return Some(Ok(raw.to_vec()));
         }
 
         // Look up the schema. Prefer a group-qualified key
@@ -8985,9 +8994,14 @@ impl ProtoRegistry {
         // Fall back to the bare kind for the (vast majority) of types where
         // only one definition exists.
         let qualified = format!("{}.{}", api_version, kind);
-        let decoded = self
-            .decode_message(&qualified, raw)
-            .or_else(|| self.decode_message(&kind, raw));
+        let decoded = match self.decode_message_checked(&qualified, raw) {
+            Ok(Some(v)) => Some(v),
+            Ok(None) => match self.decode_message_checked(&kind, raw) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            },
+            Err(e) => return Some(Err(e)),
+        };
         if let Some(json_obj) = decoded {
             // Add apiVersion and kind to the JSON
             let result = match json_obj {
@@ -9005,7 +9019,7 @@ impl ProtoRegistry {
                 other => other,
             };
 
-            serde_json::to_vec(&result).ok()
+            serde_json::to_vec(&result).ok().map(Ok)
         } else {
             warn!(
                 "No schema found for kind '{}', cannot decode protobuf",

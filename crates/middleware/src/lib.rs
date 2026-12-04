@@ -2634,7 +2634,7 @@ fn validate_unknown_wire_format(mut data: &[u8]) -> Result<(), String> {
 /// handlers default them from the request scope (`copyKindDefaults` with the
 /// scope's GVK), which the later decoders do. (c) The final decode failure
 /// message is not upstream's, because the per-kind generated `Unmarshal`
-/// errors are not reproduced by the schema decoder yet.
+/// errors are not reproduced for kinds without a registered schema (CRDs).
 pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, String> {
     if body_bytes.is_empty() {
         return Err("empty data".to_string());
@@ -2659,7 +2659,14 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
     // The generic proto schema-based decoder handles ALL standard K8s types
     // (Deployment, Pod, Service, etc.) from the field number -> name mappings
     // of the K8s .proto definitions.
-    if let Some(json_bytes) = PROTO_REGISTRY.decode_k8s_resource(body_bytes) {
+    // A malformed payload for a registered kind is the generated `Unmarshal`
+    // error, which upstream returns as the 400 message.
+    let schema_decoded = match PROTO_REGISTRY.decode_k8s_resource_checked(body_bytes) {
+        Some(Err(e)) => return Err(e.to_string()),
+        Some(Ok(json_bytes)) => Some(json_bytes),
+        None => None,
+    };
+    if let Some(json_bytes) = schema_decoded {
         if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
             info!(
                 "Decoded K8s protobuf via schema registry ({} bytes)",

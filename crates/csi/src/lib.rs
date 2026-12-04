@@ -3,6 +3,7 @@
 //! controller-manager (external-provisioner role).
 
 pub mod controller_client;
+pub mod metrics;
 
 /// Generated from `proto/csi/v1/csi.proto` (package `csi.v1`).
 #[allow(clippy::result_large_err, clippy::large_enum_variant)]

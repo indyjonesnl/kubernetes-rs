@@ -17,6 +17,7 @@ hyper-util = { version = "0.1", features = ["client", "tokio"] }
 tower = { workspace = true }
 thiserror.workspace = true
 tokio.workspace = true
+prometheus.workspace = true
 
 [build-dependencies]
 tonic-build = "0.12"

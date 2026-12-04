@@ -185,6 +185,40 @@ mod tests {
         validate(&mut a).unwrap();
     }
 
+    // logs.go:234-238 rounds to the nearest second; Validate checks the rounded
+    // value, so `-100ms` (rounds to 0) is accepted and still sends sinceSeconds=0.
+    #[test]
+    fn since_is_rounded_before_validation() {
+        let q = |since: &str| {
+            let mut a = args(&["pod"]);
+            a.since = Some(since.into());
+            validate(&mut a).map(|_| log_query(&a, "c").unwrap())
+        };
+        assert!(q("-100ms").unwrap().contains("sinceSeconds=0"));
+        assert!(q("400ms").unwrap().contains("sinceSeconds=0"));
+        assert!(q("1500ms").unwrap().contains("sinceSeconds=2"));
+        assert!(q("90s").unwrap().contains("sinceSeconds=90"));
+        assert_eq!(
+            q("-1500ms").unwrap_err().to_string(),
+            "--since must be greater than 0"
+        );
+        assert!(!q("0s").unwrap().contains("sinceSeconds"));
+    }
+
+    // cli-runtime builder.go:911-913: a selector with a POD argument is refused.
+    #[test]
+    fn selector_with_positional_arguments_is_rejected() {
+        let mut a = args(&["pod", "c1"]);
+        a.selector = Some("app=x".into());
+        assert_eq!(
+            validate(&mut a).unwrap_err().to_string(),
+            "selectors and the all flag cannot be used when passing resource/name arguments"
+        );
+        let mut a = args(&[]);
+        a.selector = Some("app=x".into());
+        validate(&mut a).unwrap();
+    }
+
     // logs_test.go TestValidateLogFlags / Complete arg handling.
     #[test]
     fn validate_follows_upstream_rules() {

@@ -42,6 +42,27 @@ pub struct LogsArgs {
     pub insecure_skip_tls_verify_backend: bool,
 }
 
+/// `ToLogOptions` SinceSeconds (logs.go:234-238): a non-zero `--since` is
+/// rounded to the nearest second (`Duration.Round`: halves away from zero) and
+/// sent as a pointer, so a duration that rounds to 0 still sends `0`.
+fn since_seconds(since: Option<&str>) -> Result<Option<i64>> {
+    let Some(s) = since.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let ns = kubernetes_rs_common::go_duration::parse_go_duration(s).map_err(|e| anyhow!("{e}"))?;
+    if ns == 0 {
+        return Ok(None);
+    }
+    const SEC: i64 = 1_000_000_000;
+    let half = SEC / 2;
+    let rounded = if ns >= 0 {
+        (ns.saturating_add(half)) / SEC
+    } else {
+        -((ns.saturating_neg().saturating_add(half)) / SEC)
+    };
+    Ok(Some(rounded))
+}
+
 /// `Complete` + `Validate` (logs.go:Complete/Validate) on the parsed args.
 pub fn validate(a: &mut LogsArgs) -> Result<()> {
     let usage = "expected 'logs [-f] [-p] (POD | TYPE/NAME) [-c CONTAINER]'.\nPOD or TYPE/NAME is a required argument for the logs command\nSee 'kubectl logs -h' for help and examples";
@@ -66,6 +87,13 @@ pub fn validate(a: &mut LogsArgs) -> Result<()> {
         }
         _ => bail!("{usage}"),
     }
+    // The builder in `Complete` (logs.go:296-312) runs `visitBySelector`, which
+    // refuses resource/name tuples (cli-runtime builder.go:911-913): this is the
+    // two-argument `POD CONTAINER -l ...` form; the one-argument form was
+    // rejected above.
+    if a.selector.as_deref().is_some_and(|s| !s.is_empty()) && !a.resources.is_empty() {
+        bail!("selectors and the all flag cannot be used when passing resource/name arguments");
+    }
     if a.all_pods {
         a.prefix = true;
     }
@@ -74,11 +102,9 @@ pub fn validate(a: &mut LogsArgs) -> Result<()> {
     {
         bail!("at most one of `sinceTime` or `sinceSeconds` may be specified");
     }
-    // `Validate` (logs.go:348-349): a negative `--since` is an error, not "all logs".
-    if a.since
-        .as_deref()
-        .is_some_and(|s| s.trim_start().starts_with('-'))
-    {
+    // `Validate` (logs.go:348-349): the rounded `SinceSeconds` must not be
+    // negative; `-100ms` rounds to 0 and is accepted.
+    if since_seconds(a.since.as_deref())?.is_some_and(|sec| sec < 0) {
         bail!("--since must be greater than 0");
     }
     if a.all_containers && a.container.as_deref().is_some_and(|c| !c.is_empty()) {
@@ -131,12 +157,8 @@ pub fn log_query(a: &LogsArgs, container: &str) -> Result<String> {
     if a.limit_bytes != 0 {
         p.push(format!("limitBytes={}", a.limit_bytes));
     }
-    if let Some(s) = a.since.as_deref().filter(|s| !s.is_empty()) {
-        let d = crate::commands::exec::parse_go_duration(s)?;
-        if d.as_secs_f64() != 0.0 {
-            // round to the nearest second
-            p.push(format!("sinceSeconds={}", d.as_secs_f64().round() as i64));
-        }
+    if let Some(sec) = since_seconds(a.since.as_deref())? {
+        p.push(format!("sinceSeconds={sec}"));
     }
     let selector = a.selector.as_deref().is_some_and(|s| !s.is_empty());
     match a.tail {

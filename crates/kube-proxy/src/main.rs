@@ -139,6 +139,11 @@ struct Args {
     #[arg(long, default_value = "")]
     pod_interface_name_prefix: String,
 
+    /// SNAT all traffic sent via Service cluster IPs (options.go:134
+    /// `--masquerade-all`). May be required with some CNI plugins.
+    #[arg(long)]
+    masquerade_all: bool,
+
     /// Exit after a diagnostic listener bind failure (options.go:120).
     #[arg(long)]
     bind_address_hard_fail: bool,
@@ -176,6 +181,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
     args.profiling = cfg.enable_profiling;
+    args.masquerade_all = cfg.iptables.masquerade_all;
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -270,6 +276,7 @@ async fn main() -> Result<()> {
             .collect(),
         pod_bridge_interface: args.pod_bridge_interface.clone(),
         pod_interface_name_prefix: args.pod_interface_name_prefix.clone(),
+        masquerade_all: args.masquerade_all,
     };
 
     let diagnostics = kubernetes_rs_kube_proxy::serve_metrics::DiagnosticsOptions {

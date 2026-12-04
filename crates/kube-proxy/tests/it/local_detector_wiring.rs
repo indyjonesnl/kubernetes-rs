@@ -129,3 +129,24 @@ async fn local_detector_wiring_marks_masq_for_non_local_sources() {
         .await;
     assert!(!rules.contains("-A KUBERNETES_RS-SERVICES"), "{rules}");
 }
+
+/// proxier.go:1190-1204: `--masquerade-all` marks all traffic to a cluster IP
+/// for SNAT and takes precedence over the local detector's `IfNotLocal` rule.
+#[tokio::test]
+async fn masquerade_all_marks_every_cluster_ip_packet() {
+    let all = "-A KUBERNETES_RS-SERVICES -d 10.96.0.50/32 -p tcp --dport 80 -j KUBE-MARK-MASQ";
+    let rules = IptablesManager::for_testing(true)
+        .with_masquerade_all(true)
+        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
+        .await;
+    assert!(rules.contains(all), "{rules}");
+
+    let (v4, _) = get_local_detectors("ClusterCIDR", &s(&["10.244.0.0/16"]), &[], "", "");
+    let rules = IptablesManager::for_testing(true)
+        .with_local_detector(v4)
+        .with_masquerade_all(true)
+        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
+        .await;
+    assert!(rules.contains(all), "{rules}");
+    assert!(!rules.contains("! -s 10.244.0.0/16"), "{rules}");
+}

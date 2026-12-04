@@ -439,6 +439,9 @@ pub struct IptablesManager {
     /// `proxier.localDetector` (iptables/proxier.go:167): matches traffic from
     /// local pods; the no-op detector until [`Self::with_local_detector`].
     local_detector: crate::localdetector::DetectLocal,
+    /// `--masquerade-all`: SNAT all traffic sent via Service cluster IPs
+    /// (`proxier.masqueradeAll`).
+    masquerade_all: bool,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
     /// Detected container bridge interface name (e.g., "podman1", "br-abcdef")
@@ -506,6 +509,16 @@ impl IptablesManager {
         self
     }
 
+    /// `--masquerade-all` (iptables/proxier.go:163 `masqueradeAll`).
+    pub fn with_masquerade_all(mut self, masquerade_all: bool) -> Self {
+        self.masquerade_all = masquerade_all;
+        self
+    }
+
+    pub fn set_masquerade_all(&mut self, masquerade_all: bool) {
+        self.masquerade_all = masquerade_all;
+    }
+
     pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
         self.local_detector = detector;
     }
@@ -567,6 +580,7 @@ impl IptablesManager {
             nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
+            masquerade_all: false,
             recent_available,
             bridge_iface: None,
             bridge_cidr: None,
@@ -645,6 +659,7 @@ impl IptablesManager {
             nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
+            masquerade_all: false,
             recent_available,
             bridge_iface,
             bridge_cidr,
@@ -2280,9 +2295,16 @@ impl IptablesManager {
                 // iptables/proxier.go:1195-1205: with a local detector,
                 // masquerade off-cluster traffic to a service VIP so a static
                 // route for the Service range can bridge into the Service from
-                // any node. (`masqueradeAll` is not implemented here.)
+                // any node. (`masqueradeAll` replaces it just below.)
                 use crate::localdetector::LocalTrafficDetector;
-                if self.local_detector.is_implemented() {
+                if self.masquerade_all {
+                    // proxier.go:1190-1194: `--masquerade-all` marks every packet
+                    // to a Service cluster IP for SNAT.
+                    rules.push_str(&format!(
+                        "-A {} -d {}/{} -p {} --dport {} -j {}\n",
+                        self.services_chain, cluster_ip, mask, proto, port, MARK_MASQ_CHAIN
+                    ));
+                } else if self.local_detector.is_implemented() {
                     rules.push_str(&format!(
                         "-A {} -d {}/{} -p {} --dport {} {} -j {}\n",
                         self.services_chain,

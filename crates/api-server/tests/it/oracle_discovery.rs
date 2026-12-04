@@ -129,13 +129,33 @@ fn diff(want: &Value, got: &Value) -> Vec<(String, Value, Value)> {
     out
 }
 
-/// `serverAddress` is where the server listens, so it is a placeholder in the
-/// fixture; anything non-empty on the Rust side is equivalent.
+/// True for a real `host:port` (IPv4, bracketed IPv6 or a hostname), the shape
+/// `DefaultAddresses.ServerAddressByClientCIDRs` advertises. Anything else
+/// (empty, free text) is NOT normalised, so it shows up as a mismatch.
+fn is_host_port(s: &str) -> bool {
+    if s.parse::<std::net::SocketAddr>().is_ok() {
+        return true;
+    }
+    match s.rsplit_once(':') {
+        Some((host, port)) => {
+            !host.is_empty()
+                && !host.contains(char::is_whitespace)
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                && port.parse::<u16>().is_ok()
+        }
+        None => false,
+    }
+}
+
+/// `serverAddress` is where the server listens, so a valid `host:port` is a
+/// placeholder in the fixture.
 fn normalise(v: &mut Value) {
     match v {
         Value::Object(m) => {
             if let Some(Value::String(s)) = m.get_mut("serverAddress") {
-                if !s.is_empty() {
+                if is_host_port(s) {
                     *s = "<server-address>".into();
                 }
             }
@@ -153,7 +173,11 @@ async fn discovery_documents_match_upstream_oracle() {
     let expected = read("expected.json");
     let known = read("known-divergences.json");
     let exp = expected.as_array().unwrap();
-    assert!(exp.len() >= 40, "corpus too small: {}", exp.len());
+    assert_eq!(
+        exp.len(),
+        55,
+        "corpus size changed; regenerate and update this"
+    );
 
     let api = TestApiServer::new();
     let mut mismatches: Vec<Value> = Vec::new();

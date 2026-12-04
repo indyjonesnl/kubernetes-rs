@@ -872,28 +872,29 @@ async fn main() -> Result<()> {
         )
         .map_err(|e| anyhow::anyhow!("parsing {path}: {e}"))?;
         // The webhook plugins' `kubeConfigFile` (webhook/config/kubeconfig.go
-        // `LoadConfig`) feeds the `AuthenticationInfoResolver`. Upstream gives
-        // each plugin its own; here one resolver serves both, the validating
-        // plugin's file winning.
-        for plugin in ["ValidatingAdmissionWebhook", "MutatingAdmissionWebhook"] {
+        // `LoadConfig`) feeds each plugin's own `AuthenticationInfoResolver`.
+        use kubernetes_rs_admission_webhook::transport::Plugin;
+        for (plugin, name) in [
+            (Plugin::Validating, "ValidatingAdmissionWebhook"),
+            (Plugin::Mutating, "MutatingAdmissionWebhook"),
+        ] {
             let Some(cfg) = admission::config::plugin_configuration_for(
                 &yaml,
                 std::path::Path::new(path),
-                plugin,
+                name,
             )
             .map_err(|e| anyhow::anyhow!("parsing {path}: {e}"))?
             else {
                 continue;
             };
             let kubeconfig = kubernetes_rs_admission_webhook::auth_info::load_kubeconfig_path(&cfg)
-                .map_err(|e| anyhow::anyhow!("{plugin} configuration: {e}"))?;
-            let text = std::fs::read_to_string(&kubeconfig)
-                .with_context(|| format!("reading {plugin} kubeConfigFile {kubeconfig}"))?;
+                .map_err(|e| anyhow::anyhow!("{name} configuration: {e}"))?;
             kubernetes_rs_admission_webhook::auth_info::set_auth_info_resolver(
-                kubernetes_rs_admission_webhook::auth_info::AuthInfoResolver::from_kubeconfig(
-                    &text,
+                plugin,
+                kubernetes_rs_admission_webhook::auth_info::AuthInfoResolver::from_kubeconfig_path(
+                    &kubeconfig,
                 )
-                .map_err(|e| anyhow::anyhow!("{kubeconfig}: {e}"))?,
+                .map_err(|e| anyhow::anyhow!("{name} kubeConfigFile {kubeconfig}: {e}"))?,
             );
         }
     }

@@ -585,6 +585,10 @@ impl AdmissionWebhookClient {
         request: &AdmissionReviewRequest,
     ) -> Result<AdmissionReviewResponse> {
         let url = self.build_webhook_target(&webhook.client_config)?;
+        let url = WebhookTarget {
+            plugin: transport::Plugin::Validating,
+            ..url
+        };
         let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
 
         info!("Calling validating webhook {} at {}", webhook.name, url);
@@ -628,6 +632,10 @@ impl AdmissionWebhookClient {
         request: &AdmissionReviewRequest,
     ) -> Result<AdmissionReviewResponse> {
         let url = self.build_webhook_target(&webhook.client_config)?;
+        let url = WebhookTarget {
+            plugin: transport::Plugin::Mutating,
+            ..url
+        };
         let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
 
         info!("Calling mutating webhook {} at {}", webhook.name, url);
@@ -801,7 +809,16 @@ impl AdmissionWebhookClient {
 
         // `AuthenticationInfoResolver.ClientConfigFor(Service)`
         // (util/webhook/client.go `HookClient` -> `hookClientConfig`).
-        let credentials = auth_info::credentials_for(&target.credentials_key());
+        // A resolver error is `ErrCallingWebhook` "could not get REST client"
+        // (a 500), so failurePolicy applies; it never degrades to anonymous.
+        let credentials = auth_info::credentials_for(target.plugin, &target.credentials_key())
+            .map_err(|e| CallFailure {
+                error: kubernetes_rs_common::Error::Internal(format!(
+                    "could not get REST client: {e}"
+                )),
+                code: 500,
+                canceled: false,
+            })?;
         let response = transport::transport()
             .post_json(transport::WebhookHttpRequest {
                 target: &request_target,
@@ -986,6 +1003,7 @@ impl AdmissionWebhookClient {
                 url: format!("https://{}{}", service.host_port(), path),
                 service: Some(service),
                 dial: Dial::Default,
+                plugin: transport::Plugin::None,
             });
         }
 
@@ -1481,7 +1499,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `NewInternalError` (500), so failurePolicy applies
                     // (validating/dispatcher.go:263-266,
                     // mutating/dispatcher.go:262-265).
-                    let raw_url = match self.client.build_webhook_target(&webhook.client_config) {
+                    let raw_url = match self
+                        .client
+                        .build_webhook_target(&webhook.client_config)
+                        .map(|t| WebhookTarget {
+                            plugin: transport::Plugin::Validating,
+                            ..t
+                        }) {
                         Ok(u) => u,
                         Err(e) => {
                             let ignore =
@@ -2205,7 +2229,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `NewInternalError` (500), so failurePolicy applies
                     // (validating/dispatcher.go:263-266,
                     // mutating/dispatcher.go:262-265).
-                    let raw_url = match self.client.build_webhook_target(&webhook.client_config) {
+                    let raw_url = match self
+                        .client
+                        .build_webhook_target(&webhook.client_config)
+                        .map(|t| WebhookTarget {
+                            plugin: transport::Plugin::Mutating,
+                            ..t
+                        }) {
                         Ok(u) => u,
                         Err(e) => {
                             let ignore =

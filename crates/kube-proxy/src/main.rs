@@ -167,7 +167,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     kpc::process_hostname_override(&mut cfg, &args.hostname_override)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let errs = kpc::validate(&kpc::convert_to_internal(&cfg), false);
+    let errs = kpc::validate(&kpc::convert_to_internal(&cfg), cfg!(windows));
     if !errs.is_empty() {
         let msgs: Vec<String> = errs
             .iter()
@@ -181,9 +181,9 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
     args.profiling = cfg.enable_profiling;
-    if args.proxy_mode.is_empty() {
-        args.proxy_mode = cfg.mode.clone();
-    }
+    // options.go Complete(): `o.config = c` replaces the flag-parsed config
+    // wholesale, so `--proxy-mode` is ignored when `--config` is set.
+    args.proxy_mode = cfg.mode.clone();
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();

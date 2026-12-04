@@ -1145,7 +1145,12 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn security_context_error_cases() {
+        // `privileged: true` fixtures are rejected by the cluster-policy
+        // arm first unless the capability is enabled, so the full
+        // conflict/procMount assertions run with the capability on.
+        let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
         let e = sc_errs(serde_json::json!({"runAsUser": -1}), true);
         assert!(e[0].detail.contains("must be between"), "{e:?}");
         let e = sc_errs(serde_json::json!({"runAsGroup": -1}), true);
@@ -1176,6 +1181,61 @@ mod tests {
             e[0].error_type,
             kubernetes_rs_common::validation::field::ErrorType::NotSupported
         );
+    }
+
+    /// `ValidateSecurityContext` privileged arm (validation.go:8366-8370).
+    /// The upstream default is closed: `privileged: true` is rejected before
+    /// any other check.
+    #[test]
+    #[serial_test::serial]
+    fn security_context_privileged_rejected_by_default() {
+        kubernetes_rs_common::capabilities::reset_for_test();
+        let e = sc_errs(serde_json::json!({"privileged": true}), false);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(
+            e[0].error_type,
+            kubernetes_rs_common::validation::field::ErrorType::Forbidden
+        );
+        assert_eq!(e[0].field, "field.privileged");
+        assert!(e[0].detail.contains("disallowed by cluster policy"));
+        kubernetes_rs_common::capabilities::reset_for_test();
+    }
+
+    /// Same fixture allowed once `--allow-privileged` is applied.
+    #[test]
+    #[serial_test::serial]
+    fn security_context_privileged_allowed_with_flag() {
+        let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
+        let e = sc_errs(serde_json::json!({"privileged": true}), false);
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    /// The create path enforces the capability through
+    /// [`validate_pod_create`] (validate_container → validate_security_context).
+    #[test]
+    #[serial_test::serial]
+    fn pod_create_rejects_privileged_container_by_default() {
+        kubernetes_rs_common::capabilities::reset_for_test();
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "securityContext": {"privileged": true}
+            }]}
+        }))
+        .unwrap();
+        let errs = validate_pod_create(&pod, false);
+        assert!(
+            errs.iter()
+                .any(|e| e.to_string().contains("disallowed by cluster policy")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.to_string().contains("securityContext.privileged")),
+            "{errs:?}"
+        );
+        kubernetes_rs_common::capabilities::reset_for_test();
     }
 
     #[test]

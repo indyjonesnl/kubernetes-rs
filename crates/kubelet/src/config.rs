@@ -1,6 +1,9 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use kubernetes_rs_common::resources::Taint;
 
 /// `ShutdownGracePeriodByPodPriority` (pkg/kubelet/apis/config/types.go:798-804):
 /// the shutdown grace period for pods whose priority falls in this band.
@@ -65,6 +68,18 @@ pub struct MemoryReservation {
         deserialize_with = "kubernetes_rs_common::quantity::wire::deserialize_opt_map"
     )]
     pub limits: Option<std::collections::HashMap<String, String>>,
+}
+
+/// `MemorySwapConfiguration` (v1beta1/types.go:1030-1039): only
+/// `swapBehavior` ("", "NoSwap" or "LimitedSwap"; see validation).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySwapConfiguration {
+    /// `swapBehavior` (empty = default: no swap; "NoSwap" workloads can not use
+    /// swap; "LimitedSwap": workload swap usage is limited, proportionate to
+    /// the container's memory request).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub swap_behavior: String,
 }
 
 /// KubeletConfiguration contains the configuration for the Kubelet
@@ -451,12 +466,232 @@ pub struct KubeletConfiguration {
         rename = "featureGates"
     )]
     pub feature_gates: Option<std::collections::BTreeMap<String, bool>>,
+    /// `maxPods` (v1beta1/types.go:481): maximum number of pods running on this
+    /// node. Defaults to 110 (v1beta1/defaults.go:194-195).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pods: Option<i32>,
+
+    /// `podsPerCore` (v1beta1/types.go:604): maximum number of pods per core.
+    /// Not in the upstream defaults table; zero means no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pods_per_core: Option<i32>,
+
+    /// `podPidsLimit` (v1beta1/types.go:490): maximum number of PIDs any pod may
+    /// have. Defaults to -1 (unlimited, implying node allocatable pid limit;
+    /// v1beta1/defaults.go:198-199).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_pids_limit: Option<i64>,
+
+    /// `serializeImagePulls` (v1beta1/types.go:543): pull images one at a time.
+    /// Defaults to `true` when `maxParallelImagePulls` is unset or < 2
+    /// (v1beta1/defaults.go:226-233).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serialize_image_pulls: Option<bool>,
+
+    /// `maxParallelImagePulls` (v1beta1/types.go:549): max number of images
+    /// pulled in parallel. Defaults to nil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_image_pulls: Option<i32>,
+
+    /// `failSwapOn` (v1beta1/types.go:645): fail to start if swap is enabled on
+    /// the node. Defaults to true (v1beta1/defaults.go:254-255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_swap_on: Option<bool>,
+
+    /// `memorySwap` (v1beta1/types.go:649, NodeSwap feature gate): swap memory
+    /// available to container workloads. Zero value (unset) means never set.
+    /// A value type upstream (`json:"memorySwap,omitempty"`): Go's omitempty
+    /// never drops a struct, so the zero value encodes as `memorySwap: {}`.
+    #[serde(default)]
+    pub memory_swap: MemorySwapConfiguration,
+
+    /// `systemReserved` (v1beta1/types.go:694): reserved resources for system
+    /// daemons (`ResourceName=ResourceQuantity` pairs). Stored verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_reserved: Option<HashMap<String, String>>,
+
+    /// `kubeReserved` (v1beta1/types.go:702): reserved resources for kubelet
+    /// (`ResourceName=ResourceQuantity` pairs). Stored verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kube_reserved: Option<HashMap<String, String>>,
+
+    /// `registerWithTaints` (v1beta1/types.go:883): taints added to the node
+    /// object when the kubelet registers itself. Only takes effect when
+    /// `registerNode` is true and upon the initial registration of the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_with_taints: Option<Vec<Taint>>,
 }
 
 /// `utilfeature.DefaultFeatureGate.Enabled(features.NodeLogQuery)` on the
 /// process gate (not a per-config copy; see `validation_errors` for that).
 pub fn node_log_query_gate_enabled() -> bool {
     kubernetes_rs_common::feature_gates::gate_enabled("NodeLogQuery").unwrap_or(false)
+}
+
+/// Validate the `memorySwap` config (validation.go:206-216). `swap_gate_on` is
+/// the resolved NodeSwap gate value; passed explicitly so the gate-off path is
+/// testable without a global gate setter.
+pub fn validate_memory_swap(
+    memory_swap: Option<&MemorySwapConfiguration>,
+    swap_gate_on: bool,
+) -> Result<()> {
+    if swap_gate_on {
+        if let Some(ms) = memory_swap {
+            if !ms.swap_behavior.is_empty()
+                && ms.swap_behavior != "NoSwap"
+                && ms.swap_behavior != "LimitedSwap"
+            {
+                anyhow::bail!(
+                    "invalid configuration: memorySwap.swapBehavior {:?} must be one of: \"\", \"LimitedSwap\" or \"NoSwap\"",
+                    ms.swap_behavior
+                );
+            }
+        }
+    } else if let Some(ms) = memory_swap {
+        if !ms.swap_behavior.is_empty() {
+            anyhow::bail!(
+                "invalid configuration: memorySwap.swapBehavior cannot be set when NodeSwap feature flag is disabled"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Allowed `--node-labels` prefixes (`kubeletLabelNamespaces`, well_known_labels.go:52-55).
+const KUBELET_LABEL_NAMESPACES: [&str; 2] = ["kubelet.kubernetes.io", "node.kubernetes.io"];
+
+/// Allowed `--node-labels` keys (`kubeletLabels`, well_known_labels.go:29-43).
+const KUBELET_LABELS: [&str; 11] = [
+    "kubernetes.io/hostname",
+    "topology.kubernetes.io/zone",
+    "topology.kubernetes.io/region",
+    "failure-domain.beta.kubernetes.io/zone",
+    "failure-domain.beta.kubernetes.io/region",
+    "beta.kubernetes.io/instance-type",
+    "node.kubernetes.io/instance-type",
+    "kubernetes.io/os",
+    "kubernetes.io/arch",
+    "beta.kubernetes.io/os",
+    "beta.kubernetes.io/arch",
+];
+
+/// `getLabelNamespace` (options.go `isKubernetesLabel` helper): the namespace
+/// portion of a label key (the part before the first `/`), or "" if no `/`.
+fn get_label_namespace(key: &str) -> &str {
+    match key.split_once('/') {
+        Some((ns, _)) => ns,
+        None => "",
+    }
+}
+
+/// `isKubernetesLabel` (options.go:176-186): true for keys in (or suffixed by)
+/// the `kubernetes.io` or `k8s.io` namespaces, or exactly `k8s.io` itself.
+pub fn is_kubernetes_label(key: &str) -> bool {
+    let namespace = get_label_namespace(key);
+    (namespace == "kubernetes.io" || namespace.ends_with(".kubernetes.io"))
+        || (namespace == "k8s.io" || namespace.ends_with(".k8s.io"))
+}
+
+/// `IsKubeletLabel` (well_known_labels.go:55-76): true for keys in the allowed
+/// set or in an allowed namespace (`kubelet.kubernetes.io`,
+/// `node.kubernetes.io` — or any suffix of them).
+pub fn is_kubelet_label(key: &str) -> bool {
+    if KUBELET_LABELS.contains(&key) {
+        return true;
+    }
+    let namespace = get_label_namespace(key);
+    KUBELET_LABEL_NAMESPACES
+        .iter()
+        .any(|ns| namespace == *ns || namespace.ends_with(&format!(".{ns}")))
+}
+
+/// Parse `--node-labels` items (comma-separated `key=value` pairs) into a map.
+/// Port of `ConfigurationMap.Set`: an item without `=` gets an empty value; an
+/// empty key is rejected later by `validate_node_labels` (IsQualifiedName), as upstream.
+pub fn parse_node_labels(items: &[String]) -> Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    for item in items {
+        if item.is_empty() {
+            continue;
+        }
+        // ConfigurationMap.Set (component-base/cli/flag/configuration_map.go:36-49):
+        // SplitN(s, "=", 2); no "=" -> empty value; both sides TrimSpace'd.
+        let (k, v) = item.split_once('=').unwrap_or((item, ""));
+        out.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    Ok(out)
+}
+
+/// `ValidateKubeletFlags`' node-labels portion (options.go:147-172). Unknown
+/// kubernetes.io/k8s.io keys are rejected first (upstream's first arm);
+/// invalid keys/values are joined into an error message. The upstream map
+/// iteration order is nondeterministic; the Rust port sorts the unknown-key
+/// list and invalid-entry list for a deterministic message.
+pub fn validate_node_labels(labels: &HashMap<String, String>) -> Result<()> {
+    let mut unknown: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut invalid: Vec<(String, Vec<String>)> = Vec::new(); // (key_or_value, errs)
+    for (k, v) in labels {
+        if is_kubernetes_label(k) && !is_kubelet_label(k) {
+            unknown.insert(k.clone());
+        }
+        let key_errs = kubernetes_rs_common::validation::metav1::is_qualified_name(k);
+        if !key_errs.is_empty() {
+            invalid.push((k.clone(), key_errs));
+        }
+        let value_errs = kubernetes_rs_common::validation::metav1::is_valid_label_value(v);
+        if !value_errs.is_empty() {
+            invalid.push((v.clone(), value_errs));
+        }
+    }
+    if !unknown.is_empty() {
+        let list = unknown.into_iter().collect::<Vec<_>>().join(", ");
+        let mut ns = KUBELET_LABEL_NAMESPACES.to_vec();
+        ns.sort();
+        let mut labels_set = KUBELET_LABELS.to_vec();
+        labels_set.sort();
+        anyhow::bail!(
+            "unknown 'kubernetes.io' or 'k8s.io' labels specified with --node-labels: {list}\n--node-labels in the 'kubernetes.io' namespace must begin with an allowed prefix ({}) or be in the specifically allowed set ({})",
+            ns.join(", "),
+            labels_set.join(", ")
+        );
+    }
+    if !invalid.is_empty() {
+        invalid.sort_by(|a, b| a.0.cmp(&b.0));
+        let parts: Vec<String> = invalid
+            .iter()
+            .map(|(k, errs)| format!("'{k}' - {}", errs.join(", ")))
+            .collect();
+        anyhow::bail!("invalid node labels: {}", parts.join("; "));
+    }
+    Ok(())
+}
+
+/// Validate a single `registerWithTaints` entry (validation.go:157-162,
+/// ported to `CheckTaintValidation` semantics): key via IsQualifiedName, value
+/// (when non-empty) via IsValidLabelValue, effect (when non-empty) must be one
+/// of NoSchedule / PreferNoSchedule / NoExecute, and TimeAdded must be nil.
+pub fn validate_register_with_taint(taint: &Taint) -> Result<()> {
+    let key_errs = kubernetes_rs_common::validation::metav1::is_qualified_name(&taint.key);
+    if !key_errs.is_empty() {
+        anyhow::bail!("invalid taint: {taint:?}");
+    }
+    if let Some(value) = taint.value.as_deref().filter(|v| !v.is_empty()) {
+        if !kubernetes_rs_common::validation::metav1::is_valid_label_value(value).is_empty() {
+            anyhow::bail!("invalid taint: {taint:?}");
+        }
+    }
+    if !taint.effect.is_empty()
+        && !matches!(
+            taint.effect.as_str(),
+            "NoSchedule" | "PreferNoSchedule" | "NoExecute"
+        )
+    {
+        anyhow::bail!("invalid taint: {taint:?}");
+    }
+    if taint.time_added.is_some() {
+        anyhow::bail!("invalid configuration: taint.TimeAdded is not nil");
+    }
+    Ok(())
 }
 
 impl KubeletConfiguration {
@@ -734,11 +969,52 @@ impl Default for KubeletConfiguration {
             cgroups_per_qos: None,
             cgroup_driver: None,
             feature_gates: None,
+            max_pods: None,
+            pods_per_core: None,
+            pod_pids_limit: None,
+            serialize_image_pulls: None,
+            max_parallel_image_pulls: None,
+            fail_swap_on: None,
+            memory_swap: MemorySwapConfiguration::default(),
+            system_reserved: None,
+            kube_reserved: None,
+            register_with_taints: None,
         }
     }
 }
 
 impl KubeletConfiguration {
+    /// `maxPods` with the upstream default applied: 0 (unset) -> 110
+    /// (v1beta1/defaults.go:194-195).
+    pub fn effective_max_pods(&self) -> i32 {
+        self.max_pods.filter(|v| *v != 0).unwrap_or(110)
+    }
+
+    /// `podsPerCore` (not in the upstream defaults table; `0` = no limit).
+    pub fn effective_pods_per_core(&self) -> i32 {
+        self.pods_per_core.unwrap_or(0)
+    }
+
+    /// `podPidsLimit` with the upstream default applied: nil or < 0 -> -1
+    /// (v1beta1/defaults.go:198-199).
+    pub fn effective_pod_pids_limit(&self) -> i64 {
+        self.pod_pids_limit.filter(|v| *v >= 0).unwrap_or(-1)
+    }
+
+    /// `serializeImagePulls` with the upstream default applied: `true` when
+    /// `maxParallelImagePulls` is unset or < 2, `false` when it is >= 2
+    /// (v1beta1/defaults.go:226-233).
+    pub fn effective_serialize_image_pulls(&self) -> bool {
+        self.serialize_image_pulls
+            .unwrap_or(!matches!(self.max_parallel_image_pulls, Some(n) if n >= 2))
+    }
+
+    /// `failSwapOn` with the upstream default applied: true
+    /// (v1beta1/defaults.go:254-255).
+    pub fn effective_fail_swap_on(&self) -> bool {
+        self.fail_swap_on.unwrap_or(true)
+    }
+
     /// `syncFrequency` with the upstream default applied (1m).
     ///
     /// Ported from `SetDefaults_KubeletConfiguration`
@@ -1315,6 +1591,47 @@ impl KubeletConfiguration {
                 "invalid configuration: containerLogMaxFiles must be greater than 1".to_string(),
             );
         }
+
+        // validation.go:123-124 (maxPods) and :129-130 (podsPerCore).
+        if let Some(v) = self.max_pods.filter(|v| *v < 0) {
+            errs.push(format!(
+                "invalid configuration: maxPods (--max-pods) {v} must not be a negative number"
+            ));
+        }
+        if let Some(v) = self.pods_per_core.filter(|v| *v < 0) {
+            errs.push(format!(
+                "invalid configuration: podsPerCore (--pods-per-core) {v} must not be a negative number"
+            ));
+        }
+
+        // validation.go:144-148.
+        if let Some(n) = self.max_parallel_image_pulls.filter(|n| *n < 1) {
+            errs.push(format!(
+                "invalid configuration: maxParallelImagePulls {n} must be a positive number"
+            ));
+        }
+        if self.effective_serialize_image_pulls()
+            && self.max_parallel_image_pulls.is_some_and(|n| n > 1)
+        {
+            errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
+        }
+
+        // validation.go:157-162 (registerWithTaints).
+        for taint in self.register_with_taints.iter().flatten() {
+            if let Err(e) = validate_register_with_taint(taint) {
+                errs.push(e.to_string());
+            }
+        }
+
+        // validation.go:206-216 (memorySwap): NodeSwap resolved on the local
+        // gate copy that already merged this config's featureGates (:58-64).
+        if let Err(e) = validate_memory_swap(
+            Some(&self.memory_swap),
+            local_gates.enabled_by_name("NodeSwap"),
+        ) {
+            errs.push(e.to_string());
+        }
+
         errs
     }
 }

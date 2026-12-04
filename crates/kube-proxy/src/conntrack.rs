@@ -10,10 +10,11 @@
 //! after a restart keeps hitting the dead pod for the 30s UDP timeout).
 //!
 //! Deviations, stated explicitly:
-//! - This crate has no `ServicePortMap` / `EndpointsMap` yet (see
-//!   `svc_maps.rs`), so [`clean_stale_entries`] takes the already-flattened
-//!   per-service-port view ([`ServiceConntrackInfo`]) holding exactly the
-//!   fields `CleanStaleEntries` reads from `ServicePort` and `Endpoint`.
+//! - The health-check path builds `ServicePortMap` / `EndpointsMap` from the
+//!   full slice listing on every sync, but [`clean_stale_entries`] keeps its
+//!   already-flattened per-service-port view ([`ServiceConntrackInfo`]),
+//!   holding exactly the fields `CleanStaleEntries` reads from `ServicePort`
+//!   and `Endpoint`.
 //! - Upstream records the `ReconcileConntrackFlows*` Prometheus metrics; this
 //!   function returns the number of deleted entries so the caller can.
 //! - The netlink-backed `Interface` ([`Conntracker`], conntrack.go) talks

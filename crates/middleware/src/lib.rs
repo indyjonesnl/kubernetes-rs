@@ -12,6 +12,7 @@ pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod tokenfile;
 pub mod warning;
 
 use axum::{
@@ -261,6 +262,33 @@ pub fn serviceaccount_metrics() -> &'static ServiceAccountMetrics {
 #[derive(Clone, Debug)]
 pub struct PeerCertificates(pub Arc<Vec<Vec<u8>>>);
 
+/// `clientCertificateExpirationHistogram` (x509.go:183-184): observe the
+/// remaining lifetime of the presented leaf certificate,
+/// `PeerCertificates[0].NotAfter.Sub(time.Now()).Seconds()`. Signed (negative
+/// once expired) and with sub-second precision like Go's `time.Duration`.
+///
+/// Every x509 authenticator calls this, as every upstream process that
+/// builds `x509.NewDynamic` shares the histogram (kube-apiserver,
+/// kube-controller-manager, kube-scheduler, kubelet), once per request and
+/// BEFORE verifying the chain, so a certificate that then fails verification
+/// is observed too. An unparsable leaf cannot be observed (upstream's
+/// `PeerCertificates` are already parsed).
+pub fn observe_client_cert_expiration(der_chain: &[Vec<u8>]) {
+    let Some(leaf) = der_chain.first() else {
+        return;
+    };
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(leaf) else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    authentication_metrics::observe_client_certificate_expiration(
+        cert.validity().not_after.timestamp() as f64 - now,
+    );
+}
+
 /// Map a verified client-certificate chain to a user, mirroring upstream's
 /// `CommonNameUserConversion`
 /// (staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go):
@@ -315,6 +343,15 @@ static BOOTSTRAP_TOKEN_AUTHENTICATOR: std::sync::OnceLock<Arc<dyn BootstrapToken
 /// Add the bootstrap-token authenticator to the chain (set once at startup).
 pub fn set_bootstrap_token_authenticator(a: Arc<dyn BootstrapTokenAuthenticate>) {
     let _ = BOOTSTRAP_TOKEN_AUTHENTICATOR.set(a);
+}
+
+static TOKEN_FILE_AUTHENTICATOR: std::sync::OnceLock<Arc<tokenfile::TokenFileAuthenticator>> =
+    std::sync::OnceLock::new();
+
+/// Install the `--token-auth-file` authenticator (first token authenticator
+/// in the chain, `pkg/kubeapiserver/authenticator/config.go:134`).
+pub fn set_token_file_authenticator(a: Arc<tokenfile::TokenFileAuthenticator>) {
+    let _ = TOKEN_FILE_AUTHENTICATOR.set(a);
 }
 
 async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
@@ -982,13 +1019,16 @@ pub async fn validate_service_account_claims(
     };
 
     let kube = claims.kubernetes.as_ref();
-    let namespace = kube
-        .map(|k| k.namespace.clone())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| claims.namespace.clone());
+    // A token with the `kubernetes.io` private claims is looked up by exactly
+    // those (claims.go:144-263): an empty namespace or name is a NotFound, not
+    // a reason to skip the lookup.
+    let namespace = match kube {
+        Some(k) => k.namespace.clone(),
+        None => claims.namespace.clone(),
+    };
     let (sa_name, sa_uid) = match kube {
-        Some(k) if !k.svcacct.name.is_empty() => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
-        _ => (
+        Some(k) => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
+        None => (
             claims
                 .sub
                 .strip_prefix("system:serviceaccount:")
@@ -998,7 +1038,7 @@ pub async fn validate_service_account_claims(
             claims.uid.clone(),
         ),
     };
-    if sa_name.is_empty() || namespace.is_empty() {
+    if kube.is_none() && (sa_name.is_empty() || namespace.is_empty()) {
         // not a service-account-shaped token; nothing to look up
         return Ok(());
     }
@@ -1142,6 +1182,11 @@ pub async fn auth_middleware(
     // `union.New` collects an authenticator's error and moves on; if nothing
     // succeeds the errors fail the request (`union.NewFailOnError` with
     // anonymous, config.go:242-246), so an error is a 401, never anonymous.
+    // `--anonymous-auth` (authentication.go:359, :600): whether an
+    // unauthenticated request is allowed in as `system:anonymous`. Present
+    // in the request extensions (wired by the router); absent means the
+    // upstream default, anonymous enabled.
+    let anonymous_enabled = request.extensions().get::<bool>().copied().unwrap_or(true);
     let front_proxy = request
         .extensions()
         .get::<Option<request_header::FrontProxyConnection>>()
@@ -1164,7 +1209,10 @@ pub async fn auth_middleware(
         request
             .extensions()
             .get::<PeerCertificates>()
-            .and_then(|certs| user_from_client_cert_der(&certs.0))
+            .and_then(|certs| {
+                observe_client_cert_expiration(&certs.0);
+                user_from_client_cert_der(&certs.0)
+            })
     } else {
         None
     };
@@ -1177,6 +1225,13 @@ pub async fn auth_middleware(
         .unwrap_or("");
 
     let mut observations = AuthObservations::default();
+    // `--api-audiences` (authentication.go:616-620): the API server's own
+    // audiences, used both as the authenticator's `implicitAuds` and by the
+    // filter-level `audiencesAreAcceptable` check.
+    let api_audiences: Vec<String> = token_manager.api_audiences().to_vec();
+    // The audiences the service-account authenticator matched for this
+    // request (empty for every other path, which carries no audiences).
+    let mut matched_audiences: Vec<String> = Vec::new();
     // `TrackAuthenticationLatency` (filters/authentication.go:69): the time
     // spent in `AuthenticateRequest`, recorded on success and failure alike
     // (the guard also fires on the early 401 returns).
@@ -1189,7 +1244,7 @@ pub async fn auth_middleware(
             None,
             false,
             errored,
-            &[],
+            &api_audiences,
             authn_start.elapsed(),
         );
     };
@@ -1207,8 +1262,39 @@ pub async fn auth_middleware(
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
         // Skip "Bearer "
 
-        // Try to validate as a service account token first
-        if let Ok(claims) = token_manager.validate_token(token) {
+        // Static token file (`--token-auth-file`): the first token
+        // authenticator (config.go:134), audience-agnostic, wrapped by the
+        // authenticated-group adder like the rest of the chain.
+        let file_user = TOKEN_FILE_AUTHENTICATOR
+            .get()
+            .and_then(|a| a.authenticate_token(token));
+
+        // A token-file hit ends the chain (union.New returns on the first ok);
+        // only a miss falls through to the service account authenticator.
+        let sa_result = if file_user.is_some() {
+            None
+        } else {
+            Some(
+                token_manager.authenticate_token_observed(token, None, &mut |c| {
+                    observations.observe_legacy_token(&c.sub)
+                }),
+            )
+        };
+        // A token that passes `hasCorrectIssuer` but is then rejected makes
+        // `AuthenticateToken` return an error (jwt.go:334-411), which
+        // `recordAuthenticationMetrics` labels `error`; a token that is not
+        // ours at all is `(nil, false, nil)`, labelled `failure`.
+        let sa_errored =
+            matches!(sa_result, Some(Err(_))) && token_manager.has_correct_issuer(token);
+        if let Some(user) = file_user {
+            debug!("Authenticated user (token file): {}", user.username);
+            // `WrapAudienceAgnosticToken` (authenticator/audagnostic.go:26-45):
+            // the response audiences are implicit ∩ target; WithAuthentication
+            // puts the API audiences in the context, so both are `api_audiences`.
+            matched_audiences = api_audiences.clone();
+            add_authenticated_group(user)
+        } else if let Some(Ok((claims, matched))) = sa_result {
+            matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist
             // (`validator.Validate`, claims.go:144-263).
@@ -1245,7 +1331,7 @@ pub async fn auth_middleware(
         // Invalid token
         else {
             warn!("Invalid token");
-            record_failure(false);
+            record_failure(sa_errored);
             {
                 filter_latency::track_failed(&request);
                 return Err(unauthorized(&request));
@@ -1258,19 +1344,52 @@ pub async fn auth_middleware(
             filter_latency::track_failed(&request);
             return Err(unauthorized(&request));
         }
-    } else {
+    } else if anonymous_enabled {
         // Anonymous user
         debug!("Anonymous request");
         UserInfo::anonymous()
+    } else {
+        // `--anonymous-auth=false`: no anonymous authenticator in the chain
+        // (config.go:242-246). Nothing authenticated, so the request fails —
+        // the same negotiated 401 as every other authentication failure.
+        // Upstream records this as `failure` (union.New returns err=nil,
+        // ok=false for an empty error list, NewAggregate([]) -> nil).
+        warn!("Rejecting unauthenticated request: anonymous auth is disabled");
+        record_failure(false);
+        {
+            filter_latency::track_failed(&request);
+            return Err(unauthorized(&request));
+        }
     };
+    // `WithAuthentication` rejects a request whose response audiences do not
+    // intersect the API audiences, even when the authenticator accepted it
+    // (staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication.go:79-86).
+    if !authentication_metrics::audiences_are_acceptable(&api_audiences, &matched_audiences) {
+        warn!(
+            "Audiences {:?} are not acceptable for the configured API audiences {:?}",
+            matched_audiences, api_audiences
+        );
+        authentication_metrics::record_authentication_metrics(
+            Some(authentication_metrics::AuthResponse {
+                username: &user.username,
+                audiences: &matched_audiences,
+            }),
+            true,
+            true,
+            &api_audiences,
+            authn_start.elapsed(),
+        );
+        filter_latency::track_failed(&request);
+        return Err(unauthorized(&request));
+    }
     authentication_metrics::record_authentication_metrics(
         Some(authentication_metrics::AuthResponse {
             username: &user.username,
-            audiences: &[],
+            audiences: &matched_audiences,
         }),
         true,
         false,
-        &[],
+        &api_audiences,
         authn_start.elapsed(),
     );
     drop(authentication_latency);

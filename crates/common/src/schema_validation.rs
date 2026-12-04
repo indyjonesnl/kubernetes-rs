@@ -495,6 +495,29 @@ impl SchemaValidator {
             }
         }
 
+        // kube-openapi `schemaPropsValidator`: keys not in `properties` are
+        // checked against `additionalProperties` when it is a schema.
+        if let Some(crate::resources::crd::JSONSchemaPropsOrBool::Schema(addl)) =
+            schema.additional_properties.as_deref()
+        {
+            for (key, value) in obj {
+                if schema
+                    .properties
+                    .as_ref()
+                    .is_some_and(|p| p.contains_key(key))
+                {
+                    continue;
+                }
+                let new_path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{}.{}", path, key)
+                };
+                let mut dummy = Vec::new();
+                Self::validate_with_path_skip_unknown(addl, value, &new_path, &mut dummy)?;
+            }
+        }
+
         Ok(())
     }
 
@@ -906,6 +929,31 @@ impl SchemaValidator {
                 return Err(Error::InvalidResource(format!(
                     "Number at {} must be at most {}",
                     path, max
+                )));
+            }
+        }
+
+        // kube-openapi validate/values.go `MultipleOf` / `MultipleOfInt`
+        // (number_validator.go picks the int form for integer data and an
+        // integral factor).
+        if let Some(factor) = schema.multiple_of {
+            let ok = match n.as_i64() {
+                Some(d) if factor.fract() == 0.0 && factor >= 1.0 => d % (factor as i64) == 0,
+                _ if factor <= 0.0 => false,
+                _ => {
+                    let mult = if factor < 1.0 {
+                        1.0 / factor * value
+                    } else {
+                        value / factor
+                    };
+                    // swag.IsFloat64AJSONInteger
+                    mult.is_finite() && mult.abs() <= 9007199254740991.0 && mult == mult.trunc()
+                }
+            };
+            if !ok {
+                return Err(Error::InvalidResource(format!(
+                    "{} in body should be a multiple of {}",
+                    path, factor
                 )));
             }
         }

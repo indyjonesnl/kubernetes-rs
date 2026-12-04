@@ -51,10 +51,39 @@ pub fn shared_allocatable(map: HashMap<String, String>) -> SharedAllocatable {
     std::sync::Arc::new(std::sync::RwLock::new(map))
 }
 
-/// The part of `cadvisorapi.MachineInfo` node status reads.
+/// `cadvisorapi.MemoryInfo`: one memory module type's total capacity and
+/// DIMM count (EDAC).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryInfo {
+    /// Bytes.
+    pub capacity: u64,
+    pub dimm_count: u64,
+}
+
+/// `cadvisorapi.NVMInfo`. cAdvisor built without libipmctl (the kubelet's
+/// build) returns the zero value (`nvm/machine_no_libipmctl.go` `GetInfo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NvmInfo {
+    pub memory_mode_capacity: u64,
+    pub app_direct_mode_capacity: u64,
+    pub avg_power_budget: u64,
+}
+
+/// The part of `cadvisorapi.MachineInfo` node status and the `machine_*`
+/// metrics read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MachineInfo {
+    /// `MachineInfo.Timestamp` (info.go:128): when the info was read, as Unix
+    /// milliseconds (the unit the Prometheus text format stamps samples in).
+    pub timestamp_ms: i64,
     pub num_cores: u64,
+    /// `NumPhysicalCores` (`GetPhysicalCores`).
+    pub num_physical_cores: u64,
+    /// `NumSockets` (`GetSockets`).
+    pub num_sockets: u64,
+    /// `MemoryByType` (`GetMachineMemoryByType`), keyed by DIMM memory type.
+    pub memory_by_type: std::collections::BTreeMap<String, MemoryInfo>,
+    pub nvm_info: NvmInfo,
     /// Bytes.
     pub memory_capacity: u64,
     /// Bytes.
@@ -316,10 +345,178 @@ fn num_cores(root: &Path) -> Result<u64, String> {
     Ok(total)
 }
 
-/// `machine.Info` (info.go:57-160), the fields node status reads.
+/// `getUniqueMatchesCount` (machine.go:244-251) for the `^<key>\s*:\s*[0-9]+$`
+/// regexps (`coreRegExp`, `nodeRegExp`): the number of distinct matching
+/// `/proc/cpuinfo` lines.
+fn unique_cpuinfo_matches(cpuinfo: &str, key: &str) -> usize {
+    cpuinfo
+        .lines()
+        .filter(|l| {
+            l.strip_prefix(key)
+                .map(|r| r.trim_start())
+                .and_then(|r| r.strip_prefix(':'))
+                .map(|r| r.trim_start())
+                .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
+/// `GetUniqueCPUPropertyCount` (sysfs.go:550-600): the distinct
+/// `<property>_<physical_package_id>` of the online `cpu<N>` directories; a
+/// missing topology file counts as 0.
+fn unique_cpu_property_count(root: &Path, property: &str) -> usize {
+    let cpu_dir = at(root, "/sys/devices/system/cpu");
+    // `isCPUOnline` (sysfs.go:503-548): a missing file means every CPU is
+    // online (`os.IsNotExist`); an unreadable, empty or malformed list makes
+    // the CPU's state unknown and the CPU is skipped.
+    let online = std::fs::read_to_string(cpu_dir.join("online"));
+    let is_online = |id: u64| -> bool {
+        let list = match &online {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+            Ok(s) => s.trim(),
+        };
+        if list.is_empty() {
+            return false;
+        }
+        for part in list.split(',') {
+            let bounds: Vec<&str> = part.splitn(3, '-').collect();
+            match bounds.as_slice() {
+                [a, b] => match (a.parse::<u16>(), b.parse::<u16>()) {
+                    (Ok(a), Ok(b)) if a <= b => {
+                        if (a as u64) <= id && id <= b as u64 {
+                            return true;
+                        }
+                    }
+                    _ => return false,
+                },
+                [a] => match a.parse::<u16>() {
+                    Ok(v) => {
+                        if v as u64 == id {
+                            return true;
+                        }
+                    }
+                    Err(_) => return false,
+                },
+                _ => return false,
+            }
+        }
+        false
+    };
+    let read = |p: PathBuf| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "0".to_string())
+    };
+    let Ok(rd) = std::fs::read_dir(&cpu_dir) else {
+        return 0;
+    };
+    let mut uniques = std::collections::HashSet::new();
+    for e in rd.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // pathPattern `cpu*[0-9]`.
+        let Some(id) = name
+            .strip_prefix("cpu")
+            .filter(|n| n.ends_with(|c: char| c.is_ascii_digit()))
+            .and_then(|n| {
+                n.trim_start_matches(|c: char| !c.is_ascii_digit())
+                    .parse::<u64>()
+                    .ok()
+            })
+        else {
+            continue;
+        };
+        if !is_online(id) {
+            continue;
+        }
+        let topo = e.path().join("topology");
+        uniques.insert(format!(
+            "{}_{}",
+            read(topo.join(property)),
+            read(topo.join("physical_package_id"))
+        ));
+    }
+    uniques.len()
+}
+
+/// `GetPhysicalCores` (machine.go:72-84): unique `core id` lines of
+/// `/proc/cpuinfo`, else the sysfs `core_id` count.
+fn physical_cores(root: &Path, cpuinfo: &str) -> u64 {
+    let n = unique_cpuinfo_matches(cpuinfo, "core id");
+    if n != 0 {
+        return n as u64;
+    }
+    unique_cpu_property_count(root, "core_id") as u64
+}
+
+/// `GetSockets` (machine.go:86-98): unique `physical id` lines of
+/// `/proc/cpuinfo`, else the sysfs `physical_package_id` count.
+fn sockets(root: &Path, cpuinfo: &str) -> u64 {
+    let n = unique_cpuinfo_matches(cpuinfo, "physical id");
+    if n != 0 {
+        return n as u64;
+    }
+    unique_cpu_property_count(root, "physical_package_id") as u64
+}
+
+/// `GetMachineMemoryByType` (machine.go:154-200): EDAC `mc<N>/dimm<N>` memory
+/// type and size (MB). A missing EDAC directory (e.g. ARM) is not an error.
+fn memory_by_type(root: &Path) -> Result<std::collections::BTreeMap<String, MemoryInfo>, String> {
+    let mut memory = std::collections::BTreeMap::new();
+    let edac = at(root, "/sys/devices/system/edac/mc");
+    let Ok(controllers) = std::fs::read_dir(&edac) else {
+        return Ok(memory);
+    };
+    let is_numbered = |name: &str, prefix: &str| {
+        // `mc[0-9]+` / `dimm[0-9]+` (unanchored MatchString).
+        name.match_indices(prefix).any(|(i, _)| {
+            name[i + prefix.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        })
+    };
+    for c in controllers.filter_map(|e| e.ok()) {
+        if !is_numbered(&c.file_name().to_string_lossy(), "mc") {
+            continue;
+        }
+        let dimms = std::fs::read_dir(c.path()).map_err(|e| e.to_string())?;
+        for d in dimms.filter_map(|e| e.ok()) {
+            if !is_numbered(&d.file_name().to_string_lossy(), "dimm") {
+                continue;
+            }
+            let ty = std::fs::read_to_string(d.path().join("dimm_mem_type"))
+                .map_err(|e| e.to_string())?
+                .trim()
+                .to_string();
+            let size: i64 = std::fs::read_to_string(d.path().join("size"))
+                .map_err(|e| e.to_string())?
+                .trim()
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let m = memory.entry(ty).or_insert_with(MemoryInfo::default);
+            m.capacity += (size * 1024 * 1024) as u64;
+            m.dimm_count += 1;
+        }
+    }
+    Ok(memory)
+}
+
+/// `machine.Info` (info.go:57-160), the fields node status and the machine
+/// metrics read.
 pub fn read_machine_info(root: &Path) -> Result<MachineInfo, String> {
+    let cpuinfo = std::fs::read_to_string(at(root, "/proc/cpuinfo")).map_err(|e| e.to_string())?;
     let meminfo = std::fs::read_to_string(at(root, "/proc/meminfo")).map_err(|e| e.to_string())?;
     Ok(MachineInfo {
+        // `machineInfo.Timestamp = time.Time{}` (kubelet.go:679, "avoid
+        // collector collects it as a timestamped metric", PR #95210/#97006):
+        // the kubelet caches the info with the timestamp cleared.
+        timestamp_ms: 0,
+        num_physical_cores: physical_cores(root, &cpuinfo),
+        num_sockets: sockets(root, &cpuinfo),
+        memory_by_type: memory_by_type(root)?,
+        nvm_info: NvmInfo::default(),
         // `GetTopology` errors are logged and leave NumCores at 0 (info.go:112-
         // 115); they do not fail the machine info.
         num_cores: num_cores(root).unwrap_or_else(|e| {

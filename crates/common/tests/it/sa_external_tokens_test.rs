@@ -342,6 +342,52 @@ fn legacy_token_is_observed_before_the_audience_rejection() {
 }
 
 #[test]
+fn audience_intersection_is_checked_before_the_validator_claims() {
+    // jwt.go:396-404: the audience intersection precedes `validator.Validate`,
+    // which is where `iat` in the future is rejected (claims.go:159). A token
+    // with a foreign audience AND a future `iat` therefore fails on its
+    // audience, not on `iat`.
+    let mut o = opts(&["rsa.pub"]);
+    o.api_audiences = vec!["api".to_string()];
+    let tm = manager(&o);
+    let mut c = upstream_claims(ISSUER, json!("other"));
+    c["iat"] = json!(chrono::Utc::now().timestamp() + 3600);
+    let token = sign(Algorithm::RS256, rsa_key(), None, &c);
+    let err = tm.authenticate_token(&token, None).unwrap_err().to_string();
+    assert!(err.contains("is invalid for the target audiences"), "{err}");
+    assert!(!err.contains("issued in the future"), "{err}");
+
+    // With a matching audience the validator's `iat` check still rejects it.
+    let mut c = upstream_claims(ISSUER, json!("api"));
+    c["iat"] = json!(chrono::Utc::now().timestamp() + 3600);
+    let token = sign(Algorithm::RS256, rsa_key(), None, &c);
+    let err = tm.authenticate_token(&token, None).unwrap_err().to_string();
+    assert!(err.contains("issued in the future"), "{err}");
+}
+
+#[test]
+fn has_correct_issuer_separates_not_ours_from_rejected() {
+    // hasCorrectIssuer (jwt.go:420-440): a token that is not a JWT or carries a
+    // foreign issuer is "not authenticated" without an error.
+    let tm = manager(&opts(&["rsa.pub"]));
+    assert!(!tm.has_correct_issuer("not-a-jwt"));
+    let foreign = sign(
+        Algorithm::RS256,
+        rsa_key(),
+        None,
+        &upstream_claims("https://elsewhere.example", json!("api")),
+    );
+    assert!(!tm.has_correct_issuer(&foreign));
+    let ours = sign(
+        Algorithm::RS256,
+        rsa_key(),
+        None,
+        &upstream_claims(ISSUER, json!("other")),
+    );
+    assert!(tm.has_correct_issuer(&ours));
+}
+
+#[test]
 fn unconfigured_manager_keeps_the_legacy_behaviour() {
     let tm = TokenManager::new(b"secret");
     let claims = ServiceAccountClaims::new("sa1".into(), "ns1".into(), "uid".into(), 1);

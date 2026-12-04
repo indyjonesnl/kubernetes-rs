@@ -30,5 +30,6 @@ mod node_net_cni_routes;
 mod nodeport_addresses_test;
 mod proxy_health_handlers;
 mod proxy_reject;
+mod sctp_rules;
 mod serve_metrics_handlers;
 mod service_change_tracker_test;

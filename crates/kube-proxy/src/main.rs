@@ -350,10 +350,13 @@ async fn main() -> Result<()> {
             anyhow::bail!("invalid configuration: {}", errs.join("; "));
         }
     }
+    // platformSetup runs while the ProxyServer is constructed (server.go:248)
+    // and OOMScoreAdj is applied afterwards in ProxyServer.Run (server.go:537-542),
+    // so a setup failure exits before the adjustment.
+    kubernetes_rs_kube_proxy::platform::platform_setup(&conntrack)?;
     if let Some(v) = oom_score_adj {
         kubernetes_rs_kube_proxy::platform::apply_oom_score_adj(v);
     }
-    kubernetes_rs_kube_proxy::platform::platform_setup(&conntrack)?;
 
     let config = KubeProxyConfig {
         node_name: args.node_name.clone(),

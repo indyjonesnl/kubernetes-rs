@@ -428,8 +428,8 @@ where
         *self.last_rv.write().unwrap() = None;
     }
 
-    /// Run forever: list+watch with exponential backoff (1s → 30s, reset on
-    /// success). ANY error clears the held rv so the next cycle RE-LISTS, which
+    /// Run forever: list+watch with jittered exponential backoff (800ms → 30s,
+    /// `wait.NewExponentialBackoffManager`). ANY error clears the held rv so the next cycle RE-LISTS, which
     /// mirrors upstream client-go (`ListAndWatch` always begins with a fresh
     /// list after it returns). A graceful watch close returns `Ok` and keeps
     /// the rv, so the efficient resume-from-rv path still applies to the normal
@@ -444,12 +444,12 @@ where
     /// scheduler, which schedules off the reflector store — then never observed
     /// objects created after that point.
     pub async fn run(&self) {
-        let mut backoff = Duration::from_secs(1);
+        // `backoffManager` (reflector.go:282): 800ms doubling to 30s, jittered,
+        // reset after 2m without a backoff.
+        let mut backoff = crate::backoff::ExponentialBackoffManager::for_reflector();
         loop {
             match self.sync_once().await {
-                Ok(()) => {
-                    backoff = Duration::from_secs(1);
-                }
+                Ok(()) => {}
                 Err(e) => {
                     let text = format!("{e:#}");
                     // `isExpiredError` / `isTooLargeResourceVersionError`
@@ -464,8 +464,7 @@ where
                     // the store, rather than resuming a watch that may never
                     // deliver the objects created since the last good list.
                     self.reset_for_relist();
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    tokio::time::sleep(backoff.next_backoff()).await;
                 }
             }
         }

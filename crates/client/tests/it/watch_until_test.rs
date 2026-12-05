@@ -2,47 +2,49 @@
 //! `TestUntilMultipleConditions`, `TestUntilMultipleConditionsFail`,
 //! `TestUntilTimeout`, `TestUntilErrorCondition`, `TestUntilWatchClosed`).
 use kubernetes_rs_client::watch::WatchEvent;
-use kubernetes_rs_client::watch_until::{until_without_retry, ConditionFunc, UntilError};
+use kubernetes_rs_client::watch_until::{
+    until_without_retry, ConditionFunc, UntilError, WatchItem,
+};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-type Ev = WatchEvent<u32>;
+type Ev = WatchItem<u32>;
 
 fn added() -> ConditionFunc<u32> {
-    Box::new(|e| Ok(matches!(e, WatchEvent::Added(_))))
+    Box::new(|e| Ok(matches!(e, Ok(WatchEvent::Added(_)))))
 }
 fn modified() -> ConditionFunc<u32> {
-    Box::new(|e| Ok(matches!(e, WatchEvent::Modified(_))))
+    Box::new(|e| Ok(matches!(e, Ok(WatchEvent::Modified(_)))))
 }
 fn deleted() -> ConditionFunc<u32> {
-    Box::new(|e| Ok(matches!(e, WatchEvent::Deleted(_))))
+    Box::new(|e| Ok(matches!(e, Ok(WatchEvent::Deleted(_)))))
 }
 
 #[tokio::test]
 async fn until_runs_conditions_in_order() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
-    tx.send(WatchEvent::Added(1)).await.unwrap();
-    tx.send(WatchEvent::Modified(1)).await.unwrap();
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
+    tx.send(Ok(WatchEvent::Modified(1))).await.unwrap();
     let (last, res) =
         until_without_retry(rx, Some(Duration::from_secs(60)), vec![added(), modified()]).await;
     assert_eq!(res, Ok(()));
-    assert!(matches!(last, Some(WatchEvent::Modified(1))));
+    assert!(matches!(last, Some(Ok(WatchEvent::Modified(1)))));
 }
 
 #[tokio::test]
 async fn until_checks_next_condition_against_previous_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
-    tx.send(WatchEvent::Added(1)).await.unwrap();
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let (last, res) =
         until_without_retry(rx, Some(Duration::from_secs(60)), vec![added(), added()]).await;
     assert_eq!(res, Ok(()));
-    assert!(matches!(last, Some(WatchEvent::Added(1))));
+    assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
 }
 
 #[tokio::test(start_paused = true)]
 async fn until_times_out_with_last_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
-    tx.send(WatchEvent::Added(1)).await.unwrap();
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let (last, res) = until_without_retry(
         rx,
         Some(Duration::from_secs(10)),
@@ -50,14 +52,14 @@ async fn until_times_out_with_last_event() {
     )
     .await;
     assert_eq!(res, Err(UntilError::Interrupted));
-    assert!(matches!(last, Some(WatchEvent::Added(1))));
+    assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
     drop(tx);
 }
 
 #[tokio::test]
 async fn until_condition_error_stops_and_returns_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
-    tx.send(WatchEvent::Added(1)).await.unwrap();
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let boom: ConditionFunc<u32> = Box::new(|_| Err("boom".to_string()));
     let (last, res) = until_without_retry(rx, None, vec![boom]).await;
     assert_eq!(res, Err(UntilError::Condition("boom".into())));
@@ -67,9 +69,49 @@ async fn until_condition_error_stops_and_returns_event() {
 #[tokio::test]
 async fn until_reports_watch_closed() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
-    tx.send(WatchEvent::Added(1)).await.unwrap();
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     drop(tx);
     let (last, res) = until_without_retry(rx, None, vec![deleted()]).await;
     assert_eq!(res, Err(UntilError::WatchClosed));
-    assert!(matches!(last, Some(WatchEvent::Added(1))));
+    assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
+}
+
+#[tokio::test]
+async fn until_delivers_error_event_to_condition() {
+    let (tx, rx) = mpsc::channel::<Ev>(4);
+    let status = kubernetes_rs_client::api_status::ApiStatusError {
+        code: 410,
+        reason: "Expired".into(),
+        message: "too old resource version".into(),
+        retry_after_seconds: None,
+        causes: vec![],
+        cause_messages: vec![],
+    };
+    tx.send(Err(status)).await.unwrap();
+    let c: ConditionFunc<u32> = Box::new(|e| match e {
+        Err(s) => Err(format!("watch error {}", s.code)),
+        Ok(_) => Ok(false),
+    });
+    let (last, res) = until_without_retry(rx, None, vec![c]).await;
+    assert_eq!(res, Err(UntilError::Condition("watch error 410".into())));
+    assert!(matches!(last, Some(Err(_))));
+}
+
+#[tokio::test]
+async fn until_previous_event_error_condition_stops() {
+    let (tx, rx) = mpsc::channel::<Ev>(4);
+    tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
+    let ok: ConditionFunc<u32> = Box::new(|_| Ok(true));
+    let boom: ConditionFunc<u32> = Box::new(|_| Err("boom".to_string()));
+    let (last, res) = until_without_retry(rx, None, vec![ok, boom]).await;
+    assert_eq!(res, Err(UntilError::Condition("boom".into())));
+    assert!(last.is_some());
+}
+
+#[tokio::test]
+async fn until_no_conditions_returns_immediately() {
+    let (_tx, rx) = mpsc::channel::<Ev>(4);
+    let (last, res) = until_without_retry(rx, None, vec![]).await;
+    assert_eq!(res, Ok(()));
+    assert!(last.is_none());
 }

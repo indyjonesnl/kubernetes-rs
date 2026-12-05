@@ -7,9 +7,16 @@
 //! `UntilWithSync` (RetryWatcher / informer based, until.go:104-170) are not
 //! ported yet (tracked in #4961).
 
+use crate::api_status::ApiStatusError;
 use crate::watch::WatchEvent;
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
+
+/// One `watch.Event`. Go's `watch.Error` event (an `ERROR` envelope carrying a
+/// `Status`) is `Err(ApiStatusError)`, as `parse_watch_line` yields it, so a
+/// condition sees it exactly as the Go `ConditionFunc` does (until.go:40: the
+/// condition, not `UntilWithoutRetry`, interprets event types).
+pub type WatchItem<T> = Result<WatchEvent<T>, ApiStatusError>;
 
 /// Why [`until_without_retry`] stopped without satisfying every condition.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,19 +42,19 @@ impl std::fmt::Display for UntilError {
 impl std::error::Error for UntilError {}
 
 /// `ConditionFunc`: `Ok(true)` when satisfied, `Err` to abort.
-pub type ConditionFunc<T> = Box<dyn FnMut(&WatchEvent<T>) -> Result<bool, String> + Send>;
+pub type ConditionFunc<T> = Box<dyn FnMut(&WatchItem<T>) -> Result<bool, String> + Send>;
 
 /// `UntilWithoutRetry`. Returns the last event seen (the event is returned
 /// alongside an error too, as in Go) and the outcome. Conditions are
 /// satisfied sequentially: the next condition is first checked against the
 /// previous event (until.go:56-65).
 pub async fn until_without_retry<T: Clone>(
-    mut rx: Receiver<WatchEvent<T>>,
+    mut rx: Receiver<WatchItem<T>>,
     timeout: Option<Duration>,
     mut conditions: Vec<ConditionFunc<T>>,
-) -> (Option<WatchEvent<T>>, Result<(), UntilError>) {
+) -> (Option<WatchItem<T>>, Result<(), UntilError>) {
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-    let mut last: Option<WatchEvent<T>> = None;
+    let mut last: Option<WatchItem<T>> = None;
     for condition in conditions.iter_mut() {
         // Check the next condition against the previous event first.
         if let Some(ev) = &last {

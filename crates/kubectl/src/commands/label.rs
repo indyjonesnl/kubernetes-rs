@@ -236,12 +236,22 @@ pub struct LabelOptions {
     pub dry_run: String,
     /// `--list`: print the object's labels instead of the change message.
     pub list: bool,
+    /// `--field-manager` (default `kubectl-label`, label.go:164).
+    pub field_manager: String,
 }
 
-/// `cmdutil.GetDryRunStrategy` (cmd/util/helpers.go): the accepted values.
-pub fn validate_dry_run(v: &str) -> Result<(), String> {
+/// `cmdutil.GetDryRunStrategy` (cmd/util/helpers.go:712): maps the flag value
+/// to `none`, `client` or `server`. A bare `--dry-run` arrives as
+/// `NoOptDefVal` ("unchanged", `AddDryRunFlag`, helpers.go:505) and, like
+/// `--dry-run=true`, means client; `--dry-run=false` means none.
+pub fn validate_dry_run(v: &str) -> Result<&'static str, String> {
     match v {
-        "" | "none" | "client" | "server" => Ok(()),
+        // strconv.ParseBool: true values, then false values.
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok("client"),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok("none"),
+        "unchanged" | "client" => Ok("client"),
+        "server" => Ok("server"),
+        "none" => Ok("none"),
         other => Err(format!(
             "Invalid dry-run value ({other}). Must be \"none\", \"server\", or \"client\"."
         )),
@@ -259,6 +269,7 @@ pub async fn execute(
 ) -> Result<()> {
     let opts = LabelOptions {
         overwrite,
+        dry_run: "none".to_string(),
         ..Default::default()
     };
     execute_with(client, resource_type, name, namespace, labels, &opts).await
@@ -273,7 +284,7 @@ pub async fn execute_with(
     labels: &[String],
     opts: &LabelOptions,
 ) -> Result<()> {
-    validate_dry_run(&opts.dry_run).map_err(anyhow::Error::msg)?;
+    let dry_run = validate_dry_run(&opts.dry_run).map_err(anyhow::Error::msg)?;
     let (new_labels, remove_labels) = parse_labels(labels).map_err(anyhow::Error::msg)?;
     // Validate (label.go:213): at least one update, unless --list.
     if new_labels.is_empty() && remove_labels.is_empty() && !opts.list {
@@ -297,7 +308,7 @@ pub async fn execute_with(
     let old_data = serde_json::to_vec(&obj)?;
     let old = obj.clone();
 
-    let local_only = opts.dry_run == "client" || opts.list;
+    let local_only = dry_run == "client" || opts.list;
     if !local_only {
         let current = string_map(&obj, "labels");
         for label in &remove_labels {
@@ -321,10 +332,17 @@ pub async fn execute_with(
         obj
     } else {
         let patch = create_merge_patch(&old, &obj);
-        let patch_path = if opts.dry_run == "server" {
-            format!("{path}?dryRun=All")
+        // resource.Helper.WithFieldManager (label.go:348); dryRun=All for the
+        // server strategy (WithDryRun).
+        let manager = if opts.field_manager.is_empty() {
+            "kubectl-label"
         } else {
-            path
+            &opts.field_manager
+        };
+        let patch_path = if dry_run == "server" {
+            format!("{path}?dryRun=All&fieldManager={manager}")
+        } else {
+            format!("{path}?fieldManager={manager}")
         };
         client
             .patch(&patch_path, &patch, "application/merge-patch+json")
@@ -340,7 +358,7 @@ pub async fn execute_with(
         return Ok(());
     }
     // The name printer's dry-run suffix (printers/name.go).
-    let suffix = match opts.dry_run.as_str() {
+    let suffix = match dry_run {
         "client" => " (dry run)",
         "server" => " (server dry run)",
         _ => "",

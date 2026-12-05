@@ -765,12 +765,16 @@ enum Commands {
         resource_version: String,
 
         /// Must be "none", "server", or "client"
-        #[arg(long = "dry-run", default_value = "none")]
+        #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
         dry_run: String,
 
         /// When specified, list the labels of the object instead of updating
         #[arg(long)]
         list: bool,
+
+        /// Name of the manager used to track field ownership
+        #[arg(long = "field-manager", default_value = "kubectl-label")]
+        field_manager: String,
     },
 
     /// Update annotations on a resource
@@ -1830,6 +1834,7 @@ async fn main() -> Result<()> {
             resource_version,
             dry_run,
             list,
+            field_manager,
         } => {
             commands::label::execute_with(
                 &client,
@@ -1842,6 +1847,7 @@ async fn main() -> Result<()> {
                     resource_version,
                     dry_run,
                     list,
+                    field_manager,
                 },
             )
             .await?;

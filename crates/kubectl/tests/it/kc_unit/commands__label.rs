@@ -146,13 +146,25 @@ mod label_flags {
 
     #[test]
     fn dry_run_values_are_validated() {
-        for ok in ["", "none", "client", "server"] {
-            assert!(validate_dry_run(ok).is_ok(), "{ok}");
+        // GetDryRunStrategy: strategies, deprecated booleans, bare flag.
+        for (v, want) in [
+            ("none", "none"),
+            ("client", "client"),
+            ("server", "server"),
+            ("true", "client"),
+            ("false", "none"),
+            ("unchanged", "client"),
+        ] {
+            assert_eq!(validate_dry_run(v).unwrap(), want, "{v}");
         }
-        assert_eq!(
-            validate_dry_run("bogus").unwrap_err(),
-            "Invalid dry-run value (bogus). Must be \"none\", \"server\", or \"client\"."
-        );
+        for bad in ["", "bogus"] {
+            assert_eq!(
+                validate_dry_run(bad).unwrap_err(),
+                format!(
+                    "Invalid dry-run value ({bad}). Must be \"none\", \"server\", or \"client\"."
+                )
+            );
+        }
     }
 
     #[test]

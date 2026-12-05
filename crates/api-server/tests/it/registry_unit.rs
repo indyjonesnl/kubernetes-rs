@@ -24,6 +24,7 @@ mod registry__batch__job;
 mod registry__certificates__clustertrustbundle;
 mod registry__certificates__podcertificaterequest;
 mod registry__coordination__lease;
+mod registry__coordination__leasecandidate;
 mod registry__core__configmap;
 mod registry__core__endpoint;
 mod registry__core__event;

@@ -293,7 +293,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut nodes, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut nodes,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Node"),
+    )?;
 
     let mut list = List::new("NodeList", "v1", nodes);
     list.metadata.resource_version = Some(

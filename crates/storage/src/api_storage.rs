@@ -1195,7 +1195,13 @@ fn event_resource_version(ev: &ClientWatchEvent<Value>) -> Option<String> {
     let (ClientWatchEvent::Added(o)
     | ClientWatchEvent::Modified(o)
     | ClientWatchEvent::Deleted(o)
-    | ClientWatchEvent::Bookmark(o)) = ev;
+    | ClientWatchEvent::Bookmark(o)) = ev
+    else {
+        return match ev {
+            ClientWatchEvent::BookmarkResourceVersion(rv) => Some(rv.clone()),
+            _ => None,
+        };
+    };
     o.get("metadata")?
         .get("resourceVersion")?
         .as_str()
@@ -1216,7 +1222,7 @@ fn map_watch_event(rt: &str, namespaced: bool, ev: ClientWatchEvent<Value>) -> O
         ClientWatchEvent::Deleted(o) => storage_key_for(rt, namespaced, &o)
             .ok()
             .map(|k| WatchEvent::Deleted(k, o.to_string())),
-        ClientWatchEvent::Bookmark(_) => None,
+        ClientWatchEvent::Bookmark(_) | ClientWatchEvent::BookmarkResourceVersion(_) => None,
     }
 }
 

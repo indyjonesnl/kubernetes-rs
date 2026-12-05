@@ -186,9 +186,24 @@ pub fn new_context_for(expr: &CompiledExpression) -> Context<'static, 'static> {
     context_with(&expr.struct_types)
 }
 
-fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
+/// The base evaluation [`Env`]: the standard library plus the `ext.Strings`
+/// and `ext.Lists` libraries (apiserver `pkg/cel/environment/base.go:60-207`,
+/// `baseOpts`: `ext.Strings(2)`, `ext.Lists(3)`). The checker
+/// (`cel_versions.rs` `EnvSet`) already rejects a function introduced after the
+/// rule's compatibility version at admission, so the runtime registers the
+/// full set: a stored rule only ever uses what its checker accepted.
+fn base_env() -> Env {
     let mut env = Env::stdlib();
+    env.add_extension(cel::extensions::strings)
+        .unwrap_or_else(|e| panic!("cannot register CEL ext.Strings: {e}"));
+    env.add_extension(cel::extensions::lists)
+        .unwrap_or_else(|e| panic!("cannot register CEL ext.Lists: {e}"));
     crate::cel_lists::register(&mut env);
+    env
+}
+
+fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
+    let mut env = base_env();
     for name in struct_types {
         // A name the registry rejects stays unregistered and the evaluation
         // reports it as an unknown struct.
@@ -244,6 +259,8 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     );
     add_function(&mut ctx, OPT_SELECT_FN, opt_select);
     crate::cel_authz_library::register(&mut ctx);
+    crate::cel_ext_sets::register(&mut ctx);
+    crate::cel_k8s_libs::register(&mut ctx);
     ctx
 }
 
@@ -372,7 +389,7 @@ pub fn compile(source: &str) -> Result<CompiledExpression, String> {
     // carries the standard macros plus the optional library's, with the
     // optional syntax on; a bare `Parser::new()` has no `optMap`/`optFlatMap`,
     // so `o.optMap(x, x + 1)` failed with "Undeclared reference to 'x'".
-    let mut expr = catch_unwind(AssertUnwindSafe(|| Env::stdlib().parser().parse(source)))
+    let mut expr = catch_unwind(AssertUnwindSafe(|| base_env().parser().parse(source)))
         .map_err(|_| format!("invalid CEL expression '{source}'"))?
         .map_err(|e| e.to_string())?;
     let mut struct_types = BTreeSet::new();

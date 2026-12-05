@@ -183,8 +183,11 @@ async fn build_targets(
     client: &ApiClient,
     a: &ScaleArgs,
     mapper: &RestMapper,
-) -> Result<Vec<Target>> {
+) -> Result<(Vec<Target>, Vec<anyhow::Error>)> {
     let mut targets: Vec<Target> = Vec::new();
+    // `ContinueOnError`: per-object failures are kept apart so the valid
+    // targets are still processed (scale.go:RunScale `infos, infoErr`).
+    let mut errs: Vec<anyhow::Error> = Vec::new();
     if !a.filenames.is_empty() {
         // builder.go:1069/1127.
         if !a.args.is_empty() {
@@ -211,39 +214,51 @@ async fn build_targets(
                         continue;
                     }
                 }
-                let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("");
-                let api_version = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
-                let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
-                let no_match =
-                    || anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"");
-                let found = mapper
-                    .all()
-                    .iter()
-                    .find(|m| m.kind == kind && m.group == group)
-                    .ok_or_else(no_match)?;
-                // `RESTMapping(gk, version)`: the manifest's version must be
-                // served, and is the version the request uses.
-                let mut mapping = found.clone();
-                if mapping.version != version {
-                    if !version_serves_kind(client, group, version, kind).await {
-                        return Err(no_match());
+                let resolved: Result<(ResourceMapping, String, String)> = async {
+                    let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let api_version = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
+                    let (group, version) =
+                        api_version.rsplit_once('/').unwrap_or(("", api_version));
+                    let no_match =
+                        || anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"");
+                    let found = mapper
+                        .all()
+                        .iter()
+                        .find(|m| m.kind == kind && m.group == group)
+                        .ok_or_else(no_match)?;
+                    // `RESTMapping(gk, version)`: the manifest's version must be
+                    // served, and is the version the request uses.
+                    let mut mapping = found.clone();
+                    if mapping.version != version {
+                        if !version_serves_kind(client, group, version, kind).await {
+                            return Err(no_match());
+                        }
+                        mapping.version = version.to_string();
                     }
-                    mapping.version = version.to_string();
+                    let name = doc
+                        .pointer("/metadata/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if name.is_empty() {
+                        bail!("resource name may not be empty");
+                    }
+                    let namespace = doc
+                        .pointer("/metadata/namespace")
+                        .and_then(Value::as_str)
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(&a.namespace)
+                        .to_string();
+                    Ok((mapping, name, namespace))
                 }
-                let name = doc
-                    .pointer("/metadata/name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if name.is_empty() {
-                    bail!("resource name may not be empty");
-                }
-                let namespace = doc
-                    .pointer("/metadata/namespace")
-                    .and_then(Value::as_str)
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(&a.namespace)
-                    .to_string();
+                .await;
+                let (mapping, name, namespace) = match resolved {
+                    Ok(v) => v,
+                    Err(e) => {
+                        errs.push(e);
+                        continue;
+                    }
+                };
                 targets.push(Target {
                     mapping,
                     namespace,
@@ -252,7 +267,7 @@ async fn build_targets(
                 });
             }
         }
-        return Ok(targets);
+        return Ok((targets, errs));
     }
     let (first, rest) = a.args.split_first().ok_or_else(|| {
         anyhow!("You must provide one or more resources by argument or filename.")
@@ -311,7 +326,7 @@ async fn build_targets(
             }
         }
     }
-    Ok(targets)
+    Ok((targets, errs))
 }
 
 /// Whether the server serves `kind` in `group/version` (discovery
@@ -344,39 +359,64 @@ async fn version_serves_kind(client: &ApiClient, group: &str, version: &str, kin
 pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
     validate(a)?;
     // `PrintFlags.ToPrinter`: an unknown `-o` is an error before any work.
+    // scale's `NewPrintFlags("scaled")` has only the JSON/YAML, name and
+    // template printers, no human-readable one (print_flags.go:161-171).
     let format = match a.output.as_deref() {
         None | Some("") => None,
-        Some(o) => Some(crate::commands::get::OutputFormat::from_str(o)?),
+        Some(o) => {
+            let f = crate::commands::get::OutputFormat::from_str(o)?;
+            if matches!(
+                f,
+                crate::commands::get::OutputFormat::Table
+                    | crate::commands::get::OutputFormat::Wide
+                    | crate::commands::get::OutputFormat::CustomColumns(_)
+                    | crate::commands::get::OutputFormat::CustomColumnsFile(_)
+            ) {
+                bail!(
+                    "unable to match a printer suitable for the output format \"{o}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml"
+                );
+            }
+            Some(f)
+        }
     };
     let mapper = RestMapper::from_server(client).await?;
-    let mut targets = build_targets(client, a, &mapper).await?;
+    let (resolved, mut info_errs) = build_targets(client, a, &mapper).await?;
+    // `Infos()` runs `RetrieveLazy` (builder.go:1191, requireObject): every
+    // target not read from a file or a list is fetched, and a failure is an
+    // accumulated `infoErr`, not an abort (`ContinueOnError`).
+    let mut targets: Vec<Target> = Vec::with_capacity(resolved.len());
+    for mut t in resolved {
+        if t.object.is_none() {
+            match client
+                .get::<Value>(&build_path(&t.mapping, Some(&t.namespace), Some(&t.name)))
+                .await
+            {
+                Ok(o) => t.object = Some(o),
+                Err(GetError::NotFound(s)) => {
+                    info_errs.push(anyhow::Error::from(s));
+                    continue;
+                }
+                Err(GetError::Other(e)) => {
+                    info_errs.push(e);
+                    continue;
+                }
+            }
+        }
+        targets.push(t);
+    }
     if !a.resource_version.is_empty() && targets.len() > 1 {
         bail!("cannot use --resource-version with multiple resources");
     }
     if targets.is_empty() {
-        bail!("no objects passed to scale");
+        return Err(aggregate(info_errs).unwrap_or_else(|| anyhow!("no objects passed to scale")));
     }
     let suffix = match a.dry_run.as_deref() {
         Some("client") => " (dry run)",
         Some("server") => " (server dry run)",
         _ => "",
     };
-    for t in &mut targets {
+    for t in &targets {
         let (m, ns, name) = (&t.mapping, &t.namespace, &t.name);
-        // `RetrieveLazy`: an object not read yet is fetched from the server
-        // (scale.go:240-245 relies on it for client dry-run too, so a missing
-        // target is an error there).
-        if t.object.is_none() && (format.is_some() || a.dry_run.as_deref() == Some("client")) {
-            t.object = Some(
-                client
-                    .get::<Value>(&build_path(m, Some(ns), Some(name)))
-                    .await
-                    .map_err(|e| match e {
-                        GetError::NotFound(s) => anyhow::Error::from(s),
-                        GetError::Other(e) => e,
-                    })?,
-            );
-        }
         // `DryRunClient`: print `info.Object` and do not scale.
         if a.dry_run.as_deref() != Some("client") {
             scale_one(client, a, m, ns, name).await?;
@@ -386,5 +426,24 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
             _ => println!("{} scaled{suffix}", resource_label(m, name)),
         }
     }
-    Ok(())
+    // `return infoErr`.
+    match aggregate(info_errs) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// `utilerrors.NewAggregate`: one error is itself, several render as `[a, b]`.
+fn aggregate(mut errs: Vec<anyhow::Error>) -> Option<anyhow::Error> {
+    match errs.len() {
+        0 => None,
+        1 => errs.pop(),
+        _ => Some(anyhow!(
+            "[{}]",
+            errs.iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }

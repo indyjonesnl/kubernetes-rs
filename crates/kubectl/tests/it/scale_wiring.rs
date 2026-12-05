@@ -285,3 +285,73 @@ async fn the_manifest_api_version_must_be_served_and_is_used() {
         vec!["PATCH /apis/apps/v1beta2/namespaces/ns/deployments/web/scale"]
     );
 }
+
+#[tokio::test]
+async fn a_named_target_is_fetched_before_it_is_scaled() {
+    // builder.go:1191 RetrieveLazy (requireObject): `Infos()` GETs the target
+    // even for the default output.
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/web".into()];
+    a.namespace = "ns".into();
+    execute(&m.client(), &a).await.unwrap();
+    let seen = m.seen.lock().unwrap().clone();
+    let get = seen
+        .iter()
+        .position(|r| r == "GET /apis/apps/v1/namespaces/ns/deployments/web")
+        .expect("target fetched");
+    let patch = seen
+        .iter()
+        .position(|r| r.starts_with("PATCH "))
+        .expect("scaled");
+    assert!(get < patch, "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_missing_named_target_is_reported_and_nothing_is_scaled() {
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/ghost".into()];
+    a.namespace = "ns".into();
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.to_lowercase().contains("not found") || err.contains("404"),
+        "{err}"
+    );
+    assert!(m.writes().is_empty(), "{:?}", m.writes());
+}
+
+#[tokio::test]
+async fn invalid_documents_do_not_stop_the_valid_ones_and_are_reported_after() {
+    // `ContinueOnError` + `return infoErr` (scale.go RunScale).
+    let m = start().await;
+    let mut f = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    writeln!(
+        f,
+        "apiVersion: example.com/v1\nkind: Nope\nmetadata:\n  name: x\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: ns\nspec:\n  replicas: 1"
+    )
+    .unwrap();
+    let a = args(vec![f.path().to_string_lossy().into_owned()]);
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(err.contains("no matches for kind \"Nope\""), "{err}");
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale"],
+        "the valid document was still scaled"
+    );
+}
+
+#[tokio::test]
+async fn output_wide_is_rejected_like_the_scale_print_flags() {
+    // print_flags.go:161-171: no human-readable printer for scale.
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/web".into()];
+    a.output = Some("wide".into());
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.contains("unable to match a printer suitable for the output format \"wide\""),
+        "{err}"
+    );
+    assert!(m.writes().is_empty());
+}

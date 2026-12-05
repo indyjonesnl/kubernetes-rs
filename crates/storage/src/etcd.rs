@@ -215,6 +215,23 @@ pub const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// heavily loaded arm64 CPUs (upstream issue #64649) -- relevant to a Pi.
 pub const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// `ConnectOptions` mirroring `newETCD3Client` (`etcd3.go:342-352`):
+/// `DialTimeout`, `DialKeepAliveTime`, `DialKeepAliveTimeout`. Upstream leaves
+/// `PermitWithoutStream` at its clientv3 default (false), so keepalive probes
+/// are only sent while a stream (watch/lease keep-alive) is active.
+/// `ConnectOptions::new()` defaults `keep_alive_while_idle` to true, so it is
+/// set to false explicitly.
+fn dial_options(tls: Option<etcd_client::TlsOptions>) -> etcd_client::ConnectOptions {
+    let mut options = etcd_client::ConnectOptions::new()
+        .with_connect_timeout(DIAL_TIMEOUT)
+        .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
+        .with_keep_alive_while_idle(false);
+    if let Some(tls) = tls {
+        options = options.with_tls(tls);
+    }
+    options
+}
+
 /// Keys fetched per `RangeRequest` when listing a prefix, chosen to stay well
 /// under the default 4MB gRPC message limit.
 const DEFAULT_LIST_PAGE_SIZE: i64 = 500;
@@ -317,14 +334,7 @@ impl EtcdStorage {
         };
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
-        let mut options = etcd_client::ConnectOptions::new()
-            .with_connect_timeout(DIAL_TIMEOUT)
-            .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
-            .with_keep_alive_while_idle(true);
-        if let Some(tls_config) = tls_config {
-            options = options.with_tls(tls_config);
-        }
-        let options = Some(options);
+        let options = Some(dial_options(tls_config));
         let client = Client::connect(endpoints.clone(), options)
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;
@@ -1312,5 +1322,15 @@ mod dial_options_tests {
         assert_eq!(KEEPALIVE_TIME.as_secs(), 30);
         assert_eq!(KEEPALIVE_TIMEOUT.as_secs(), 10);
         assert_eq!(DIAL_TIMEOUT.as_secs(), 20);
+    }
+
+    /// The built options carry the constants and PermitWithoutStream=false.
+    /// `ConnectOptions` has no getters, so assert through its `Debug` output.
+    #[test]
+    fn dial_options_apply_upstream_settings() {
+        let dbg = format!("{:?}", dial_options(None));
+        assert!(dbg.contains("keep_alive: Some((30s, 10s))"), "{dbg}");
+        assert!(dbg.contains("keep_alive_while_idle: false"), "{dbg}");
+        assert!(dbg.contains("connect_timeout: Some(20s)"), "{dbg}");
     }
 }

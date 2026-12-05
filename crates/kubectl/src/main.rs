@@ -2404,3 +2404,99 @@ async fn main() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod proxy_flag_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The clap tree is large; build it on a bigger stack than the 2 MiB
+    /// default test thread.
+    fn big_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn proxy_filter_flags_default_to_upstream_values() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from(["kubectl", "proxy"]).unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^.*");
+            assert_eq!(
+                reject_paths,
+                "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach"
+            );
+            assert_eq!(accept_hosts, "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$");
+            assert_eq!(reject_methods, "^$");
+            assert!(!disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_filter_flags_parse_all_five() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from([
+                "kubectl",
+                "proxy",
+                "--accept-paths=^/api/",
+                "--reject-paths=^/api/v1/secrets",
+                "--accept-hosts=^example\\.com$",
+                "--reject-methods=^POST$,^PUT$",
+                "--disable-filter",
+            ])
+            .unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^/api/");
+            assert_eq!(reject_paths, "^/api/v1/secrets");
+            assert_eq!(accept_hosts, "^example\\.com$");
+            assert_eq!(reject_methods, "^POST$,^PUT$");
+            assert!(disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_help_lists_filter_flags() {
+        big_stack(|| {
+            let mut cmd = Cli::command();
+            let help = cmd
+                .find_subcommand_mut("proxy")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            for f in [
+                "--accept-paths",
+                "--reject-paths",
+                "--accept-hosts",
+                "--reject-methods",
+                "--disable-filter",
+            ] {
+                assert!(help.contains(f), "{f} missing:\n{help}");
+            }
+        });
+    }
+}

@@ -232,6 +232,8 @@ pub async fn port_forward_stream(
     // Bind local TCP listener
     let listener = TcpListener::bind(format!("{}:{}", bind_address, local_port)).await?;
 
+    // `:REMOTE` binds an ephemeral local port (portforward.go `Ports()`).
+    let local_port = listener.local_addr()?.port();
     println!(
         "Forwarding from {}:{} -> pod port {}",
         bind_address, local_port, remote_port

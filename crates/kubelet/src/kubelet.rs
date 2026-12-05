@@ -6914,10 +6914,13 @@ impl Kubelet {
                     .collect()
             })
             .unwrap_or_default();
-        let conditions = Self::merge_pod_conditions(
+        let mut incoming = Vec::new();
+        crate::pod_conditions::carry_pod_ready_to_start_containers(
             &prior_kubelet_conditions,
-            Self::pod_readiness_conditions(containers_ready, all_ready),
+            &mut incoming,
         );
+        incoming.extend(Self::pod_readiness_conditions(containers_ready, all_ready));
+        let conditions = Self::merge_pod_conditions(&prior_kubelet_conditions, incoming);
 
         // Deliberate divergence kept from the pre-migration Running branch:
         // the message is refreshed on every sync (upstream generateAPIPodStatus

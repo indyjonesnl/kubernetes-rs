@@ -267,6 +267,22 @@ pub fn generate_pod_initialized_condition(
 
 /// The four pod conditions the kubelet writes with a status, in the order
 /// the status writer lists them. Upstream builds them in
+/// `GeneratePodReadyToStartContainersCondition` (status/generate.go:270-288)
+/// is generated first (kubelet_pods.go:1957-2016) from the runtime's sandbox
+/// state (`PodSandboxChanged`), which no caller supplies yet (#5327). Until it
+/// does, every status-generation path carries forward a condition the pod
+/// already has (set by an upstream kubelet) rather than dropping a
+/// kubelet-owned condition nothing regenerates. Appends it to `out`, so call
+/// it before the other kubelet-owned conditions.
+pub fn carry_pod_ready_to_start_containers(existing: &[PodCondition], out: &mut Vec<PodCondition>) {
+    if let Some(prev) = existing
+        .iter()
+        .find(|c| c.condition_type == "PodReadyToStartContainers")
+    {
+        out.push(prev.clone());
+    }
+}
+
 /// `generateAPIPodStatus` (pkg/kubelet/kubelet_pods.go:1992-1994) from
 /// `allContainerStatuses := append(s.InitContainerStatuses, s.ContainerStatuses...)`
 /// and `s.Conditions` (the Ready generator reads the readiness-gate conditions
@@ -301,18 +317,7 @@ pub fn generate_pod_conditions(
         c
     };
     let mut out = Vec::with_capacity(5);
-    // `GeneratePodReadyToStartContainersCondition` (status/generate.go:270-288)
-    // is generated first (kubelet_pods.go:1957-2016) from the runtime's sandbox
-    // state (`PodSandboxChanged`), which no caller supplies yet (#5327). Until
-    // it does, carry forward a condition the pod already has (set by an
-    // upstream kubelet) rather than drop a kubelet-owned condition that
-    // nothing regenerates.
-    if let Some(prev) = existing
-        .iter()
-        .find(|c| c.condition_type == "PodReadyToStartContainers")
-    {
-        out.push(prev.clone());
-    }
+    carry_pod_ready_to_start_containers(existing, &mut out);
     out.extend([
         // kubelet_pods.go:1992-2000 appends Initialized, Ready, ContainersReady,
         // then PodScheduled.

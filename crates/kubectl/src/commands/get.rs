@@ -672,7 +672,9 @@ async fn execute_with_mapping(
             format,
             OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
         );
-        if items.is_empty() && !custom_columns {
+        // get.go:729 `len(infos) == 0 && o.IgnoreNotFound` returns before
+        // printGeneric, so custom-columns prints no header under the flag.
+        if items.is_empty() && (!custom_columns || ignore_not_found) {
             // Under `get all` an empty kind is skipped silently.
             // get.go:566 `trackingWriter.Written == 0 && !o.IgnoreNotFound`.
             if is_all || ignore_not_found {

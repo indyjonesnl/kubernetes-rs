@@ -7463,13 +7463,64 @@ impl Kubelet {
             Ok(n) => n,
             Err(_) => self.initial_node(),
         });
-        crate::lifecycle_predicate::admit(
+        // The `admissionFailureHandler` is the critical-pod preemption handler
+        // (predicate.go:97); the pods it selects are killed below.
+        let mut to_preempt: Vec<Pod> = Vec::new();
+        let result = crate::lifecycle_predicate::admit_with_failure_handler(
             &crate::lifecycle_predicate::PodAdmitAttributes {
                 pod,
                 other_pods: &other,
             },
             |_use_cache| node.clone(),
-        )
+            |admit_pod, reasons| {
+                let o = crate::preemption::handle_admission_failure(admit_pod, &other, reasons);
+                to_preempt = o.to_preempt.into_iter().cloned().collect();
+                (o.reasons, o.error)
+            },
+        );
+        // `evictPodsToFreeRequests` (preemption.go:96-134): event, blocking
+        // kill; a kill failure is logged and the next pod is tried.
+        let kill_pod_func = (!to_preempt.is_empty()).then(|| {
+            let handle = Handle::current();
+            let recorder = Arc::new(StorageEventRecorder {
+                recorder: self.node_event_recorder.clone(),
+                node_name: self.node_name.clone(),
+                handle: handle.clone(),
+            });
+            self.shutdown_callbacks(handle, recorder).kill_pod_func
+        });
+        for victim in to_preempt {
+            crate::volume_plugins::util::node_expander::record_event(
+                &self.node_event_recorder,
+                &crate::events::pod_object_reference(&victim),
+                Some(&self.node_name),
+                kubernetes_rs_common::resources::EventType::Warning,
+                crate::preemption::PREEMPT_CONTAINER,
+                crate::preemption::MESSAGE,
+            )
+            .await;
+            let Some(kill) = kill_pod_func.clone() else {
+                break;
+            };
+            let v = victim.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let mut mutate = crate::preemption::preempted_status_mutator(&v);
+                kill(&v, true, None, &mut mutate)
+            })
+            .await;
+            match res {
+                Ok(Ok(())) => {
+                    tracing::info!(pod = %victim.metadata.name, "Pod evicted successfully")
+                }
+                Ok(Err(e)) => {
+                    tracing::error!(pod = %victim.metadata.name, error = %e, "Failed to evict pod")
+                }
+                Err(e) => {
+                    tracing::error!(pod = %victim.metadata.name, error = %e, "Failed to evict pod")
+                }
+            }
+        }
+        result
     }
 
     /// `rejectPod` (pkg/kubelet/kubelet.go:2475-2482): a Warning event with the

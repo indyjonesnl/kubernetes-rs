@@ -125,6 +125,8 @@ pub async fn execute(
 ) -> Result<()> {
     let opts = AnnotateOptions {
         overwrite,
+        dry_run: "none".to_string(),
+        field_manager: "kubectl-annotate".to_string(),
         ..Default::default()
     };
     execute_with(client, resource_type, name, namespace, annotations, &opts).await
@@ -136,10 +138,13 @@ pub struct AnnotateOptions {
     pub overwrite: bool,
     /// `--resource-version`: sent in the patch as an optimistic lock.
     pub resource_version: String,
-    /// `--dry-run`: `none` (default), `client` or `server`.
+    /// `--dry-run`: `none` (default), `client` or `server`
+    /// (`cmdutil.GetDryRunStrategy`).
     pub dry_run: String,
     /// `--list`: print the object's annotations instead of the change message.
     pub list: bool,
+    /// `--field-manager` (default `kubectl-annotate`, annotate.go:163).
+    pub field_manager: String,
 }
 
 /// `RunAnnotate` with the `--resource-version`, `--dry-run` and `--list` flags.
@@ -151,7 +156,7 @@ pub async fn execute_with(
     annotations: &[String],
     opts: &AnnotateOptions,
 ) -> Result<()> {
-    super::label::validate_dry_run(&opts.dry_run).map_err(anyhow::Error::msg)?;
+    let dry_run = super::label::validate_dry_run(&opts.dry_run).map_err(anyhow::Error::msg)?;
     let (new_annotations, remove) = parse_annotations(annotations).map_err(anyhow::Error::msg)?;
     // Validate (annotate.go:276): at least one update (unless --list), no
     // modify+remove clash.
@@ -167,7 +172,7 @@ pub async fn execute_with(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))
         .with_context(|| format!("Failed to get {}/{name}", target.print_name))?;
-    let local_only = opts.dry_run == "client" || opts.list;
+    let local_only = dry_run == "client" || opts.list;
     if !local_only && !opts.resource_version.is_empty() {
         // Clear it from the starting JSON so it is always in the patch
         // (annotate.go:338-345).
@@ -189,11 +194,10 @@ pub async fn execute_with(
         obj
     } else {
         let patch = create_merge_patch(&old, &obj);
-        let patch_path = if opts.dry_run == "server" {
-            format!("{path}?dryRun=All")
-        } else {
-            path
-        };
+        // resource.Helper.WithFieldManager (annotate.go:362) and dryRun=All for
+        // the server strategy; an explicit empty manager omits the parameter
+        // (helper.go:256).
+        let patch_path = super::label::patch_url(&path, dry_run == "server", &opts.field_manager);
         client
             .patch(&patch_path, &patch, "application/merge-patch+json")
             .await
@@ -206,7 +210,7 @@ pub async fn execute_with(
         }
         return Ok(());
     }
-    let suffix = match opts.dry_run.as_str() {
+    let suffix = match dry_run {
         "client" => " (dry run)",
         "server" => " (server dry run)",
         _ => "",

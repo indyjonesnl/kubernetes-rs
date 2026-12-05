@@ -849,12 +849,16 @@ enum Commands {
         resource_version: String,
 
         /// Must be "none", "server", or "client"
-        #[arg(long = "dry-run", default_value = "none")]
+        #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
         dry_run: String,
 
         /// If true, display the annotations for a given resource
         #[arg(long)]
         list: bool,
+
+        /// Name of the manager used to track field ownership
+        #[arg(long = "field-manager", default_value = "kubectl-annotate")]
+        field_manager: String,
     },
 
     /// Explain resource documentation
@@ -2020,6 +2024,7 @@ async fn main() -> Result<()> {
             resource_version,
             dry_run,
             list,
+            field_manager,
         } => {
             commands::annotate::execute_with(
                 &client,
@@ -2032,6 +2037,7 @@ async fn main() -> Result<()> {
                     resource_version,
                     dry_run,
                     list,
+                    field_manager,
                 },
             )
             .await?;

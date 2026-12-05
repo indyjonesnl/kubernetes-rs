@@ -53,6 +53,7 @@ mod post_start_hooks;
 mod prometheus_client;
 mod request_header_authentication;
 mod request_timeout;
+mod server_debug;
 mod ssa;
 mod ssa__merge;
 mod startup;

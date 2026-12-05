@@ -59,8 +59,8 @@ mod tests {
 
     #[test]
     fn test_parse_duration_raw_number() {
-        let d = parse_duration("60").unwrap();
-        assert_eq!(d, Duration::from_secs(60));
+        // Go time.ParseDuration: a bare number has no unit (missing unit).
+        assert!(parse_duration("60").is_err());
     }
 
     #[test]
@@ -273,5 +273,73 @@ mod tests {
             api_path, "batch-ns", resource_name, "my-job"
         );
         assert_eq!(path, "/apis/batch/v1/namespaces/batch-ns/jobs/my-job");
+    }
+
+    // wait_test.go TestWaitForCondition / jsonpath forms (`conditionFuncFor`).
+    #[test]
+    fn parse_for_forms() {
+        assert!(matches!(parse_for("delete").unwrap(), WaitFor::Delete));
+        assert!(matches!(parse_for("CREATE").unwrap(), WaitFor::Create));
+        match parse_for("condition=Ready=false").unwrap() {
+            WaitFor::Condition { name, status } => {
+                assert_eq!((name.as_str(), status.as_str()), ("Ready", "false"))
+            }
+            o => panic!("{o:?}"),
+        }
+        match parse_for("condition=Ready").unwrap() {
+            WaitFor::Condition { status, .. } => assert_eq!(status, "true"),
+            o => panic!("{o:?}"),
+        }
+        match parse_for("jsonpath={.status.phase}=Running").unwrap() {
+            WaitFor::JsonPath { expr, value } => {
+                assert_eq!(expr, "{.status.phase}");
+                assert_eq!(value.as_deref(), Some("Running"));
+            }
+            o => panic!("{o:?}"),
+        }
+        match parse_for("jsonpath={.status.loadBalancer.ingress}").unwrap() {
+            WaitFor::JsonPath { value, .. } => assert!(value.is_none()),
+            o => panic!("{o:?}"),
+        }
+        assert!(parse_for("bogus")
+            .unwrap_err()
+            .to_string()
+            .contains("unrecognized condition"));
+        assert!(parse_for("jsonpath={.a}=").is_err());
+    }
+
+    #[test]
+    fn split_jsonpath_input_keeps_double_equals() {
+        assert_eq!(
+            split_jsonpath_input("a.b.c====d.e.f===g.h.i==="),
+            vec!["a.b.c====d.e.f==", "g.h.i==", ""]
+        );
+    }
+
+    #[test]
+    fn named_condition_is_case_folded_and_generation_aware() {
+        let o = serde_json::json!({"metadata":{"generation":2},"status":{"conditions":[
+            {"type":"Ready","status":"True","observedGeneration":2}]}});
+        assert!(check_named_condition(&o, "ready", "TRUE"));
+        let stale = serde_json::json!({"metadata":{"generation":3},"status":{"conditions":[
+            {"type":"Ready","status":"True","observedGeneration":2}]}});
+        assert!(!check_named_condition(&stale, "Ready", "true"));
+    }
+
+    #[test]
+    fn jsonpath_condition_matches_value_and_rejects_multi() {
+        let mut j =
+            kubernetes_rs_kubectl::printers::jsonpath::JsonPath::new("t").allow_missing_keys(true);
+        j.parse("{.status.phase}").unwrap();
+        let o = serde_json::json!({"status":{"phase":"Running"}});
+        assert!(check_jsonpath(&j, &o, Some("Running")).unwrap());
+        assert!(!check_jsonpath(&j, &o, Some("Pending")).unwrap());
+        assert!(check_jsonpath(&j, &o, None).unwrap());
+        assert!(!check_jsonpath(&j, &serde_json::json!({}), None).unwrap());
+        let mut m =
+            kubernetes_rs_kubectl::printers::jsonpath::JsonPath::new("t").allow_missing_keys(true);
+        m.parse("{.items[*].a}").unwrap();
+        let two = serde_json::json!({"items":[{"a":1},{"a":2}]});
+        assert!(check_jsonpath(&m, &two, None).is_err());
     }
 }

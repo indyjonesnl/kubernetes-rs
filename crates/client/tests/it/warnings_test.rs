@@ -252,3 +252,74 @@ async fn response_warning_headers_reach_the_client_handler() {
         vec![(299, "v1 Foo is deprecated".to_string())]
     );
 }
+
+/// A one-response-per-connection server returning `status` with the given
+/// raw extra header lines.
+async fn spawn_warning_server(status: &'static str, headers: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{headers}content-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    url
+}
+
+/// `handleWarnings` runs for every response, whatever its status
+/// (request.go:842 is before the status switch), and for every `Warning`
+/// header line; the deduplicating writer counts distinct messages across
+/// requests.
+#[tokio::test]
+async fn warnings_on_error_responses_multiple_headers_and_dedupe() {
+    use kubernetes_rs_client::http::ApiClient;
+    let url = spawn_warning_server(
+        "404 Not Found",
+        "warning: 299 - \"first\"\r\nwarning: 299 - \"second\", 299 - \"first\"\r\n",
+    )
+    .await;
+    let buf = Buf::default();
+    let w = Arc::new(WarningWriter::new(
+        buf.clone(),
+        WarningWriterOptions {
+            deduplicate: true,
+            color: false,
+        },
+    ));
+    let c = ApiClient::new(&url, false, None)
+        .unwrap()
+        .with_warning_handler(w.clone());
+    assert!(c.get::<serde_json::Value>("/x").await.is_err());
+    assert!(c.get::<serde_json::Value>("/x").await.is_err());
+    assert_eq!(w.warning_count(), 2);
+    assert_eq!(
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap(),
+        "Warning: first\nWarning: second\n"
+    );
+}
+
+/// With no client handler the process default receives the warnings.
+#[tokio::test]
+async fn warnings_reach_the_default_handler_without_a_client_handler() {
+    use kubernetes_rs_client::http::ApiClient;
+    let url = spawn_warning_server("200 OK", "warning: 299 - \"via default\"\r\n").await;
+    let buf = Buf::default();
+    let w = Arc::new(WarningWriter::new(
+        buf.clone(),
+        WarningWriterOptions::default(),
+    ));
+    set_default_warning_handler(Some(w.clone()));
+    let c = ApiClient::new(&url, false, None).unwrap();
+    let _: serde_json::Value = c.get("/x").await.unwrap();
+    assert_eq!(w.warning_count(), 1);
+    set_default_warning_handler(Some(Arc::new(WarningLogger)));
+}

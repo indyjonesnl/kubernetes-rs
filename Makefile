@@ -41,13 +41,13 @@ build-dev: ## Build all Rust binaries in debug mode
 	@echo "$(GREEN)Building all binaries (debug mode)...$(NC)"
 	cargo build
 
-test: ## Run all tests
+test: ## Run all tests (cargo-nextest, mirrors CI)
 	@echo "$(GREEN)Running tests...$(NC)"
-	cargo test
+	cargo nextest run
 
-test-verbose: ## Run all tests with verbose output
+test-verbose: ## Run all tests with verbose output (serial, output not captured)
 	@echo "$(GREEN)Running tests (verbose)...$(NC)"
-	cargo test -- --nocapture
+	cargo nextest run -- --nocapture
 
 check: ## Run cargo check
 	@echo "$(GREEN)Running cargo check...$(NC)"

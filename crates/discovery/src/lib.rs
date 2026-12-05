@@ -1484,12 +1484,13 @@ pub fn resolve_kind_to_resource_scoped(
     kind: &str,
 ) -> Option<(String, bool)> {
     let resource = resolve_kind_to_resource(group, version, kind)?;
-    let namespaced = get_aggregated_resources_for_group_uncategorized(group, version)
+    // No scope in the discovery entry is a failed resolution (a RESTMapping
+    // always carries a scope), never a guessed namespaced.
+    let scope = get_aggregated_resources_for_group_uncategorized(group, version)
         .iter()
         .find(|r| r["resource"].as_str() == Some(resource.as_str()))
-        .map(|r| r["scope"].as_str() == Some("Namespaced"))
-        .unwrap_or(true);
-    Some((resource, namespaced))
+        .and_then(|r| r["scope"].as_str().map(str::to_string))?;
+    Some((resource, scope == "Namespaced"))
 }
 
 /// One `RegisterKindFor` call (installer.go:1127) for a built-in resource or

@@ -3121,29 +3121,38 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             .list("/registry/customresourcedefinitions/")
             .await
             .map_err(|e| e.to_string())?;
+        // Only an Established CRD is in discovery, under its acceptedNames
+        // (customresource_discovery_controller.go sync: skips CRDs that are
+        // not Established and uses `Status.AcceptedNames`).
         Ok(crds.iter().find_map(|crd| {
-            (crd.pointer("/spec/group").and_then(|v| v.as_str()) == Some(group)
-                && crd.pointer("/spec/names/kind").and_then(|v| v.as_str()) == Some(kind)
-                && crd
-                    .pointer("/spec/versions")
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|vs| {
-                        // Only a served version is discoverable.
-                        vs.iter().any(|v| {
-                            v.get("name").and_then(|n| n.as_str()) == Some(version)
-                                && v.get("served").and_then(|s| s.as_bool()).unwrap_or(true)
-                        })
-                    }))
-            .then(|| {
-                let plural = crd.pointer("/spec/names/plural")?.as_str()?;
-                let namespaced =
-                    crd.pointer("/spec/scope").and_then(|v| v.as_str()) != Some("Cluster");
-                Some((
-                    format!("{}_{}", group.replace('.', "_"), plural),
-                    namespaced,
-                ))
-            })
-            .flatten()
+            if !kubernetes_rs_discovery::crd_established(crd) {
+                return None;
+            }
+            let accepted = |k: &str| crd.pointer(&format!("/status/acceptedNames/{k}"));
+            if crd.pointer("/spec/group").and_then(|v| v.as_str()) != Some(group)
+                || accepted("kind").and_then(|v| v.as_str()) != Some(kind)
+            {
+                return None;
+            }
+            let served = crd
+                .pointer("/spec/versions")
+                .and_then(|v| v.as_array())
+                .is_some_and(|vs| {
+                    // Only a served version is discoverable.
+                    vs.iter().any(|v| {
+                        v.get("name").and_then(|n| n.as_str()) == Some(version)
+                            && v.get("served").and_then(|s| s.as_bool()).unwrap_or(true)
+                    })
+                });
+            if !served {
+                return None;
+            }
+            let plural = accepted("plural")?.as_str()?;
+            let namespaced = crd.pointer("/spec/scope").and_then(|v| v.as_str()) != Some("Cluster");
+            Some((
+                format!("{}_{}", group.replace('.', "_"), plural),
+                namespaced,
+            ))
         }))
     }
 
@@ -4348,6 +4357,21 @@ mod tests {
         param_ref: serde_json::Value,
         params: &[(&str, serde_json::Value)],
     ) -> Result<()> {
+        run_param_vap_with(
+            json!({"apiVersion": "v1", "kind": "ConfigMap"}),
+            None,
+            param_ref,
+            params,
+        )
+        .await
+    }
+
+    async fn run_param_vap_with(
+        param_kind: serde_json::Value,
+        failure_policy: Option<&str>,
+        param_ref: serde_json::Value,
+        params: &[(&str, serde_json::Value)],
+    ) -> Result<()> {
         let storage = Arc::new(MemoryStorage::new());
         let manager = AdmissionWebhookManager::new(storage.clone());
         storage
@@ -4358,7 +4382,8 @@ mod tests {
                     "kind": "ValidatingAdmissionPolicy",
                     "metadata": {"name": "p", "creationTimestamp": chrono::Utc::now().to_rfc3339()},
                     "spec": {
-                        "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
+                        "paramKind": param_kind,
+                        "failurePolicy": failure_policy,
                         "matchConstraints": {"resourceRules": [{
                             "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
@@ -5721,7 +5746,9 @@ mod tests {
             json!({"metadata": {"name": "widgets.example.com"},
                    "spec": {"group": "example.com", "scope": "Namespaced",
                             "names": {"kind": "Widget", "plural": "widgets"},
-                            "versions": versions}})
+                            "versions": versions},
+                   "status": {"acceptedNames": {"kind": "Widget", "plural": "widgets"},
+                              "conditions": [{"type": "Established", "status": "True"}]}})
         };
         storage
             .create(
@@ -5748,6 +5775,99 @@ mod tests {
         // served: false is not discoverable.
         assert_eq!(r("v0").await.unwrap(), None);
         assert_eq!(r("v9").await.unwrap(), None);
+    }
+
+    fn crd_fixture(scope: &str, established: bool, spec_plural: &str) -> Value {
+        json!({"metadata": {"name": "gadgets.example.com"},
+               "spec": {"group": "example.com", "scope": scope,
+                        "names": {"kind": "Gadget", "plural": spec_plural},
+                        "versions": [{"name": "v1", "served": true}]},
+               "status": {"acceptedNames": {"kind": "Gadget", "plural": "gadgets"},
+                          "conditions": if established {
+                              json!([{"type": "Established", "status": "True"}])
+                          } else { json!([]) }}})
+    }
+
+    /// Discovery lists only Established CRDs, under `status.acceptedNames`
+    /// (customresource_discovery_controller.go sync).
+    #[tokio::test]
+    async fn param_kind_crd_needs_established_and_uses_accepted_names() {
+        for (scope, established, spec_plural, want) in [
+            ("Namespaced", true, "gadgets", Some(true)),
+            ("Cluster", true, "gadgets", Some(false)),
+            // spec.names differs from the accepted names: acceptedNames wins.
+            ("Namespaced", true, "gadgetz", Some(true)),
+            ("Namespaced", false, "gadgets", None),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            storage
+                .create(
+                    "/registry/customresourcedefinitions/gadgets.example.com",
+                    &crd_fixture(scope, established, spec_plural),
+                )
+                .await
+                .unwrap();
+            let m = AdmissionWebhookManager::new(storage);
+            let got = m
+                .resolve_param_resource("example.com", "v1", "Gadget")
+                .await
+                .unwrap();
+            assert_eq!(
+                got,
+                want.map(|ns| ("example_com_gadgets".to_string(), ns)),
+                "{scope} established={established} specPlural={spec_plural}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn param_kind_builtin_scope_is_the_discovery_scope() {
+        let m = AdmissionWebhookManager::new(Arc::new(MemoryStorage::new()));
+        let ns = m
+            .resolve_param_resource("", "v1", "Namespace")
+            .await
+            .unwrap();
+        assert_eq!(ns.map(|r| r.1), Some(false));
+        let cm = m
+            .resolve_param_resource("", "v1", "ConfigMap")
+            .await
+            .unwrap();
+        assert_eq!(cm.map(|r| r.1), Some(true));
+    }
+
+    #[tokio::test]
+    async fn vap_param_ref_explicit_namespace_overrides_request_namespace() {
+        let storage_param = [("pc", param_cm("pc", "test", json!({})))];
+        // Params live in `default`; an explicit paramRef.namespace selects it.
+        assert!(run_param_vap(
+            json!({"name": "pc", "namespace": "default", "parameterNotFoundAction": "Deny"}),
+            &storage_param
+        )
+        .await
+        .is_ok());
+        // An explicit other namespace finds nothing: Deny.
+        assert!(run_param_vap(
+            json!({"name": "pc", "namespace": "other", "parameterNotFoundAction": "Deny"}),
+            &storage_param
+        )
+        .await
+        .is_err());
+    }
+
+    /// An unresolvable `paramKind` is a policy error, which `failurePolicy`
+    /// decides: Fail rejects, Ignore admits.
+    #[tokio::test]
+    async fn vap_unresolved_param_kind_follows_failure_policy() {
+        let kind = json!({"apiVersion": "example.com/v1", "kind": "Nope"});
+        let r = json!({"name": "x", "parameterNotFoundAction": "Deny"});
+        assert!(
+            run_param_vap_with(kind.clone(), Some("Fail"), r.clone(), &[])
+                .await
+                .is_err()
+        );
+        assert!(run_param_vap_with(kind, Some("Ignore"), r, &[])
+            .await
+            .is_ok());
     }
 
     #[tokio::test]

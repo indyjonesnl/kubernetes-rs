@@ -6,6 +6,10 @@
 use kubernetes_rs_client::warnings::*;
 use std::sync::{Arc, Mutex};
 
+/// Tests that replace the process-wide default handler hold this for their
+/// whole body, so concurrent tests do not see each other's handler.
+static DEFAULT_HANDLER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn wh(code: i32, text: &str) -> WarningHeader {
     WarningHeader {
         code,
@@ -202,6 +206,7 @@ fn warnings_handle_warnings_feeds_handler() {
 // TestDefaultWarningHandler: a default exists; it can be replaced and cleared.
 #[test]
 fn warnings_default_handler_set_and_clear() {
+    let _g = DEFAULT_HANDLER_LOCK.blocking_lock();
     assert!(get_default_warning_handler().is_some());
     let buf = Buf::default();
     let w = Arc::new(WarningWriter::new(
@@ -310,6 +315,7 @@ async fn warnings_on_error_responses_multiple_headers_and_dedupe() {
 /// With no client handler the process default receives the warnings.
 #[tokio::test]
 async fn warnings_reach_the_default_handler_without_a_client_handler() {
+    let _g = DEFAULT_HANDLER_LOCK.lock().await;
     use kubernetes_rs_client::http::ApiClient;
     let url = spawn_warning_server("200 OK", "warning: 299 - \"via default\"\r\n").await;
     let buf = Buf::default();

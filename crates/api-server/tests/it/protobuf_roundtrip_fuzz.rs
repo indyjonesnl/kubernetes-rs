@@ -379,7 +379,7 @@ fn resource_survives_protobuf_envelope_request_path() {
         );
 
         let envelope = k8s_envelope("v1", name, &raw);
-        let json_bytes = decode_k8s_protobuf_request_body(&envelope);
+        let json_bytes = decode_k8s_protobuf_request_body(&envelope).unwrap_or_default();
         let decoded: Value = match serde_json::from_slice(&json_bytes) {
             Ok(v) => v,
             Err(e) => {

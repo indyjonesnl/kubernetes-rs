@@ -225,6 +225,21 @@ impl UpstreamCompatArgs {
         kubernetes_rs_common::capabilities::setup(self.allow_privileged.unwrap_or(false));
     }
 
+    /// pflag `MarkDeprecated` output for flags that were explicitly set:
+    /// `Flag --x has been deprecated, <msg>` (spf13/pflag `flag.go` parseArgs).
+    /// Upstream: etcd.go:155 `fs.MarkDeprecated("default-watch-cache-size", ...)`.
+    pub fn deprecation_notices(&self) -> Vec<String> {
+        let mut notes = vec![];
+        if self.default_watch_cache_size.is_some() {
+            notes.push(
+                "Flag --default-watch-cache-size has been deprecated, watch caches are sized \
+                 automatically and this flag will be removed in a future version"
+                    .into(),
+            );
+        }
+        notes
+    }
+
     /// Notes for flags that were accepted but only partly honoured.
     pub fn partial_flags(&self) -> Vec<String> {
         let mut notes = vec![];
@@ -235,10 +250,16 @@ impl UpstreamCompatArgs {
                     .into(),
             );
         }
-        if self.watch_cache == Some(false) || !self.watch_cache_sizes.is_empty() {
+        // Only the disabling forms are unsupported; a non-zero size is dropped
+        // upstream too (etcd.go:447).
+        let zero_size = parse_watch_cache_sizes(&self.watch_cache_sizes)
+            .map(|m| m.values().any(|s| *s == 0))
+            .unwrap_or(false);
+        if self.watch_cache == Some(false) || zero_size {
             notes.push(
-                "--watch-cache=false and --watch-cache-sizes are parsed and validated but the \
-                  watch cache is not yet disabled per resource"
+                "--watch-cache=false (global disable) and --watch-cache-sizes=<resource>#0 \
+                  (per-resource disable) are parsed and validated but not effective: the watch \
+                  cache is not yet disabled (tracked in #3826)"
                     .into(),
             );
         }
@@ -490,6 +511,25 @@ mod tests {
         assert!(parse(&["--watch-cache-sizes=pods"])
             .apply_watch_cache()
             .is_err());
+        // Duplicate entries: last wins (map assignment, etcd.go:478).
+        let d = parse_watch_cache_sizes(&["pods#5".to_string(), "pods#7".to_string()]).unwrap();
+        assert_eq!(d["pods"], 7);
+        // Explicit --default-watch-cache-size prints the pflag deprecation.
+        assert!(parse(&[]).deprecation_notices().is_empty());
+        assert_eq!(
+            a.deprecation_notices(),
+            vec!["Flag --default-watch-cache-size has been deprecated, watch caches are sized automatically and this flag will be removed in a future version".to_string()]
+        );
+        // Global and per-resource disable are reported unsupported; a plain size is not.
+        let n = parse(&["--watch-cache=false"]).partial_flags();
+        assert!(n.len() == 1 && n[0].contains("--watch-cache=false") && n[0].contains("#0"));
+        assert_eq!(
+            parse(&["--watch-cache-sizes=pods#0"]).partial_flags().len(),
+            1
+        );
+        assert!(parse(&["--watch-cache-sizes=pods#10"])
+            .partial_flags()
+            .is_empty());
         // Not consulted when the cache is disabled (etcd.go:440).
         assert!(parse(&["--watch-cache=false", "--watch-cache-sizes=pods"])
             .apply_watch_cache()

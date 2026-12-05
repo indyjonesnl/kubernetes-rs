@@ -635,6 +635,10 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    // pflag prints `Flag --x has been deprecated, <msg>` to stderr at parse time.
+    for msg in args.upstream.deprecation_notices() {
+        eprintln!("{msg}");
+    }
     args.upstream.validate()?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.

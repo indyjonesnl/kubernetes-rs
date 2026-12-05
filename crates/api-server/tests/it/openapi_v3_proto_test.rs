@@ -267,3 +267,102 @@ async fn v2_spec_accept_negotiation_etag_and_406() {
         .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
 }
+
+const V2_PROTO_ACCEPT: &str = "application/com.github.proto-openapi.spec.v2@v1.0+protobuf";
+
+/// 406 carries `Vary: Accept` on v2 and v3 (`w.Header().Add("Vary","Accept")`
+/// precedes negotiation: handler/handler.go:148, handler3/handler.go:232).
+#[tokio::test]
+async fn openapi_406_carries_vary_accept() {
+    let router = spawn_router();
+    for path in ["/openapi/v2", "/openapi/v3/apis/apps/v1"] {
+        let (status, headers, ..) = router
+            .send_full("GET", path, None, Some("text/plain"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{path}");
+        assert_eq!(headers.get(header::VARY).unwrap(), "Accept", "{path}");
+    }
+}
+
+/// goautoneg.ParseAccept orders clauses by q-value, so the higher-q
+/// protobuf clause wins over json;q=0.1; `application/*` matches the first
+/// accepted entry (JSON) (handler3/handler.go:246-260).
+#[tokio::test]
+async fn openapi_accept_q_value_and_wildcard_subtype() {
+    let router = spawn_router();
+    for (path, proto_accept, proto_ct) in [
+        (
+            "/openapi/v2",
+            V2_PROTO_ACCEPT,
+            "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
+        ),
+        (
+            "/openapi/v3/apis/apps/v1",
+            V3_PROTO_ACCEPT,
+            "application/com.github.proto-openapi.spec.v3.v1.0+protobuf",
+        ),
+    ] {
+        let accept = format!("application/json;q=0.1, {proto_accept};q=0.9");
+        let (status, headers, ..) = router
+            .send_full("GET", path, None, Some(&accept), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), proto_ct);
+
+        let accept = format!("application/json;q=0.9, {proto_accept};q=0.1");
+        let (_, headers, ..) = router
+            .send_full("GET", path, None, Some(&accept), None)
+            .await;
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+
+        let (status, headers, ..) = router
+            .send_full("GET", path, None, Some("application/*"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+    }
+}
+
+/// `http.ServeContent` compares `If-None-Match` weakly, so `W/"etag"` is a
+/// 304; the v2 protobuf cache reuses the JSON ETag (handler/handler.go:96-97).
+#[tokio::test]
+async fn openapi_v2_weak_if_none_match_and_shared_etag() {
+    let router = spawn_router();
+    let etag_of = |accept: &'static str| {
+        let router = router.clone();
+        async move {
+            let (_, headers, ..) = router
+                .send_full("GET", "/openapi/v2", None, Some(accept), None)
+                .await;
+            headers
+                .get(header::ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let json_etag = etag_of("application/json").await;
+    let proto_etag = etag_of(V2_PROTO_ACCEPT).await;
+    assert_eq!(json_etag, proto_etag);
+
+    let weak = format!("W/{json_etag}");
+    for path in ["/openapi/v2", "/openapi/v3/apis/apps/v1"] {
+        let etag = if path == "/openapi/v2" {
+            weak.clone()
+        } else {
+            let (_, h, ..) = router.send_full("GET", path, None, None, None).await;
+            format!("W/{}", h.get(header::ETAG).unwrap().to_str().unwrap())
+        };
+        let (status, ..) = router
+            .send_with_headers("GET", path, &[("if-none-match", etag.as_str())], None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{path}");
+    }
+}

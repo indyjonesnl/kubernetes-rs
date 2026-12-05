@@ -753,7 +753,11 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
 /// is a 406 (handler3.HandleGroupVersion).
 fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Response {
     let Some(format) = negotiate_openapi(headers, &V3_FORMATS) else {
-        return axum::response::IntoResponse::into_response(StatusCode::NOT_ACCEPTABLE);
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
     };
     let json_bytes = serde_json::to_vec(spec_json).unwrap_or_default();
     // Both formats carry the ETag of the JSON (handler3 `pbCache` reuses the
@@ -1146,8 +1150,10 @@ pub async fn get_swagger_spec(
             },
         };
         if let Some(proto_bytes) = proto_bytes {
-            // The protobuf cache's own ETag (`computeETag` of the bytes).
-            let etag = crate::openapiv3_aggregator::compute_etag(&proto_bytes);
+            // The protobuf cache reuses the JSON ETag ("We can re-use the same
+            // etag as json because of the Vary header",
+            // kube-openapi handler/handler.go:96-97).
+            let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
             return serve_with_etag(&headers, V2_PROTO_CONTENT_TYPE, &etag, proto_bytes);
         }
     }

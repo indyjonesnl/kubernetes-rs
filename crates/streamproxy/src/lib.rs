@@ -1,5 +1,6 @@
 mod tls;
 pub mod tunnel;
+pub mod wsstream;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};

@@ -42,7 +42,7 @@ pub fn set_serving_tls_policy(policy: TlsPolicy) -> bool {
 
 /// `rustls::ServerConfig::builder()` honouring [`TlsPolicy`]; mirrors
 /// `middleware::secure_serving::serve::build_server_config`.
-fn server_builder(
+pub fn server_builder(
     policy: Option<&TlsPolicy>,
 ) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>> {
     let Some(policy) = policy else {

@@ -579,6 +579,94 @@ impl EtcdStorage {
     }
 }
 
+/// The key prefix with the trailing "/" `prepareKey` guarantees for a
+/// recursive list; continue-token start keys are relative to it.
+fn token_base(prefix: &str) -> String {
+    if prefix.ends_with('/') {
+        prefix.to_string()
+    } else {
+        format!("{prefix}/")
+    }
+}
+
+/// One key/value from a ranged read, detached from the etcd response so the
+/// page assembly in [`build_list_page`] is testable without an etcd.
+#[doc(hidden)]
+pub struct RawKv {
+    pub key: String,
+    pub value: String,
+    pub mod_revision: i64,
+}
+
+/// Assembles one `list_paginated` page from a ranged read. Ports the
+/// per-response part of `etcd3/store.go` `GetList`:
+///
+/// * `len(getResp.Kvs) == 0 && hasMore` is an error (store.go:805-807);
+/// * a value that fails to decode aborts the LIST with that error
+///   (`defaultListErrorAggregatorFactory` -> `abortOnFirstError`,
+///   store.go:131-146, 835-839); the decode error is still recorded first
+///   (`recordDecodeError`, store.go:847). The
+///   `AllowUnsafeMalformedObjectDeletion` aggregator (`corruptObjErrAggregator`)
+///   is not ported in this repo, so only the default applies;
+/// * the continue token is issued only when `hasMore` (`PrepareContinueToken`).
+#[doc(hidden)]
+pub fn build_list_page<T>(
+    prefix: &str,
+    raw: Vec<RawKv>,
+    more: bool,
+    page_rv: i64,
+) -> Result<(Vec<T>, Option<String>)>
+where
+    T: DeserializeOwned,
+{
+    if raw.is_empty() && more {
+        return Err(Error::Storage(
+            "no results were found, but etcd indicated there were more values remaining"
+                .to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut num_evald = 0usize;
+    let mut result = Ok(());
+    for kv in &raw {
+        let decoded = crate::latency::tracked_decode(|| {
+            serde_json::from_str::<T>(&EtcdStorage::inject_resource_version(
+                &kv.value,
+                kv.mod_revision,
+            ))
+        });
+        match decoded {
+            Ok(v) => {
+                out.push(v);
+                num_evald += 1;
+            }
+            Err(e) => {
+                crate::metrics::record_decode_error_for_key(&kv.key);
+                error!("Failed to deserialize value at {}: {}", kv.key, e);
+                result = Err(Error::Serialization(e));
+                break;
+            }
+        }
+    }
+    // Metrics are recorded even in error cases (store.go:782-786).
+    crate::metrics::record_list_for_key(prefix, raw.len(), num_evald, out.len());
+    result?;
+    let next = match (more, raw.last()) {
+        (true, Some(last)) => {
+            // `EncodeContinue(lastKey+"\x00", keyPrefix, rv)` (continue.go:84).
+            let base = token_base(prefix);
+            let rel = last.key.strip_prefix(&base).ok_or_else(|| {
+                Error::Storage(
+                    "unable to encode next field: the key and key prefix do not match".to_string(),
+                )
+            })?;
+            Some(crate::encode_default_token(&format!("{rel}\0"), page_rv))
+        }
+        _ => None,
+    };
+    Ok((out, next))
+}
+
 #[async_trait]
 impl Storage for EtcdStorage {
     async fn create<T>(&self, key: &str, value: &T) -> Result<T>
@@ -895,13 +983,12 @@ impl Storage for EtcdStorage {
     /// * the continue token carries the last key returned and the revision of
     ///   the first page (`withRev`, taken from the read's own response header
     ///   `getResp.Header.Revision`); the next page starts at
-    ///   `lastKey + "\x00"` (`continueKey`) and reads at that revision;
+    ///   `keyPrefix + start` (`continueKey`; `start` already ends in "\x00") and reads at that revision;
     /// * `hasMore` is `getResp.More`: only then is a continue token issued;
     /// * a pinned read below the compaction point is the resumable 410
     ///   (`handleCompactedErrorForPaging`, etcd3/errors.go);
-    /// * the continue key must lie within the prefix's range
-    ///   (`ValidateListOptions` / `PrepareKey`: "continue key is not in
-    ///   range").
+    /// * the token's start key is relative to the prefix and path-cleaned by
+    ///   `decode_default_token` (`DecodeContinue`), so it cannot leave the range.
     async fn list_paginated<T>(
         &self,
         prefix: &str,
@@ -922,13 +1009,13 @@ impl Storage for EtcdStorage {
             let mut start: Vec<u8> = prefix.as_bytes().to_vec();
             let mut pinned: Option<i64> = None;
             if let Some(d) = &decoded {
-                if !d.start_key.starts_with(prefix) {
-                    return Err(Error::InvalidResource(
-                        "continue key is not in range".to_string(),
-                    ));
-                }
-                start = d.start_key.as_bytes().to_vec();
-                start.push(0);
+                // `DecodeContinue` (continue.go:51) returns `keyPrefix +
+                // cleaned[1:]`: the token's start key is relative to the key
+                // prefix and path-cleaned, so it cannot range outside it. The
+                // start key already carries the trailing "\x00" that
+                // `PrepareContinueToken` appended (`lastKey + "\x00"`).
+                start = token_base(prefix).into_bytes();
+                start.extend_from_slice(d.start_key.as_bytes());
                 pinned = d.compacted_at.filter(|rv| *rv > 0);
                 if let Some(rv) = pinned {
                     if self.is_revision_compacted(rv).await.unwrap_or(false) {
@@ -962,43 +1049,25 @@ impl Storage for EtcdStorage {
                 .unwrap_or(0);
 
             let kvs = resp.kvs();
-            let mut out = Vec::with_capacity(kvs.len());
-            let mut num_evald = 0usize;
+            let mut raw = Vec::with_capacity(kvs.len());
             for kv in kvs {
-                let key_str = kv
+                let key = kv
                     .key_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
-                let json = kv
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?
+                    .to_string();
+                let value = kv
                     .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?
+                    .to_string();
                 let mod_revision = kv.mod_revision();
-                self.sizes.update_key(key_str, json.len(), mod_revision);
-                let decoded_item = crate::latency::tracked_decode(|| {
-                    serde_json::from_str::<T>(&Self::inject_resource_version(json, mod_revision))
+                self.sizes.update_key(&key, value.len(), mod_revision);
+                raw.push(RawKv {
+                    key,
+                    value,
+                    mod_revision,
                 });
-                match decoded_item {
-                    Ok(v) => {
-                        out.push(v);
-                        num_evald += 1;
-                    }
-                    Err(e) => {
-                        crate::metrics::record_decode_error_for_key(key_str);
-                        error!("Failed to deserialize value at {}: {}", key_str, e);
-                    }
-                }
             }
-            crate::metrics::record_list_for_key(prefix, kvs.len(), num_evald, out.len());
-
-            let next = match (resp.more(), kvs.last()) {
-                (true, Some(last)) => {
-                    let last_key = last
-                        .key_str()
-                        .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
-                    Some(crate::encode_default_token(last_key, page_rv))
-                }
-                _ => None,
-            };
-            Ok((out, next))
+            build_list_page::<T>(prefix, raw, resp.more(), page_rv)
         })
         .await
     }

@@ -11,8 +11,7 @@ use testcontainers::{
     GenericImage, ImageExt, TestcontainersError,
 };
 
-#[tokio::test]
-async fn etcd_native_pagination_is_pinned_and_bounded() {
+async fn start_etcd() -> Option<(testcontainers::ContainerAsync<GenericImage>, String)> {
     let result = GenericImage::new("quay.io/coreos/etcd", "v3.5.17")
         .with_exposed_port(2379.tcp())
         .with_wait_for(WaitFor::message_on_stderr("ready to serve client requests"))
@@ -23,21 +22,44 @@ async fn etcd_native_pagination_is_pinned_and_bounded() {
         ])
         .start()
         .await;
-    let container = match result {
-        Ok(c) => c,
+    match result {
+        Ok(c) => {
+            let port = c.get_host_port_ipv4(2379.tcp()).await.unwrap();
+            Some((c, format!("http://127.0.0.1:{port}")))
+        }
         Err(TestcontainersError::Client(testcontainers::core::client::ClientError::Init(e))) => {
             if std::env::var("STORAGE_CONTRACT_REQUIRE_DOCKER").as_deref() == Ok("1") {
                 panic!("Docker unavailable ({e}) but STORAGE_CONTRACT_REQUIRE_DOCKER=1");
             }
             eprintln!("skipping etcd list_paginated test: Docker unavailable ({e})");
-            return;
+            None
         }
         Err(e) => panic!("failed to start etcd: {e}"),
+    }
+}
+
+fn name(v: &Value) -> String {
+    v["metadata"]["name"].as_str().unwrap().to_string()
+}
+
+async fn seed(storage: &EtcdStorage, prefix: &str, n: usize) {
+    for i in 0..n {
+        storage
+            .create(
+                &format!("{prefix}ns/o{i}"),
+                &json!({"metadata": {"name": format!("o{i}"), "namespace": "ns"}}),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn etcd_native_pagination_is_pinned_and_bounded() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
     };
-    let port = container.get_host_port_ipv4(2379.tcp()).await.unwrap();
-    let storage = EtcdStorage::new(vec![format!("http://127.0.0.1:{port}")])
-        .await
-        .unwrap();
+    let storage = EtcdStorage::new(vec![url]).await.unwrap();
 
     for i in 0..5 {
         storage
@@ -88,10 +110,135 @@ async fn etcd_native_pagination_is_pinned_and_bounded() {
     }
     assert_eq!(names, ["o0", "o1", "o2", "o3", "o4"]);
 
-    // A continue key outside the requested range is rejected.
-    let bad = kubernetes_rs_storage::encode_default_token("/registry/other/x", 1);
+    // A start key that climbs out of the prefix is rejected by
+    // `DecodeContinue` (path.Clean check); a clean one is always read under
+    // the prefix, never outside it.
+    let bad = kubernetes_rs_storage::encode_default_token("../other/x", 1);
     assert!(storage
         .list_paginated::<Value>("/registry/pg/", 2, Some(&bad))
         .await
         .is_err());
+}
+
+/// `GetList`: `hasMore` is `len(Kvs) < Count`, so a page that exactly drains
+/// the range carries no continue token; `limit == 0` is the unlimited read.
+#[tokio::test]
+async fn etcd_exact_limit_has_no_token_and_zero_limit_is_unlimited() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url]).await.unwrap();
+    seed(&storage, "/registry/ex/", 4).await;
+
+    let (p, t): (Vec<Value>, _) = storage
+        .list_paginated("/registry/ex/", 4, None)
+        .await
+        .unwrap();
+    assert_eq!(p.len(), 4);
+    assert!(t.is_none(), "limit == remaining must not issue a token");
+
+    let (p1, t1): (Vec<Value>, _) = storage
+        .list_paginated("/registry/ex/", 2, None)
+        .await
+        .unwrap();
+    assert_eq!(p1.len(), 2);
+    let (p2, t2): (Vec<Value>, _) = storage
+        .list_paginated("/registry/ex/", 2, Some(&t1.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(p2.len(), 2);
+    assert!(
+        t2.is_none(),
+        "last exactly-full page must not issue a token"
+    );
+
+    let (all, t): (Vec<Value>, _) = storage
+        .list_paginated("/registry/ex/", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(t.is_none());
+}
+
+/// `GetList` aborts on the first undecodable value
+/// (`defaultListErrorAggregatorFactory`); it must not return a partial list.
+#[tokio::test]
+async fn etcd_malformed_object_fails_the_list() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    seed(&storage, "/registry/bad/", 2).await;
+    let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
+    raw.put("/registry/bad/ns/zz", "not json", None)
+        .await
+        .unwrap();
+    let r = storage
+        .list_paginated::<Value>("/registry/bad/", 10, None)
+        .await;
+    assert!(
+        matches!(r, Err(kubernetes_rs_common::Error::Serialization(_))),
+        "{r:?}"
+    );
+}
+
+/// A pinned continue whose revision was compacted is the resumable 410
+/// (`handleCompactedErrorForPaging`); resuming with its `rv = -1` token reads
+/// at the current revision and completes the walk.
+#[tokio::test]
+async fn etcd_compaction_between_pages_is_resumable() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    seed(&storage, "/registry/cp/", 5).await;
+
+    let (p1, t1): (Vec<Value>, _) = storage
+        .list_paginated("/registry/cp/", 2, None)
+        .await
+        .unwrap();
+    assert_eq!(p1.len(), 2);
+    let t1 = t1.unwrap();
+
+    // Advance the revision, then compact past page 1's pin.
+    storage
+        .create(
+            "/registry/cp/ns/o9",
+            &json!({"metadata": {"name": "o9", "namespace": "ns"}}),
+        )
+        .await
+        .unwrap();
+    let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
+    let head = raw
+        .get("/registry/cp/", None)
+        .await
+        .unwrap()
+        .header()
+        .unwrap()
+        .revision();
+    raw.compact(head, None).await.unwrap();
+
+    let err = storage
+        .list_paginated::<Value>("/registry/cp/", 2, Some(&t1))
+        .await
+        .unwrap_err();
+    let token = match err {
+        kubernetes_rs_common::Error::GoneWithContinue { continue_token, .. } => continue_token,
+        other => panic!("expected GoneWithContinue, got {other:?}"),
+    };
+    let d = kubernetes_rs_storage::decode_default_token(&token).unwrap();
+    assert_eq!(d.compacted_at, Some(-1));
+    assert_eq!(d.start_key, "ns/o1\0");
+
+    let mut names: Vec<String> = p1.iter().map(name).collect();
+    let mut tok = Some(token);
+    while let Some(t) = tok {
+        let (p, n): (Vec<Value>, _) = storage
+            .list_paginated("/registry/cp/", 2, Some(&t))
+            .await
+            .unwrap();
+        names.extend(p.iter().map(name));
+        tok = n;
+    }
+    assert_eq!(names, ["o0", "o1", "o2", "o3", "o4", "o9"]);
 }

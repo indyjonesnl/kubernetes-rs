@@ -49,9 +49,14 @@ fn is_known_system_priority_class(
 }
 
 /// Validate a `PriorityClass` on create. Mirrors upstream `ValidatePriorityClass`
-/// minus ObjectMeta.
+/// (`pkg/apis/scheduling/validation/validation.go:37`).
 pub fn validate_priority_class(pc: &PriorityClass) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
+    let mut errs: ErrorList = crate::validation::objectmeta::validate_object_meta(
+        &pc.metadata,
+        false,
+        crate::validation::objectmeta::name_is_dns_subdomain,
+        &Path::new("metadata"),
+    );
     let global_default = pc.global_default.unwrap_or(false);
 
     if pc.metadata.name.starts_with(SYSTEM_PRIORITY_CLASS_PREFIX) {
@@ -96,7 +101,11 @@ pub fn validate_priority_class(pc: &PriorityClass) -> ErrorList {
 /// (Upstream does NOT re-run the create validation here — only the metadata
 /// update + these two immutability checks.)
 pub fn validate_priority_class_update(new: &PriorityClass, old: &PriorityClass) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
+    let mut errs: ErrorList = crate::validation::objectmeta::validate_object_meta_update(
+        &new.metadata,
+        &old.metadata,
+        &Path::new("metadata"),
+    );
     if new.value != old.value {
         errs.push(Error::forbidden(
             &Path::new("value"),

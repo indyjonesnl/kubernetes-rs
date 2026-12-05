@@ -435,13 +435,13 @@ impl<S: AuthzStorage> RBACAuthorizer<S> {
                 .get::<Role>(&reference.name, Some(namespace))
                 .await
                 .map(|role| role.rules)
-                .map_err(|error| error.to_string()),
+                .map_err(|error| lister_error(error, "role", &reference.name)),
             "ClusterRole" => self
                 .storage
                 .get::<ClusterRole>(&reference.name, None)
                 .await
                 .map(|role| role.rules)
-                .map_err(|error| error.to_string()),
+                .map_err(|error| lister_error(error, "clusterrole", &reference.name)),
             _ => Err(format!(
                 "unsupported role reference kind: {}",
                 quoted(&reference.kind)
@@ -456,66 +456,84 @@ impl<S: AuthzStorage> RBACAuthorizer<S> {
 
     /// Check if a single policy rule allows the requested action
     pub fn rule_allows(&self, rule: &PolicyRule, attrs: &RequestAttributes) -> bool {
-        // Check verb
-        if !rule.verbs.contains(&attrs.verb) && !rule.verbs.contains(&"*".to_string()) {
-            return false;
-        }
-
-        // Handle non-resource requests
-        if attrs.is_non_resource_request {
-            if let Some(ref non_resource_urls) = rule.non_resource_urls {
-                if let Some(ref path) = attrs.path {
-                    // Check if the path matches any of the non-resource URLs
-                    return non_resource_urls
-                        .iter()
-                        .any(|url| url == "*" || url == path || path.starts_with(url));
-                }
-            }
-            return false;
-        }
-
-        // Check API group
-        if let Some(ref api_groups) = rule.api_groups {
-            if !api_groups.contains(&attrs.api_group) && !api_groups.contains(&"*".to_string()) {
-                return false;
-            }
-        }
-
-        // Check resource + subresource, mirroring upstream
-        // `pkg/apis/rbac/v1` `resourceMatches`: `*` matches all; an exact rule
-        // resource matches the COMBINED `resource/subresource` (or the bare
-        // resource when there is no subresource); and `*/subresource` matches
-        // that subresource on any resource. A rule on the bare resource does
-        // NOT grant its subresources — so e.g. `system:kube-scheduler`'s
-        // `create` on `pods/binding` requires the rule to name `pods/binding`,
-        // and a request for resource=pods subresource=binding must be tested as
-        // `pods/binding`, not `pods` (otherwise the scheduler's Bind is denied
-        // and no pod is ever scheduled against a swapped api-server — #1667).
-        if let Some(ref resources) = rule.resources {
-            let sub = attrs.subresource.as_deref().filter(|s| !s.is_empty());
-            let combined = match sub {
-                Some(s) => format!("{}/{}", attrs.resource, s),
-                None => attrs.resource.clone(),
-            };
-            let matched = resources.iter().any(|r| {
-                r == "*" || *r == combined || matches!(sub, Some(s) if *r == format!("*/{s}"))
-            });
-            if !matched {
-                return false;
-            }
-        }
-
-        // Check resource name if specified
-        if let Some(ref name) = attrs.name {
-            if let Some(ref resource_names) = rule.resource_names {
-                if !resource_names.contains(name) && !resource_names.contains(&"*".to_string()) {
-                    return false;
-                }
-            }
-        }
-
-        true
+        rule_allows(rule, attrs)
     }
+}
+
+/// The error an informer lister returns for a missing role: the apiserver
+/// wires `rbaclisters` getters (plugin/pkg/auth/authorizer/rbac/rbac.go:195-228),
+/// whose `NotFound` reads `role.rbac.authorization.k8s.io "x" not found`
+/// (`errors.NewNotFound(v1.Resource("role"), name)`). Any other storage
+/// error passes through.
+fn lister_error(error: crate::error::Error, resource: &str, name: &str) -> String {
+    match error {
+        crate::error::Error::NotFound(_) => {
+            format!(
+                "{resource}.rbac.authorization.k8s.io {} not found",
+                quoted(name)
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Upstream `RuleAllows` (plugin/pkg/auth/authorizer/rbac/rbac.go:178-193)
+/// over `VerbMatches`, `APIGroupMatches`, `ResourceMatches`,
+/// `ResourceNameMatches` and `NonResourceURLMatches`
+/// (pkg/apis/rbac/v1/evaluation_helpers.go:25-117).
+///
+/// Every list is "any element matches": an absent or empty `apiGroups` or
+/// `resources` matches nothing; `*` is a wildcard for verbs, groups,
+/// resources and non-resource URLs but not for `resourceNames`.
+pub fn rule_allows(rule: &PolicyRule, attrs: &RequestAttributes) -> bool {
+    let verb_matches = rule.verbs.iter().any(|v| v == "*" || *v == attrs.verb);
+    if attrs.is_non_resource_request {
+        let path = attrs.path.as_deref().unwrap_or("");
+        return verb_matches && non_resource_url_matches(rule, path);
+    }
+    let subresource = attrs.subresource.as_deref().unwrap_or("");
+    let combined = if subresource.is_empty() {
+        attrs.resource.clone()
+    } else {
+        format!("{}/{}", attrs.resource, subresource)
+    };
+    verb_matches
+        && rule
+            .api_groups
+            .iter()
+            .flatten()
+            .any(|g| g == "*" || *g == attrs.api_group)
+        && resource_matches(rule, &combined, subresource)
+        && resource_name_matches(rule, attrs.name.as_deref().unwrap_or(""))
+}
+
+/// `ResourceMatches`.
+fn resource_matches(rule: &PolicyRule, combined: &str, subresource: &str) -> bool {
+    rule.resources.iter().flatten().any(|r| {
+        r == "*"
+            || r == combined
+            || (!subresource.is_empty()
+                && r.len() == subresource.len() + 2
+                && r.starts_with("*/")
+                && r.ends_with(subresource))
+    })
+}
+
+/// `ResourceNameMatches`: no names means no restriction; `*` is literal.
+fn resource_name_matches(rule: &PolicyRule, name: &str) -> bool {
+    match &rule.resource_names {
+        None => true,
+        Some(names) if names.is_empty() => true,
+        Some(names) => names.iter().any(|n| n == name),
+    }
+}
+
+/// `NonResourceURLMatches`: exact, `*`, or a trailing-`*` prefix
+/// (`strings.TrimRight(ruleURL, "*")` strips every trailing star).
+fn non_resource_url_matches(rule: &PolicyRule, url: &str) -> bool {
+    rule.non_resource_urls.iter().flatten().any(|r| {
+        r == "*" || r == url || (r.ends_with('*') && url.starts_with(r.trim_end_matches('*')))
+    })
 }
 
 #[async_trait]

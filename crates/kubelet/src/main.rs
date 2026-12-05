@@ -714,6 +714,17 @@ async fn main() -> Result<()> {
 
     // Create kubelet before starting the API server so /healthz can read
     // the live sync-loop monitor.
+    // `parseResourceList` (cmd/kubelet/app/server.go:1326) fails startup on an
+    // unreservable resource or an unparseable/negative quantity.
+    for reserved in [
+        config_file
+            .as_ref()
+            .and_then(|c| c.system_reserved.as_ref()),
+        config_file.as_ref().and_then(|c| c.kube_reserved.as_ref()),
+    ] {
+        kubernetes_rs_kubelet::reservation::parse_resource_list(reserved)
+            .map_err(|e| anyhow::anyhow!("invalid node reservation: {e}"))?;
+    }
     let kubelet = Arc::new(
         Kubelet::new_with_eviction(
             runtime_config.node_name.clone(),
@@ -747,6 +758,10 @@ async fn main() -> Result<()> {
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
+        .with_node_reserved(
+            config_file.as_ref().and_then(|c| c.system_reserved.clone()),
+            config_file.as_ref().and_then(|c| c.kube_reserved.clone()),
+        )
         .with_volume_stats_agg_period(volume_stats_agg_period)
         .with_node_status_max_images(node_status_max_images)
         .with_shutdown_grace_periods(

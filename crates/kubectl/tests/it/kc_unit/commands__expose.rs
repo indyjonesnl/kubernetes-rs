@@ -552,4 +552,16 @@ mod expose_extras {
             "unknown session affinity: Sticky"
         );
     }
+
+    #[test]
+    fn test_resolve_port_headless_allows_zero_ports() {
+        // expose.go:336-352
+        assert_eq!(resolve_port(None, &[], true).unwrap(), None);
+        assert!(resolve_port(None, &[], false)
+            .unwrap_err()
+            .to_string()
+            .contains("couldn't find port"));
+        assert_eq!(resolve_port(Some(8080), &[], true).unwrap(), Some(8080));
+        assert_eq!(resolve_port(None, &[80], false).unwrap(), Some(80));
+    }
 }

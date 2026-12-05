@@ -99,6 +99,29 @@ pub fn extract_ports(resource: &Value) -> Vec<i32> {
     ports
 }
 
+/// Port selection from `--port` or the introspected container ports.
+/// `None` means a headless Service with no ports (expose.go:336-352).
+pub fn resolve_port(port: Option<i32>, detected: &[i32], headless: bool) -> Result<Option<i32>> {
+    if let Some(p) = port {
+        return Ok(Some(p));
+    }
+    match detected.len() {
+        0 if headless => Ok(None),
+        0 => anyhow::bail!(
+            "couldn't find port via --port flag or introspection; use --port to specify"
+        ),
+        1 => Ok(Some(detected[0])),
+        _ => anyhow::bail!(
+            "resource has multiple ports ({}); use --port to specify which one",
+            detected
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 /// Build a Service JSON object from the given parameters.
 pub fn build_service(
     name: &str,
@@ -272,27 +295,10 @@ pub async fn execute_with(
             .unwrap_or_default(),
     };
 
-    // 3. Determine the port
-    let port = match port {
-        Some(p) => p,
-        None => {
-            let ports = extract_ports(&resource);
-            match ports.len() {
-                0 => anyhow::bail!(
-                    "couldn't find port via --port flag or introspection; use --port to specify"
-                ),
-                1 => ports[0],
-                _ => anyhow::bail!(
-                    "resource has multiple ports ({}); use --port to specify which one",
-                    ports
-                        .iter()
-                        .map(|p| p.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            }
-        }
-    };
+    // 3. Determine the port (expose.go:336-352: zero introspected ports are
+    // only an error when the Service is not headless, `--cluster-ip=None`)
+    let headless = extras.cluster_ip.as_deref() == Some("None");
+    let port = resolve_port(port, &extract_ports(&resource), headless)?;
 
     // 4. Service name defaults to the resource name
     let service_name = name.unwrap_or(resource_name);
@@ -302,11 +308,15 @@ pub async fn execute_with(
         service_name,
         namespace,
         &selector,
-        port,
+        port.unwrap_or(0),
         target_port,
         protocol,
         service_type,
     );
+    if port.is_none() {
+        // Headless Service with no ports (service.go:115-139 `isHeadlessService`).
+        service["spec"]["ports"] = json!([]);
+    }
     apply_extras(&mut service, Some(&labels), extras).map_err(anyhow::Error::msg)?;
 
     // 6. POST the Service to the API server

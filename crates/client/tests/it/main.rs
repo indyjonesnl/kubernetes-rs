@@ -29,5 +29,6 @@ mod urlbackoff_test;
 mod user_agent_test;
 mod warnings_test;
 mod watch_test;
+mod watch_until_test;
 mod with_retry_http_test;
 mod with_retry_test;

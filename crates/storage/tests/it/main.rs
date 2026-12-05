@@ -9,6 +9,7 @@
 //! reintroduces a separate binary, which is what this layout avoids.
 mod apply_direct_backend_fieldmanager;
 mod continue_token_test;
+mod etcd_list_paginated;
 mod etcd_unix_socket;
 mod event_bus_integration;
 mod patch_status_direct_backend;

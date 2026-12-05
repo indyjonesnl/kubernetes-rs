@@ -20,9 +20,11 @@ pub mod metadata;
 pub mod metrics;
 pub mod preconditions;
 pub mod ratelimiter;
+pub mod readiness;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
+pub mod transform;
 pub mod workqueue;
 pub mod workqueue_metrics;
 
@@ -40,11 +42,15 @@ pub use event_recorder::{EventDetails, EventRecorder};
 // Re-export work queue types
 pub use workqueue::{extract_key, WorkQueue, WorkQueueConfig, RECONCILE_ALL_SENTINEL};
 
+// Re-export the etcd TLS client configuration type.
+pub use etcd::EtcdTlsConfig;
+
 // Re-export RhinoStorage when sqlite or redis features are enabled
 #[cfg(feature = "sqlite")]
-pub type RhinoStorage = rhino::RhinoStorage<::rhino::SqliteBackend>;
+pub type RhinoStorage = rhino::RhinoStorage<transform::TransformingBackend<::rhino::SqliteBackend>>;
 #[cfg(feature = "redis")]
-pub type RhinoRedisStorage = rhino::RhinoStorage<::rhino::RedisBackend>;
+pub type RhinoRedisStorage =
+    rhino::RhinoStorage<transform::TransformingBackend<::rhino::RedisBackend>>;
 
 /// Storage trait for persisting Kubernetes resources
 #[async_trait]
@@ -651,6 +657,19 @@ pub trait Storage: Send + Sync {
     /// Check if a revision has been compacted (no longer available)
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool>;
 
+    /// `etcd3ProberMonitor.Probe` (storagebackend/factory/etcd3.go:257-270):
+    /// one `Get` of `/<prefix>/health`, `/registry/health` here, wrapping a
+    /// failure as "error getting data from etcd". The key does not exist, and
+    /// a missing key is a successful etcd `Get`, so `NotFound` is a pass. The
+    /// timeout and rate limit of the `etcd` / `etcd-readiness` checks are
+    /// applied by [`readiness::ReadinessCheck`].
+    async fn readiness_check(&self) -> Result<()> {
+        match self.get::<serde_json::Value>("/registry/health").await {
+            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+            Err(e) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
+        }
+    }
+
     /// `storage.Interface.Stats` (storage/interfaces.go): the object count and
     /// estimated average object size under `prefix`.
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
@@ -1240,6 +1259,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).is_revision_compacted(revision).await
     }
 
+    async fn readiness_check(&self) -> Result<()> {
+        (**self).readiness_check().await
+    }
+
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
         (**self).stats(prefix).await
     }
@@ -1251,6 +1274,9 @@ pub enum StorageConfig {
     Etcd {
         /// Etcd endpoint URLs (e.g. `["http://localhost:2379"]`).
         endpoints: Vec<String>,
+        /// Client TLS configuration from `--etcd-certfile` / `--etcd-keyfile` /
+        /// `--etcd-cafile`; `None` connects without TLS.
+        tls: Option<etcd::EtcdTlsConfig>,
     },
     /// Use an embedded SQLite database via rhino (requires `sqlite` feature).
     #[cfg(feature = "sqlite")]
@@ -1321,23 +1347,50 @@ impl StorageBackend {
         config: StorageConfig,
         etcd_compaction_interval: std::time::Duration,
     ) -> Result<Self> {
+        Self::new_with_options(config, etcd_compaction_interval, None).await
+    }
+
+    /// [`StorageBackend::new_with_etcd_compaction_interval`] plus the value
+    /// transformers for encryption at rest (`--encryption-provider-config`).
+    /// Only the SQLite and Redis backends apply them; the etcd backend refuses
+    /// them rather than store plaintext the operator asked to encrypt.
+    pub async fn new_with_options(
+        config: StorageConfig,
+        etcd_compaction_interval: std::time::Duration,
+        transformers: Option<transform::TransformerHandle>,
+    ) -> Result<Self> {
+        if transformers.is_some() && matches!(config, StorageConfig::Etcd { .. }) {
+            return Err(Error::Storage(
+                "--encryption-provider-config is not supported with the etcd storage backend yet"
+                    .into(),
+            ));
+        }
         match config {
-            StorageConfig::Etcd { endpoints } => {
+            StorageConfig::Etcd { endpoints, tls } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
                     endpoints,
                     etcd_compaction_interval,
+                    tls,
                 )
                 .await?;
                 Ok(StorageBackend::Etcd(storage))
             }
             #[cfg(feature = "sqlite")]
             StorageConfig::Sqlite { path } => {
-                let storage = RhinoStorage::new(&path).await?;
+                let storage = match transformers {
+                    Some(handle) => RhinoStorage::with_transformers(&path, handle).await?,
+                    None => RhinoStorage::new(&path).await?,
+                };
                 Ok(StorageBackend::Sqlite(storage))
             }
             #[cfg(feature = "redis")]
             StorageConfig::Redis { url } => {
-                let storage = RhinoRedisStorage::new_redis(&url).await?;
+                let storage = match transformers {
+                    Some(handle) => {
+                        RhinoRedisStorage::new_redis_with_transformers(&url, handle).await?
+                    }
+                    None => RhinoRedisStorage::new_redis(&url).await?,
+                };
                 Ok(StorageBackend::Redis(storage))
             }
         }

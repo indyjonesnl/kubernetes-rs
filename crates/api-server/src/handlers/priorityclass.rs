@@ -190,7 +190,15 @@ pub async fn list(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut priority_classes, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut priority_classes,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "scheduling.k8s.io",
+            "v1",
+            "PriorityClass",
+        ),
+    )?;
 
     let mut list = List::new(
         "PriorityClassList",

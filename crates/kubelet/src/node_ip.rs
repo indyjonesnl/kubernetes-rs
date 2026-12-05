@@ -14,9 +14,16 @@ pub mod net_interface;
 
 /// `netutils.ParseIPSloppy`: like `ParseIP` but tolerates leading zeros in
 /// IPv4 octets ("01.2.3.004").
+///
+/// An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) is an IPv4 address, as in Go
+/// where `net.IP.To4()` is non-nil for it: `utilnet.IsIPv4` is true and
+/// `String()` prints the dotted quad. Found by the `podips` oracle.
 pub fn parse_ip_sloppy(s: &str) -> Option<IpAddr> {
     if let Ok(ip) = s.parse::<IpAddr>() {
-        return Some(ip);
+        return Some(match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+            v4 => v4,
+        });
     }
     let parts: Vec<&str> = s.split('.').collect();
     if parts.len() != 4 {

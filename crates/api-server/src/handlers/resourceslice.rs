@@ -138,7 +138,15 @@ pub async fn list_resourceslices(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut slices, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut slices,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "resource.k8s.io",
+            "v1",
+            "ResourceSlice",
+        ),
+    )?;
 
     let mut list = List::new("ResourceSliceList", "resource.k8s.io/v1", slices);
     list.metadata.resource_version = Some(

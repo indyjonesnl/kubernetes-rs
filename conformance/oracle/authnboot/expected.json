@@ -1,0 +1,772 @@
+[
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "valid",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "no-secret",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-0",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-1",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-2",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-3",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-4",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-5",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-6",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-7",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-8",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-9",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-10",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-11",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-12",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-13",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-14",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-15",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "bad-token-16",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "wrong-name",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "other-namespace",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "deleted",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "wrong-type",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "empty-type",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "nil-data",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "empty-data",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "wrong-secret",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "secret-key-missing",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "secret-key-empty",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "id-mismatch",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "id-missing",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "id-empty",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "usage-missing",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "usage-false",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "usage-True",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "usage-empty",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "expired",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "not-expired",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "expiration-empty",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "expiration-garbage",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "expiration-no-tz",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "expiration-offset",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "expiration-offset-past",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "expiration-fraction",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "expiration-date-only",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "expiration-space",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a"
+  ],
+  "id": "groups-0",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a",
+   "system:bootstrappers:b"
+  ],
+  "id": "groups-1",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a",
+   "system:bootstrappers:b"
+  ],
+  "id": "groups-2",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a"
+  ],
+  "id": "groups-3",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a-b:c"
+  ],
+  "id": "groups-4",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "groups-5",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "groups-6",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-7",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-8",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-9",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-10",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-11",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-12",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-13",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-14",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-15",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-16",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "id": "groups-17",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "groups-18",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-19",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "groups-20",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a",
+   "system:bootstrappers:b",
+   "system:bootstrappers:c"
+  ],
+  "id": "groups-21",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:a",
+   "system:bootstrappers:m",
+   "system:bootstrappers:z"
+  ],
+  "id": "groups-22",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [
+   "system:bootstrappers",
+   "system:bootstrappers:ops"
+  ],
+  "id": "data-extra-keys",
+  "ok": true,
+  "user": "system:bootstrap:abc123"
+ },
+ {
+  "groups": [],
+  "id": "secret-value-prefix",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "secret-longer",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "secret-shorter",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-0",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-1",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-2",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-3",
+  "ok": true,
+  "user": "system:bootstrap:bg7v3r"
+ },
+ {
+  "groups": [],
+  "id": "rand-4",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-5",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-6",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-7",
+  "ok": true,
+  "user": "system:bootstrap:bwhmwo"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-8",
+  "ok": true,
+  "user": "system:bootstrap:ahel53"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-9",
+  "ok": true,
+  "user": "system:bootstrap:9hydz7"
+ },
+ {
+  "groups": [],
+  "id": "rand-10",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-11",
+  "ok": true,
+  "user": "system:bootstrap:zz61dg"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-12",
+  "ok": true,
+  "user": "system:bootstrap:dgr4dp"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-13",
+  "ok": true,
+  "user": "system:bootstrap:qhr3sg"
+ },
+ {
+  "groups": [],
+  "id": "rand-14",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-15",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-16",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-17",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-18",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-19",
+  "ok": true,
+  "user": "system:bootstrap:9yrvwu"
+ },
+ {
+  "groups": [],
+  "id": "rand-20",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-21",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-22",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-23",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-24",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-25",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-26",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-27",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-28",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-29",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-30",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-31",
+  "ok": true,
+  "user": "system:bootstrap:7igz63"
+ },
+ {
+  "groups": [],
+  "id": "rand-32",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-33",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-34",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-35",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-36",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-37",
+  "ok": true,
+  "user": "system:bootstrap:tb1sx4"
+ },
+ {
+  "groups": [],
+  "id": "rand-38",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-39",
+  "ok": true,
+  "user": "system:bootstrap:307za6"
+ },
+ {
+  "groups": [],
+  "id": "rand-40",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-41",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-42",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-43",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-44",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-45",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-46",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-47",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-48",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-49",
+  "ok": true,
+  "user": "system:bootstrap:q0tbhn"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-50",
+  "ok": true,
+  "user": "system:bootstrap:c4hemi"
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-51",
+  "ok": true,
+  "user": "system:bootstrap:1dlyhf"
+ },
+ {
+  "groups": [],
+  "id": "rand-52",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-53",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-54",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-55",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-56",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-57",
+  "ok": false
+ },
+ {
+  "groups": [],
+  "id": "rand-58",
+  "ok": false
+ },
+ {
+  "groups": [
+   "system:bootstrappers"
+  ],
+  "id": "rand-59",
+  "ok": true,
+  "user": "system:bootstrap:szahg8"
+ }
+]

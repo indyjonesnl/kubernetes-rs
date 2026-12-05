@@ -270,6 +270,18 @@ enum Commands {
         #[arg(long)]
         privileged: bool,
 
+        /// The resource requirement requests for this container (e.g. 'cpu=100m,memory=256Mi')
+        #[arg(long, default_value = "")]
+        requests: String,
+
+        /// The resource requirement limits for this container (e.g. 'cpu=200m,memory=512Mi')
+        #[arg(long, default_value = "")]
+        limits: String,
+
+        /// Service account to set in the pod spec
+        #[arg(long, default_value = "")]
+        serviceaccount: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -1476,6 +1488,9 @@ async fn main() -> Result<()> {
             annotations,
             image_pull_policy,
             privileged,
+            requests,
+            limits,
+            serviceaccount,
             extra_args,
         } => {
             commands::run::execute(
@@ -1491,6 +1506,9 @@ async fn main() -> Result<()> {
                     restart,
                     image_pull_policy,
                     privileged,
+                    requests,
+                    limits,
+                    serviceaccount,
                     command,
                     args: extra_args,
                     ..Default::default()

@@ -3708,7 +3708,12 @@ impl Kubelet {
                         let body = serde_json::to_vec(&*pod).unwrap_or_default().into();
                         match tokio::time::timeout(
                             Duration::from_secs(timeout_secs),
-                            kubernetes_rs_common::dump::with_payload(body, kubelet.sync_pod(&pod)),
+                            kubernetes_rs_common::dump::with_payload(body, async {
+                                // `podWorkers.UpdatePod` hands the worker the
+                                // pod with its allocated resources (pod_workers.go:983).
+                                let allocated = kubelet.resize.allocated_pod(&pod);
+                                kubelet.sync_pod(&allocated).await
+                            }),
                         )
                         .await
                         {
@@ -3793,6 +3798,7 @@ impl Kubelet {
         };
 
         debug!("Syncing pod: {}/{}", namespace, pod_name);
+        self.resize.init_actuated_if_new(pod);
 
         // Pod worker state machine dispatch.
         // K8s ref: pkg/kubelet/pod_workers.go — podWorkerLoop
@@ -5201,124 +5207,10 @@ impl Kubelet {
             Phase::Running if is_running => {
                 debug!("Pod {}/{} is running, checking health", namespace, pod_name);
 
-                // Re-read from storage when resize is pending to get the latest spec
-                // (the API server may have updated resources since our list() call).
-                let key = build_key("pods", Some(namespace), pod_name);
-                let resize_status = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.resize.as_deref())
-                    .unwrap_or("");
-                let fresh_pod = if resize_status == "Proposed" || resize_status == "InProgress" {
-                    // Re-read to get fresh spec with updated resources
-                    self.storage
-                        .get::<Pod>(&key)
-                        .await
-                        .unwrap_or_else(|_| pod.clone())
-                } else {
-                    pod.clone()
-                };
-
-                // Re-check resize status from fresh pod (may differ from list-fetched pod)
-                let resize_status = fresh_pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.resize.as_deref())
-                    .unwrap_or("");
-
-                // Handle in-place pod resize (KEP-1287):
-                // Flow: API sets resize="Proposed" -> kubelet sets "InProgress" ->
-                // applies resources -> sets resize="" with updated allocatedResources
-                if resize_status == "Proposed" || resize_status == "InProgress" {
-                    // Set resize to InProgress if it was Proposed
-                    if resize_status == "Proposed" {
-                        let rkey = build_key("pods", Some(namespace), pod_name);
-                        if let Ok(mut rpod) = self.storage.get::<Pod>(&rkey).await {
-                            if let Some(ref mut status) = rpod.status {
-                                status.resize = Some("InProgress".to_string());
-                            }
-                            let _ = self.storage.update_status(&rkey, &rpod).await;
-                        }
-                    }
-
-                    // Apply resource changes to containers
-                    let mut all_resized = true;
-                    if let Some(spec) = &fresh_pod.spec {
-                        for container in &spec.containers {
-                            if container.resources.is_some() {
-                                let container_name = format!("{}_{}", pod_name, container.name);
-                                {
-                                    // The cgroup values are derived by
-                                    // `translate::linux_resources`, the same
-                                    // helper the create path uses. A hand-rolled
-                                    // copy here skipped upstream's
-                                    // `MinQuotaPeriod` floor and crun rejected
-                                    // sub-10m CPU limits with
-                                    // "write to `cpu.max`: Invalid argument".
-                                    match self
-                                        .runtime
-                                        .update_container_resources(
-                                            &fresh_pod.metadata.uid,
-                                            container,
-                                        )
-                                        .await
-                                    {
-                                        Ok(_) => {
-                                            info!(
-                                                "Updated container {} resources (resize)",
-                                                container_name
-                                            );
-                                        }
-                                        Err(e) => {
-                                            // A resize that never reached the
-                                            // runtime must be loud: the pod
-                                            // stays wedged in InProgress and
-                                            // status keeps reporting the old
-                                            // cgroup values.
-                                            warn!(
-                                                "Failed to update container {} resources: {}",
-                                                container_name, e
-                                            );
-                                            all_resized = false;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Mark resize as complete and update allocatedResources
-                    if all_resized {
-                        let rkey = build_key("pods", Some(namespace), pod_name);
-                        if let Ok(mut rpod) = self.storage.get::<Pod>(&rkey).await {
-                            if let Some(ref mut status) = rpod.status {
-                                status.resize = Some(String::new()); // Empty = resize complete
-                                                                     // Update allocatedResources in container statuses
-                                if let Some(ref spec) = rpod.spec.clone() {
-                                    if let Some(ref mut cs_list) = status.container_statuses {
-                                        for cs in cs_list.iter_mut() {
-                                            if let Some(c) =
-                                                spec.containers.iter().find(|c| c.name == cs.name)
-                                            {
-                                                if let Some(ref res) = c.resources {
-                                                    cs.allocated_resources = res
-                                                        .requests
-                                                        .clone()
-                                                        .or_else(|| res.limits.clone());
-                                                    cs.resources = Some(res.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let _ = self.storage.update_status(&rkey, &rpod).await;
-                        }
-                    }
-                }
-
-                // Use fresh_pod for all subsequent checks (spec may have been updated by resize PATCH)
-                let pod = &fresh_pod;
+                // In-place resize: the pod handed to `sync_pod` carries its
+                // allocated resources; apply them to the running containers
+                // and detect completion (kubelet.go:1987-1996, :2160-2172).
+                self.sync_pod_resize(pod).await;
 
                 // Refresh Secret/ConfigMap volumes so updates are reflected in running
                 // pods: `ReprocessPod`, then the reconciler remounts (see below).
@@ -7398,6 +7290,51 @@ impl Kubelet {
         if !pod_status_equal(&original, &p) {
             let _ = self.storage.update_status(&key, &p).await;
         }
+    }
+
+    /// The running containers of `pod` (regular and init): their names, and
+    /// each one's runtime container ID (`kubeContainerStatus.ID`).
+    async fn running_containers(
+        &self,
+        pod: &Pod,
+    ) -> (
+        std::collections::HashSet<String>,
+        std::collections::HashMap<String, String>,
+    ) {
+        let mut statuses = self.get_container_statuses(pod).await.unwrap_or_default();
+        statuses.extend(
+            self.get_init_container_statuses(pod)
+                .await
+                .unwrap_or_default(),
+        );
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashMap::new();
+        for c in statuses
+            .into_iter()
+            .filter(|c| c.state.as_ref().is_some_and(|s| s.running.is_some()))
+        {
+            if let Some(id) = c.container_id.as_deref() {
+                // `<runtime>://<id>` -> the bare CRI container ID.
+                ids.insert(
+                    c.name.clone(),
+                    id.rsplit("://").next().unwrap_or(id).to_string(),
+                );
+            }
+            names.insert(c.name);
+        }
+        (names, ids)
+    }
+
+    /// The resize half of `syncPod` for a pod with allocated resources; see
+    /// [`crate::allocation::wiring::ResizeLifecycle::sync_pod_resize`].
+    async fn sync_pod_resize(&self, allocated_pod: &Pod) {
+        if !self.resize.enabled() {
+            return;
+        }
+        let (running, container_ids) = self.running_containers(allocated_pod).await;
+        self.resize
+            .sync_pod_resize(allocated_pod, &running, &container_ids, &*self.runtime)
+            .await;
     }
 
     /// `generateAPIPodStatus` (kubelet_pods.go:1889): [`crate::pod_status::generate_api_pod_status`]

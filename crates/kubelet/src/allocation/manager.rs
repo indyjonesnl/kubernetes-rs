@@ -570,6 +570,15 @@ impl Manager {
         (true, String::new(), String::new())
     }
 
+    /// [`Manager::is_in_place_pod_vertical_scaling_allowed`] for the actuation
+    /// code (`IsInPlacePodVerticalScalingAllowed`, features_linux.go:29-36).
+    pub fn is_in_place_pod_vertical_scaling_allowed_for(
+        &self,
+        pod: &Pod,
+    ) -> (bool, String, String) {
+        self.is_in_place_pod_vertical_scaling_allowed(pod)
+    }
+
     /// `IsInPlacePodLevelResourcesVerticalScalingAllowed` (features_linux.go:39-46).
     fn is_in_place_pod_level_resources_vertical_scaling_allowed(&self) -> (bool, String, String) {
         if !self.gates.in_place_pod_level_resources_vertical_scaling {

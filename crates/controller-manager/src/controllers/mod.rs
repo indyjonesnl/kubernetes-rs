@@ -22,6 +22,7 @@ pub mod csr_approver_recognizers;
 pub mod csr_cleaner;
 pub mod csr_signer_verify;
 pub mod daemonset;
+pub mod daemonset_util;
 pub mod deployment;
 pub mod device_taint_eviction;
 pub mod device_taint_eviction_metrics;

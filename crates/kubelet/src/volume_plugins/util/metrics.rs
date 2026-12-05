@@ -143,12 +143,16 @@ static REGISTER_METRICS: Once = Once::new();
 /// first use rather than from `init()` (see `crate::server_metrics`).
 fn register_metrics() {
     REGISTER_METRICS.call_once(|| {
-        prometheus::default_registry()
-            .register(Box::new(CSI_OPERATIONS_LATENCY_METRIC.clone()))
-            .expect("csi operations histogram registered once");
-        prometheus::default_registry()
-            .register(Box::new(STORAGE_OPERATION_METRIC.clone()))
-            .expect("storage operation histogram registered once");
+        kubernetes_rs_common::observability::register_vec(
+            prometheus::default_registry(),
+            &*CSI_OPERATIONS_LATENCY_METRIC,
+        )
+        .expect("csi operations histogram registered once");
+        kubernetes_rs_common::observability::register_vec(
+            prometheus::default_registry(),
+            &*STORAGE_OPERATION_METRIC,
+        )
+        .expect("storage operation histogram registered once");
     });
 }
 

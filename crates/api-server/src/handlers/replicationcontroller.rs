@@ -375,7 +375,11 @@ pub async fn list_replicationcontrollers(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
@@ -446,7 +450,11 @@ pub async fn list_all_replicationcontrollers(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store

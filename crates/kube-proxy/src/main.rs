@@ -140,6 +140,50 @@ struct Args {
     #[arg(long, default_value = "")]
     pod_interface_name_prefix: String,
 
+    /// The oom-score-adj value for the kube-proxy process, in [-1000, 1000]
+    /// (options.go:157; default -999). Ignored when `--config` is specified.
+    #[arg(long)]
+    oom_score_adj: Option<i32>,
+
+    /// Maximum number of NAT connections to track per CPU core (options.go:158;
+    /// default 32768; 0 leaves the limit as-is and ignores `--conntrack-min`).
+    #[arg(long)]
+    conntrack_max_per_core: Option<i32>,
+
+    /// Minimum number of conntrack entries to allocate (options.go:160;
+    /// default 131072).
+    #[arg(long)]
+    conntrack_min: Option<i32>,
+
+    /// Idle timeout for established TCP connections (options.go:163;
+    /// default 24h; 0 leaves it as-is).
+    #[arg(long, value_parser = parse_duration_flag)]
+    conntrack_tcp_timeout_established: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
+    /// Idle timeout for TCP connections in CLOSE_WAIT (options.go:165;
+    /// default 1h; 0 leaves it as-is).
+    #[arg(long, value_parser = parse_duration_flag)]
+    conntrack_tcp_timeout_close_wait: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
+    /// Set `nf_conntrack_tcp_be_liberal` to 1 (options.go:168).
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = clap::value_parser!(bool),
+    )]
+    conntrack_tcp_be_liberal: bool,
+
+    /// Idle timeout for UNREPLIED UDP connections (options.go:169; 0 = as-is).
+    #[arg(long, value_parser = parse_duration_flag)]
+    conntrack_udp_timeout: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
+    /// Idle timeout for ASSURED UDP connections (options.go:170; 0 = as-is).
+    #[arg(long, value_parser = parse_duration_flag)]
+    conntrack_udp_timeout_stream: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
     /// Exit after a diagnostic listener bind failure (options.go:120).
     #[arg(long)]
     bind_address_hard_fail: bool,
@@ -154,6 +198,46 @@ struct Args {
     /// `--cleanup`; `CleanupAndExit`).
     #[arg(long)]
     cleanup: bool,
+}
+
+fn parse_duration_flag(s: &str) -> Result<kubernetes_rs_kube_proxy::config::Duration, String> {
+    kubernetes_rs_common::go_duration::parse_go_duration(s)
+        .map(kubernetes_rs_kube_proxy::config::Duration)
+}
+
+/// The process-level settings `ProxyServer` applies at startup: `Linux.OOMScoreAdj`
+/// and `Linux.Conntrack`. Flags layer over the `SetDefaults_KubeProxyConfiguration`
+/// defaults (options.go registers each flag with the defaulted value).
+fn linux_platform_config(
+    args: &Args,
+) -> (
+    Option<i32>,
+    kubernetes_rs_kube_proxy::config::KubeProxyConntrackConfiguration,
+) {
+    use kubernetes_rs_kube_proxy::config as kpc;
+    let mut d = kpc::KubeProxyConfiguration::default();
+    kpc::set_defaults(&mut d);
+    let mut ct = d.conntrack;
+    if let Some(v) = args.conntrack_max_per_core {
+        ct.max_per_core = Some(v);
+    }
+    if let Some(v) = args.conntrack_min {
+        ct.min = Some(v);
+    }
+    if let Some(v) = args.conntrack_tcp_timeout_established {
+        ct.tcp_established_timeout = Some(v);
+    }
+    if let Some(v) = args.conntrack_tcp_timeout_close_wait {
+        ct.tcp_close_wait_timeout = Some(v);
+    }
+    ct.tcp_be_liberal = args.conntrack_tcp_be_liberal;
+    if let Some(v) = args.conntrack_udp_timeout {
+        ct.udp_timeout = v;
+    }
+    if let Some(v) = args.conntrack_udp_timeout_stream {
+        ct.udp_stream_timeout = v;
+    }
+    (args.oom_score_adj.or(d.oom_score_adj), ct)
 }
 
 /// `Options.Complete` (options.go:205-241) for `--config`: load the file,
@@ -182,6 +266,15 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.iptables_localhost_nodeports = cfg.iptables.localhost_node_ports.unwrap_or(true);
     args.bind_address_hard_fail = cfg.bind_address_hard_fail;
     args.profiling = cfg.enable_profiling;
+    // The config file replaces the oom-score-adj / conntrack flags (options.go:215-231).
+    args.oom_score_adj = cfg.oom_score_adj;
+    args.conntrack_max_per_core = cfg.conntrack.max_per_core;
+    args.conntrack_min = cfg.conntrack.min;
+    args.conntrack_tcp_timeout_established = cfg.conntrack.tcp_established_timeout;
+    args.conntrack_tcp_timeout_close_wait = cfg.conntrack.tcp_close_wait_timeout;
+    args.conntrack_tcp_be_liberal = cfg.conntrack.tcp_be_liberal;
+    args.conntrack_udp_timeout = Some(cfg.conntrack.udp_timeout);
+    args.conntrack_udp_timeout_stream = Some(cfg.conntrack.udp_stream_timeout);
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -255,6 +348,33 @@ async fn main() -> Result<()> {
         "Starting kubernetes-rs kube-proxy {}",
         kubernetes_rs_common::build_info::version_line()
     );
+
+    // `ProxyServer.Run` applies OOMScoreAdj (server.go:537-542); `platformSetup`
+    // tunes conntrack before the proxier is created (server_linux.go:71-79).
+    let (oom_score_adj, conntrack) = linux_platform_config(&args);
+    // validateKubeProxyLinuxConfiguration (validation.go:119-129) applies to
+    // the flag path too: oom-score-adj in [-1000, 1000], no negative conntrack.
+    {
+        use kubernetes_rs_kube_proxy::config as kpc;
+        let mut c = kpc::KubeProxyConfiguration::default();
+        kpc::set_defaults(&mut c);
+        c.conntrack = conntrack.clone();
+        c.oom_score_adj = oom_score_adj;
+        let errs: Vec<String> = kpc::validate(&kpc::convert_to_internal(&c), cfg!(windows))
+            .iter()
+            .map(|e| format!("{}: {}", e.field, e.detail))
+            .collect();
+        if !errs.is_empty() {
+            anyhow::bail!("invalid configuration: {}", errs.join("; "));
+        }
+    }
+    // platformSetup runs while the ProxyServer is constructed (server.go:248)
+    // and OOMScoreAdj is applied afterwards in ProxyServer.Run (server.go:537-542),
+    // so a setup failure exits before the adjustment.
+    kubernetes_rs_kube_proxy::platform::platform_setup(&conntrack)?;
+    if let Some(v) = oom_score_adj {
+        kubernetes_rs_kube_proxy::platform::apply_oom_score_adj(v);
+    }
 
     let config = KubeProxyConfig {
         node_name: args.node_name.clone(),
@@ -356,7 +476,10 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd at: {:?}", endpoints);
-            StorageConfig::Etcd { endpoints }
+            StorageConfig::Etcd {
+                endpoints,
+                tls: None,
+            }
         }
     };
     let storage = Arc::new(StorageBackend::new(storage_config).await?);
@@ -411,5 +534,60 @@ mod cleanup_flag_tests {
         assert!(a.cleanup);
         let a = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
         assert!(!a.cleanup);
+    }
+}
+
+#[cfg(test)]
+mod platform_flags_tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Args {
+        let mut v = vec!["kube-proxy", "--node-name", "n"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    // defaults.go:60-62,75-84: flags default to the SetDefaults values.
+    #[test]
+    fn defaults_match_set_defaults() {
+        let (oom, ct) = linux_platform_config(&parse(&[]));
+        assert_eq!(oom, Some(-999));
+        assert_eq!(ct.max_per_core, Some(32 * 1024));
+        assert_eq!(ct.min, Some(128 * 1024));
+        assert_eq!(
+            ct.tcp_established_timeout.map(|d| d.0),
+            Some(24 * 3600 * 1_000_000_000)
+        );
+        assert_eq!(
+            ct.tcp_close_wait_timeout.map(|d| d.0),
+            Some(3600 * 1_000_000_000)
+        );
+        assert!(!ct.tcp_be_liberal);
+    }
+
+    // pflag bool: `--x=false` must parse (options.go:168).
+    #[test]
+    fn be_liberal_accepts_explicit_false() {
+        let (_, ct) = linux_platform_config(&parse(&["--conntrack-tcp-be-liberal=false"]));
+        assert!(!ct.tcp_be_liberal);
+    }
+
+    #[test]
+    fn flags_override_defaults() {
+        let (oom, ct) = linux_platform_config(&parse(&[
+            "--oom-score-adj=-500",
+            "--conntrack-max-per-core=0",
+            "--conntrack-tcp-timeout-established=10m",
+            "--conntrack-tcp-be-liberal",
+            "--conntrack-udp-timeout=30s",
+        ]));
+        assert_eq!(oom, Some(-500));
+        assert_eq!(ct.max_per_core, Some(0));
+        assert_eq!(
+            ct.tcp_established_timeout.map(|d| d.0),
+            Some(600_000_000_000)
+        );
+        assert!(ct.tcp_be_liberal);
+        assert_eq!(ct.udp_timeout.0, 30_000_000_000);
     }
 }

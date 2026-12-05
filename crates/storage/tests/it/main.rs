@@ -15,6 +15,7 @@ mod patch_strategic_merge_direct_backend;
 mod rhino_bus_test;
 mod rhino_bus_ttl_test;
 mod rhino_busy_contention_test;
+mod rhino_encryption_test;
 mod stor_unit;
 mod strategic_merge_applier_reachable;
 mod update_status_test;

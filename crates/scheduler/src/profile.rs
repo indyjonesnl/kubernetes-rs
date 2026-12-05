@@ -154,6 +154,50 @@ pub struct Map {
     /// `DefaultPercentageOfNodesToScore` = 0, types.go:217). Carried beside
     /// the profiles because both come from the one configuration.
     pub percentage_of_nodes_to_score: i32,
+    /// `KubeSchedulerConfiguration.Parallelism` (`scheduler.WithParallelism`);
+    /// 0 means unset and resolves to [`DEFAULT_PARALLELISM`].
+    pub parallelism: i32,
+    /// `PodInitialBackoffSeconds` (`WithPodInitialBackoffSeconds`); 0 = unset
+    /// (a configured value is validated > 0), default 1.
+    pub pod_initial_backoff_seconds: i64,
+    /// `PodMaxBackoffSeconds` (`WithPodMaxBackoffSeconds`); 0 = unset, default 10.
+    pub pod_max_backoff_seconds: i64,
+}
+
+/// `parallelize.DefaultParallelism` (parallelism.go:27).
+pub const DEFAULT_PARALLELISM: usize = 16;
+
+/// The resolved top-level numeric options of a `KubeSchedulerConfiguration`.
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalOptions {
+    pub percentage_of_nodes_to_score: i32,
+    pub parallelism: i32,
+    pub pod_initial_backoff_seconds: i64,
+    pub pod_max_backoff_seconds: i64,
+}
+
+impl Map {
+    /// Effective parallelism (`parallelize.NewParallelizer`, parallelism.go:36-38).
+    pub fn effective_parallelism(&self) -> usize {
+        if self.parallelism > 0 {
+            self.parallelism as usize
+        } else {
+            DEFAULT_PARALLELISM
+        }
+    }
+
+    /// `(podInitialBackoff, podMaxBackoff)` as passed to
+    /// `WithPodInitialBackoffDuration` / `WithPodMaxBackoffDuration`
+    /// (scheduler.go:410-411); `None` keeps the queue defaults.
+    pub fn backoff_durations(&self) -> Option<(std::time::Duration, std::time::Duration)> {
+        if self.pod_initial_backoff_seconds <= 0 || self.pod_max_backoff_seconds <= 0 {
+            return None;
+        }
+        Some((
+            std::time::Duration::from_secs(self.pod_initial_backoff_seconds as u64),
+            std::time::Duration::from_secs(self.pod_max_backoff_seconds as u64),
+        ))
+    }
 }
 
 impl Map {
@@ -270,4 +314,34 @@ pub fn pod_scheduler_name(pod: &Pod) -> &str {
         .as_ref()
         .and_then(|s| s.scheduler_name.as_deref())
         .unwrap_or(DEFAULT_SCHEDULER_NAME)
+}
+
+#[cfg(test)]
+mod global_options_tests {
+    use crate::scheduler_config::profiles_from_config;
+    use std::time::Duration;
+
+    #[test]
+    fn config_backoff_and_parallelism_applied() {
+        let m = profiles_from_config(
+            "apiVersion: kubescheduler.config.k8s.io/v1\nkind: KubeSchedulerConfiguration\nparallelism: 4\npodInitialBackoffSeconds: 2\npodMaxBackoffSeconds: 20\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!(m.effective_parallelism(), 4);
+        assert_eq!(
+            m.backoff_durations(),
+            Some((Duration::from_secs(2), Duration::from_secs(20)))
+        );
+    }
+
+    #[test]
+    fn defaults_when_unset() {
+        let m = profiles_from_config("kind: KubeSchedulerConfiguration\n", false).unwrap();
+        assert_eq!(m.effective_parallelism(), 16);
+        assert_eq!(
+            m.backoff_durations(),
+            Some((Duration::from_secs(1), Duration::from_secs(10)))
+        );
+    }
 }

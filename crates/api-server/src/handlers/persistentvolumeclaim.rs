@@ -305,7 +305,11 @@ pub async fn list_pvcs(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pvcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pvcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PersistentVolumeClaim"),
+    )?;
 
     let mut list = List::new("PersistentVolumeClaimList", "v1", pvcs);
     list.metadata.resource_version = Some(
@@ -379,7 +383,11 @@ pub async fn list_all_pvcs(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pvcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pvcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PersistentVolumeClaim"),
+    )?;
 
     let mut list = List::new("PersistentVolumeClaimList", "v1", pvcs);
     list.metadata.resource_version = Some(

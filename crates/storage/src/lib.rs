@@ -1585,6 +1585,8 @@ impl StorageBackend {
     /// globally-RV-ordered feed even when the bus is enabled for internal
     /// consumers.
     pub async fn watch_backend(&self, prefix: &str) -> Result<WatchStream> {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         match self {
             StorageBackend::Etcd(s) => Storage::watch(s, prefix).await,
             #[cfg(feature = "sqlite")]
@@ -1624,6 +1626,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::create(s, key, value).await,
@@ -1643,6 +1646,7 @@ impl Storage for StorageBackend {
     where
         T: DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::get(s, key).await,
@@ -1662,6 +1666,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             // No-op update short-circuit (upstream parity). Kubernetes' etcd3 store
             // skips the write when the new object is byte-identical to what is
@@ -1722,6 +1727,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::create_with_ttl(s, key, value, ttl).await,
@@ -1745,6 +1751,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::update_with_ttl(s, key, value, ttl).await,
@@ -1766,6 +1773,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => {
@@ -1799,6 +1807,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1848,6 +1857,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1868,6 +1878,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1886,6 +1897,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1907,6 +1919,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1935,6 +1948,7 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 #[cfg(feature = "api-client")]
@@ -1951,6 +1965,7 @@ impl Storage for StorageBackend {
     }
 
     async fn update_raw(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::update_raw(s, key, value).await,
@@ -1967,6 +1982,7 @@ impl Storage for StorageBackend {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::delete(s, key).await,
@@ -1987,6 +2003,7 @@ impl Storage for StorageBackend {
         key: &str,
         preconditions: &Preconditions,
     ) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => {
@@ -2017,6 +2034,7 @@ impl Storage for StorageBackend {
         key: &str,
         preconditions: &Preconditions,
     ) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => {
@@ -2044,6 +2062,7 @@ impl Storage for StorageBackend {
     }
 
     async fn delete_gracefully(&self, key: &str) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::delete_gracefully(s, key).await,
@@ -2060,6 +2079,8 @@ impl Storage for StorageBackend {
     }
 
     async fn delete_collection(&self, prefix: &str) -> Result<bool> {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::delete_collection(s, prefix).await,
@@ -2079,6 +2100,8 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::list(s, prefix).await,
@@ -2102,6 +2125,8 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::list_at_revision(s, prefix, revision).await,
@@ -2128,6 +2153,8 @@ impl Storage for StorageBackend {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => {
@@ -2154,6 +2181,8 @@ impl Storage for StorageBackend {
     }
 
     async fn watch(&self, prefix: &str) -> Result<WatchStream> {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::watch(s, prefix).await,
@@ -2170,6 +2199,8 @@ impl Storage for StorageBackend {
     }
 
     async fn watch_from_revision(&self, prefix: &str, revision: i64) -> Result<WatchStream> {
+        let prefix = prepare_key(RESOURCE_PREFIX, prefix, true)?;
+        let prefix = prefix.as_str();
         cancellable(async {
             match self {
                 StorageBackend::Etcd(s) => Storage::watch_from_revision(s, prefix, revision).await,
@@ -2265,6 +2296,43 @@ impl kubernetes_rs_common::authz::AuthzStorage for StorageBackend {
             )),
         }
     }
+}
+
+/// The registry prefix every stored key lives under (`/registry/`).
+pub const RESOURCE_PREFIX: &str = "/registry/";
+
+/// `storage.PrepareKey` (`apiserver/pkg/storage/interfaces.go:395`): rejects
+/// `..`/`.` path elements, empty keys and keys outside `resource_prefix`, and
+/// gives a recursive (prefix) request its trailing `/`. As in etcd3
+/// `store.go` (`keyPrefix, err := s.prepareKey(key, opts.Recursive)` at :737,
+/// `:963` for watch), the returned key is what reaches the backend, so
+/// `/registry/pods` cannot prefix-match `/registry/podsecuritypolicies/...`.
+pub fn prepare_key(resource_prefix: &str, key: &str, recursive: bool) -> Result<String> {
+    let invalid = || Error::Storage(format!("invalid key: {key:?}"));
+    if key == ".."
+        || key.starts_with("../")
+        || key.ends_with("/..")
+        || key.contains("/../")
+        || key == "."
+        || key.starts_with("./")
+        || key.ends_with("/.")
+        || key.contains("/./")
+    {
+        return Err(invalid());
+    }
+    if key.is_empty() || key == "/" {
+        return Err(Error::Storage(format!("empty key: {key:?}")));
+    }
+    let mut key = key.to_string();
+    if recursive && !key.ends_with('/') {
+        key.push('/');
+    }
+    if !key.starts_with(resource_prefix) {
+        return Err(Error::Storage(format!(
+            "invalid key: {key:?} lacks resource prefix: {resource_prefix:?}"
+        )));
+    }
+    Ok(key)
 }
 
 /// Helper function to build resource keys

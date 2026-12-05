@@ -13,6 +13,7 @@ mod etcd_unix_socket;
 mod event_bus_integration;
 mod patch_status_direct_backend;
 mod patch_strategic_merge_direct_backend;
+mod prepare_key_test;
 mod readiness_check_test;
 mod rhino_bus_test;
 mod rhino_bus_ttl_test;

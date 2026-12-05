@@ -1455,7 +1455,31 @@ impl Framework {
         nodes: &[Node],
         all_pods: &[Pod],
     ) -> (Option<String>, Option<PodSignature>) {
-        use crate::batch::{FlushReason, OpportunisticBatch, Precheck};
+        // `defer metrics.GetNodeHintDuration.WithLabelValues(hinted, profile)
+        // .Observe(...)` (batch.go:70-77).
+        let start = std::time::Instant::now();
+        let (hint, signature) = self
+            .get_node_hint_inner(pod, state, cycle_count, nodes, all_pods)
+            .await;
+        crate::metrics::metrics()
+            .get_node_hint_duration
+            .with_label_values(&[
+                if hint.is_some() { "hint" } else { "no_hint" },
+                self.profile_name.as_str(),
+            ])
+            .observe(crate::metrics::since_in_seconds(start));
+        (hint, signature)
+    }
+
+    async fn get_node_hint_inner(
+        &self,
+        pod: &Pod,
+        state: &CycleState,
+        cycle_count: i64,
+        nodes: &[Node],
+        all_pods: &[Pod],
+    ) -> (Option<String>, Option<PodSignature>) {
+        use crate::batch::{FlushReason, Precheck};
         let signature = self.sign_pod(pod);
         let last_chosen = match self.batch.precheck(signature.as_ref(), cycle_count) {
             Precheck::Unusable => return (None, signature),
@@ -1464,13 +1488,17 @@ impl Framework {
         // "We can only reuse the previous state if the new pod will not fit
         // on the node we used for the last pod."
         let Some(node) = nodes.iter().find(|n| n.metadata.name == last_chosen) else {
-            OpportunisticBatch::log_unusable_state(cycle_count, FlushReason::NodeMissing);
+            self.batch
+                .log_unusable_state(cycle_count, FlushReason::NodeMissing);
+            self.batch.record_attempt("no_hint");
             return (None, signature);
         };
         let info = NodeInfo::new(node, all_pods).with_all_nodes(nodes);
         let status = self.run_filter_plugins(state, pod, &info).await;
         if !status.is_rejected() {
-            OpportunisticBatch::log_unusable_state(cycle_count, FlushReason::NodeNotFull);
+            self.batch
+                .log_unusable_state(cycle_count, FlushReason::NodeNotFull);
+            self.batch.record_attempt("no_hint");
             return (None, signature);
         }
         (self.batch.take_hint(cycle_count), signature)
@@ -1832,6 +1860,9 @@ impl Framework {
 pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framework, String> {
     let mut f = Framework {
         profile_name: profile.scheduler_name.to_string(),
+        batch: Arc::new(crate::batch::OpportunisticBatch::new(
+            profile.scheduler_name,
+        )),
         percentage_of_nodes_to_score: profile.percentage_of_nodes_to_score,
         ..Default::default()
     };

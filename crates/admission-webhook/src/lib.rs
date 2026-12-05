@@ -77,9 +77,57 @@ struct MutationAuditAnnotation<'a> {
 struct PatchAuditAnnotation<'a> {
     configuration: &'a str,
     webhook: &'a str,
-    patch: &'a [PatchOperation],
+    patch: Vec<PatchOpAnnotation>,
     #[serde(rename = "patchType")]
     patch_type: &'static str,
+}
+
+/// One operation of the decoded patch, as upstream marshals it:
+/// `jsonpatch.DecodePatch` (dispatcher.go:336) yields `[]Operation` with
+/// `Operation = map[string]*json.RawMessage`, so keys marshal sorted
+/// (`encoding/json` sorts map keys: `from`, `op`, `path`, `value`), values
+/// are the raw JSON as received compacted (`RawMessage` output is compacted),
+/// and an explicit `"value":null` is kept.
+type PatchOpAnnotation = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
+
+/// Strip insignificant whitespace outside strings (`json.Compact`).
+fn compact_json(s: &str) -> String {
+    let (mut out, mut in_str, mut esc) = (String::with_capacity(s.len()), false, false);
+    for c in s.chars() {
+        if in_str {
+            out.push(c);
+            match (esc, c) {
+                (true, _) => esc = false,
+                (false, '\\') => esc = true,
+                (false, '"') => in_str = false,
+                _ => {}
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Decode the webhook's patch text the way `jsonpatch.DecodePatch` does for
+/// the annotation: sorted keys, raw compact values.
+fn decode_patch_for_annotation(patch_text: &str) -> Vec<PatchOpAnnotation> {
+    let ops: Vec<std::collections::BTreeMap<String, &serde_json::value::RawValue>> =
+        serde_json::from_str(patch_text).unwrap_or_default();
+    ops.into_iter()
+        .map(|op| {
+            op.into_iter()
+                .filter_map(|(k, v)| {
+                    serde_json::value::RawValue::from_string(compact_json(v.get()))
+                        .ok()
+                        .map(|v| (k, v))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// `webhookAnnotator.addPatchAnnotation` (dispatcher.go:438-459,
@@ -90,14 +138,14 @@ fn record_patch_annotation(
     idx: usize,
     configuration: &str,
     webhook: &str,
-    patch: &[PatchOperation],
+    patch_text: &str,
 ) {
     side_effects::add_request_level_annotation(
         format!("patch.webhook.admission.k8s.io/round_{round}_index_{idx}"),
         serde_json::to_string(&PatchAuditAnnotation {
             configuration,
             webhook,
-            patch,
+            patch: decode_patch_for_annotation(patch_text),
             patch_type: "JSONPatch",
         })
         .unwrap_or_default(),
@@ -2098,6 +2146,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // (see above); a patch that cannot be decoded is an
                     // `ErrCallingWebhook` (503), one that cannot be applied an
                     // internal error (mutating/dispatcher.go:327-358).
+                    let mut patch_text = String::new();
                     let patch_outcome: std::result::Result<
                         Vec<PatchOperation>,
                         (kubernetes_rs_common::Error, Option<i32>),
@@ -2129,6 +2178,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             )
                         })?;
 
+                        patch_text = patch_str.clone();
                         let patches: Vec<PatchOperation> = serde_json::from_str(&patch_str)
                             .map_err(|e| {
                                 (
@@ -2255,7 +2305,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             hook_idx,
                             &config.metadata.name,
                             &webhook.name,
-                            &patches,
+                            &patch_text,
                         );
                     }
                     // dispatcher.go:390 `GetObjectDefaulter().Default(
@@ -6763,12 +6813,7 @@ mod dispatcher_metrics_tests {
                 2,
                 "cfg",
                 "hook",
-                &[PatchOperation {
-                    op: kubernetes_rs_common::admission::PatchOp::Add,
-                    path: "/a".into(),
-                    value: Some(json!(1)),
-                    from: None,
-                }],
+                r#"[{"op":"add","path":"/a","value":1}]"#,
             )
         })
         .await;
@@ -7066,13 +7111,45 @@ mod dispatcher_metrics_tests {
         );
     }
 
+    /// jsonpatch.DecodePatch ops are maps: keys sorted, raw values compacted,
+    /// explicit null kept (mutating/dispatcher.go:336,387; dispatcher_test.go:58+).
+    #[test]
+    fn patch_annotation_ops_are_sorted_maps_with_raw_values() {
+        let value = |patch: &str| {
+            let (_, fx) = futures::executor::block_on(side_effects::collect(async {
+                record_patch_annotation(0, 0, "c", "w", patch);
+            }));
+            fx.request_level_annotations[0].1.clone()
+        };
+        let wrap = |p: &str| {
+            format!(r#"{{"configuration":"c","webhook":"w","patch":{p},"patchType":"JSONPatch"}}"#)
+        };
+        assert_eq!(
+            value(r#"[{"op":"move","path":"/b","from":"/a"}]"#),
+            wrap(r#"[{"from":"/a","op":"move","path":"/b"}]"#)
+        );
+        assert_eq!(
+            value(r#"[{"op":"copy","from":"/a","path":"/b"}]"#),
+            wrap(r#"[{"from":"/a","op":"copy","path":"/b"}]"#)
+        );
+        assert_eq!(
+            value(r#"[{"op":"replace","path":"/a","value":null}]"#),
+            wrap(r#"[{"op":"replace","path":"/a","value":null}]"#)
+        );
+        assert_eq!(
+            value(r#"[ { "path" : "/a/b", "value" : { "z": 1, "y": [ 1, 2 ] }, "op" : "add" } ]"#),
+            wrap(r#"[{"op":"add","path":"/a/b","value":{"z":1,"y":[1,2]}}]"#)
+        );
+        assert_eq!(value("[]"), wrap("[]"));
+    }
+
     /// `MutationAuditAnnotation` / `PatchAuditAnnotation` marshal in
     /// declaration order (mutating/dispatcher_test.go:28-120), keeping `[]`.
     #[test]
     fn annotation_values_follow_go_field_order() {
         let (_, fx) = futures::executor::block_on(side_effects::collect(async {
             record_mutation_annotation(0, 0, "test-config", "test-webhook", true);
-            record_patch_annotation(0, 0, "test-config", "test-webhook", &[]);
+            record_patch_annotation(0, 0, "test-config", "test-webhook", "[]");
         }));
         assert_eq!(
             fx.audit_annotations[0].1,

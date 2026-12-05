@@ -92,6 +92,12 @@ impl<S: Storage> KubeProxy<S> {
         self
     }
 
+    /// `--iptables-masquerade-bit` for this proxier.
+    pub fn with_masquerade_bit(mut self, bit: u32) -> Self {
+        self.iptables.set_masquerade_bit(bit);
+        self
+    }
+
     /// Replace the conntrack interface (`proxier.conntrack`), e.g. with a fake.
     pub fn set_conntrack(&mut self, ct: Box<dyn ConntrackInterface + Send>) {
         self.conntrack = Some(Arc::new(std::sync::Mutex::new(ct)));

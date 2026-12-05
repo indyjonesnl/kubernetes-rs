@@ -54,11 +54,11 @@ env:
 
 # Three jobs. `clippy` and `nextest` are independent and run in PARALLEL, so
 # the wall clock of a PR is max(clippy, nextest) instead of their sum (they
-# used to be one serial job: clippy first, then the test build + run). Each
-# keeps its own `target/` cache: clippy only produces check metadata, the
-# nextest build only produces codegen artifacts, so there was no artifact
-# reuse between the two steps to lose; only the cheap build scripts and proc
-# macros are compiled twice.
+# used to be one serial job: clippy first, then the test build + run). The two
+# jobs do not reuse each other's `target/` artifacts: clippy produces check
+# metadata, the nextest build produces codegen artifacts. They do share rustc
+# compilation outputs through the in-cluster sccache (see values-*.yaml),
+# which is what also makes successive pushes to a PR rebuild cheaply.
 #
 # `checks` is the single REQUIRED status check for Rust and keeps its old
 # name and id, so branch protection is unchanged. It is a pure aggregate gate
@@ -107,17 +107,18 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache cargo registry + target
-        # rust-cache restores ~/.cargo and target/ from the GitHub Actions
-        # cache scoped to Cargo.lock + rustc version. `save-if: main only`:
-        # PRs restore the cache main wrote on the most recent merge and skip
-        # the upload at job end. Own shared-key: this job's target/ holds
-        # check metadata only.
+      - name: Cache cargo registry
+        # Registry-only cache: the target/ restore was the expensive part of
+        # rust-cache (~29 GiB, 2-3 min of I/O per run) and PRs never save it.
+        # sccache (values-*.yaml) already shares rustc compilation outputs
+        # across jobs and across pushes to the same PR, so neither belongs in
+        # a target/ cache. `save-if: main only`: PRs do not upload.
         if: steps.rust.outputs.changed == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "v1-rust"
           shared-key: "checks-clippy"
+          cache-targets: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo clippy (hard gate, all targets)
@@ -146,6 +147,14 @@ jobs:
           echo "cargo clippy $scope"
           # shellcheck disable=SC2086  # $scope is deliberately word-split
           cargo clippy $scope --all-targets --locked -- -D warnings
+
+      - name: sccache stats
+        # Compilation cache hit-rate, for visibility. Same step as the
+        # nextest job: this is the A/B evidence for the registry-only cache
+        # swap above. `|| true` keeps a missing/unconfigured sccache from
+        # failing the job.
+        if: always() && steps.rust.outputs.changed == 'true'
+        run: sccache --show-stats || true
 
   nextest:
     name: cargo nextest
@@ -181,14 +190,17 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache cargo registry + target
-        # Same cache policy as the clippy job, own shared-key: this job's
-        # target/ holds the sqlite-feature test build.
+      - name: Cache cargo registry
+        # Registry-only cache, same policy as the clippy job: rust-cache's
+        # target/ restore (~29 GiB, 2-3 min I/O per run) is dropped in favor
+        # of sccache, which shares rustc compilation outputs across jobs and
+        # across pushes to the same PR. PRs never upload.
         if: steps.rust.outputs.changed == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "v1-rust"
           shared-key: "checks-nextest"
+          cache-targets: "false"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo nextest run

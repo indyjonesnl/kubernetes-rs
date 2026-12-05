@@ -57,6 +57,23 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--goaway-chance` (server_run_options.go:367-371).
+    #[arg(
+        long,
+        help = "To prevent HTTP/2 clients from getting stuck on a single apiserver, randomly close a connection (GOAWAY). The client's other in-flight requests won't be affected, and the client will reconnect, likely landing on a different apiserver after going through the load balancer again. This argument sets the fraction of requests that will be sent a GOAWAY. Clusters with single apiservers, or which don't use a load balancer, should NOT enable this. Min is 0 (off), Max is .02 (1/50 requests); .001 (1/1000) is a recommended starting point."
+    )]
+    pub goaway_chance: Option<f64>,
+
+    /// `--disable-http2-serving` (options/serving.go:168): no `h2` in ALPN.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "If true, HTTP2 serving will be disabled [default=false]"
+    )]
+    pub disable_http2_serving: Option<bool>,
+
     /// `--token-auth-file` (authentication.go): CSV of `token,user,uid[,groups]`
     /// static bearer tokens (`tokenfile.NewCSV`).
     #[arg(long)]
@@ -77,6 +94,13 @@ pub struct UpstreamCompatArgs {
     /// `--kubelet-client-key` (options.go:146). Enforced, see above.
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
+
+    /// `--max-connection-bytes-per-sec` (pkg/controlplane/apiserver/options/options.go:170):
+    /// when non-zero, throttle each exec/attach/port-forward connection to this
+    /// many bytes/sec (`capabilities.PerConnectionBandwidthLimitBytesPerSec`;
+    /// `kubernetes_rs_streamproxy::set_max_bytes_per_sec`).
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub max_connection_bytes_per_sec: i64,
 
     /// `--kubelet-certificate-authority` (cmd/kube-apiserver/app/options/options.go:149):
     /// the CA the kubelet serving certificate is verified against
@@ -188,6 +212,12 @@ impl UpstreamCompatArgs {
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
+        }
+        // server_run_options.go:208 `Validate`.
+        if let Some(c) = self.goaway_chance {
+            if !(0.0..=0.02).contains(&c) {
+                bail!("--goaway-chance can not be less than 0 or greater than 0.02");
+            }
         }
         Ok(())
     }
@@ -661,6 +691,24 @@ mod tests {
             .is_ok());
     }
 
+    /// `fs.Int64Var(..., "max-connection-bytes-per-sec")` (options.go:170):
+    /// signed; zero or negative means unlimited (`MaxBytesPerSec > 0`).
+    #[test]
+    fn max_connection_bytes_per_sec_is_signed() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv)
+                .unwrap()
+                .upstream
+                .max_connection_bytes_per_sec
+        };
+        assert_eq!(parse(&[]), 0);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=4096"]), 4096);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=-1"]), -1);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec", "-5"]), -5);
+    }
+
     #[test]
     fn cors_and_hsts_flags_parse() {
         let parse = |v: &[&str]| {
@@ -926,6 +974,32 @@ mod tests {
             a.upstream.encryption_provider_config.as_deref(),
             Some("/etc/kubernetes/enc.yaml")
         );
+    }
+
+    #[test]
+    fn disable_http2_serving_flag_parses() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, None);
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(true));
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving=false"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(false));
+    }
+
+    #[test]
+    fn goaway_chance_range_validated() {
+        // server_run_options.go:208: [0, 0.02].
+        for (v, ok) in [
+            ("0", true),
+            ("0.02", true),
+            ("0.001", true),
+            ("0.03", false),
+            ("-0.1", false),
+        ] {
+            let a =
+                Args::try_parse_from(["kube-apiserver", &format!("--goaway-chance={v}")]).unwrap();
+            assert_eq!(a.upstream.validate().is_ok(), ok, "{v}");
+        }
     }
 
     #[test]

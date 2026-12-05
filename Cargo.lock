@@ -3018,6 +3018,7 @@ dependencies = [
  "kubernetes-rs-storage",
  "prometheus",
  "prost",
+ "rand 0.9.4",
  "rcgen",
  "regex",
  "reqwest",

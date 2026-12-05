@@ -20,6 +20,7 @@ pub mod metadata;
 pub mod metrics;
 pub mod preconditions;
 pub mod ratelimiter;
+pub mod readiness;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
@@ -45,9 +46,6 @@ pub use workqueue::{extract_key, WorkQueue, WorkQueueConfig, RECONCILE_ALL_SENTI
 pub type RhinoStorage = rhino::RhinoStorage<::rhino::SqliteBackend>;
 #[cfg(feature = "redis")]
 pub type RhinoRedisStorage = rhino::RhinoStorage<::rhino::RedisBackend>;
-
-/// `storagebackend.DefaultHealthcheckTimeout` / `DefaultReadinessTimeout`.
-pub const READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Storage trait for persisting Kubernetes resources
 #[async_trait]
@@ -654,20 +652,16 @@ pub trait Storage: Send + Sync {
     /// Check if a revision has been compacted (no longer available)
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool>;
 
-    /// `storage.Interface.ReadinessCheck` (etcd3/store.go:700) backing the
-    /// `etcd` / `etcd-readiness` health checks: one cheap read bounded by
-    /// `DefaultHealthcheckTimeout` / `DefaultReadinessTimeout` = 2s
-    /// (storagebackend/config.go:41-42), so a wedged backend fails the probe
-    /// instead of hanging it. The read is `current_revision()`: for etcd the
-    /// same single-key `Get` as `etcd3ProberMonitor.Probe`
-    /// (factory/etcd3.go:257-270, error "error getting data from etcd").
+    /// `etcd3ProberMonitor.Probe` (storagebackend/factory/etcd3.go:257-270):
+    /// one `Get` of `/<prefix>/health`, `/registry/health` here, wrapping a
+    /// failure as "error getting data from etcd". The key does not exist, and
+    /// a missing key is a successful etcd `Get`, so `NotFound` is a pass. The
+    /// timeout and rate limit of the `etcd` / `etcd-readiness` checks are
+    /// applied by [`readiness::ReadinessCheck`].
     async fn readiness_check(&self) -> Result<()> {
-        match tokio::time::timeout(READINESS_TIMEOUT, self.current_revision()).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
-            Err(_) => Err(Error::Storage(
-                "error getting data from etcd: context deadline exceeded".to_string(),
-            )),
+        match self.get::<serde_json::Value>("/registry/health").await {
+            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+            Err(e) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
         }
     }
 

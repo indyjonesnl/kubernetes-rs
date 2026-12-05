@@ -17,6 +17,13 @@ use std::sync::Arc;
 /// Shared state for the API server
 pub struct ApiServerState {
     pub storage: Arc<StorageBackend>,
+    /// The `etcd` check of `/healthz` and `/livez` (`CreateHealthCheck`,
+    /// `--etcd-healthcheck-timeout`) and the `etcd-readiness` check of
+    /// `/readyz` (`CreateReadyCheck`, `--etcd-readycheck-timeout`): each owns
+    /// its timeout and rate limiter (factory/etcd3.go:153-223), so they live
+    /// as long as the server, not as long as a request.
+    pub storage_health_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
+    pub storage_ready_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
     pub token_manager: Arc<TokenManager>,
     pub bootstrap_token_manager: Arc<BootstrapTokenManager>,
     pub authorizer: Arc<dyn Authorizer>,
@@ -119,6 +126,14 @@ impl ApiServerState {
 
         Self {
             storage,
+            storage_health_check: Arc::new(kubernetes_rs_storage::readiness::ReadinessCheck::new(
+                Default::default(),
+                kubernetes_rs_storage::readiness::DEFAULT_HEALTHCHECK_TIMEOUT,
+            )),
+            storage_ready_check: Arc::new(kubernetes_rs_storage::readiness::ReadinessCheck::new(
+                Default::default(),
+                kubernetes_rs_storage::readiness::DEFAULT_READINESS_TIMEOUT,
+            )),
             token_manager,
             bootstrap_token_manager: Arc::new(BootstrapTokenManager::new()),
             // The `WithAuthorization` filter records the metrics, once per
@@ -192,6 +207,24 @@ impl ApiServerState {
     }
 
     /// Set `--event-ttl`, in seconds; `0` keeps events forever.
+    /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
+    /// (server/options/etcd.go:202-206); zero keeps the 2s default
+    /// (factory/etcd3.go:112-126).
+    pub fn with_etcd_check_timeouts(
+        mut self,
+        healthcheck: std::time::Duration,
+        readycheck: std::time::Duration,
+    ) -> Self {
+        use kubernetes_rs_storage::readiness::*;
+        self.storage_health_check = Arc::new(ReadinessCheck::new(
+            healthcheck,
+            DEFAULT_HEALTHCHECK_TIMEOUT,
+        ));
+        self.storage_ready_check =
+            Arc::new(ReadinessCheck::new(readycheck, DEFAULT_READINESS_TIMEOUT));
+        self
+    }
+
     pub fn with_event_ttl(mut self, seconds: u64) -> Self {
         self.event_ttl = seconds;
         self

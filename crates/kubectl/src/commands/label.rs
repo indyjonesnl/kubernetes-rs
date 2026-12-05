@@ -265,8 +265,17 @@ pub fn patch_url(path: &str, server_dry_run: bool, field_manager: &str) -> Strin
     if server_dry_run {
         q.append_pair("dryRun", "All");
     }
-    q.append_pair("fieldManager", field_manager);
-    format!("{path}?{}", q.finish())
+    // Helper.Patch only sets options.FieldManager when non-empty
+    // (cli-runtime/pkg/resource/helper.go:256), so an explicit
+    // `--field-manager=` sends no fieldManager parameter.
+    if !field_manager.is_empty() {
+        q.append_pair("fieldManager", field_manager);
+    }
+    let query = q.finish();
+    if query.is_empty() {
+        return path.to_string();
+    }
+    format!("{path}?{query}")
 }
 
 /// Update labels on a resource (`RunLabel`, label.go:262, for one named object).
@@ -281,6 +290,7 @@ pub async fn execute(
     let opts = LabelOptions {
         overwrite,
         dry_run: "none".to_string(),
+        field_manager: "kubectl-label".to_string(),
         ..Default::default()
     };
     execute_with(client, resource_type, name, namespace, labels, &opts).await
@@ -345,12 +355,9 @@ pub async fn execute_with(
         let patch = create_merge_patch(&old, &obj);
         // resource.Helper.WithFieldManager (label.go:348); dryRun=All for the
         // server strategy (WithDryRun).
-        let manager = if opts.field_manager.is_empty() {
-            "kubectl-label"
-        } else {
-            &opts.field_manager
-        };
-        let patch_path = patch_url(&path, dry_run == "server", manager);
+        // The "kubectl-label" default comes from the flag (main.rs); an
+        // explicit empty value is passed through and omits the parameter.
+        let patch_path = patch_url(&path, dry_run == "server", &opts.field_manager);
         client
             .patch(&patch_path, &patch, "application/merge-patch+json")
             .await

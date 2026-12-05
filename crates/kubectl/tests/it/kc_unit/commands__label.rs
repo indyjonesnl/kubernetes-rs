@@ -189,4 +189,13 @@ mod label_flags {
             "/api/v1/pods/p?fieldManager=kubectl-label"
         );
     }
+
+    #[test]
+    fn empty_field_manager_omits_parameter() {
+        assert_eq!(patch_url("/api/v1/pods/p", false, ""), "/api/v1/pods/p");
+        assert_eq!(
+            patch_url("/api/v1/pods/p", true, ""),
+            "/api/v1/pods/p?dryRun=All"
+        );
+    }
 }

@@ -663,6 +663,10 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    // pflag prints `Flag --x has been deprecated, <msg>` to stderr at parse time.
+    for msg in args.upstream.deprecation_notices() {
+        eprintln!("{msg}");
+    }
     args.upstream.validate()?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.
@@ -687,6 +691,7 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    args.upstream.apply_watch_cache()?;
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).

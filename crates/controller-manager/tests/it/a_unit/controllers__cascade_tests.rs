@@ -103,6 +103,7 @@ mod tests {
                 features: None,
                 runtime_handlers: None,
                 declared_features: None,
+                ..Default::default()
             }),
         }
     }

@@ -56,6 +56,7 @@ fn make_node_with_labels(
         features: None,
         runtime_handlers: None,
         declared_features: None,
+        ..Default::default()
     });
     node.metadata.labels = Some(labels);
     node
@@ -1365,6 +1366,7 @@ fn resource_score_extended_resource_present_allows_scheduling() {
         features: None,
         runtime_handlers: None,
         declared_features: None,
+        ..Default::default()
     });
 
     let mut requests = HashMap::new();

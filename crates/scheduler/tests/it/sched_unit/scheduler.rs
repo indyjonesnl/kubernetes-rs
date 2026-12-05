@@ -94,6 +94,7 @@ mod tests {
                 runtime_handlers: None,
                 features: None,
                 declared_features: None,
+                ..Default::default()
             }),
         }
     }

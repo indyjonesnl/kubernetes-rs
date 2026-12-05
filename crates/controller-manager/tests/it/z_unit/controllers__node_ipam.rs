@@ -360,6 +360,7 @@ mod tests {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             });
         }
         n
@@ -668,6 +669,7 @@ mod tests {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             });
         }
         n

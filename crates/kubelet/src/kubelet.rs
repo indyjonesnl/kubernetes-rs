@@ -2606,6 +2606,7 @@ impl Kubelet {
                 self.external_cloud_provider,
                 &self.register_with_taints,
             ),
+            ..Default::default()
         });
 
         // Set node status. Capacity, allocatable and nodeInfo come from the
@@ -2641,6 +2642,7 @@ impl Kubelet {
             // surface is wired up. The api-server treats `None` the same
             // as "no features declared".
             declared_features: None,
+            ..Default::default()
         });
 
         self.set_machine_derived_status(&mut node);

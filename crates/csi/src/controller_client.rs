@@ -495,8 +495,8 @@ impl CsiControllerClient {
     }
 
     /// `ListSnapshots`, gated on `LIST_SNAPSHOTS`. external-snapshotter's
-    /// `GetSnapshotStatus` polls it with `snapshot_id` set when `CreateSnapshot`
-    /// returned `ready_to_use=false`.
+    /// `GetSnapshotStatus` uses it to retrieve snapshot status, including for
+    /// pre-provisioned snapshots identified by `snapshot_id`.
     pub async fn list_snapshots(
         &self,
         req: ListSnapshotsRequest,
@@ -1052,7 +1052,10 @@ mod tests {
         let resp = client
             .list_snapshots(ListSnapshotsRequest {
                 snapshot_id: "snap-1".into(),
-                ..Default::default()
+                max_entries: 7,
+                starting_token: "tok".into(),
+                source_volume_id: "vol-1".into(),
+                secrets: [("k".to_string(), "v".to_string())].into(),
             })
             .await
             .unwrap();
@@ -1061,7 +1064,12 @@ mod tests {
             resp.entries[0].snapshot.as_ref().unwrap().snapshot_id,
             "snap-1"
         );
-        assert_eq!(rec.lock().unwrap().list_snapshots[0].snapshot_id, "snap-1");
+        let sent = rec.lock().unwrap().list_snapshots[0].clone();
+        assert_eq!(sent.snapshot_id, "snap-1");
+        assert_eq!(sent.max_entries, 7);
+        assert_eq!(sent.starting_token, "tok");
+        assert_eq!(sent.source_volume_id, "vol-1");
+        assert_eq!(sent.secrets.get("k").map(String::as_str), Some("v"));
     }
 
     #[tokio::test]

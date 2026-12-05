@@ -980,6 +980,27 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// List every DeviceTaintRule (`resource.k8s.io/v1alpha3`, alpha).
+    pub async fn list_device_taint_rules<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix(
+                    "devicetaintrules",
+                    None,
+                ))
+                .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1alpha3/devicetaintrules")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
     /// Persist a pod **status** change (e.g. `nominatedNodeName`).
     ///
     /// Storage mode writes the whole pod. API mode MUST route through the
@@ -1157,6 +1178,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
     /// dedup); the scheduler owns that recorder, so `Storage` here is a no-op
     /// placeholder — the scheduler calls its own recorder directly in storage
     /// mode and only routes through here in API mode.
+    #[allow(clippy::too_many_arguments)]
     pub async fn emit_event_api(
         &self,
         component: &str,
@@ -1165,6 +1187,8 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         message: &str,
         event_type: EventType,
         involved: (&str, &str, &str, &str),
+        action: Option<&str>,
+        reporting_instance: &str,
     ) {
         if let DataPlane::Api(a) = self {
             let type_str = match event_type {
@@ -1172,7 +1196,15 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
                 EventType::Warning => "Warning",
             };
             a.new_recorder(component)
-                .event(ns, reason, message, type_str, involved)
+                .event_with_details(
+                    ns,
+                    reason,
+                    message,
+                    type_str,
+                    involved,
+                    action,
+                    Some(reporting_instance),
+                )
                 .await;
         }
     }

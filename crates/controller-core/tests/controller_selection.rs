@@ -55,3 +55,39 @@ fn validate_reports_unknown_names_only() {
         ]
     );
 }
+
+// generic_test.go / helper.go cases: first match wins, order matters.
+#[test]
+fn first_match_wins() {
+    let off: HashSet<&str> = HashSet::new();
+    assert!(is_controller_enabled(
+        "deployment",
+        &off,
+        &v(&["deployment", "-deployment"])
+    ));
+    assert!(!is_controller_enabled(
+        "deployment",
+        &off,
+        &v(&["-deployment", "deployment"])
+    ));
+}
+
+#[test]
+fn validate_alias_unknown_and_empty_known() {
+    let all = ["deployment", "job"];
+    let aliases: HashMap<&str, &str> = [("legacy-job", "job")].into();
+    // "-legacy-job" with an alias is valid.
+    assert!(validate_controllers(&v(&["-legacy-job"]), &all, &aliases).is_empty());
+    // "--deployment": only one "-" is trimmed (strings.TrimPrefix).
+    assert_eq!(
+        validate_controllers(&v(&["--deployment"]), &all, &aliases),
+        vec!["\"-deployment\" is not in the list of known controllers".to_string()]
+    );
+    // ["*"] with an empty known list: no errors.
+    assert!(validate_controllers(&v(&["*"]), &[], &HashMap::new()).is_empty());
+    // %q escaping in the message.
+    assert_eq!(
+        validate_controllers(&v(&["a\"b\n"]), &all, &aliases),
+        vec!["\"a\\\"b\\n\" is not in the list of known controllers".to_string()]
+    );
+}

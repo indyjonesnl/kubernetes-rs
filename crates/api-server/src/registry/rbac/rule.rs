@@ -68,10 +68,14 @@ pub async fn confirm_no_escalation(
             .join("\n")
     );
     if !resolution_errors.is_empty() {
-        msg.push_str(&format!(
-            "; resolution errors: [{}]",
-            resolution_errors.join(", ")
-        ));
+        // `RulesFor` returns `utilerrors.NewAggregate(errs)`, one error in
+        // `ruleResolutionErrors`: a single error prints bare, several print
+        // as `[a, b]` (aggregate.go `Error()`), then `%v` of the slice.
+        let aggregate = match resolution_errors.as_slice() {
+            [only] => only.clone(),
+            many => format!("[{}]", many.join(", ")),
+        };
+        msg.push_str(&format!("; resolution errors: [{aggregate}]"));
     }
     Err(msg)
 }
@@ -97,6 +101,17 @@ fn matches_service_account_username(namespace: &str, name: &str, username: &str)
         .and_then(|rest| rest.strip_prefix(namespace))
         .and_then(|rest| rest.strip_prefix(':'))
         .is_some_and(|rest| rest == name)
+}
+
+/// The text of a resolution error as Go's `err.Error()` prints it. These
+/// strings land in `ConfirmNoEscalation`'s `resolution errors: [...]` suffix,
+/// so Rust's `Display` prefixes ("Resource not found: ", "Internal error: ")
+/// must not leak into them.
+fn resolution_error_text(e: &Error) -> String {
+    match e {
+        Error::NotFound(m) | Error::Internal(m) => m.clone(),
+        e => e.to_string(),
+    }
 }
 
 /// `appliesToUser` (rule.go:281-304).
@@ -183,7 +198,7 @@ impl<S: Storage> AuthorizationRuleResolver for DefaultRuleResolver<S> {
             .list::<ClusterRoleBinding>(&build_prefix("clusterrolebindings", None))
             .await
         {
-            Err(e) => errors.push(e.to_string()),
+            Err(e) => errors.push(resolution_error_text(&e)),
             Ok(bindings) => {
                 for binding in bindings {
                     if !applies_to(user, &binding.subjects, "") {
@@ -191,7 +206,7 @@ impl<S: Storage> AuthorizationRuleResolver for DefaultRuleResolver<S> {
                     }
                     match self.get_role_reference_rules(&binding.role_ref, "").await {
                         Ok(r) => rules.extend(r),
-                        Err(e) => errors.push(e.to_string()),
+                        Err(e) => errors.push(resolution_error_text(&e)),
                     }
                 }
             }
@@ -203,7 +218,7 @@ impl<S: Storage> AuthorizationRuleResolver for DefaultRuleResolver<S> {
                 .list::<RoleBinding>(&build_prefix("rolebindings", Some(namespace)))
                 .await
             {
-                Err(e) => errors.push(e.to_string()),
+                Err(e) => errors.push(resolution_error_text(&e)),
                 Ok(bindings) => {
                     for binding in bindings {
                         if !applies_to(user, &binding.subjects, namespace) {
@@ -214,7 +229,7 @@ impl<S: Storage> AuthorizationRuleResolver for DefaultRuleResolver<S> {
                             .await
                         {
                             Ok(r) => rules.extend(r),
-                            Err(e) => errors.push(e.to_string()),
+                            Err(e) => errors.push(resolution_error_text(&e)),
                         }
                     }
                 }

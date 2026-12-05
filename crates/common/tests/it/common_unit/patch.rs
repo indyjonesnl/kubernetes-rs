@@ -609,46 +609,39 @@ mod tests {
         assert_eq!(owners[0]["uid"], "b");
     }
 
+    /// json-patch v4: `Operation.value()` of an absent member is a nil node,
+    /// which marshals as `null` (patch.go `Operation.value`, `Patch.add`).
     #[test]
-    fn test_json_patch_add_missing_value_returns_err() {
-        let original = json!({"a": 1});
-        let patch = json!([{ "op": "add", "path": "/b" }]);
-        let result = apply_patch(&original, &patch, PatchType::JsonPatch);
-        match result {
-            Err(PatchError::InvalidPatch(msg)) => assert!(msg.contains("add")),
-            other => panic!(
-                "expected InvalidPatch for add without value, got {:?}",
-                other
-            ),
-        }
+    fn json_patch_add_without_value_adds_null() {
+        let r = apply_patch(
+            &json!({"a": 1}),
+            &json!([{ "op": "add", "path": "/b" }]),
+            PatchType::JsonPatch,
+        )
+        .unwrap();
+        assert_eq!(r, json!({"a": 1, "b": null}));
     }
 
     #[test]
-    fn test_json_patch_replace_missing_value_returns_err() {
-        let original = json!({"a": 1});
-        let patch = json!([{ "op": "replace", "path": "/a" }]);
-        let result = apply_patch(&original, &patch, PatchType::JsonPatch);
-        match result {
-            Err(PatchError::InvalidPatch(msg)) => assert!(msg.contains("replace")),
-            other => panic!(
-                "expected InvalidPatch for replace without value, got {:?}",
-                other
-            ),
-        }
+    fn json_patch_replace_without_value_sets_null() {
+        let r = apply_patch(
+            &json!({"a": 1}),
+            &json!([{ "op": "replace", "path": "/a" }]),
+            PatchType::JsonPatch,
+        )
+        .unwrap();
+        assert_eq!(r, json!({"a": null}));
     }
 
+    /// `Patch.test`: an existing non-null value never equals an absent one.
     #[test]
-    fn test_json_patch_test_missing_value_returns_err() {
-        let original = json!({"a": 1});
-        let patch = json!([{ "op": "test", "path": "/a" }]);
-        let result = apply_patch(&original, &patch, PatchType::JsonPatch);
-        match result {
-            Err(PatchError::InvalidPatch(msg)) => assert!(msg.contains("test")),
-            other => panic!(
-                "expected InvalidPatch for test without value, got {:?}",
-                other
-            ),
-        }
+    fn json_patch_test_without_value_fails_on_a_present_value() {
+        let r = apply_patch(
+            &json!({"a": 1}),
+            &json!([{ "op": "test", "path": "/a" }]),
+            PatchType::JsonPatch,
+        );
+        assert!(matches!(r, Err(PatchError::OperationFailed(m)) if m.contains("test failed")));
     }
 }
 
@@ -1129,5 +1122,135 @@ mod deep_merge_tests {
             "new extended resource added"
         );
         assert!(target.get("conditions").is_some(), "conditions preserved");
+    }
+}
+
+/// Array-index semantics of json-patch v4 (`partialArray.add/get/set/remove`,
+/// gopkg.in/evanphx/json-patch.v4 patch.go:409-522, `SupportNegativeIndices`
+/// true). An out-of-range index is an error (the PATCH handler answers 422),
+/// never a panic; a negative index counts from the end.
+mod json_patch_array_index {
+    use kubernetes_rs_common::patch::*;
+    use serde_json::{json, Value};
+
+    fn run(op: Value) -> Result<Value, PatchError> {
+        apply_patch(&json!({"a": [10, 20]}), &json!([op]), PatchType::JsonPatch)
+    }
+
+    #[test]
+    fn add_at_len_appends_and_in_range_inserts() {
+        assert_eq!(
+            run(json!({"op":"add","path":"/a/2","value":1})).unwrap()["a"],
+            json!([10, 20, 1])
+        );
+        assert_eq!(
+            run(json!({"op":"add","path":"/a/1","value":1})).unwrap()["a"],
+            json!([10, 1, 20])
+        );
+    }
+
+    #[test]
+    fn add_past_len_is_an_error_not_a_panic() {
+        assert!(run(json!({"op":"add","path":"/a/3","value":1})).is_err());
+        assert!(run(json!({"op":"add","path":"/a/99","value":1})).is_err());
+    }
+
+    #[test]
+    fn add_negative_index_counts_from_the_end() {
+        // idx += len+1 (the new length): -1 appends, -3 is the front.
+        assert_eq!(
+            run(json!({"op":"add","path":"/a/-1","value":1})).unwrap()["a"],
+            json!([10, 20, 1])
+        );
+        assert_eq!(
+            run(json!({"op":"add","path":"/a/-3","value":1})).unwrap()["a"],
+            json!([1, 10, 20])
+        );
+        assert!(run(json!({"op":"add","path":"/a/-4","value":1})).is_err());
+    }
+
+    #[test]
+    fn remove_and_replace_out_of_range_are_errors() {
+        assert!(run(json!({"op":"remove","path":"/a/2"})).is_err());
+        assert!(run(json!({"op":"replace","path":"/a/2","value":1})).is_err());
+        assert!(run(json!({"op":"remove","path":"/a/-3"})).is_err());
+    }
+
+    #[test]
+    fn remove_and_replace_negative_index() {
+        assert_eq!(
+            run(json!({"op":"remove","path":"/a/-1"})).unwrap()["a"],
+            json!([10])
+        );
+        assert_eq!(
+            run(json!({"op":"replace","path":"/a/-2","value":1})).unwrap()["a"],
+            json!([1, 20])
+        );
+    }
+}
+
+/// `jsonpatch.MergePatch` (json-patch v4 merge.go:12-52, :127-168): a `null`
+/// deletes an existing key; but where the document has no value to merge
+/// into, the patch value is added after `pruneNulls`, which drops every
+/// null-valued key of nested objects (array elements are kept, their nested
+/// objects pruned).
+mod json_merge_patch_null_pruning {
+    use kubernetes_rs_common::patch::*;
+    use serde_json::{json, Value};
+
+    fn merge(doc: Value, patch: Value) -> Value {
+        apply_patch(&doc, &patch, PatchType::JsonMergePatch).unwrap()
+    }
+
+    #[test]
+    fn nulls_inside_a_new_nested_object_are_pruned() {
+        assert_eq!(
+            merge(json!({"a": 1}), json!({"b": {"c": null, "d": 2}})),
+            json!({"a": 1, "b": {"d": 2}})
+        );
+    }
+
+    #[test]
+    fn nulls_inside_a_replaced_non_object_are_pruned() {
+        // cur is not a document: `pruneNulls(patch)`; return patch.
+        assert_eq!(
+            merge(json!({"a": 1}), json!({"a": {"c": null, "d": 2}})),
+            json!({"a": {"d": 2}})
+        );
+    }
+
+    #[test]
+    fn a_null_valued_existing_key_is_replaced_and_pruned() {
+        assert_eq!(
+            merge(json!({"a": null}), json!({"a": {"c": null}})),
+            json!({"a": {}})
+        );
+    }
+
+    #[test]
+    fn nulls_in_arrays_stay_but_nested_objects_are_pruned() {
+        assert_eq!(
+            merge(json!({}), json!({"l": [null, {"x": null, "y": 1}]})),
+            json!({"l": [null, {"y": 1}]})
+        );
+    }
+
+    #[test]
+    fn existing_nested_objects_still_merge_and_delete() {
+        assert_eq!(
+            merge(
+                json!({"a": {"b": 1, "c": 2}}),
+                json!({"a": {"b": null, "d": {"e": null}}})
+            ),
+            json!({"a": {"c": 2, "d": {}}})
+        );
+    }
+
+    #[test]
+    fn an_array_patch_is_pruned_and_replaces_the_document() {
+        assert_eq!(
+            merge(json!({"a": 1}), json!([{"x": null, "y": 1}, null])),
+            json!([{"y": 1}, null])
+        );
     }
 }

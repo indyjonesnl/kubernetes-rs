@@ -393,6 +393,50 @@ async fn accept_as_table_returns_table() {
     );
 }
 
+/// `Accept: application/vnd.kubernetes.protobuf;as=Table;...` alone: Table has
+/// no protobuf form, so `AllowsMediaTypeTransform` (rest.go:140-146) refuses
+/// the only clause and negotiation fails with 406
+/// (`NegotiateOutputMediaType`, negotiate.go:51-56).
+#[tokio::test]
+async fn accept_table_over_protobuf_only_is_406() {
+    let (mem, router) = spawn_router();
+    seed_pod(&mem, "p-pb-table").await;
+
+    let (status, _ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/pods/p-pb-table",
+        "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("only the following media types are accepted"),
+        "{text}"
+    );
+}
+
+/// The protobuf Table clause is skipped, not fatal, when a later clause is
+/// satisfiable (`NegotiateMediaTypeOptions` tries the next clause).
+#[tokio::test]
+async fn accept_table_over_protobuf_falls_through_to_json_table() {
+    let (mem, router) = spawn_router();
+    seed_pod(&mem, "p-pb-fallthrough").await;
+
+    let (status, ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/pods/p-pb-fallthrough",
+        "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(ct.starts_with("application/json"), "{ct}");
+    let v: Value = serde_json::from_slice(&body).expect("Table body is JSON");
+    assert_eq!(v["kind"], "Table", "{v}");
+}
+
 /// A pod LIST whose handler already produced a `kind: "Table"` body (its list
 /// path branches on `wants_table`) must be passed through verbatim — one row
 /// per pod. Regression guard against the response middleware re-wrapping the
@@ -480,6 +524,38 @@ async fn accept_as_table_returns_default_table_for_resource_without_printer() {
         "row.object must carry the source ConfigMap; got {}",
         rows[0]
     );
+}
+
+/// `AllowsMediaTypeTransform` (rest.go:128-157) serves `as=Table` for
+/// `application/yaml` too: the body must be a YAML Table and the Content-Type
+/// must name YAML and the conversion.
+#[tokio::test]
+async fn accept_yaml_as_table_returns_a_yaml_table() {
+    let (mem, router) = spawn_router();
+    seed_configmap(&mem, "cm-yaml-table").await;
+
+    let (status, ct, body) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/configmaps",
+        "application/yaml;as=Table;v=v1;g=meta.k8s.io",
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body={:?}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        ct.starts_with("application/yaml") && ct.contains("as=Table"),
+        "Content-Type must be YAML + as=Table; got {ct}"
+    );
+    let v: Value = serde_yaml::from_slice(&body).expect("body must parse as YAML");
+    assert_eq!(v["kind"], "Table", "got {v}");
+    assert!(v["columnDefinitions"].is_array());
+    assert_eq!(v["rows"].as_array().map(Vec::len), Some(1), "got {v}");
+    assert_eq!(v["rows"][0]["object"]["metadata"]["name"], "cm-yaml-table");
 }
 
 /// Same default-Table fallback must hold for `secrets` and `podtemplates` —

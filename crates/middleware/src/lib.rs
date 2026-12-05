@@ -1,3 +1,4 @@
+pub mod accept;
 pub mod authentication_metrics;
 pub mod cbor;
 pub mod compression;
@@ -1648,6 +1649,19 @@ pub async fn normalize_content_type_middleware(
 
     let mut response = next.run(request).await;
 
+    // `NegotiateOutputMediaType` -> `NewNotAcceptableError`
+    // (negotiation/negotiate.go:51-56, errors.go:37-39): every Accept clause
+    // asks for `as=Table` over protobuf, which `AllowsMediaTypeTransform`
+    // refuses, so no clause is satisfiable.
+    if response.status().is_success() && crate::accept::refused_transformation(&accept_header) {
+        return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
+            "only the following media types are accepted: application/json, application/yaml, \
+             application/vnd.kubernetes.protobuf"
+                .to_string(),
+        )
+        .into_response());
+    }
+
     // Wrap response in CBOR if the client negotiated it. We only wrap
     // successful 2xx responses with `application/json` bodies — error
     // Status objects stay JSON so clients always see a consistent failure
@@ -1974,6 +1988,7 @@ pub async fn normalize_content_type_middleware(
                                 });
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
+                                let mut yaml_error: Option<String> = None;
                                 let (new_body, new_ct) = kubernetes_rs_common::latency_trackers::track_serialize_response_object_latency_sync(|| {
                                 let converted_json = serde_json::to_vec(&converted)
                                     .unwrap_or_else(|_| json_bytes.to_vec());
@@ -1982,6 +1997,22 @@ pub async fn normalize_content_type_middleware(
                                         converted_json,
                                         format!(
                                             "application/json;as={};v=v1;g=meta.k8s.io",
+                                            neg.target.name()
+                                        ),
+                                    ),
+                                    AsWire::Yaml => (
+                                        // A serialization failure is a server
+                                        // error, never JSON bytes under a YAML
+                                        // Content-Type.
+                                        match serde_yaml::to_string(&converted) {
+                                            Ok(y) => y.into_bytes(),
+                                            Err(e) => {
+                                                yaml_error = Some(e.to_string());
+                                                Vec::new()
+                                            }
+                                        },
+                                        format!(
+                                            "application/yaml;as={};v=v1;g=meta.k8s.io",
                                             neg.target.name()
                                         ),
                                     ),
@@ -2021,6 +2052,12 @@ pub async fn normalize_content_type_middleware(
                                     }
                                 }
                                 });
+                                if let Some(e) = yaml_error {
+                                    return Ok(kubernetes_rs_common::error::Error::Internal(
+                                        format!("failed to encode YAML: {e}"),
+                                    )
+                                    .into_response());
+                                }
                                 let mut resp = Response::from_parts(parts, Body::from(new_body));
                                 if let Ok(hv) = axum::http::HeaderValue::from_str(&new_ct) {
                                     resp.headers_mut()
@@ -2076,6 +2113,7 @@ impl AsTarget {
 #[derive(Debug, Clone, Copy)]
 enum AsWire {
     Json,
+    Yaml,
     Protobuf,
 }
 
@@ -2087,39 +2125,25 @@ struct AsNegotiation {
     wire: AsWire,
 }
 
-/// Scan an Accept header for the first recognized `as=<Target>` parameter.
-/// Matches the upstream apiserver logic in
-/// `staging/src/k8s.io/apimachinery/pkg/runtime/serializer/negotiated_codec_factory.go`:
-/// the parameter is looked up per media-range and must accompany an
-/// `application/json` or `application/vnd.kubernetes.protobuf` base media
-/// type. The wildcard `*/*` is treated as JSON for backward compatibility
-/// with the original Table negotiation path.
+/// The `as=<Target>` conversion the negotiated Accept clause asks for.
+/// Delegates to [`crate::accept::negotiate`], the port of
+/// `NegotiateMediaTypeOptions` + `AllowsMediaTypeTransform`: the first
+/// acceptable clause wins, a conversion needs `g=meta.k8s.io` and `v=v1` or
+/// `v1beta1`, and Table has no protobuf form.
 fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
-    for range in accept.split(',') {
-        let mut parts = range.split(';');
-        let base = parts.next().unwrap_or("").trim();
-        let wire = if base.starts_with("application/vnd.kubernetes.protobuf") {
-            AsWire::Protobuf
-        } else if base.starts_with("application/json") || base == "*/*" {
-            AsWire::Json
-        } else {
-            continue;
-        };
-        for param in parts {
-            let trimmed = param.trim();
-            if let Some(value) = trimmed.strip_prefix("as=") {
-                let value = value.trim_matches('"');
-                let target = match value {
-                    "Table" => AsTarget::Table,
-                    "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
-                    "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,
-                    _ => return None,
-                };
-                return Some(AsNegotiation { target, wire });
-            }
-        }
-    }
-    None
+    let n = crate::accept::negotiate(accept)?;
+    let target = match n.convert?.kind.as_str() {
+        "Table" => AsTarget::Table,
+        "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
+        "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,
+        _ => return None,
+    };
+    let wire = match n.wire {
+        crate::accept::Wire::Json => AsWire::Json,
+        crate::accept::Wire::Yaml => AsWire::Yaml,
+        crate::accept::Wire::Protobuf => AsWire::Protobuf,
+    };
+    Some(AsNegotiation { target, wire })
 }
 
 /// Convert a single object or List into a `meta.k8s.io/v1.Table`.
@@ -3961,4 +3985,33 @@ pub async fn delete_options_middleware(req: Request, next: Next) -> Response {
     let mut req = Request::from_parts(parts, Body::from(bytes));
     req.extensions_mut().insert(opts);
     next.run(req).await
+}
+
+#[cfg(test)]
+mod accept_media_type_tests {
+    use super::*;
+
+    const GV: &str = "v=v1;g=meta.k8s.io";
+
+    /// `AllowsMediaTypeTransform` (rest.go:128-157) compares the parsed MIME
+    /// type and subtype exactly and wants the `meta.k8s.io` group version.
+    #[test]
+    fn as_table_needs_the_exact_media_type() {
+        let j = format!("application/json;as=Table;{GV}");
+        let y = format!("application/yaml;as=Table;{GV}");
+        assert!(crate::table::wants_table(Some(&j)));
+        assert!(crate::table::wants_table(Some(&y)));
+        assert!(!crate::table::wants_table(Some(&format!(
+            "application/jsonp;as=Table;{GV}"
+        ))));
+        assert!(!crate::table::wants_table(Some(
+            "application/json;as=Table"
+        )));
+        assert!(parse_accept_as_target(&format!("application/jsonp;as=Table;{GV}")).is_none());
+        assert!(parse_accept_as_target(&j).is_some());
+        assert!(matches!(
+            parse_accept_as_target(&y).unwrap().wire,
+            AsWire::Yaml
+        ));
+    }
 }

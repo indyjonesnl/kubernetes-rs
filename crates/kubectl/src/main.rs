@@ -482,15 +482,48 @@ enum Commands {
 
     /// Scale a resource
     Scale {
-        /// Resource type
-        resource_type: String,
+        /// TYPE NAME, or TYPE/NAME
+        args: Vec<String>,
 
-        /// Resource name
-        name: String,
-
-        /// Number of replicas
+        /// The new desired number of replicas. Required
         #[arg(long)]
         replicas: i32,
+
+        /// Precondition for current size. -1 (default) for no condition
+        #[arg(long, default_value_t = -1, allow_hyphen_values = true)]
+        current_replicas: i32,
+
+        /// Precondition for resource version
+        #[arg(long, default_value = "")]
+        resource_version: String,
+
+        /// Select all resources in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// The length of time to wait before giving up on a scale operation, zero means don't wait
+        #[arg(long, default_value = "0s")]
+        timeout: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "client")]
+        dry_run: Option<String>,
+
+        /// Filename, directory, or URL to files identifying the resource to set a new size
+        #[arg(short = 'f', long = "filename")]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Output format. One of: json|yaml|name|jsonpath=...
+        #[arg(short = 'o', long)]
+        output: Option<String>,
 
         /// Namespace
         #[arg(skip)]
@@ -1554,19 +1587,43 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Scale {
-            resource_type,
-            name,
+            args,
             replicas,
+            current_replicas,
+            resource_version,
+            all,
+            selector,
+            timeout,
+            dry_run,
+            filename,
+            recursive,
+            output,
             namespace,
         } => {
-            commands::scale::execute(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
+            let a = commands::scale::ScaleArgs {
+                filenames: filename,
+                recursive,
+                output,
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
                 replicas,
-            )
-            .await?;
+                current_replicas,
+                resource_version,
+                all,
+                selector,
+                timeout: commands::exec::parse_go_duration(&timeout)?,
+                // `cmdutil.GetDryRunStrategy`: an invalid value is an error,
+                // never a real scale; true/unchanged mean client.
+                dry_run: match dry_run {
+                    None => None,
+                    Some(d) => match commands::drain::DryRunStrategy::parse(&d)? {
+                        commands::drain::DryRunStrategy::None => None,
+                        commands::drain::DryRunStrategy::Client => Some("client".to_string()),
+                        commands::drain::DryRunStrategy::Server => Some("server".to_string()),
+                    },
+                },
+            };
+            commands::scale::execute(&client, &a).await?;
         }
         Commands::Expose {
             resource_type,

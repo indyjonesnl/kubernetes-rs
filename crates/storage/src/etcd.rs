@@ -1605,3 +1605,17 @@ mod watch_compaction_tests {
         assert_eq!(out.len(), 3);
     }
 }
+
+#[cfg(test)]
+mod dial_options_tests {
+    use super::*;
+
+    /// Pins the values of `factory/etcd3.go` `keepaliveTime`,
+    /// `keepaliveTimeout` and `dialTimeout`.
+    #[test]
+    fn dial_options_match_upstream_constants() {
+        assert_eq!(KEEPALIVE_TIME.as_secs(), 30);
+        assert_eq!(KEEPALIVE_TIMEOUT.as_secs(), 10);
+        assert_eq!(DIAL_TIMEOUT.as_secs(), 20);
+    }
+}

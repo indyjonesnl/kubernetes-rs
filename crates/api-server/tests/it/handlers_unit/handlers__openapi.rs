@@ -533,10 +533,9 @@ mod tests {
             .and_then(|v| v.as_array())
             .unwrap();
         assert_eq!(gvk[0]["kind"], "Bar");
-        let props = def["properties"].as_object().unwrap();
-        assert!(props.contains_key("metadata"));
-        assert!(props.contains_key("apiVersion"));
-        assert!(props.contains_key("kind"));
+        // builder.go buildKubeNative: without a schema only {type: object} +
+        // the GVK extension are published (oracle: crdopenapi/no-schema).
+        assert!(def.get("properties").is_none());
     }
 
     #[test]
@@ -831,13 +830,11 @@ mod tests {
         let def = spec.pointer(&format!("/definitions/{}", key)).unwrap();
         // preserveUnknownFields collapses to bare object; the user "anything"
         // property must NOT appear.
-        let props = def["properties"].as_object().unwrap();
-        assert!(props.contains_key("metadata"));
-        assert!(props.contains_key("apiVersion"));
-        assert!(props.contains_key("kind"));
+        // buildKubeNative (v2 + preserve-unknown-fields): bare object, no
+        // properties at all, not even TypeMeta/ObjectMeta.
         assert!(
-            !props.contains_key("anything"),
-            "preserveUnknownFields must drop user-defined properties to bare object"
+            def.get("properties").is_none(),
+            "preserveUnknownFields must publish a bare object in v2"
         );
     }
 }

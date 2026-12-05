@@ -1,6 +1,7 @@
 pub mod admission_webhook;
 pub mod authentication;
 pub mod authorization;
+pub mod authorization_review;
 pub mod cel_validation;
 pub mod certificates;
 pub mod clustertrustbundle;

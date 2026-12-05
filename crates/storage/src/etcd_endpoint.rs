@@ -99,15 +99,23 @@ impl UnixBridge {
 }
 
 /// Resolve each endpoint: unix endpoints get a bridge and become `host:port`.
-pub async fn resolve_endpoints(endpoints: Vec<String>) -> Result<(Vec<String>, Vec<UnixBridge>)> {
+///
+/// `tls` says a client TLS configuration is available: `unixs:`
+/// (`CredsRequire`) is then served through the bridge, which only splices
+/// bytes, so the TLS handshake still happens end to end between etcd-client
+/// and the socket's peer. Without one `unixs:` cannot connect and is refused.
+pub async fn resolve_endpoints(
+    endpoints: Vec<String>,
+    tls: bool,
+) -> Result<(Vec<String>, Vec<UnixBridge>)> {
     let mut out = Vec::with_capacity(endpoints.len());
     let mut bridges = Vec::new();
     for ep in endpoints {
         match parse_endpoint(&ep) {
             ParsedEndpoint::Passthrough(s) => out.push(s),
-            ParsedEndpoint::Unix { tls: true, .. } => {
+            ParsedEndpoint::Unix { tls: true, .. } if !tls => {
                 return Err(Error::Storage(format!(
-                    "etcd endpoint {ep}: the unixs scheme requires TLS, which is not supported"
+                    "etcd endpoint {ep}: the unixs scheme requires TLS credentials (--etcd-cafile/--etcd-certfile/--etcd-keyfile)"
                 )));
             }
             ParsedEndpoint::Unix { path, .. } => {
@@ -118,4 +126,64 @@ pub async fn resolve_endpoints(endpoints: Vec<String>) -> Result<(Vec<String>, V
         }
     }
     Ok((out, bridges))
+}
+
+/// What `translateEndpoint`'s `CredsRequirement` (endpoint.go:30-66) means for
+/// the one `ClientTlsConfig` etcd-client applies to every endpoint.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TlsPlan {
+    /// Every endpoint is `http://` (`CredsDrop`): the credentials are ignored
+    /// and the connection is plain, as upstream.
+    Drop,
+    /// Use the TLS configuration. `server_name` is the certificate name to
+    /// verify when the endpoints are unix sockets (`translateEndpoint`'s
+    /// `path.Base`, endpoint.go:94-99), otherwise the URL host is used.
+    Use { server_name: Option<String> },
+}
+
+/// Decide how a TLS configuration applies to `endpoints`.
+///
+/// Upstream decides per endpoint (`credentialsForEndpoint`); etcd-client 0.14
+/// takes a single TLS option for the whole client, so endpoint sets that need
+/// different decisions (`http://` mixed with other schemes; unix sockets
+/// mixed with network endpoints or with different socket file names) cannot
+/// be expressed and are refused. That is a transport limitation, not a policy.
+pub fn plan_tls(endpoints: &[String]) -> Result<TlsPlan> {
+    let mut http = 0usize;
+    let mut names: Vec<String> = Vec::new();
+    for ep in endpoints {
+        if ep.starts_with("http://") {
+            http += 1;
+        } else if let ParsedEndpoint::Unix { path, .. } = parse_endpoint(ep) {
+            // `path.Base`: the last segment, `:port` suffix included.
+            names.push(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    if !endpoints.is_empty() && http == endpoints.len() {
+        return Ok(TlsPlan::Drop);
+    }
+    if http > 0 {
+        return Err(Error::Storage(
+            "etcd endpoints mix http:// (credentials dropped) with other schemes; \
+             the etcd client applies one TLS configuration to all endpoints"
+                .to_string(),
+        ));
+    }
+    if names.is_empty() {
+        return Ok(TlsPlan::Use { server_name: None });
+    }
+    if names.len() != endpoints.len() || names.iter().any(|n| *n != names[0]) {
+        return Err(Error::Storage(
+            "etcd unix socket endpoints with TLS must all name the same socket file and \
+             not be mixed with network endpoints (one TLS server name per client)"
+                .to_string(),
+        ));
+    }
+    Ok(TlsPlan::Use {
+        server_name: Some(names.remove(0)),
+    })
 }

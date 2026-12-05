@@ -8,6 +8,81 @@ use kubernetes_rs_common::{authz::AuthzStorage, Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use tracing::{debug, error, info};
 
+/// TLS client configuration for the etcd backend, mirroring upstream
+/// `storagebackend.TransportConfig` (`--etcd-certfile` / `--etcd-keyfile` /
+/// `--etcd-cafile`, staging/src/k8s.io/apiserver/pkg/server/options/etcd.go:177-183).
+///
+/// `cert_pem` and `key_pem` are a pair: both present (a client identity) or
+/// both absent (no client identity, only CA verification). Upstream fails
+/// construction with a half-set pair (`baseConfig()`: "KeyFile and CertFile
+/// must both be present", vendor/go.etcd.io/etcd/client/pkg/v3/transport/
+/// listener.go:370). `ca_pem` is optional both ways.
+#[derive(Clone)]
+pub struct EtcdTlsConfig {
+    pub cert_pem: Option<Vec<u8>>,
+    pub key_pem: Option<Vec<u8>>,
+    pub ca_pem: Option<Vec<u8>>,
+}
+
+impl EtcdTlsConfig {
+    /// Build from the three flag values. Returns `None` only when no flag is
+    /// set at all; a half-set cert/key pair is an error, mirroring upstream.
+    pub fn from_parts(
+        cert_pem: Option<Vec<u8>>,
+        key_pem: Option<Vec<u8>>,
+        ca_pem: Option<Vec<u8>>,
+    ) -> Result<Option<Self>> {
+        if cert_pem.is_some() != key_pem.is_some() {
+            return Err(Error::Storage(
+                "KeyFile and CertFile must both be present".to_string(),
+            ));
+        }
+        if cert_pem.is_none() && key_pem.is_none() && ca_pem.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            cert_pem,
+            key_pem,
+            ca_pem,
+        }))
+    }
+
+    /// Build the tonic client TLS config this backend connects with.
+    ///
+    /// Mirrors upstream `TLSInfo.ClientConfig()`: a present pair becomes the
+    /// client identity (`baseConfig()`); a missing pair is no identity at all
+    /// (upstream then uses a `tls.Config{ServerName}` only); the CA file is
+    /// applied via RootCAs either way. Parsing errors surface at connect
+    /// time; the PEM contents are validated at startup by the caller
+    /// (`UpstreamCompatArgs::etcd_tls`), like upstream's fail-fast
+    /// `tlsutil.NewCert`/`NewCertPool`. `server_name` overrides the verified
+    /// certificate name (unix-socket endpoints).
+    pub fn build(&self, server_name: Option<&str>) -> Option<tonic::transport::ClientTlsConfig> {
+        let mut config = tonic::transport::ClientTlsConfig::new();
+        let mut any = false;
+        if let Some(ca) = &self.ca_pem {
+            config = config.ca_certificate(tonic::transport::Certificate::from_pem(ca.clone()));
+            any = true;
+        }
+        if let (Some(cert), Some(key)) = (&self.cert_pem, &self.key_pem) {
+            config = config.identity(tonic::transport::Identity::from_pem(
+                cert.clone(),
+                key.clone(),
+            ));
+            any = true;
+        }
+        if any {
+            // `translateEndpoint`'s `serverName` for unix sockets.
+            if let Some(name) = server_name {
+                config = config.domain_name(name);
+            }
+            Some(config)
+        } else {
+            None
+        }
+    }
+}
+
 /// EtcdStorage implements the Storage trait using etcd as the backend.
 ///
 /// The etcd `Client` is `Clone` and internally uses gRPC/tonic which
@@ -195,25 +270,51 @@ impl EtcdStorage {
         Self::new_with_compaction_interval(
             endpoints,
             crate::etcd_compactor::DEFAULT_COMPACT_INTERVAL,
+            None,
         )
         .await
     }
 
     /// [`EtcdStorage::new`] with an explicit `CompactionInterval`
     /// (`storagebackend.Config.CompactionInterval`); zero disables compaction.
+    /// `tls` is the client TLS configuration from `--etcd-certfile` /
+    /// `--etcd-keyfile` / `--etcd-cafile`; `None` connects without TLS.
     pub async fn new_with_compaction_interval(
         endpoints: Vec<String>,
         compaction_interval: std::time::Duration,
+        tls: Option<EtcdTlsConfig>,
     ) -> Result<Self> {
-        let (endpoints, bridges) = crate::etcd_endpoint::resolve_endpoints(endpoints).await?;
-        let options = Some(
-            etcd_client::ConnectOptions::new()
-                .with_keep_alive(
-                    std::time::Duration::from_secs(10),
-                    std::time::Duration::from_secs(3),
-                )
-                .with_keep_alive_while_idle(true),
-        );
+        // `credentialsForEndpoint` (etcd client.go): `http://` drops the
+        // credentials, `https://`/`unixs:` require them, `unix:` and bare
+        // `host:port` use them if supplied.
+        let tls_config = match tls
+            .as_ref()
+            .map(|_| crate::etcd_endpoint::plan_tls(&endpoints))
+        {
+            None => None,
+            Some(Err(e)) => return Err(e),
+            Some(Ok(crate::etcd_endpoint::TlsPlan::Drop)) => {
+                tracing::warn!(
+                    "etcd TLS credentials ignored: every endpoint is http:// (upstream CredsDrop)"
+                );
+                None
+            }
+            Some(Ok(crate::etcd_endpoint::TlsPlan::Use { server_name })) => {
+                tls.as_ref().and_then(|t| t.build(server_name.as_deref()))
+            }
+        };
+        let (endpoints, bridges) =
+            crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
+        let mut options = etcd_client::ConnectOptions::new()
+            .with_keep_alive(
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(3),
+            )
+            .with_keep_alive_while_idle(true);
+        if let Some(tls_config) = tls_config {
+            options = options.with_tls(tls_config);
+        }
+        let options = Some(options);
         let client = Client::connect(endpoints.clone(), options)
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;

@@ -1,0 +1,204 @@
+//! Wiring of `kubectl scale` resource selection and output
+//! (`kubectl/pkg/cmd/scale/scale.go` `RunScale`): `-f` manifests identify the
+//! resources (`FilenameParam`), client dry-run scales nothing (scale.go:238-243),
+//! `-o` is parsed up front (`PrintFlags.ToPrinter`) and `-f` cannot be mixed
+//! with resource arguments (builder.go:1069). Driven against an in-process API
+//! server.
+
+use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_kubectl::commands::scale::{execute, ScaleArgs};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpListener;
+
+struct Mock {
+    url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Mock {
+    fn client(&self) -> ApiClient {
+        ApiClient::new(&self.url, false, None).unwrap()
+    }
+    fn writes(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| !r.starts_with("GET "))
+            .cloned()
+            .collect()
+    }
+}
+
+fn route(method: &str, path: &str) -> Value {
+    match (method, path) {
+        (_, "/api") => {
+            json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList",
+            "items": [{"metadata": {"name": ""}, "versions": [{"version": "v1", "freshness": "Current",
+              "resources": []}]}]})
+        }
+        (_, "/apis") => {
+            json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList",
+            "items": [{"metadata": {"name": "apps"}, "versions": [{"version": "v1", "freshness": "Current",
+              "resources": [{"resource": "deployments", "scope": "Namespaced",
+                "responseKind": {"group": "apps", "version": "v1", "kind": "Deployment"},
+                "singularResource": "deployment", "verbs": ["get", "list", "patch", "update"]}]}]}]})
+        }
+        (_, "/apis/apps/v1/namespaces/ns/deployments/web/scale") => json!({
+            "apiVersion": "autoscaling/v1", "kind": "Scale",
+            "metadata": {"name": "web", "namespace": "ns", "resourceVersion": "5"},
+            "spec": {"replicas": 3}, "status": {"replicas": 3}}),
+        (_, "/apis/apps/v1/namespaces/ns/deployments/web") => json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "ns"}, "spec": {"replicas": 1}}),
+        _ => {
+            json!({"kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 404, "reason": "NotFound"})
+        }
+    }
+}
+
+async fn start() -> Mock {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let seen = seen.clone();
+                    async move {
+                        let method = req.method().to_string();
+                        let path = req.uri().path().to_string();
+                        let _ = req.into_body().collect().await;
+                        seen.lock().unwrap().push(format!("{method} {path}"));
+                        let v = route(&method, &path);
+                        let code = if v["kind"] == "Status" { 404 } else { 200 };
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(code)
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(v.to_string())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    Mock { url, seen }
+}
+
+fn manifest() -> tempfile::NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    writeln!(
+        f,
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: ns\nspec:\n  replicas: 1"
+    )
+    .unwrap();
+    f
+}
+
+fn args(filenames: Vec<String>) -> ScaleArgs {
+    ScaleArgs {
+        args: vec![],
+        namespace: "default".into(),
+        replicas: 5,
+        current_replicas: -1,
+        resource_version: String::new(),
+        all: false,
+        selector: None,
+        timeout: Duration::ZERO,
+        dry_run: None,
+        filenames,
+        recursive: false,
+        output: None,
+    }
+}
+
+#[tokio::test]
+async fn a_filename_identifies_the_resource_and_scales_it() {
+    let m = start().await;
+    let f = manifest();
+    let a = args(vec![f.path().to_string_lossy().into_owned()]);
+    execute(&m.client(), &a).await.unwrap();
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale"],
+        "the file's namespace wins over the default and the scale subresource is patched"
+    );
+}
+
+#[tokio::test]
+async fn client_dry_run_with_a_filename_scales_nothing() {
+    let m = start().await;
+    let f = manifest();
+    let mut a = args(vec![f.path().to_string_lossy().into_owned()]);
+    a.dry_run = Some("client".into());
+    a.output = Some("json".into());
+    execute(&m.client(), &a).await.unwrap();
+    assert!(m.writes().is_empty(), "{:?}", m.writes());
+}
+
+#[tokio::test]
+async fn a_filename_cannot_be_combined_with_resource_arguments() {
+    let m = start().await;
+    let f = manifest();
+    let mut a = args(vec![f.path().to_string_lossy().into_owned()]);
+    a.args = vec!["deployment/web".into()];
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.contains("you may not specify a resource by arguments as well"),
+        "{err}"
+    );
+    assert!(m.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_output_format_fails_before_any_request_writes() {
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/web".into()];
+    a.output = Some("bogus".into());
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(err.contains("Unknown output format"), "{err}");
+    assert!(m.writes().is_empty());
+}
+
+#[tokio::test]
+async fn output_json_for_a_named_target_fetches_the_object_then_scales() {
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/web".into()];
+    a.namespace = "ns".into();
+    a.output = Some("json".into());
+    execute(&m.client(), &a).await.unwrap();
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale"]
+    );
+    assert!(
+        m.seen
+            .lock()
+            .unwrap()
+            .contains(&"GET /apis/apps/v1/namespaces/ns/deployments/web".to_string()),
+        "info.Object is retrieved (RetrieveLazy) so it can be printed"
+    );
+}

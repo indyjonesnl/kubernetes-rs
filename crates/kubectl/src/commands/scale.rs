@@ -27,6 +27,21 @@ pub struct ScaleArgs {
     pub timeout: Duration,
     /// `None`, `Some("client")` or `Some("server")` (`--dry-run`).
     pub dry_run: Option<String>,
+    /// `-f/--filename` (`FilenameOptions`): manifests identifying the resources.
+    pub filenames: Vec<String>,
+    /// `-R/--recursive` for directories in `-f`.
+    pub recursive: bool,
+    /// `-o/--output` (`PrintFlags`); `None` prints `<resource> scaled`.
+    pub output: Option<String>,
+}
+
+/// One resource the builder yields: `info.Object` is the file's object for
+/// `-f`, and is fetched lazily (`RetrieveLazy`) for name/selector targets.
+struct Target {
+    mapping: ResourceMapping,
+    namespace: String,
+    name: String,
+    object: Option<Value>,
 }
 
 /// `ScaleOptions.Validate` (scale.go:155).
@@ -162,11 +177,57 @@ async fn scale_one(
     Ok(())
 }
 
-/// `RunScale`.
-pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
-    validate(a)?;
-    let mapper = RestMapper::from_server(client).await?;
-    let mut targets: Vec<(ResourceMapping, String, String)> = Vec::new();
+/// `FilenameParam` + `ResourceTypeOrNameArgs` + `LabelSelectorParam`: the
+/// resources `kubectl scale` acts on.
+async fn build_targets(
+    client: &ApiClient,
+    a: &ScaleArgs,
+    mapper: &RestMapper,
+) -> Result<Vec<Target>> {
+    let mut targets: Vec<Target> = Vec::new();
+    if !a.filenames.is_empty() {
+        // builder.go:1069/1127.
+        if !a.args.is_empty() {
+            bail!("when paths, URLs, or stdin is provided as input, you may not specify a resource by arguments as well");
+        }
+        for f in crate::commands::apply::collect_files(&a.filenames, a.recursive)? {
+            for doc in crate::manifest::read_documents(&f)? {
+                let doc: Value = serde_json::to_value(doc)?;
+                let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("");
+                let api_version = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
+                let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
+                let m = mapper
+                    .all()
+                    .iter()
+                    .find(|m| m.kind == kind && m.group == group)
+                    .ok_or_else(|| {
+                        anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"")
+                    })?;
+                let _ = version;
+                let name = doc
+                    .pointer("/metadata/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if name.is_empty() {
+                    bail!("resource name may not be empty");
+                }
+                let namespace = doc
+                    .pointer("/metadata/namespace")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&a.namespace)
+                    .to_string();
+                targets.push(Target {
+                    mapping: m.clone(),
+                    namespace,
+                    name,
+                    object: Some(doc),
+                });
+            }
+        }
+        return Ok(targets);
+    }
     let (first, rest) = a.args.split_first().ok_or_else(|| {
         anyhow!("You must provide one or more resources by argument or filename.")
     })?;
@@ -190,7 +251,12 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
             .resolve(&t)
             .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{t}\""))?;
         match name {
-            Some(n) => targets.push((m.clone(), a.namespace.clone(), n)),
+            Some(n) => targets.push(Target {
+                mapping: m.clone(),
+                namespace: a.namespace.clone(),
+                name: n,
+                object: None,
+            }),
             None => {
                 if !a.all && a.selector.is_none() {
                     bail!("resource(s) were provided, but no name was specified");
@@ -198,16 +264,30 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
                 let q = label_selector_query(a.selector.as_deref());
                 for it in list_value(client, m, Some(&a.namespace), false, &q).await? {
                     if let Some(n) = value_name(&it) {
-                        targets.push((
-                            m.clone(),
-                            value_namespace(&it).unwrap_or_else(|| a.namespace.clone()),
-                            n,
-                        ));
+                        targets.push(Target {
+                            mapping: m.clone(),
+                            namespace: value_namespace(&it).unwrap_or_else(|| a.namespace.clone()),
+                            name: n,
+                            object: Some(it),
+                        });
                     }
                 }
             }
         }
     }
+    Ok(targets)
+}
+
+/// `RunScale`.
+pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
+    validate(a)?;
+    // `PrintFlags.ToPrinter`: an unknown `-o` is an error before any work.
+    let format = match a.output.as_deref() {
+        None | Some("") => None,
+        Some(o) => Some(crate::commands::get::OutputFormat::from_str(o)?),
+    };
+    let mapper = RestMapper::from_server(client).await?;
+    let mut targets = build_targets(client, a, &mapper).await?;
     if !a.resource_version.is_empty() && targets.len() > 1 {
         bail!("cannot use --resource-version with multiple resources");
     }
@@ -219,21 +299,30 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
         Some("server") => " (server dry run)",
         _ => "",
     };
-    for (m, ns, name) in &targets {
-        if a.dry_run.as_deref() == Some("client") {
-            // `DryRunClient`: the builder already resolved the object
-            // (scale.go:240-245), so a missing target is an error.
-            client
-                .get::<Value>(&build_path(m, Some(ns), Some(name)))
-                .await
-                .map_err(|e| match e {
-                    GetError::NotFound(s) => anyhow::Error::from(s),
-                    GetError::Other(e) => e,
-                })?;
-        } else {
+    for t in &mut targets {
+        let (m, ns, name) = (&t.mapping, &t.namespace, &t.name);
+        // `RetrieveLazy`: an object not read yet is fetched from the server
+        // (scale.go:240-245 relies on it for client dry-run too, so a missing
+        // target is an error there).
+        if t.object.is_none() && (format.is_some() || a.dry_run.as_deref() == Some("client")) {
+            t.object = Some(
+                client
+                    .get::<Value>(&build_path(m, Some(ns), Some(name)))
+                    .await
+                    .map_err(|e| match e {
+                        GetError::NotFound(s) => anyhow::Error::from(s),
+                        GetError::Other(e) => e,
+                    })?,
+            );
+        }
+        // `DryRunClient`: print `info.Object` and do not scale.
+        if a.dry_run.as_deref() != Some("client") {
             scale_one(client, a, m, ns, name).await?;
         }
-        println!("{} scaled{suffix}", resource_label(m, name));
+        match (&format, &t.object) {
+            (Some(f), Some(obj)) => crate::commands::get::format_output(obj, f)?,
+            _ => println!("{} scaled{suffix}", resource_label(m, name)),
+        }
     }
     Ok(())
 }

@@ -513,6 +513,18 @@ enum Commands {
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "client")]
         dry_run: Option<String>,
 
+        /// Filename, directory, or URL to files identifying the resource to set a new size
+        #[arg(short = 'f', long = "filename")]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Output format. One of: json|yaml|name|jsonpath=...
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -1583,9 +1595,15 @@ async fn main() -> Result<()> {
             selector,
             timeout,
             dry_run,
+            filename,
+            recursive,
+            output,
             namespace,
         } => {
             let a = commands::scale::ScaleArgs {
+                filenames: filename,
+                recursive,
+                output,
                 args,
                 namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
                 replicas,

@@ -371,6 +371,9 @@ mod scale_options_tests {
             selector: None,
             timeout: Duration::ZERO,
             dry_run: None,
+            filenames: Vec::new(),
+            recursive: false,
+            output: None,
         }
     }
 

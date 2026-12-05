@@ -39,6 +39,7 @@ service Controller {
   rpc ControllerGetCapabilities (ControllerGetCapabilitiesRequest) returns (ControllerGetCapabilitiesResponse) {}
   rpc CreateSnapshot (CreateSnapshotRequest) returns (CreateSnapshotResponse) {}
   rpc DeleteSnapshot (DeleteSnapshotRequest) returns (DeleteSnapshotResponse) {}
+  rpc ListSnapshots (ListSnapshotsRequest) returns (ListSnapshotsResponse) {}
   rpc ControllerExpandVolume (ControllerExpandVolumeRequest) returns (ControllerExpandVolumeResponse) {}
   rpc ControllerModifyVolume (ControllerModifyVolumeRequest) returns (ControllerModifyVolumeResponse) {}
 }
@@ -443,6 +444,23 @@ message DeleteSnapshotRequest {
 }
 
 message DeleteSnapshotResponse {}
+
+// ListSnapshots (csi.pb.go:3618-3770; field numbers verified against it).
+message ListSnapshotsRequest {
+  int32 max_entries = 1;
+  string starting_token = 2;
+  string source_volume_id = 3;
+  string snapshot_id = 4;
+  map<string, string> secrets = 5;
+}
+
+message ListSnapshotsResponse {
+  message Entry {
+    Snapshot snapshot = 1;
+  }
+  repeated Entry entries = 1;
+  string next_token = 2;
+}
 
 // ControllerExpandVolume (csi.pb.go:3803-3889; fields 1-4 / 1-2).
 message ControllerExpandVolumeRequest {

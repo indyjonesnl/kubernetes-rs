@@ -954,7 +954,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -1524,7 +1524,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -3319,7 +3319,7 @@ pub async fn watch_cluster_scoped_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;
@@ -3564,7 +3564,7 @@ pub async fn watch_namespaced_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;

@@ -48,6 +48,11 @@ fn is_connection_error(e: &crate::with_retry::AttemptError) -> bool {
     .any(|m| text.contains(m))
 }
 
+/// Total timeout `with_tls` gives the CRUD client so a hung request cannot
+/// block a component forever (#1165). Not an upstream default (client-go's
+/// `Timeout` defaults to zero); kubectl overrides it via `--request-timeout`.
+const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct ApiClient {
     base_url: String,
     /// Client for normal CRUD requests. Has a total-request timeout so a
@@ -102,12 +107,26 @@ pub struct ApiClient {
     /// The clients built for the exec plugin's current client certificate
     /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
     exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
+    /// Total timeout of the CRUD client (`rest.Config.Timeout`, applied as
+    /// `http.Client.Timeout`, rest/transport.go `HTTPClientFor`). `None` is no
+    /// timeout (`Timeout == 0`). `with_tls` keeps the 60s safety default
+    /// (#1165) for components; kubectl sets it from `--request-timeout`.
+    request_timeout: Option<std::time::Duration>,
+    /// Total timeout of the stream (watch) client. `None` unless
+    /// `with_request_timeout` set one: client-go sends watches through the
+    /// same `http.Client`, so `Config.Timeout` bounds them too
+    /// (rest/request.go `Watch`: `client := r.c.Client`, `client.Do(req)`;
+    /// `Client.Timeout` includes reading the body). Components that never set
+    /// `Config.Timeout` keep unbounded watches, as upstream's default zero.
+    stream_timeout: Option<std::time::Duration>,
 }
 
-/// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA).
+/// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA),
+/// plus the static client identity the clients were built with.
 struct BaseTls {
     insecure_skip_tls_verify: bool,
     ca_pem: Option<Vec<u8>>,
+    identity: Option<reqwest::Identity>,
 }
 
 /// CRUD and stream clients presenting one exec-provided client certificate.
@@ -116,6 +135,10 @@ struct BaseTls {
 struct ExecIdentityClients {
     /// Certificate chain followed by key, PEM: the identity they present.
     identity_pem: String,
+    /// The `(request, stream)` timeouts the clients below were built with. The
+    /// slot is shared by `for_controller` clones, whose timeouts may differ, so
+    /// it is rebuilt when they do (otherwise the first populator would decide).
+    timeouts: (Option<std::time::Duration>, Option<std::time::Duration>),
     client: Client,
     stream_client: Client,
 }
@@ -653,12 +676,13 @@ impl ApiClient {
         let base_tls = Arc::new(BaseTls {
             insecure_skip_tls_verify,
             ca_pem,
+            identity,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
-            build_reqwest_client(&base_tls, identity.as_ref(), total_timeout)
+            build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
         };
 
-        let client = build_client(Some(std::time::Duration::from_secs(60)))?;
+        let client = build_client(Some(DEFAULT_REQUEST_TIMEOUT))?;
         let stream_client = build_client(None)?;
 
         Ok(Self {
@@ -675,9 +699,11 @@ impl ApiClient {
             exec_auth: None,
             warning_handler: None,
             token_source: None,
+            static_cert_auth: base_tls.identity.is_some(),
             base_tls,
-            static_cert_auth: identity.is_some(),
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
+            request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
+            stream_timeout: None,
         })
     }
 
@@ -760,6 +786,8 @@ impl ApiClient {
             base_tls: self.base_tls.clone(),
             static_cert_auth: self.static_cert_auth,
             exec_identity: self.exec_identity.clone(),
+            request_timeout: self.request_timeout,
+            stream_timeout: self.stream_timeout,
         }
     }
 
@@ -794,6 +822,32 @@ impl ApiClient {
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.extra_headers = headers;
         self
+    }
+
+    /// `rest.Config.Timeout` (`--request-timeout`, rest/config.go `Timeout`,
+    /// set on `http.Client.Timeout` by rest/transport.go `HTTPClientFor`). Zero
+    /// means no timeout: the clients are rebuilt without a total timeout
+    /// (reqwest cannot unset a client-level timeout per request). A non-zero
+    /// timeout also bounds watches, as upstream: `Request.Watch` uses the same
+    /// `http.Client` (rest/request.go `Watch`), so `Client.Timeout` ends a
+    /// watch too.
+    pub fn with_request_timeout(mut self, t: std::time::Duration) -> Result<Self> {
+        let timeout = (!t.is_zero()).then_some(t);
+        self.client =
+            build_reqwest_client(&self.base_tls, self.base_tls.identity.as_ref(), timeout)?;
+        // Exec-certificate clients were built with the old timeout.
+        *self.exec_identity.lock().unwrap() = None;
+        self.stream_client =
+            build_reqwest_client(&self.base_tls, self.base_tls.identity.as_ref(), timeout)?;
+        self.request_timeout = timeout;
+        self.stream_timeout = timeout;
+        Ok(self)
+    }
+
+    /// The CRUD client's total timeout (`Config.Timeout`); `None` is zero,
+    /// no timeout.
+    pub fn request_timeout(&self) -> Option<std::time::Duration> {
+        self.request_timeout
     }
 
     /// `Config.WarningHandler`: where `Warning` response headers go. Without
@@ -935,10 +989,11 @@ impl ApiClient {
             identity_pem.push('\n');
         }
         identity_pem.push_str(&cert.key_pem);
+        let timeouts = (self.request_timeout, self.stream_timeout);
         let mut guard = self.exec_identity.lock().unwrap();
         if guard
             .as_ref()
-            .is_none_or(|c| c.identity_pem != identity_pem)
+            .is_none_or(|c| c.identity_pem != identity_pem || c.timeouts != timeouts)
         {
             let identity = reqwest::Identity::from_pem(identity_pem.as_bytes())
                 .context("building client identity from the exec plugin's certificate")?;
@@ -946,9 +1001,14 @@ impl ApiClient {
                 client: build_reqwest_client(
                     &self.base_tls,
                     Some(&identity),
-                    Some(std::time::Duration::from_secs(60)),
+                    self.request_timeout,
                 )?,
-                stream_client: build_reqwest_client(&self.base_tls, Some(&identity), None)?,
+                stream_client: build_reqwest_client(
+                    &self.base_tls,
+                    Some(&identity),
+                    self.stream_timeout,
+                )?,
+                timeouts,
                 identity_pem,
             });
         }
@@ -1515,6 +1575,106 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exec-certificate clients are cached per identity in a slot the
+    /// `for_controller` clones share, so each must still get its own timeout
+    /// whichever populates the slot first (and the stream client likewise).
+    #[tokio::test]
+    async fn exec_identity_clients_honour_each_clones_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .self_signed(&kp)
+            .unwrap();
+        let client_cert = crate::exec_auth::ClientCert {
+            certificate_pem: cert.pem(),
+            key_pem: kp.serialize_pem(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+        };
+        // Answers every request after 600ms.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                        .await;
+                });
+            }
+        });
+        for short_first in [true, false] {
+            let base =
+                ApiClient::with_tls("http://127.0.0.1:1", false, None, None, None, None).unwrap();
+            let short = base
+                .for_controller("short")
+                .with_request_timeout(std::time::Duration::from_millis(100))
+                .unwrap();
+            let none = base
+                .for_controller("none")
+                .with_request_timeout(std::time::Duration::ZERO)
+                .unwrap();
+            let first = if short_first { &short } else { &none };
+            for stream in [false, true] {
+                // Populate the shared slot from `first`, then use both.
+                first.exec_identity_client(&client_cert, stream).unwrap();
+                let s = short.exec_identity_client(&client_cert, stream).unwrap();
+                let n = none.exec_identity_client(&client_cert, stream).unwrap();
+                assert!(
+                    s.get(&url).send().await.is_err(),
+                    "short clone must time out (short_first={short_first} stream={stream})"
+                );
+                assert!(
+                    n.get(&url).send().await.is_ok(),
+                    "zero clone must not time out (short_first={short_first} stream={stream})"
+                );
+            }
+        }
+    }
+
+    /// `with_request_timeout` replaces the built-in timeout: from 100ms to
+    /// zero the slow server (600ms) is answered, on the CRUD and the stream
+    /// client.
+    #[tokio::test]
+    async fn with_request_timeout_zero_removes_a_previous_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        let c = ApiClient::with_tls(&base, false, None, None, None, None)
+            .unwrap()
+            .with_request_timeout(std::time::Duration::from_millis(100))
+            .unwrap();
+        assert!(c.get::<serde_json::Value>("/x").await.is_err());
+        let c = c.with_request_timeout(std::time::Duration::ZERO).unwrap();
+        assert_eq!(c.request_timeout(), None);
+        let v: serde_json::Value = c.get("/x").await.unwrap();
+        assert!(v.is_object());
+    }
 
     /// `mime.ParseMediaType` cases behind `isTextResponse` (rest/request.go:1363).
     #[test]

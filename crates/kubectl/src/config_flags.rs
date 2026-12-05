@@ -671,10 +671,9 @@ fn bearer_token(a: &AuthInfo) -> Result<Option<String>, String> {
 /// `getServerIdentificationPartialConfig` does; the client identity is
 /// presented regardless.
 ///
-/// Not carried over yet: `--tls-server-name`, `--request-timeout` and
-/// `--disable-compression` are parsed and validated but have no effect
-/// (reqwest has no SNI override, the shared client keeps its 60s request
-/// timeout, and compression is not negotiated at all).
+/// `--request-timeout` sets the per-request timeout. Not carried over:
+/// `--tls-server-name` (reqwest has no SNI override) and
+/// `--disable-compression` (a no-op: compression is never negotiated).
 pub fn build_api_client(
     r: &ResolvedConfig,
 ) -> Result<kubernetes_rs_client::http::ApiClient, String> {
@@ -720,6 +719,12 @@ pub fn build_api_client(
             .with_basic_auth(&a.username, &a.password)
             .map_err(|e| e.to_string())?;
     }
+    // `--request-timeout` defaults to "0" (cli-runtime genericclioptions
+    // config_flags.go:476, `Timeout: ptr.To("0")`) and zero is no timeout, so
+    // an unset flag removes the client's built-in safety timeout.
+    client = client
+        .with_request_timeout(r.timeout.unwrap_or_default())
+        .map_err(|e| format!("{e:#}"))?;
     if let Some(exec) = &a.exec {
         // rest/transport.go:122-137: `ConfigToExecCluster` only when
         // provideClusterInfo, then `exec.GetAuthenticator` +

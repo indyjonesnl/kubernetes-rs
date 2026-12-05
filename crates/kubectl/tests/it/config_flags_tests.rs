@@ -374,6 +374,65 @@ contexts:
         assert!(head.contains("impersonate-group: g1"), "{head}");
     }
 
+    /// `--request-timeout` reaches the HTTP client (rest.Config.Timeout): a
+    /// server that never answers fails the request instead of hanging.
+    #[tokio::test]
+    async fn config_flags_request_timeout_applies_to_requests() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock); // accept, never respond
+            }
+        });
+        let server = format!("http://{addr}");
+        let r = resolve(
+            &Config::default(),
+            &flags(&["--server", &server, "--request-timeout", "300ms"]).to_overrides(),
+        )
+        .unwrap();
+        let c = build_api_client(&r).unwrap();
+        let started = std::time::Instant::now();
+        let res: Result<serde_json::Value, _> = c.get("/x").await;
+        assert!(res.is_err(), "request must time out");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(
+            c.request_timeout(),
+            Some(std::time::Duration::from_millis(300))
+        );
+    }
+
+    /// `--request-timeout` defaults to "0" and zero is no timeout
+    /// (config_flags.go:476, rest/config.go `Timeout`): the client carries no
+    /// total timeout, and a server slower than a short timeout still answers.
+    #[tokio::test]
+    async fn config_flags_request_timeout_zero_means_no_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for extra in [&[][..], &["--request-timeout", "0"][..]] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+                )
+                .await
+                .unwrap();
+            });
+            let server = format!("http://{addr}");
+            let mut args = vec!["--server", server.as_str()];
+            args.extend_from_slice(extra);
+            let r = resolve(&Config::default(), &flags(&args).to_overrides()).unwrap();
+            let c = build_api_client(&r).unwrap();
+            assert_eq!(c.request_timeout(), None, "{extra:?}");
+            let _: serde_json::Value = c.get("/x").await.unwrap();
+        }
+    }
+
     fn exec_cfg(command: &str) -> kubernetes_rs_client::exec_auth::ExecConfig {
         kubernetes_rs_client::exec_auth::ExecConfig {
             api_version: "client.authentication.k8s.io/v1".into(),

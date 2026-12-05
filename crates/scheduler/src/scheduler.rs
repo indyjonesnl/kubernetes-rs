@@ -407,6 +407,97 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         None
     }
 
+    /// `callExtenders` (preemption.go:371-428): let each preemption-capable,
+    /// interested extender narrow the candidates (node -> victims). An
+    /// ignorable extender's error, and nodes it reports no victims for, are
+    /// skipped; otherwise a failure or a node without victims is an error.
+    /// Candidates are keyed by unique node name (`CandidatesToVictimsMap`).
+    pub async fn call_extenders_for_preemption(
+        &self,
+        pod: &Pod,
+        candidates: Vec<crate::advanced::PreemptionCandidate>,
+        nodes: &[Node],
+        all_pods: &[Pod],
+    ) -> anyhow::Result<Vec<crate::advanced::PreemptionCandidate>> {
+        use crate::extender::Victims;
+        use std::collections::BTreeMap;
+        if self.extenders.is_empty() {
+            return Ok(candidates);
+        }
+        let mut victims_map: BTreeMap<String, Victims> = candidates
+            .into_iter()
+            .map(|c| {
+                (
+                    c.node_name,
+                    Victims {
+                        pods: c.victims,
+                        num_pdb_violations: c.num_pdb_violations,
+                    },
+                )
+            })
+            .collect();
+        if victims_map.is_empty() {
+            return Ok(Vec::new());
+        }
+        let node_infos = |name: &str| -> anyhow::Result<crate::fwk::NodeInfo<'_>> {
+            let node = nodes
+                .iter()
+                .find(|n| n.metadata.name == name)
+                .ok_or_else(|| anyhow::anyhow!("node {name:?} not found in the snapshot"))?;
+            Ok(crate::fwk::NodeInfo::new(node, all_pods))
+        };
+        for extender in &self.extenders {
+            if !extender.supports_preemption() || !extender.is_interested(pod) {
+                continue;
+            }
+            let mut result = match extender
+                .process_preemption(pod, &victims_map, &node_infos)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if extender.is_ignorable() {
+                        debug!(
+                            "Skipped extender as it returned error and has ignorable flag set: extender={} err={}",
+                            extender.name(),
+                            e
+                        );
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+            // "Check if the returned victims are valid."
+            let empty: Vec<String> = result
+                .iter()
+                .filter(|(_, v)| v.pods.is_empty())
+                .map(|(n, _)| n.clone())
+                .collect();
+            for node_name in empty {
+                if extender.is_ignorable() {
+                    result.remove(&node_name);
+                    continue;
+                }
+                anyhow::bail!("expected at least one victim pod on node {node_name:?}");
+            }
+            // "Replace victimsMap with new result after preemption."
+            victims_map = result;
+            // "If node list becomes empty, no preemption can happen regardless
+            // of other extenders."
+            if victims_map.is_empty() {
+                break;
+            }
+        }
+        Ok(victims_map
+            .into_iter()
+            .map(|(node_name, v)| crate::advanced::PreemptionCandidate {
+                node_name,
+                victims: v.pods,
+                num_pdb_violations: v.num_pdb_violations,
+            })
+            .collect())
+    }
+
     /// `findNodesThatPassExtenders` (schedule_one.go): extenders run in order,
     /// each seeing what the previous one left. Rejections are recorded as the
     /// nodes' status (`Unschedulable`, or `UnschedulableAndUnresolvable` which
@@ -3155,11 +3246,32 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let mut candidates = non_violating;
         candidates.extend(violating);
 
-        // No candidate: "preemption is not helpful for scheduling" returns
-        // `NewPostFilterResultWithNominatedNode("")` (preemption.go:309-312), so
-        // the pod's stale nomination is cleared.
-        let Some(chosen) = crate::advanced::pick_one_node_for_preemption(&candidates) else {
+        // No candidate from `findCandidates`: "preemption is not helpful for
+        // scheduling" returns `NewPostFilterResultWithNominatedNode("")`
+        // (preemption.go:299-313), so the pod's stale nomination is cleared.
+        if candidates.is_empty() {
             return PostFilterOutcome::ClearNomination;
+        }
+
+        // `callExtenders` (preemption.go:371-428), between `findCandidates`
+        // and `SelectCandidate` (:268-340). An error is an Error status from
+        // PostFilter: no preemption and the nomination stays (`ModeNoop`).
+        let candidates = match self
+            .call_extenders_for_preemption(pod, candidates, nodes, all_pods)
+            .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                error!(error = %e, "Preemption failed in extender");
+                return PostFilterOutcome::Wait;
+            }
+        };
+
+        // `SelectCandidate` returns nil once the extenders emptied the list:
+        // `Preempt` returns `Unschedulable, "no candidate node for preemption"`
+        // with a nil result, so the nomination stays (preemption.go:321-325).
+        let Some(chosen) = crate::advanced::pick_one_node_for_preemption(&candidates) else {
+            return PostFilterOutcome::Wait;
         };
         match candidates.into_iter().find(|c| c.node_name == chosen) {
             Some(c) => PostFilterOutcome::Preempt(c.node_name, c.victims),

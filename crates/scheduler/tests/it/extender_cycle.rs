@@ -261,3 +261,296 @@ async fn extender_binding_skips_ignorable_binder_errors() {
         .to_string()
         .contains("nope"));
 }
+
+// preemption.go callExtenders: the extender narrows candidates; an extender
+// without preemptVerb is skipped; a node without victims is an error unless
+// the extender is ignorable.
+#[tokio::test]
+async fn extender_preemption_narrows_candidates() {
+    use kubernetes_rs_scheduler::advanced::PreemptionCandidate;
+    let victim = |name: &str, uid: &str, node: &str| -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "namespace": "default", "uid": uid},
+            "spec": {"nodeName": node, "containers": [{"name": "c", "image": "i"}]}
+        }))
+        .unwrap()
+    };
+    let nodes = vec![node("n1"), node("n2")];
+    let all = vec![victim("v1", "v1", "n1"), victim("v2", "v2", "n2")];
+    let cands = || {
+        vec![
+            PreemptionCandidate {
+                node_name: "n1".into(),
+                victims: vec![all[0].clone()],
+                num_pdb_violations: 0,
+            },
+            PreemptionCandidate {
+                node_name: "n2".into(),
+                victims: vec![all[1].clone()],
+                num_pdb_violations: 0,
+            },
+        ]
+    };
+    // No preemptVerb: candidates unchanged.
+    let url = serve(vec![]).await;
+    let s = scheduler(vec![cfg(&url)]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 2);
+
+    // Extender keeps only n2.
+    let body = r#"{"NodeNameToMetaVictims":{"n2":{"Pods":[{"UID":"v2"}],"NumPDBViolations":1}}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].node_name, "n2");
+    assert_eq!(got[0].num_pdb_violations, 1);
+
+    // Error from a non-ignorable extender fails; ignorable keeps candidates.
+    let url = serve(vec![("preempt", 500, String::new())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    assert!(s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .is_err());
+    c.ignorable = true;
+    let s = scheduler(vec![c]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 2);
+
+    // A node returned without victims (preemption.go:405-415): an error from
+    // a non-ignorable extender; dropped from the result by an ignorable one,
+    // which can leave no candidate at all.
+    let body = r#"{"NodeNameToMetaVictims":{"n1":{"Pods":[{"UID":"v1"}],"NumPDBViolations":0},"n2":{"Pods":[],"NumPDBViolations":0}}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    let mut c = cfg(&url);
+    c.preempt_verb = "preempt".into();
+    let s = scheduler(vec![c.clone()]);
+    let err = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("expected at least one victim"));
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    c.url_prefix = url;
+    c.ignorable = true;
+    let s = scheduler(vec![c.clone()]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].node_name, "n1");
+
+    // Every node eliminated: an empty list (the caller then keeps the
+    // nomination, as `Preempt` returns a nil result, preemption.go:321-325).
+    let body = r#"{"NodeNameToMetaVictims":{}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    c.url_prefix = url;
+    c.ignorable = false;
+    let s = scheduler(vec![c]);
+    let got = s
+        .call_extenders_for_preemption(&pod(), cands(), &nodes, &all)
+        .await
+        .unwrap();
+    assert!(got.is_empty());
+}
+
+// ---- PostFilter (`Evaluator.Preempt`, preemption.go:268-342) with extenders ----
+
+use kubernetes_rs_scheduler::scheduler::PostFilterOutcome;
+use std::sync::Mutex;
+
+/// Like [`serve`], but records each request body.
+async fn serve_recording(
+    routes: Vec<(&'static str, u16, String)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let routes = routes.clone();
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 1 << 20];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                seen.lock().unwrap().push(req.clone());
+                let (code, body) = routes
+                    .iter()
+                    .find(|(v, _, _)| path.ends_with(&format!("/{v}")))
+                    .map(|(_, c, b)| (*c, b.clone()))
+                    .unwrap_or((404, String::new()));
+                let resp = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// Two full nodes, each held by one low-priority pod, and a high-priority
+/// pod that needs a whole node: every node is a preemption candidate.
+fn preemption_fixture(victim_priority: i32) -> (Pod, Vec<Node>, Vec<Pod>) {
+    let running = |name: &str, node: &str| -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "namespace": "default", "uid": name},
+            "spec": {"nodeName": node, "priority": victim_priority,
+                "containers": [{"name": "c", "image": "i",
+                    "resources": {"requests": {"cpu": "4"}}}]},
+            "status": {"phase": "Running"}
+        }))
+        .unwrap()
+    };
+    let preemptor: Pod = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "hi", "namespace": "default", "uid": "hi"},
+        "spec": {"priority": 1000,
+            "containers": [{"name": "c", "image": "i",
+                "resources": {"requests": {"cpu": "4"}}}]}
+    }))
+    .unwrap();
+    (
+        preemptor,
+        vec![node("n1"), node("n2")],
+        vec![running("v1", "n1"), running("v2", "n2")],
+    )
+}
+
+async fn post_filter(s: &Scheduler<MemoryStorage>, victim_priority: i32) -> PostFilterOutcome {
+    let (p, nodes, pods) = preemption_fixture(victim_priority);
+    // Both nodes failed Fit with Unschedulable, so removing pods may help.
+    let mut diag = Diagnosis::default();
+    for n in ["n1", "n2"] {
+        diag.set_node_code(n, Code::Unschedulable);
+    }
+    s.post_filter(&p, &nodes, &pods, &HashMap::new(), &[], &diag)
+        .await
+}
+
+fn preempt_cfg(url: &str) -> ExtenderConfig {
+    ExtenderConfig {
+        preempt_verb: "preempt".into(),
+        ..cfg(url)
+    }
+}
+
+#[tokio::test]
+async fn post_filter_extender_narrows_the_chosen_node() {
+    let body = r#"{"NodeNameToMetaVictims":{"n2":{"Pods":[{"UID":"v2"}],"NumPDBViolations":0}}}"#;
+    let url = serve(vec![("preempt", 200, body.into())]).await;
+    let s = scheduler(vec![preempt_cfg(&url)]);
+    match post_filter(&s, 0).await {
+        PostFilterOutcome::Preempt(n, v) => {
+            assert_eq!(n, "n2");
+            assert_eq!(v.len(), 1);
+            assert_eq!(v[0].metadata.name, "v2");
+        }
+        o => panic!("{o:?}"),
+    }
+}
+
+#[tokio::test]
+async fn post_filter_extender_failure_keeps_the_nomination() {
+    // `callExtenders` error: Preempt returns an Error status and a nil
+    // result (preemption.go:316-319): `Wait`, not `ClearNomination`.
+    let url = serve(vec![("preempt", 500, String::new())]).await;
+    let s = scheduler(vec![preempt_cfg(&url)]);
+    let o = post_filter(&s, 0).await;
+    assert!(matches!(o, PostFilterOutcome::Wait), "{o:?}");
+    // An ignorable failure is skipped: preemption proceeds.
+    let mut c = preempt_cfg(&url);
+    c.ignorable = true;
+    let s = scheduler(vec![c]);
+    assert!(matches!(
+        post_filter(&s, 0).await,
+        PostFilterOutcome::Preempt(..)
+    ));
+}
+
+#[tokio::test]
+async fn post_filter_extender_eliminating_every_candidate_keeps_the_nomination() {
+    // SelectCandidate on an empty list is nil: "no candidate node for
+    // preemption", nil result (preemption.go:321-325).
+    let url = serve(vec![(
+        "preempt",
+        200,
+        r#"{"NodeNameToMetaVictims":{}}"#.into(),
+    )])
+    .await;
+    let s = scheduler(vec![preempt_cfg(&url)]);
+    let o = post_filter(&s, 0).await;
+    assert!(matches!(o, PostFilterOutcome::Wait), "{o:?}");
+}
+
+#[tokio::test]
+async fn post_filter_without_candidates_clears_the_nomination() {
+    // Victims that outrank the preemptor: findCandidates is empty, so
+    // `NewPostFilterResultWithNominatedNode("")` (preemption.go:299-313) and
+    // the extender is never called.
+    let (url, seen) = serve_recording(vec![("preempt", 500, String::new())]).await;
+    let s = scheduler(vec![preempt_cfg(&url)]);
+    assert!(matches!(
+        post_filter(&s, 2000).await,
+        PostFilterOutcome::ClearNomination
+    ));
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "extender must not be called"
+    );
+}
+
+#[tokio::test]
+async fn post_filter_extenders_run_in_order_on_the_narrowed_map() {
+    // callExtenders replaces victimsMap with each extender's result
+    // (preemption.go:409-411): the second extender only sees n2.
+    let first = r#"{"NodeNameToMetaVictims":{"n2":{"Pods":[{"UID":"v2"}],"NumPDBViolations":0}}}"#;
+    let (u1, seen1) = serve_recording(vec![("preempt", 200, first.into())]).await;
+    let (u2, seen2) = serve_recording(vec![("preempt", 200, first.into())]).await;
+    let s = scheduler(vec![preempt_cfg(&u1), preempt_cfg(&u2)]);
+    assert!(matches!(
+        post_filter(&s, 0).await,
+        PostFilterOutcome::Preempt(ref n, _) if n == "n2"
+    ));
+    let one = seen1.lock().unwrap().join("\n");
+    let two = seen2.lock().unwrap().join("\n");
+    assert!(one.contains("\"n1\"") && one.contains("\"n2\""), "{one}");
+    assert!(two.contains("\"n2\"") && !two.contains("\"n1\""), "{two}");
+}
+
+#[tokio::test]
+async fn post_filter_skips_an_uninterested_extender() {
+    // IsInterested (extender.go:419): the pod requests only cpu,
+    // the extender manages example.com/bar.
+    let (url, seen) = serve_recording(vec![("preempt", 500, String::new())]).await;
+    let mut c = preempt_cfg(&url);
+    c.managed_resources = vec![kubernetes_rs_scheduler::extender::ExtenderManagedResource {
+        name: "example.com/bar".into(),
+        ..Default::default()
+    }];
+    let s = scheduler(vec![c]);
+    assert!(matches!(
+        post_filter(&s, 0).await,
+        PostFilterOutcome::Preempt(..)
+    ));
+    assert!(seen.lock().unwrap().is_empty());
+}

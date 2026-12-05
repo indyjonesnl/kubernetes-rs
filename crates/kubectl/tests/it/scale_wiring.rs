@@ -54,6 +54,15 @@ fn route(method: &str, path: &str) -> Value {
                 "responseKind": {"group": "apps", "version": "v1", "kind": "Deployment"},
                 "singularResource": "deployment", "verbs": ["get", "list", "patch", "update"]}]}]}]})
         }
+        (_, "/apis/apps/v1beta2") => {
+            json!({"kind": "APIResourceList", "groupVersion": "apps/v1beta2",
+            "resources": [{"name": "deployments", "kind": "Deployment", "namespaced": true},
+                          {"name": "deployments/scale", "kind": "Scale", "namespaced": true}]})
+        }
+        (_, "/apis/apps/v1beta2/namespaces/ns/deployments/web/scale") => json!({
+            "apiVersion": "autoscaling/v1", "kind": "Scale",
+            "metadata": {"name": "web", "namespace": "ns", "resourceVersion": "5"},
+            "spec": {"replicas": 3}, "status": {"replicas": 3}}),
         (_, "/apis/apps/v1/namespaces/ns/deployments/web/scale") => json!({
             "apiVersion": "autoscaling/v1", "kind": "Scale",
             "metadata": {"name": "web", "namespace": "ns", "resourceVersion": "5"},
@@ -200,5 +209,79 @@ async fn output_json_for_a_named_target_fetches_the_object_then_scales() {
             .unwrap()
             .contains(&"GET /apis/apps/v1/namespaces/ns/deployments/web".to_string()),
         "info.Object is retrieved (RetrieveLazy) so it can be printed"
+    );
+}
+
+fn manifest_with(api_version: &str, labels: &str) -> tempfile::NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    writeln!(
+        f,
+        "apiVersion: {api_version}\nkind: Deployment\nmetadata:\n  name: web\n  namespace: ns\n  labels:\n    {labels}\nspec:\n  replicas: 1"
+    )
+    .unwrap();
+    f
+}
+
+#[tokio::test]
+async fn a_selector_filters_filename_targets() {
+    // builder.go:1158-1164: LabelSelectorParam filters the path visitor.
+    let m = start().await;
+    let f = manifest_with("apps/v1", "env: dev");
+    let mut a = args(vec![f.path().to_string_lossy().into_owned()]);
+    a.selector = Some("env=prod".into());
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(err.contains("no objects passed to scale"), "{err}");
+    assert!(m.writes().is_empty());
+
+    a.selector = Some("env=dev".into());
+    execute(&m.client(), &a).await.unwrap();
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale"]
+    );
+}
+
+#[tokio::test]
+async fn a_selector_cannot_be_combined_with_names() {
+    // builder.go:908-913 (visitBySelector).
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.selector = Some("env=dev".into());
+    a.args = vec!["deployment".into(), "web".into()];
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.contains("name cannot be provided when a selector is specified"),
+        "{err}"
+    );
+    a.args = vec!["deployment/web".into()];
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.contains(
+            "selectors and the all flag cannot be used when passing resource/name arguments"
+        ),
+        "{err}"
+    );
+    assert!(m.writes().is_empty());
+}
+
+#[tokio::test]
+async fn the_manifest_api_version_must_be_served_and_is_used() {
+    // RESTMapping(gk, version): an unserved version is "no matches for kind".
+    let m = start().await;
+    let f = manifest_with("apps/v1beta1", "env: dev");
+    let a = args(vec![f.path().to_string_lossy().into_owned()]);
+    let err = execute(&m.client(), &a).await.unwrap_err().to_string();
+    assert!(
+        err.contains("no matches for kind \"Deployment\" in version \"apps/v1beta1\""),
+        "{err}"
+    );
+    assert!(m.writes().is_empty());
+
+    let f = manifest_with("apps/v1beta2", "env: dev");
+    let a = args(vec![f.path().to_string_lossy().into_owned()]);
+    execute(&m.client(), &a).await.unwrap();
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1beta2/namespaces/ns/deployments/web/scale"]
     );
 }

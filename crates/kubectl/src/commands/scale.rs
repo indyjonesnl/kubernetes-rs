@@ -190,20 +190,46 @@ async fn build_targets(
         if !a.args.is_empty() {
             bail!("when paths, URLs, or stdin is provided as input, you may not specify a resource by arguments as well");
         }
+        // builder.go:1158-1164: `LabelSelectorParam` filters the path visitor too.
+        let selector = match a
+            .selector
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sel) => Some(
+                kubernetes_rs_common::label_selector::LabelSelector::parse(sel)
+                    .map_err(|e| anyhow!("the provided selector \"{sel}\" is not valid: {e}"))?,
+            ),
+            None => None,
+        };
         for f in crate::commands::apply::collect_files(&a.filenames, a.recursive)? {
             for doc in crate::manifest::read_documents(&f)? {
                 let doc: Value = serde_json::to_value(doc)?;
+                if let Some(sel) = &selector {
+                    if !sel.matches_resource(&doc) {
+                        continue;
+                    }
+                }
                 let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("");
                 let api_version = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
                 let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
-                let m = mapper
+                let no_match =
+                    || anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"");
+                let found = mapper
                     .all()
                     .iter()
                     .find(|m| m.kind == kind && m.group == group)
-                    .ok_or_else(|| {
-                        anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"")
-                    })?;
-                let _ = version;
+                    .ok_or_else(no_match)?;
+                // `RESTMapping(gk, version)`: the manifest's version must be
+                // served, and is the version the request uses.
+                let mut mapping = found.clone();
+                if mapping.version != version {
+                    if !version_serves_kind(client, group, version, kind).await {
+                        return Err(no_match());
+                    }
+                    mapping.version = version.to_string();
+                }
                 let name = doc
                     .pointer("/metadata/name")
                     .and_then(Value::as_str)
@@ -219,7 +245,7 @@ async fn build_targets(
                     .unwrap_or(&a.namespace)
                     .to_string();
                 targets.push(Target {
-                    mapping: m.clone(),
+                    mapping,
                     namespace,
                     name,
                     object: Some(doc),
@@ -246,6 +272,16 @@ async fn build_targets(
             .map(|n| (first.clone(), Some(n.clone())))
             .collect()
     };
+    // builder.go:visitBySelector: a selector (or --all, which is the
+    // everything-selector) cannot be combined with names or resource/name.
+    if a.all || a.selector.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        if first.contains('/') {
+            bail!("selectors and the all flag cannot be used when passing resource/name arguments");
+        }
+        if pairs.iter().any(|(_, n)| n.is_some()) {
+            bail!("name cannot be provided when a selector is specified");
+        }
+    }
     for (t, name) in pairs {
         let m = mapper
             .resolve(&t)
@@ -276,6 +312,32 @@ async fn build_targets(
         }
     }
     Ok(targets)
+}
+
+/// Whether the server serves `kind` in `group/version` (discovery
+/// `APIResourceList`), the check `RESTMapping(gk, version)` makes.
+async fn version_serves_kind(client: &ApiClient, group: &str, version: &str, kind: &str) -> bool {
+    let path = if group.is_empty() {
+        format!("/api/{version}")
+    } else {
+        format!("/apis/{group}/{version}")
+    };
+    match client.get::<Value>(&path).await {
+        Ok(list) => list
+            .get("resources")
+            .and_then(Value::as_array)
+            .is_some_and(|rs| {
+                rs.iter().any(|r| {
+                    r.get("kind").and_then(Value::as_str) == Some(kind)
+                        && !r
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .contains('/')
+                })
+            }),
+        Err(_) => false,
+    }
 }
 
 /// `RunScale`.

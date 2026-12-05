@@ -113,7 +113,10 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
 }
 
 /// `cache.TransformFunc`: rewrites an object before it is stored.
-pub type Transform<T> = Arc<dyn Fn(T) -> T + Send + Sync>;
+///
+/// Fallible like upstream `func(interface{}) (interface{}, error)`
+/// (delta_fifo.go `TransformFunc`).
+pub type Transform<T> = Arc<dyn Fn(T) -> Result<T> + Send + Sync>;
 
 /// `cache.TransformStripManagedFields` (tools/cache/controller.go) for
 /// JSON-valued informers: drops `metadata.managedFields`, which is large and
@@ -149,15 +152,30 @@ where
     /// `SharedInformer.SetTransform` (shared_informer.go:513; applied in
     /// `processDeltas`, controller.go): every object is passed through `f`
     /// before it is stored or emitted. Set it before running the reflector.
-    pub fn with_transform(mut self, f: impl Fn(T) -> T + Send + Sync + 'static) -> Self {
+    ///
+    /// Upstream `TransformFunc` doc (delta_fifo.go): "It's recommended for the
+    /// TransformFunc to be idempotent. It MUST be idempotent if objects
+    /// already present in the cache are passed to the Replace() to avoid
+    /// re-mutating them." It runs on the hot path; keep it cheap.
+    ///
+    /// An `Err` aborts the sync like upstream (`queueActionInternalLocked`
+    /// returns it; `Replace`/`watchHandler` fail and `ListAndWatch` returns,
+    /// so `run` re-lists with backoff): the object is not stored and no
+    /// subscriber is notified. Deleted events are transformed too; the key is
+    /// derived from the object as received, before the transform
+    /// (`KeyOf(obj)` precedes `f.transformer(obj)`).
+    pub fn with_transform(mut self, f: impl Fn(T) -> Result<T> + Send + Sync + 'static) -> Self {
         self.transform = Some(Arc::new(f));
         self
     }
 
-    fn apply_transform(&self, obj: T) -> T {
+    /// Returns the key (computed from the untransformed object, as upstream)
+    /// and the transformed object.
+    fn apply_transform(&self, obj: T) -> Result<(String, T)> {
+        let key = (self.key_fn)(&obj);
         match &self.transform {
-            Some(f) => f(obj),
-            None => obj,
+            Some(f) => Ok((key, f(obj).context("reflector transform")?)),
+            None => Ok((key, obj)),
         }
     }
 
@@ -257,11 +275,17 @@ where
     pub async fn sync_once(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
+            // Transform everything first: a failure leaves the store untouched
+            // (upstream `Replace` fails, `syncWith` errors, no store update).
+            let items = items
+                .into_iter()
+                .map(|item| self.apply_transform(item))
+                .collect::<Result<Vec<_>>>()
+                .context("reflector sync list")?;
             let mut store = self.store.write().unwrap();
             store.clear();
-            for item in items {
-                let item = self.apply_transform(item);
-                store.insert((self.key_fn)(&item), item);
+            for (key, item) in items {
+                store.insert(key, item);
             }
             drop(store);
             self.set_last_sync_resource_version(&rv);
@@ -273,29 +297,20 @@ where
         let mut stream = self.lw.watch(rv).await.context("reflector watch")?;
         while let Some(item) = stream.next().await {
             let (event, obj_rv) = item.context("reflector watch event")?;
-            let event = match event {
-                WatchEvent::Added(o) => WatchEvent::Added(self.apply_transform(o)),
-                WatchEvent::Modified(o) => WatchEvent::Modified(self.apply_transform(o)),
-                WatchEvent::Deleted(o) => WatchEvent::Deleted(self.apply_transform(o)),
-                other => other,
-            };
             match event {
-                WatchEvent::Added(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
+                WatchEvent::Added(o) => {
+                    let (key, obj) = self.apply_transform(o)?;
+                    self.store.write().unwrap().insert(key, obj.clone());
                     let _ = self.tx.send(StoreEvent::Added(obj));
                 }
-                WatchEvent::Modified(obj) => {
-                    self.store
-                        .write()
-                        .unwrap()
-                        .insert((self.key_fn)(&obj), obj.clone());
+                WatchEvent::Modified(o) => {
+                    let (key, obj) = self.apply_transform(o)?;
+                    self.store.write().unwrap().insert(key, obj.clone());
                     let _ = self.tx.send(StoreEvent::Modified(obj));
                 }
-                WatchEvent::Deleted(obj) => {
-                    self.store.write().unwrap().remove(&(self.key_fn)(&obj));
+                WatchEvent::Deleted(o) => {
+                    let (key, obj) = self.apply_transform(o)?;
+                    self.store.write().unwrap().remove(&key);
                     let _ = self.tx.send(StoreEvent::Deleted(obj));
                 }
                 // Bookmark: rv progress only — no store change, no emit.

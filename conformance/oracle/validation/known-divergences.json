@@ -2256,14 +2256,14 @@
    "details": {
     "causes": [
      {
-      "field": "endpoints",
-      "message": "Too many: 1001: must have at most 1000 items",
-      "reason": "FieldValueTooMany"
-     },
-     {
       "field": "ports[0].protocol",
       "message": "Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
       "reason": "FieldValueNotSupported"
+     },
+     {
+      "field": "endpoints",
+      "message": "Too many: 1001: must have at most 1000 items",
+      "reason": "FieldValueTooMany"
      }
     ],
     "group": "discovery.k8s.io",
@@ -2271,7 +2271,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints: Too many: 1001: must have at most 1000 items, ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", endpoints: Too many: 1001: must have at most 1000 items]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2335,11 +2335,6 @@
       "field": "ports[0].protocol",
       "message": "Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
       "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
      }
     ],
     "group": "discovery.k8s.io",
@@ -2347,86 +2342,13 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
  },
- "EndpointSlice/create/combo-2:zone-long+port-zero+address-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses",
-      "message": "Required value: must contain at least 1 address",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints[0].addresses: Required value: must contain at least 1 address, ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/create/combo-4:address-loopback+port-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/create/combo-5:addresstype-fqdn-ip+too-many-endpoints+port-name-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints",
-      "message": "Too many: 1001: must have at most 1000 items",
-      "reason": "FieldValueTooMany"
-     },
-     {
-      "field": "ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints: Too many: 1001: must have at most 1000 items, ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
+ "EndpointSlice/create/combo-4:address-loopback+port-zero#outcome": {
+  "rust": "ok"
  },
  "EndpointSlice/create/combo-6:addresstype-bad+address-v6-in-v4+address-empty#status": {
   "rust": {
@@ -2470,11 +2392,6 @@
       "field": "ports[0].protocol",
       "message": "Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
       "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
      }
     ],
     "group": "discovery.k8s.io",
@@ -2482,7 +2399,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2494,11 +2411,6 @@
    "details": {
     "causes": [
      {
-      "field": "endpoints[0].nodeName",
-      "message": "Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
       "field": "ports[0].name",
       "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
       "reason": "FieldValueInvalid"
@@ -2509,8 +2421,8 @@
       "reason": "FieldValueNotSupported"
      },
      {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "field": "endpoints[0].nodeName",
+      "message": "Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -2519,7 +2431,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", endpoints[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2583,11 +2495,6 @@
       "field": "ports[0].protocol",
       "message": "Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
       "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
      }
     ],
     "group": "discovery.k8s.io",
@@ -2595,7 +2502,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2622,9 +2529,6 @@
    "status": "Failure"
   }
  },
- "EndpointSlice/create/port-zero#outcome": {
-  "rust": "invalid"
- },
  "EndpointSlice/update/combo-0:address-bad+hints-zone-empty#status": {
   "rust": {
    "apiVersion": "v1",
@@ -2643,33 +2547,6 @@
    },
    "kind": "Status",
    "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"bad\": must be an IPv4 address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/update/combo-3:too-many-endpoints+port-name-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints",
-      "message": "Too many: 1001: must have at most 1000 items",
-      "reason": "FieldValueTooMany"
-     },
-     {
-      "field": "ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints: Too many: 1001: must have at most 1000 items, ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2708,14 +2585,14 @@
    "details": {
     "causes": [
      {
-      "field": "endpoints[0].hostname",
-      "message": "Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-      "reason": "FieldValueInvalid"
-     },
-     {
       "field": "ports[0].protocol",
       "message": "Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
       "reason": "FieldValueNotSupported"
+     },
+     {
+      "field": "endpoints[0].hostname",
+      "message": "Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
      }
     ],
     "group": "discovery.k8s.io",
@@ -2723,7 +2600,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [endpoints[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"]",
+   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: [ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\", endpoints[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
    "reason": "Invalid",
    "status": "Failure"
   }

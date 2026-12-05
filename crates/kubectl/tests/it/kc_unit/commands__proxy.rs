@@ -252,6 +252,15 @@ mod proxy_filter {
                 "GET",
                 false,
             ),
+            // TestFilterServer test25 (proxy_server_test.go).
+            (
+                d,
+                m,
+                "/api/v1/nodes/somenode/proxy/run/somenamespace/somepod/somecontainer?cmd=id",
+                "localhost",
+                "POST",
+                false,
+            ),
             (d, m, "/api/v1/pods", "evil.com", "GET", false),
             (d, m, "/api/v1/pods", "localhost.evil.com", "GET", false),
             (d, m, "/api/v1/pods", "127a0b0c1", "GET", false),

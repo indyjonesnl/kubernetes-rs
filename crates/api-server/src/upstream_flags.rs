@@ -95,6 +95,13 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
 
+    /// `--max-connection-bytes-per-sec` (pkg/controlplane/apiserver/options/options.go:170):
+    /// when non-zero, throttle each exec/attach/port-forward connection to this
+    /// many bytes/sec (`capabilities.PerConnectionBandwidthLimitBytesPerSec`;
+    /// `kubernetes_rs_streamproxy::set_max_bytes_per_sec`).
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub max_connection_bytes_per_sec: i64,
+
     /// `--kubelet-certificate-authority` (cmd/kube-apiserver/app/options/options.go:149):
     /// the CA the kubelet serving certificate is verified against
     /// (`kubernetes_rs_streamproxy::set_kubelet_certificate_authority`). Unset: not verified.
@@ -524,6 +531,24 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect()
+    }
+
+    /// `fs.Int64Var(..., "max-connection-bytes-per-sec")` (options.go:170):
+    /// signed; zero or negative means unlimited (`MaxBytesPerSec > 0`).
+    #[test]
+    fn max_connection_bytes_per_sec_is_signed() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv)
+                .unwrap()
+                .upstream
+                .max_connection_bytes_per_sec
+        };
+        assert_eq!(parse(&[]), 0);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=4096"]), 4096);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=-1"]), -1);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec", "-5"]), -5);
     }
 
     #[test]

@@ -31,5 +31,7 @@ mod printers;
 mod rollout_status_flags;
 mod rollout_status_tests;
 mod scale_patch_label_tests;
+mod scale_wiring;
 mod top_tests;
 mod wait_tests;
+mod warnings_as_errors;

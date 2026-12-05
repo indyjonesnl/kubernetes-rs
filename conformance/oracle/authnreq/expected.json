@@ -1,0 +1,2180 @@
+[
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-standard",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-no-user",
+  "ok": false,
+  "remaining": {
+   "x-remote-group": [
+    "g"
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-empty-user",
+  "ok": false,
+  "remaining": {
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rh-user-only",
+  "ok": true,
+  "remaining": {},
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-lowercase-names",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rh-multiple-name-headers-first-empty",
+  "ok": true,
+  "remaining": {},
+  "user": "second"
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rh-multiple-name-headers-first-wins",
+  "ok": true,
+  "remaining": {},
+  "user": "first"
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rh-name-header-multi-value",
+  "ok": true,
+  "remaining": {},
+  "user": "one"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g"
+  ],
+  "id": "rh-group-empty-values-skipped",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "2",
+   "3",
+   "1"
+  ],
+  "id": "rh-group-headers-order",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "example.com/scopes": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-escaped-key",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "bad%zz": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-bad-escape",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "bad%2": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-bad-escape-trailing",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "caf\u00e9": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-utf8-escape",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "bad\ufffd": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-invalid-utf8-escape",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "mixed": [
+    "x"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-mixed-case-key",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "k": [
+    ""
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-empty-value",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "k": [
+    "1",
+    "2"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-two-prefixes-order",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "k": [
+    "v"
+   ],
+   "q-k": [
+    "v"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-prefix-overlap",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "": [
+    "v"
+   ]
+  },
+  "groups": [],
+  "id": "rh-extra-empty-suffix",
+  "ok": true,
+  "remaining": {},
+  "user": "a"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-clears-only-configured",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-extrax": [
+    "stay"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rh-spoofed-lookalike",
+  "ok": true,
+  "remaining": {
+   "x-remote-users": [
+    "stay"
+   ]
+  },
+  "user": "a"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-trimmed-config",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-empty-name-header-config",
+  "newError": "empty header \"\"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-blank-name-header-config",
+  "newError": "empty header \"  \"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-empty-uid-header-config",
+  "newError": "empty header \"\"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-empty-group-header-config",
+  "newError": "empty header \" \"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-empty-extra-prefix-config",
+  "newError": "empty header \"\"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-no-uid-config",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-uid": [
+    "u1"
+   ]
+  },
+  "user": "alice"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [],
+  "id": "rh-no-group-config",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-group": [
+    "g1",
+    "g2"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "rh-no-extra-config",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-extra-scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-no-name-config",
+  "ok": false,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-extra-scopes": [
+    "a",
+    "b"
+   ],
+   "x-remote-group": [
+    "g1",
+    "g2"
+   ],
+   "x-remote-uid": [
+    "u1"
+   ],
+   "x-remote-user": [
+    "alice"
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rh-no-match-leaves-headers",
+  "ok": false,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-extra-k": [
+    "v"
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "anon-open",
+  "ok": true,
+  "remaining": {},
+  "user": "system:anonymous"
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "anon-path-allowed",
+  "ok": true,
+  "remaining": {},
+  "user": "system:anonymous"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "anon-path-denied",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "anon-path-prefix-not-matched",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "anon-path-case",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "anon-empty-path-condition",
+  "ok": true,
+  "remaining": {},
+  "user": "system:anonymous"
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "anon-with-group-adder",
+  "ok": true,
+  "remaining": {},
+  "user": "system:anonymous"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "anon-denied-with-group-adder",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-first-wins",
+  "ok": true,
+  "remaining": {},
+  "user": "first"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-skip-notok",
+  "ok": true,
+  "remaining": {},
+  "user": "second"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-all-notok",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-error-then-ok",
+  "ok": true,
+  "remaining": {},
+  "user": "second"
+ },
+ {
+  "error": "boom",
+  "extra": null,
+  "groups": null,
+  "id": "union-error-then-ok-failfast",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-ok-then-error",
+  "ok": true,
+  "remaining": {},
+  "user": "first"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-ok-then-error-failfast",
+  "ok": true,
+  "remaining": {},
+  "user": "first"
+ },
+ {
+  "error": "[e1, e2]",
+  "extra": null,
+  "groups": null,
+  "id": "union-two-errors",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "e1",
+  "extra": null,
+  "groups": null,
+  "id": "union-two-same-errors",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "[e1, e2]",
+  "extra": null,
+  "groups": null,
+  "id": "union-three-errors-dup",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "e1",
+  "extra": null,
+  "groups": null,
+  "id": "union-two-errors-failfast",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "e1",
+  "extra": null,
+  "groups": null,
+  "id": "union-error-notok",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "only",
+  "extra": null,
+  "groups": null,
+  "id": "union-single-error",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "only",
+  "extra": null,
+  "groups": null,
+  "id": "union-single-error-failfast",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-single-ok",
+  "ok": true,
+  "remaining": {},
+  "user": "solo"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-empty",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-empty-failfast",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "union-anon-last",
+  "ok": true,
+  "remaining": {},
+  "user": "system:anonymous"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2"
+  ],
+  "id": "union-anon-last-with-header",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "union-anon-first-shadows",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ],
+   "x-remote-extra-scopes": [
+    "a",
+    "b"
+   ],
+   "x-remote-group": [
+    "g1",
+    "g2"
+   ],
+   "x-remote-uid": [
+    "u1"
+   ],
+   "x-remote-user": [
+    "alice"
+   ]
+  },
+  "user": "system:anonymous"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-rh-config-error-aborts",
+  "newError": "empty header \"\"",
+  "ok": false,
+  "remaining": null
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "union-group-adder-ok",
+  "ok": true,
+  "remaining": {},
+  "user": "u"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "a",
+    "b"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2",
+   "system:authenticated"
+  ],
+  "id": "union-group-adder-rh-groups",
+  "ok": true,
+  "remaining": {
+   "x-other": [
+    "keep"
+   ]
+  },
+  "uid": "u1",
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "union-group-adder-notok",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "error": "x",
+  "extra": null,
+  "groups": null,
+  "id": "union-group-adder-error",
+  "ok": false,
+  "remaining": {}
+ },
+ {
+  "extra": {
+   "dept": [
+    "v1"
+   ],
+   "scopes": [
+    ""
+   ]
+  },
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-0",
+  "ok": true,
+  "remaining": {},
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "k%zz": [
+    "v1"
+   ],
+   "scopes": [
+    ""
+   ]
+  },
+  "groups": [
+   "system:masters"
+  ],
+  "id": "rand-1",
+  "ok": true,
+  "remaining": {},
+  "user": "system:admin"
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "scopes": [
+    "v1"
+   ]
+  },
+  "groups": [],
+  "id": "rand-2",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "a b"
+ },
+ {
+  "extra": {
+   "extra-scopes": [
+    "v1"
+   ],
+   "group": [
+    "g1",
+    "g2"
+   ],
+   "scopes": [
+    "v1"
+   ],
+   "uid": [
+    ""
+   ],
+   "user": [
+    "\u00fcser"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2",
+   "system:authenticated"
+  ],
+  "id": "rand-3",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "\u00fcser"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-4",
+  "ok": false,
+  "remaining": {
+   "x-remote-extra-dept": [
+    "v2"
+   ],
+   "x-remote-extra-scopes": [
+    "v2"
+   ],
+   "x-remote-group": [
+    "",
+    ""
+   ],
+   "x-remote-uid": [
+    "uid-4"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "caf\u00e9": [
+    "v1"
+   ],
+   "extra-caf\u00e9": [
+    "v1"
+   ],
+   "uid": [
+    ""
+   ],
+   "user": [
+    "\u00fcser"
+   ]
+  },
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-5",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ]
+  },
+  "user": "\u00fcser"
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "rand-6",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-": [
+    "v2"
+   ],
+   "x-remote-extra-a%2fb": [
+    "v1",
+    ""
+   ],
+   "x-remote-group": [
+    "g2",
+    "g2",
+    ""
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  },
+  "user": "system:anonymous"
+ },
+ {
+  "error": "late",
+  "extra": null,
+  "groups": null,
+  "id": "rand-7",
+  "ok": false,
+  "remaining": {
+   "x-remote-extra-": [
+    "v2"
+   ],
+   "x-remote-extra-a%2fb": [
+    ""
+   ],
+   "x-remote-group": [
+    "g2",
+    "g2"
+   ],
+   "x-remote-uid": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-8",
+  "ok": false,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-extra-": [
+    "v1"
+   ],
+   "x-remote-extra-a%2fb": [
+    "v1"
+   ],
+   "x-remote-extra-scopes": [
+    "v1"
+   ],
+   "x-remote-group": [
+    "g1",
+    "g1"
+   ],
+   "x-remote-uid": [
+    "u"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "error": "late",
+  "extra": null,
+  "groups": null,
+  "id": "rand-9",
+  "ok": false,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ],
+   "x-remote-extra-": [
+    ""
+   ],
+   "x-remote-group": [
+    "system:masters",
+    "g2",
+    "g2"
+   ],
+   "x-remote-uid": [
+    ""
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "uid": [
+    "u"
+   ],
+   "user": [
+    "bob"
+   ]
+  },
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-10",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ]
+  },
+  "uid": "u",
+  "user": "bob"
+ },
+ {
+  "error": "early",
+  "extra": null,
+  "groups": null,
+  "id": "rand-11",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-group": [
+    "g2"
+   ],
+   "x-remote-user": [
+    "bob"
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-12",
+  "ok": false,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ],
+   "x-remote-extra-a%2fb": [
+    "v2"
+   ],
+   "x-remote-extra-caf%c3%a9": [
+    "v1"
+   ],
+   "x-remote-group": [
+    "g1"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "rand-13",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-caf%c3%a9": [
+    ""
+   ],
+   "x-remote-extra-dept": [
+    "v2"
+   ],
+   "x-remote-group": [
+    "g1",
+    "g2"
+   ]
+  },
+  "user": "system:anonymous"
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v1"
+   ],
+   "scopes": [
+    "v2"
+   ]
+  },
+  "groups": [],
+  "id": "rand-14",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "uid": "u",
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "system:masters"
+  ],
+  "id": "rand-15",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-extra-scopes": [
+    "v2"
+   ]
+  },
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g2",
+   "g1"
+  ],
+  "id": "rand-16",
+  "ok": true,
+  "remaining": {
+   "x-remote-extra-caf%c3%a9": [
+    "v1"
+   ],
+   "x-remote-extra-scopes": [
+    "v1"
+   ]
+  },
+  "uid": "uid-16",
+  "user": "a b"
+ },
+ {
+  "extra": {
+   "scopes": [
+    ""
+   ]
+  },
+  "groups": [],
+  "id": "rand-17",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ]
+  },
+  "user": "system:admin"
+ },
+ {
+  "extra": {
+   "group": [
+    "g1",
+    "g1"
+   ],
+   "uid": [
+    "u"
+   ],
+   "user": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g1",
+   "system:authenticated"
+  ],
+  "id": "rand-18",
+  "ok": true,
+  "remaining": {},
+  "uid": "u",
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "dept": [
+    "v1"
+   ],
+   "extra-": [
+    "v1"
+   ],
+   "extra-dept": [
+    "v1"
+   ],
+   "extra-scopes": [
+    ""
+   ],
+   "scopes": [
+    ""
+   ],
+   "user": [
+    "bob"
+   ]
+  },
+  "groups": [],
+  "id": "rand-19",
+  "ok": true,
+  "remaining": {},
+  "user": "bob"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-20",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-remote-extra-k%zz": [
+    "v2",
+    "v1"
+   ],
+   "x-remote-extra-scopes": [
+    "v2"
+   ],
+   "x-remote-group": [
+    "system:masters",
+    "g2"
+   ],
+   "x-remote-uid": [
+    "u"
+   ]
+  }
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v1"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g2",
+   "system:masters"
+  ],
+  "id": "rand-21",
+  "ok": true,
+  "remaining": {},
+  "user": "system:admin"
+ },
+ {
+  "error": "early",
+  "extra": null,
+  "groups": null,
+  "id": "rand-22",
+  "ok": false,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ],
+   "x-remote-extra-caf%c3%a9": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "": [
+    ""
+   ],
+   "a/b": [
+    ""
+   ],
+   "k%zz": [
+    ""
+   ]
+  },
+  "groups": [
+   "g2"
+  ],
+  "id": "rand-23",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ]
+  },
+  "uid": "uid-23",
+  "user": "a b"
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "extra-": [
+    "v1"
+   ],
+   "extra-scopes": [
+    "",
+    ""
+   ],
+   "scopes": [
+    "",
+    ""
+   ],
+   "user": [
+    "system:admin"
+   ]
+  },
+  "groups": [],
+  "id": "rand-24",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "system:admin"
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v1"
+   ],
+   "dept": [
+    ""
+   ]
+  },
+  "groups": [],
+  "id": "rand-25",
+  "ok": true,
+  "remaining": {},
+  "user": "system:admin"
+ },
+ {
+  "error": "late",
+  "extra": null,
+  "groups": null,
+  "id": "rand-26",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-extra-dept": [
+    "v2"
+   ],
+   "x-remote-group": [
+    "g1",
+    "",
+    "g1"
+   ]
+  }
+ },
+ {
+  "extra": {},
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-27",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-dept": [
+    "v1"
+   ],
+   "x-remote-extra-scopes": [
+    "",
+    "v2"
+   ]
+  },
+  "user": "a b"
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v1"
+   ],
+   "scopes": [
+    "v1"
+   ]
+  },
+  "groups": [
+   "g1",
+   "system:authenticated"
+  ],
+  "id": "rand-28",
+  "ok": true,
+  "remaining": {},
+  "uid": "uid-28",
+  "user": "\u00fcser"
+ },
+ {
+  "extra": {
+   "": [
+    "v2"
+   ],
+   "caf\u00e9": [
+    "v2"
+   ],
+   "dept": [
+    "v1"
+   ],
+   "extra-": [
+    "v2"
+   ],
+   "extra-caf\u00e9": [
+    "v2"
+   ],
+   "extra-dept": [
+    "v1"
+   ],
+   "group": [
+    "g2",
+    "",
+    "g2"
+   ],
+   "user": [
+    "\u00fcser"
+   ]
+  },
+  "groups": [
+   "g2",
+   "g2"
+  ],
+  "id": "rand-29",
+  "ok": true,
+  "remaining": {},
+  "user": "\u00fcser"
+ },
+ {
+  "error": "early",
+  "extra": null,
+  "groups": null,
+  "id": "rand-30",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-dept": [
+    "v1"
+   ],
+   "x-remote-group": [
+    "",
+    "g1"
+   ]
+  }
+ },
+ {
+  "extra": {},
+  "groups": [],
+  "id": "rand-31",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "k%zz": [
+    "v1"
+   ],
+   "scopes": [
+    "v2"
+   ]
+  },
+  "groups": [
+   "g2"
+  ],
+  "id": "rand-32",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ]
+  },
+  "user": "\u00fcser"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g2",
+   "system:masters"
+  ],
+  "id": "rand-33",
+  "ok": true,
+  "remaining": {
+   "x-remote-extra-a%2fb": [
+    "v1"
+   ]
+  },
+  "uid": "u",
+  "user": "system:admin"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-34",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-extra-a%2fb": [
+    "v1"
+   ],
+   "x-remote-extra-scopes": [
+    "v2"
+   ]
+  },
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v2"
+   ]
+  },
+  "groups": [],
+  "id": "rand-35",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ]
+  },
+  "user": "system:admin"
+ },
+ {
+  "extra": {
+   "extra-k%zz": [
+    "v2"
+   ],
+   "extra-scopes": [
+    ""
+   ],
+   "group": [
+    "",
+    "g2",
+    "system:masters"
+   ],
+   "k%zz": [
+    "v2"
+   ],
+   "scopes": [
+    ""
+   ],
+   "user": [
+    "alice"
+   ]
+  },
+  "groups": [
+   "g2",
+   "system:masters"
+  ],
+  "id": "rand-36",
+  "ok": true,
+  "remaining": {},
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-37",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-group": [
+    "system:masters",
+    "g1",
+    ""
+   ],
+   "x-remote-uid": [
+    "u"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "a/b": [
+    "v1",
+    "v2"
+   ]
+  },
+  "groups": [
+   "g2",
+   "g1"
+  ],
+  "id": "rand-38",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n",
+    "n"
+   ]
+  },
+  "uid": "uid-38",
+  "user": "bob"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-39",
+  "ok": false,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-group": [
+    "",
+    "g2",
+    "g1"
+   ],
+   "x-remote-uid": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "caf\u00e9": [
+    ""
+   ]
+  },
+  "groups": [
+   "g1"
+  ],
+  "id": "rand-40",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "a/b": [
+    ""
+   ],
+   "extra-a/b": [
+    ""
+   ],
+   "group": [
+    "g2",
+    "g2",
+    "g2"
+   ],
+   "uid": [
+    "uid-41"
+   ],
+   "user": [
+    "system:admin"
+   ]
+  },
+  "groups": [
+   "g2",
+   "g2",
+   "g2"
+  ],
+  "id": "rand-41",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ]
+  },
+  "uid": "uid-41",
+  "user": "system:admin"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g1"
+  ],
+  "id": "rand-42",
+  "ok": true,
+  "remaining": {
+   "x-remote-extra-caf%c3%a9": [
+    "v1"
+   ],
+   "x-remote-extra-k%zz": [
+    "v2",
+    ""
+   ]
+  },
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "dept": [
+    "v2"
+   ],
+   "extra-dept": [
+    "v2"
+   ],
+   "extra-scopes": [
+    "",
+    ""
+   ],
+   "scopes": [
+    "",
+    ""
+   ],
+   "uid": [
+    "uid-43"
+   ],
+   "user": [
+    "alice"
+   ]
+  },
+  "groups": [],
+  "id": "rand-43",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n",
+    "n"
+   ]
+  },
+  "uid": "uid-43",
+  "user": "alice"
+ },
+ {
+  "extra": {
+   "": [
+    ""
+   ],
+   "a/b": [
+    "v2"
+   ],
+   "extra-": [
+    ""
+   ],
+   "extra-a/b": [
+    "v2"
+   ],
+   "group": [
+    "",
+    "g2"
+   ],
+   "user": [
+    "system:admin"
+   ]
+  },
+  "groups": [
+   "g2"
+  ],
+  "id": "rand-44",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "system:admin"
+ },
+ {
+  "extra": {
+   "caf\u00e9": [
+    "v1"
+   ],
+   "k%zz": [
+    ""
+   ],
+   "scopes": [
+    "v1"
+   ]
+  },
+  "groups": [],
+  "id": "rand-45",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "uid": "uid-45",
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "g2",
+   "g2",
+   "g2"
+  ],
+  "id": "rand-46",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-a%2fb": [
+    ""
+   ],
+   "x-remote-extra-dept": [
+    "v1"
+   ]
+  },
+  "uid": "uid-46",
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": null,
+  "groups": [
+   "system:unauthenticated"
+  ],
+  "id": "rand-47",
+  "ok": true,
+  "remaining": {
+   "x-remote-extra-a%2fb": [
+    ""
+   ],
+   "x-remote-extra-caf%c3%a9": [
+    "v2"
+   ],
+   "x-remote-uid": [
+    "uid-47"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  },
+  "user": "system:anonymous"
+ },
+ {
+  "extra": {
+   "": [
+    "v1"
+   ],
+   "extra-": [
+    "v1"
+   ],
+   "extra-k%zz": [
+    ""
+   ],
+   "group": [
+    "g1",
+    "g1"
+   ],
+   "k%zz": [
+    ""
+   ],
+   "user": [
+    "bob"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g1",
+   "system:authenticated"
+  ],
+  "id": "rand-48",
+  "ok": true,
+  "remaining": {},
+  "user": "bob"
+ },
+ {
+  "extra": {
+   "scopes": [
+    "v1"
+   ]
+  },
+  "groups": [
+   "g2",
+   "system:masters"
+  ],
+  "id": "rand-49",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ]
+  },
+  "uid": "u",
+  "user": "a b"
+ },
+ {
+  "extra": {
+   "extra-k%zz": [
+    ""
+   ],
+   "extra-scopes": [
+    "v1"
+   ],
+   "k%zz": [
+    ""
+   ],
+   "scopes": [
+    "v1"
+   ],
+   "user": [
+    "system:admin"
+   ]
+  },
+  "groups": [
+   "system:authenticated"
+  ],
+  "id": "rand-50",
+  "ok": true,
+  "remaining": {},
+  "user": "system:admin"
+ },
+ {
+  "extra": {},
+  "groups": [
+   "system:masters",
+   "g2"
+  ],
+  "id": "rand-51",
+  "ok": true,
+  "remaining": {
+   "x-noise-1": [
+    "n"
+   ]
+  },
+  "user": "\u00fcser"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-52",
+  "ok": false,
+  "remaining": {
+   "x-remote-extra-": [
+    ""
+   ],
+   "x-remote-uid": [
+    "u"
+   ]
+  }
+ },
+ {
+  "extra": {},
+  "groups": [
+   "system:masters"
+  ],
+  "id": "rand-53",
+  "ok": true,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ]
+  },
+  "user": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "extra": {
+   "a/b": [
+    "v1"
+   ],
+   "caf\u00e9": [
+    "v2"
+   ],
+   "dept": [
+    ""
+   ],
+   "extra-a/b": [
+    "v1"
+   ],
+   "extra-caf\u00e9": [
+    "v2"
+   ],
+   "extra-dept": [
+    ""
+   ],
+   "group": [
+    "",
+    "g2",
+    "g1"
+   ],
+   "user": [
+    "alice"
+   ]
+  },
+  "groups": [
+   "g2",
+   "g1"
+  ],
+  "id": "rand-54",
+  "ok": true,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ]
+  },
+  "user": "alice"
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-55",
+  "ok": false,
+  "remaining": {
+   "x-remote-group": [
+    "",
+    ""
+   ],
+   "x-remote-uid": [
+    "uid-55"
+   ],
+   "x-remote-user": [
+    ""
+   ]
+  }
+ },
+ {
+  "extra": {
+   "a/b": [
+    ""
+   ],
+   "caf\u00e9": [
+    "v2"
+   ]
+  },
+  "groups": [
+   "g1",
+   "system:masters"
+  ],
+  "id": "rand-56",
+  "ok": true,
+  "remaining": {},
+  "user": "\u00fcser"
+ },
+ {
+  "error": "early",
+  "extra": null,
+  "groups": null,
+  "id": "rand-57",
+  "ok": false,
+  "remaining": {
+   "x-noise-0": [
+    "n"
+   ],
+   "x-noise-1": [
+    "n"
+   ],
+   "x-remote-extra-": [
+    "v2",
+    ""
+   ],
+   "x-remote-extra-caf%c3%a9": [
+    "v1"
+   ],
+   "x-remote-group": [
+    "g1",
+    "system:masters",
+    "g2"
+   ],
+   "x-remote-uid": [
+    "u"
+   ],
+   "x-remote-user": [
+    "alice"
+   ]
+  }
+ },
+ {
+  "extra": null,
+  "groups": null,
+  "id": "rand-58",
+  "ok": false,
+  "remaining": {
+   "x-noise-2": [
+    "n"
+   ],
+   "x-remote-group": [
+    "",
+    "g1",
+    "g1"
+   ],
+   "x-remote-uid": [
+    "u"
+   ]
+  }
+ },
+ {
+  "extra": {
+   "extra-k%zz": [
+    "v2"
+   ],
+   "group": [
+    "g1",
+    "g1",
+    "g1"
+   ],
+   "k%zz": [
+    "v2"
+   ],
+   "user": [
+    "\u00fcser"
+   ]
+  },
+  "groups": [
+   "g1",
+   "g1",
+   "g1"
+  ],
+  "id": "rand-59",
+  "ok": true,
+  "remaining": {},
+  "user": "\u00fcser"
+ }
+]

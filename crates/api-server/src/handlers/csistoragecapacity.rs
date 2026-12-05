@@ -158,7 +158,15 @@ pub async fn list_csistoragecapacities(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut cscs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut cscs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storage.k8s.io",
+            "v1",
+            "CSIStorageCapacity",
+        ),
+    )?;
 
     let mut list = List::new("CSIStorageCapacityList", "storage.k8s.io/v1", cscs);
     list.metadata.resource_version = Some(
@@ -228,7 +236,15 @@ pub async fn list_all_csistoragecapacities(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut cscs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut cscs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storage.k8s.io",
+            "v1",
+            "CSIStorageCapacity",
+        ),
+    )?;
 
     let mut list = List::new("CSIStorageCapacityList", "storage.k8s.io/v1", cscs);
     list.metadata.resource_version = Some(

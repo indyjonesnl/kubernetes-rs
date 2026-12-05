@@ -140,7 +140,7 @@ static RESOURCE_CLAIM_CREATE: LazyLock<prometheus::IntCounterVec> = LazyLock::ne
         &["status", "admin_access"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
     c
 });
 
@@ -731,10 +731,11 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
                 self.index_pod(p);
                 self.enqueue_pod(p, false).await;
             }
-            StoreEvent::Deleted(p) => {
+            StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. } => {
                 self.unindex_pod(p);
                 self.enqueue_pod(p, true).await;
             }
+            StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => {}
         }
     }
 
@@ -745,10 +746,11 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
                 self.index_claim(c);
                 self.enqueue_resource_claim(c, false).await;
             }
-            StoreEvent::Deleted(c) => {
+            StoreEvent::Deleted(c) | StoreEvent::DeletedFinalStateUnknown { obj: Some(c), .. } => {
                 self.unindex_claim(c);
                 self.enqueue_resource_claim(c, true).await;
             }
+            StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => {}
         }
     }
 

@@ -274,7 +274,15 @@ pub async fn list_apiservices(
 
     // `?labelSelector=` / `?fieldSelector=` narrow the list, as upstream's
     // `Store.List` does through its predicate.
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "apiregistration.k8s.io",
+            "v1",
+            "APIService",
+        ),
+    )?;
 
     let mut list = List::new("APIServiceList", "apiregistration.k8s.io/v1", items);
     list.metadata.resource_version = Some(

@@ -47,14 +47,6 @@ pub fn event_name(name: &str, reason: &str, uid: &str) -> String {
     )
 }
 
-/// Build a `v1` `Event` object (as a [`serde_json::Value`]) ready to POST to
-/// `/api/v1/namespaces/{ns}/events`.
-///
-/// The field set mirrors `crates/storage/src/event_recorder.rs`: a stable,
-/// message-independent `metadata.name` (`{object}.{reason}.{uidPrefix}`) so the
-/// api-server deduplicates recurrences, `count: 1`, matching
-/// `firstTimestamp`/`lastTimestamp`, and `source.component` set to the
-/// reporting component.
 pub fn build_event(
     namespace: &str,
     reason: &str,
@@ -63,11 +55,35 @@ pub fn build_event(
     involved: Involved<'_>,
     component: &str,
 ) -> Value {
+    build_event_with_details(
+        namespace, reason, message, event_type, involved, component, None, None,
+    )
+}
+
+/// Build a `v1` `Event` object (as a [`serde_json::Value`]) ready to POST to
+/// `/api/v1/namespaces/{ns}/events`.
+///
+/// The field set mirrors `crates/storage/src/event_recorder.rs`: a stable,
+/// message-independent `metadata.name` (`{object}.{reason}.{uidPrefix}`) so the
+/// api-server deduplicates recurrences, `count: 1`, matching
+/// `firstTimestamp`/`lastTimestamp`, and `source.component` set to the
+/// reporting component.
+#[allow(clippy::too_many_arguments)]
+pub fn build_event_with_details(
+    namespace: &str,
+    reason: &str,
+    message: &str,
+    event_type: &str,
+    involved: Involved<'_>,
+    component: &str,
+    action: Option<&str>,
+    reporting_instance: Option<&str>,
+) -> Value {
     let (kind, obj_ns, name, uid) = involved;
     let now = chrono::Utc::now().to_rfc3339();
     let event_name = event_name(name, reason, uid);
 
-    json!({
+    let mut event = json!({
         "apiVersion": "v1",
         "kind": "Event",
         "metadata": {
@@ -90,7 +106,17 @@ pub fn build_event(
         "firstTimestamp": now,
         "lastTimestamp": now,
         "count": 1,
-    })
+    });
+    // events.k8s.io/v1 `action`, `reportingController` and
+    // `reportingInstance` (client-go/tools/events/event_recorder.go:91-108).
+    if let Some(action) = action {
+        event["action"] = json!(action);
+    }
+    if let Some(instance) = reporting_instance {
+        event["reportingComponent"] = json!(component);
+        event["reportingInstance"] = json!(instance);
+    }
+    event
 }
 
 /// Records Kubernetes events on behalf of an API-mode component by POSTing them
@@ -121,13 +147,33 @@ impl ClientEventRecorder {
         event_type: &str,
         involved: Involved<'_>,
     ) {
-        let body = build_event(
+        self.event_with_details(namespace, reason, message, event_type, involved, None, None)
+            .await;
+    }
+
+    /// [`Self::event`] with the `events.k8s.io/v1` `action` and
+    /// `reportingInstance` (plus `reportingComponent` = this recorder's
+    /// component) stamped on the created event.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn event_with_details(
+        &self,
+        namespace: &str,
+        reason: &str,
+        message: &str,
+        event_type: &str,
+        involved: Involved<'_>,
+        action: Option<&str>,
+        reporting_instance: Option<&str>,
+    ) {
+        let body = build_event_with_details(
             namespace,
             reason,
             message,
             event_type,
             involved,
             &self.component,
+            action,
+            reporting_instance,
         );
         let path = format!("/api/v1/namespaces/{}/events", namespace);
         let (_, _, name, uid) = involved;

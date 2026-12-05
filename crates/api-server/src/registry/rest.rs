@@ -16,7 +16,7 @@ use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_common::validation::field::{ErrorList, Path};
 use kubernetes_rs_common::validation::objectmeta::{
-    validate_object_meta, validate_object_meta_update, validate_path_segment_name,
+    validate_object_meta_generic, validate_object_meta_update_generic, validate_path_segment_name,
 };
 use kubernetes_rs_common::{Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
@@ -418,11 +418,7 @@ pub fn with_group_kind<T: Object>(err: Error, group: &str, obj: &T) -> Error {
     let Error::Invalid(errs) = err else {
         return err;
     };
-    let kind = serde_json::to_value(obj)
-        .ok()
-        .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(str::to_string)))
-        .filter(|k| !k.is_empty());
-    match kind {
+    match object_kind(obj) {
         Some(kind) => Error::new_invalid(group, &kind, &obj.metadata().name, errs),
         None => Error::Invalid(errs),
     }
@@ -431,6 +427,30 @@ pub fn with_group_kind<T: Object>(err: Error, group: &str, obj: &T) -> Error {
 // ---------------------------------------------------------------------------
 // BeforeCreate / BeforeUpdate
 // ---------------------------------------------------------------------------
+
+/// The object's Kind. Upstream's `objectMetaAndKind` (rest/meta.go) takes it
+/// from `typer.ObjectKinds(obj)`, i.e. from the registered concrete Go type;
+/// a conflicting `TypeMeta.Kind` on a typed object is ignored. The Rust
+/// equivalent of that type lookup is the struct name, which is the Kind for
+/// every typed resource here. Only a schemaless container (a CR, a bare JSON
+/// value), whose Rust type says nothing about its Kind, falls back to the
+/// `kind` it carries; `None` when neither identifies one.
+fn object_kind<T: Object>(obj: &T) -> Option<String> {
+    let full = std::any::type_name::<T>();
+    let tail = full.rsplit("::").next().unwrap_or(full);
+    let typed = !matches!(
+        tail,
+        "Value" | "Map" | "DynamicObject" | "Unstructured" | "CustomResource"
+    ) && tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && tail.chars().all(|c| c.is_ascii_alphanumeric());
+    if typed {
+        return Some(tail.to_string());
+    }
+    serde_json::to_value(obj)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str().map(str::to_string)))
+        .filter(|k| !k.is_empty())
+}
 
 /// `BeforeCreate` (rest/create.go:95-140).
 ///
@@ -462,11 +482,13 @@ pub async fn before_create<T: Object>(
         return Err(Error::Invalid(errs));
     }
 
+    // Apimachinery `ValidateObjectMetaAccessor` (create.go:129, update.go:88-101), not the
+    // core one: the core finalizer-name check runs in each core strategy's own validator.
     // "Do this *after* custom validation so that specific error messages are
     // shown whenever possible" (create.go:126-128). The name check here is
     // `path.ValidatePathSegmentName`, the loosest one; the strategy's own
     // validator has already applied the resource's real name rule.
-    let errs = validate_object_meta(
+    let errs = validate_object_meta_generic(
         obj.metadata(),
         strategy.namespace_scoped(),
         validate_path_segment_name,
@@ -487,8 +509,8 @@ pub async fn before_create<T: Object>(
 /// `validateCommonFields` (rest/update.go:88-101).
 fn validate_common_fields(meta: &ObjectMeta, old_meta: &ObjectMeta, namespaced: bool) -> ErrorList {
     let fld = Path::new("metadata");
-    let mut errs = validate_object_meta(meta, namespaced, validate_path_segment_name, &fld);
-    errs.extend(validate_object_meta_update(meta, old_meta, &fld));
+    let mut errs = validate_object_meta_generic(meta, namespaced, validate_path_segment_name, &fld);
+    errs.extend(validate_object_meta_update_generic(meta, old_meta, &fld));
     errs
 }
 
@@ -689,9 +711,19 @@ pub fn before_delete<T: Object>(
     // when the deletion is actually written.
     if let Some(p) = &options.preconditions {
         let meta = obj.metadata();
+        // `errors.NewConflict(schema.GroupResource{Group: gvk.Group, Resource:
+        // gvk.Kind}, ...)` (rest/delete.go:88-93): the resource slot carries
+        // the object's Kind here, not the plural resource name.
+        let conflict_resource = match object_kind(obj) {
+            Some(kind) => GroupResource {
+                group: qualified_resource.group.clone(),
+                resource: kind,
+            },
+            None => qualified_resource.clone(),
+        };
         let conflict = |reason: String| {
             Error::Conflict(format!(
-                "Operation cannot be fulfilled on {qualified_resource} \"{}\": {reason}",
+                "Operation cannot be fulfilled on {conflict_resource} \"{}\": {reason}",
                 meta.name
             ))
         };

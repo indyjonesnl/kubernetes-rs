@@ -15,9 +15,13 @@ use crate::registry::rest::{
     RestUpdateStrategy,
 };
 
-/// `CoordinatedLeaderElection` is beta and off by default in 1.35
-/// (pkg/features/kube_features.go).
-const COORDINATED_LEADER_ELECTION: bool = false;
+/// `utilfeature.DefaultFeatureGate.Enabled(features.CoordinatedLeaderElection)`
+/// (strategy.go:50, :61): beta, off by default in 1.35.
+fn coordinated_leader_election() -> bool {
+    kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
+    )
+}
 
 /// `leaseStrategy` (strategy.go:33-39).
 pub struct Strategy;
@@ -32,7 +36,7 @@ impl RestCreateStrategy<Lease> for Strategy {
     /// `PrepareForCreate` (strategy.go:47-55): with CoordinatedLeaderElection
     /// off, `strategy` and `preferredHolder` are dropped.
     fn prepare_for_create(&self, _ctx: &RequestContext, obj: &mut Lease) {
-        if !COORDINATED_LEADER_ELECTION {
+        if !coordinated_leader_election() {
             if let Some(spec) = obj.spec.as_mut() {
                 spec.strategy = None;
                 spec.preferred_holder = None;
@@ -55,7 +59,7 @@ impl RestUpdateStrategy<Lease> for Strategy {
     /// `PrepareForUpdate` (strategy.go:58-70): with the gate off, a field may
     /// be kept only if the stored Lease already has it.
     fn prepare_for_update(&self, _ctx: &RequestContext, obj: &mut Lease, old: &Lease) {
-        if COORDINATED_LEADER_ELECTION {
+        if coordinated_leader_election() {
             return;
         }
         let old_spec = old.spec.as_ref();

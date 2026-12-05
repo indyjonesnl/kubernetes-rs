@@ -338,3 +338,40 @@ mod tests {
         assert_eq!(path, "/apis/custom.example.com/v1/widgets/w1");
     }
 }
+
+/// `ReplaceOptions.Validate` (replace.go:218-230).
+mod replace_options {
+    use kubernetes_rs_kubectl::commands::replace::{validate_options, ReplaceOptions};
+    use std::time::Duration;
+
+    fn opts(force: bool, dry_run: &str) -> ReplaceOptions {
+        ReplaceOptions {
+            dry_run: dry_run.into(),
+            force,
+            timeout: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn timeout_requires_force() {
+        assert_eq!(
+            validate_options(&opts(false, "none"), true).unwrap_err(),
+            "--timeout must have --force specified"
+        );
+        assert!(validate_options(&opts(true, "none"), true).is_ok());
+    }
+
+    #[test]
+    fn force_rejects_dry_run() {
+        assert_eq!(
+            validate_options(&opts(true, "client"), false).unwrap_err(),
+            "--dry-run can not be used when --force is set"
+        );
+    }
+
+    #[test]
+    fn invalid_dry_run_is_rejected() {
+        assert!(validate_options(&opts(false, "bogus"), false).is_err());
+        assert!(validate_options(&opts(false, "server"), false).is_ok());
+    }
+}

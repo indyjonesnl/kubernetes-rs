@@ -177,7 +177,41 @@ pub fn kind_to_output_name(kind: &str, api_version: &str) -> String {
     }
 }
 
+/// The `kubectl replace` flags handled here (replace.go:60-110).
+#[derive(Debug, Clone, Default)]
+pub struct ReplaceOptions {
+    /// `--dry-run`: `none` (default), `client` or `server`.
+    pub dry_run: String,
+    /// `--force`: delete the resource, wait, then create it again.
+    pub force: bool,
+    /// `--timeout` for the deletion wait (0 = the 5 minute default).
+    pub timeout: std::time::Duration,
+}
+
+/// `ReplaceOptions.Validate` (replace.go:218-230).
+pub fn validate_options(o: &ReplaceOptions, timeout_set: bool) -> Result<(), String> {
+    // `cmdutil.GetDryRunStrategy` (cmd/util/helpers.go).
+    if !matches!(o.dry_run.as_str(), "" | "none" | "client" | "server") {
+        return Err(format!(
+            "Invalid dry-run value ({}). Must be \"none\", \"server\", or \"client\".",
+            o.dry_run
+        ));
+    }
+    if timeout_set && !o.force {
+        return Err("--timeout must have --force specified".into());
+    }
+    if o.force && !matches!(o.dry_run.as_str(), "" | "none") {
+        return Err("--dry-run can not be used when --force is set".into());
+    }
+    Ok(())
+}
+
 pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
+    execute_with(client, file, &ReplaceOptions::default()).await
+}
+
+/// `ReplaceOptions.Run` (replace.go:262-300) and `forceReplace` (:303-420).
+pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions) -> Result<()> {
     let contents = if file == "-" {
         let mut buffer = String::new();
         io::stdin()
@@ -189,6 +223,7 @@ pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
     };
 
     // Support multi-document YAML files
+    let mut count = 0;
     for document in serde_yaml::Deserializer::from_str(&contents) {
         let value = serde_yaml::Value::deserialize(document)?;
 
@@ -196,13 +231,28 @@ pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
             continue;
         }
 
-        replace_resource(client, &value).await?;
+        count += 1;
+        if opts.force {
+            force_replace_resource(client, &value, opts).await?;
+        } else {
+            replace_resource(client, &value, &opts.dry_run).await?;
+        }
+    }
+    if opts.force && count == 0 {
+        anyhow::bail!("no objects passed to replace");
     }
 
     Ok(())
 }
 
-async fn replace_resource(client: &ApiClient, value: &serde_yaml::Value) -> Result<()> {
+struct Identity<'a> {
+    kind: &'a str,
+    api_version: &'a str,
+    name: &'a str,
+    namespace: Option<&'a str>,
+}
+
+fn identity(value: &serde_yaml::Value) -> Result<Identity<'_>> {
     let kind = value
         .get("kind")
         .and_then(|k| k.as_str())
@@ -223,16 +273,92 @@ async fn replace_resource(client: &ApiClient, value: &serde_yaml::Value) -> Resu
         .context("Missing 'metadata.name' field in resource")?;
 
     let namespace = metadata.get("namespace").and_then(|n| n.as_str());
+    Ok(Identity {
+        kind,
+        api_version,
+        name,
+        namespace,
+    })
+}
 
-    let path = resource_path(api_version, kind, namespace, name)?;
+async fn replace_resource(
+    client: &ApiClient,
+    value: &serde_yaml::Value,
+    dry_run: &str,
+) -> Result<()> {
+    let id = identity(value)?;
+    let path = resource_path(id.api_version, id.kind, id.namespace, id.name)?;
 
     // Convert to JSON for the PUT request
     let json_value: serde_json::Value = serde_yaml::from_value(value.clone())?;
+    let output_name = kind_to_output_name(id.kind, id.api_version);
 
+    match dry_run {
+        // `o.PrintObj(info.Object)` with the "(dry run)" name-printer suffix.
+        "client" => {
+            println!("{}/{} replaced (dry run)", output_name, id.name);
+            return Ok(());
+        }
+        "server" => {
+            let _: serde_json::Value = client
+                .put(&format!("{path}?dryRun=All"), &json_value)
+                .await?;
+            println!("{}/{} replaced (server dry run)", output_name, id.name);
+            return Ok(());
+        }
+        _ => {}
+    }
     let _result: serde_json::Value = client.put(&path, &json_value).await?;
 
-    let output_name = kind_to_output_name(kind, api_version);
-    println!("{}/{} replaced", output_name, name);
+    println!("{}/{} replaced", output_name, id.name);
 
+    Ok(())
+}
+
+/// `forceReplace`: delete (grace period 1, ignore not found), poll until the
+/// object is gone (1s period, `--timeout` or 5m), then create it again.
+async fn force_replace_resource(
+    client: &ApiClient,
+    value: &serde_yaml::Value,
+    opts: &ReplaceOptions,
+) -> Result<()> {
+    let id = identity(value)?;
+    let path = resource_path(id.api_version, id.kind, id.namespace, id.name)?;
+    let output_name = kind_to_output_name(id.kind, id.api_version);
+
+    // Complete (replace.go:190-196): grace period 0 becomes 1 and waits.
+    let params = [("gracePeriodSeconds".to_string(), "1".to_string())];
+    let status = client.delete_with_options(&path, &params, None).await?;
+    if status != reqwest::StatusCode::NOT_FOUND {
+        println!("{}/{} deleted", output_name, id.name);
+    }
+
+    let timeout = if opts.timeout.is_zero() {
+        std::time::Duration::from_secs(300)
+    } else {
+        opts.timeout
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match client.get::<serde_json::Value>(&path).await {
+            Err(kubernetes_rs_client::http::GetError::NotFound(_)) => break,
+            Err(e) => return Err(anyhow::anyhow!("{e}")),
+            Ok(_) => {
+                if tokio::time::Instant::now() >= deadline {
+                    anyhow::bail!("timed out waiting for the condition");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+
+    // Create: the collection path is the item path without the name.
+    let collection = path
+        .rsplit_once('/')
+        .map(|(c, _)| c.to_string())
+        .unwrap_or(path);
+    let json_value: serde_json::Value = serde_yaml::from_value(value.clone())?;
+    let _: serde_json::Value = client.post(&collection, &json_value).await?;
+    println!("{}/{} replaced", output_name, id.name);
     Ok(())
 }

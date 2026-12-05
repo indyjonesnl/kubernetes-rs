@@ -937,6 +937,14 @@ enum Commands {
         #[arg(long = "name")]
         hpa_name: Option<String>,
 
+        /// Must be "none", "server", or "client".
+        #[arg(long = "dry-run", num_args = 0..=1, default_missing_value = "unchanged", default_value = "none")]
+        dry_run: String,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long = "field-manager", default_value = "kubectl-autoscale")]
+        field_manager: String,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -1955,9 +1963,11 @@ async fn main() -> Result<()> {
             min,
             cpu_percent,
             hpa_name,
+            dry_run,
+            field_manager,
             namespace,
         } => {
-            commands::autoscale::execute(
+            commands::autoscale::execute_with(
                 &client,
                 &resource_type,
                 &name,
@@ -1966,6 +1976,8 @@ async fn main() -> Result<()> {
                 max,
                 cpu_percent,
                 hpa_name.as_deref(),
+                commands::create_common::get_dry_run_strategy(&dry_run)?,
+                Some(field_manager.as_str()),
             )
             .await?;
         }

@@ -612,6 +612,20 @@ impl CriContainerRuntime {
         Ok(cri.runtime_status(false).await?)
     }
 
+    /// `kubeGenericRuntimeManager.UpdatePodCIDR`
+    /// (kuberuntime_manager.go:2114-2127): hand the pod CIDR to the runtime
+    /// through `UpdateRuntimeConfig`.
+    pub async fn update_pod_cidr(&self, pod_cidr: &str) -> Result<()> {
+        let mut cri = self.cri.clone();
+        cri.update_runtime_config(v1::RuntimeConfig {
+            network_config: Some(v1::NetworkConfig {
+                pod_cidr: pod_cidr.to_string(),
+            }),
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Apply `KubeletConfiguration.runtimeRequestTimeout` to every CRI call
     /// (upstream `NewRemoteRuntimeService(endpoint, kubeCfg.RuntimeRequestTimeout...)`,
     /// pkg/kubelet/kubelet.go:408/411). Unset/zero keeps the 2m default.

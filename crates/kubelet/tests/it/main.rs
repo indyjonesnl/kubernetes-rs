@@ -66,6 +66,7 @@ mod oracle_podresize;
 mod oracle_podstatus;
 mod pc_unit;
 mod pluginmanager_unit;
+mod pod_cidr_wiring;
 mod pod_overhead_test;
 mod pods_endpoint_test;
 mod qos_policy;

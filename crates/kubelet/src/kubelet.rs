@@ -514,6 +514,8 @@ pub struct Kubelet {
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
     /// Upstream: `Kubelet.runtimeState` (pkg/kubelet/runtime.go).
     pub runtime_state: crate::runtime_state::RuntimeState,
+    /// `updatePodCIDRMux` (kubelet.go:1381).
+    update_pod_cidr_mux: tokio::sync::Mutex<()>,
     /// `Kubelet.recorder` for `recordNodeStatusEvent` (kubelet_node_status.go:632).
     pub node_event_recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
     pub sync_interval: Duration,
@@ -1290,6 +1292,7 @@ impl Kubelet {
             node_capacity_info,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
+            update_pod_cidr_mux: tokio::sync::Mutex::new(()),
             runtime_state: crate::runtime_state::RuntimeState::new(
                 crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
             ),
@@ -2868,11 +2871,47 @@ impl Kubelet {
         self.publish_host_ips();
     }
 
+    /// `updatePodCIDR` (pkg/kubelet/kubelet_network.go:30-50): hand `cidr` to
+    /// the runtime when it differs from the last value, remembering it in the
+    /// runtime state. Like upstream's `(bool, error)`, the flag says whether
+    /// the pod CIDR changed and is `true` even when the runtime update fails
+    /// ("it is better to be on the safe side to still return true here").
+    pub async fn update_pod_cidr(&self, cidr: &str) -> (bool, Result<()>) {
+        let _guard = self.update_pod_cidr_mux.lock().await;
+        let current = self.runtime_state.pod_cidr();
+        if current == cidr {
+            return (false, Ok(()));
+        }
+        // kubelet -> generic runtime -> runtime shim -> network plugin.
+        if let Err(e) = self.runtime.update_pod_cidr(cidr).await {
+            return (true, Err(anyhow::anyhow!("failed to update pod CIDR: {e}")));
+        }
+        info!(original = %current, new = %cidr, "Updating Pod CIDR");
+        self.runtime_state.set_pod_cidr(cidr);
+        (true, Ok(()))
+    }
+
     pub async fn update_node_status(&self) -> Result<()> {
         debug!("Updating node status");
 
         let key = build_key("nodes", None, &self.node_name);
         let mut node: Node = self.storage.get(&key).await?;
+
+        // `updateNode` (kubelet_node_status.go:544-558): Pod CIDR could have
+        // been updated before, so `spec.podCIDR` alone is not enough.
+        let mut pod_cidr_changed = false;
+        if let Some(cidrs) = node
+            .spec
+            .as_ref()
+            .and_then(|s| s.pod_cidrs.as_ref())
+            .filter(|c| !c.is_empty())
+        {
+            let (changed, result) = self.update_pod_cidr(&cidrs.join(",")).await;
+            pod_cidr_changed = changed;
+            if let Err(err) = result {
+                error!(%err, "Error updating pod CIDR");
+            }
+        }
         // `originalNode` of tryUpdateNodeStatus: change detection compares
         // against it (kubelet_node_status.go:483-531).
         let original_node = node.clone();
@@ -3014,10 +3053,14 @@ impl Kubelet {
         // the status changed (heartbeat timestamps ignored) or
         // nodeStatusReportFrequency (+ delayAfterNodeStatusChange) elapsed.
         // The node-heartbeat Lease keeps the node Ready in between.
-        let changed = crate::node_status::node_status_has_changed(
-            original_node.status.as_ref(),
-            node.status.as_ref(),
-        ) || original_node.metadata.labels != node.metadata.labels;
+        // `changed := podCIDRChanged || nodeStatusHasChanged(..) ||
+        // areRequiredLabelsNotPresent` (kubelet_node_status.go:581).
+        let changed = pod_cidr_changed
+            || crate::node_status::node_status_has_changed(
+                original_node.status.as_ref(),
+                node.status.as_ref(),
+            )
+            || original_node.metadata.labels != node.metadata.labels;
         let should_write = {
             let mut st = self.status_report_state.lock().unwrap();
             let expired = crate::node_status::is_update_status_period_expired(

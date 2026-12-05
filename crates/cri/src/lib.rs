@@ -704,6 +704,22 @@ impl CriClient {
         Ok(resp.into_inner())
     }
 
+    /// `UpdateRuntimeConfig` (cri-client remote_runtime.go:650-667): the only
+    /// supported payload is the node's pod CIDR, proxied to the network plugin.
+    pub async fn update_runtime_config(&mut self, config: v1::RuntimeConfig) -> Result<()> {
+        let request = v1::UpdateRuntimeConfigRequest {
+            runtime_config: Some(config),
+        };
+        self.runtime
+            .update_runtime_config(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "UpdateRuntimeConfig",
+                source: Box::new(source),
+            })?;
+        Ok(())
+    }
+
     // ---- Stats (eviction / metrics) ----------------------------------------
 
     /// Per-container resource stats; `None` if the container is gone.
@@ -1118,6 +1134,31 @@ mod tests {
             }
             other => panic!("expected deadline exceeded, got {other}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `UpdateRuntimeConfig` carries the pod CIDR to the runtime
+    /// (kuberuntime_manager.go:2114-2127).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn update_runtime_config_delivers_pod_cidr() {
+        let dir = std::env::temp_dir().join(format!("cri-cidr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        client
+            .update_runtime_config(v1::RuntimeConfig {
+                network_config: Some(v1::NetworkConfig {
+                    pod_cidr: "10.244.0.0/24".into(),
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(fake.pod_cidrs(), vec!["10.244.0.0/24".to_string()]);
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

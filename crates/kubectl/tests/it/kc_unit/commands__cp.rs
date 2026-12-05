@@ -232,6 +232,7 @@ mod tests {
             "/tmp",
             "/nonexistent/path/file.txt",
             None,
+            false,
         )
         .await;
         assert!(result.is_err());
@@ -476,5 +477,39 @@ mod tests {
         let err = untar_all("/different", &other, tb.as_slice(), &mut Vec::new()).unwrap_err();
         assert_eq!(err.to_string(), "tar contents corrupted");
         assert!(!other.exists());
+    }
+}
+
+/// `copyToPod`'s extraction command (cp.go:325-335).
+mod extract_command_tests {
+    use kubernetes_rs_kubectl::commands::cp::extract_command;
+
+    #[test]
+    fn default_preserves() {
+        assert_eq!(
+            extract_command(false, "/tmp"),
+            ["tar", "-xmf", "-", "-C", "/tmp"]
+        );
+    }
+
+    #[test]
+    fn no_preserve_drops_owner_and_permissions() {
+        assert_eq!(
+            extract_command(true, "/tmp"),
+            [
+                "tar",
+                "--no-same-permissions",
+                "--no-same-owner",
+                "-xmf",
+                "-",
+                "-C",
+                "/tmp"
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_dest_dir_omits_dash_c() {
+        assert_eq!(extract_command(false, ""), ["tar", "-xmf", "-"]);
     }
 }

@@ -2916,6 +2916,46 @@ pub fn get_local_detectors(
     }
 }
 
+/// The iptables runner operations `Monitor` uses (pkg/util/iptables/iptables.go
+/// `EnsureChain`, `ChainExists`, `DeleteChain`).
+impl crate::canary::CanaryChains for IptablesManager {
+    fn ensure_chain(&self, table: &str, chain: &str) -> Result<()> {
+        IptablesManager::ensure_chain(self, table, chain)
+    }
+
+    fn chain_exists(&self, table: &str, chain: &str) -> Result<bool> {
+        // opListChain `-S` (iptables.go:605-620).
+        let out = Command::new(&self.iptables_cmd)
+            .args(["-t", table, "-S", chain])
+            .output()
+            .context("Failed to list iptables chain")?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // Exit status 1 with "No chain/target/match" means the chain is
+        // absent; anything else is a resource error, not a flush.
+        if out.status.code() == Some(1) && stderr.contains("No chain/target/match") {
+            return Ok(false);
+        }
+        anyhow::bail!("error listing chain {chain:?} in table {table:?}: {stderr}")
+    }
+
+    fn delete_chain(&self, table: &str, chain: &str) -> Result<()> {
+        let out = Command::new(&self.iptables_cmd)
+            .args(["-t", table, "-X", chain])
+            .output()
+            .context("Failed to delete iptables chain")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "error deleting chain {chain:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

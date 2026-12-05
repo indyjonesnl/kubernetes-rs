@@ -28,6 +28,9 @@ pub struct KubeProxy<S: Storage> {
     /// K8s uses iptables-restore for atomic updates; we approximate by skipping
     /// sync when state hasn't changed, eliminating the flush gap.
     last_sync_hash: u64,
+    /// `forceSyncProxyRules`: set by the iptables canary monitor after a flush
+    /// so the next sync rewrites everything even when state is unchanged.
+    force_sync: Arc<std::sync::atomic::AtomicBool>,
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
     /// the diagnostics listeners are set up.
     service_health_server: Option<Arc<dyn ServiceHealthServer>>,
@@ -80,6 +83,7 @@ impl<S: Storage> KubeProxy<S> {
             iptables,
             node_name,
             last_sync_hash: 0,
+            force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
             last_udp_endpoints: None,
@@ -137,6 +141,11 @@ impl<S: Storage> KubeProxy<S> {
         if let Err(e) = tokio::task::spawn_blocking(move || run(infos)).await {
             error!("conntrack cleanup task failed: {e}");
         }
+    }
+
+    /// Flag the canary monitor sets to force a full rewrite on the next sync.
+    pub fn force_sync_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.force_sync)
     }
 
     /// Install the healthCheckNodePort server (`NewServiceHealthServer`,
@@ -368,6 +377,14 @@ impl<S: Storage> KubeProxy<S> {
             current_hash ^= h.finish();
         }
 
+        // iptables/proxier.go forceSyncProxyRules: after an iptables flush the
+        // unchanged-state shortcut must not skip the rewrite.
+        if self
+            .force_sync
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.last_sync_hash = 0;
+        }
         if current_hash == self.last_sync_hash {
             debug!("Kube-proxy: state unchanged, skipping sync");
             // The previous sync succeeded; upstream re-reports health state

@@ -79,13 +79,19 @@ pub(crate) async fn watch_cycle(
 
 /// One list-then-watch round, the way a client-go reflector does it
 /// (`tools/cache/reflector.go` `ListAndWatch`: LIST, then WATCH with
-/// `ResourceVersion: LastSyncResourceVersion`). The Node is read first and the
-/// watch is opened FROM that object's resourceVersion, so an update between the
-/// read and the watch connecting is replayed by the server rather than lost
-/// (`ApiStorage::watch` would connect lazily and miss it). A failed read, or a
-/// Node without a numeric resourceVersion, yields `Reconnect` so the caller
-/// retries until a baseline exists (as `newNodeManager` waits for the node).
-/// `between` runs after the read and before the watch (test seam).
+/// `ResourceVersion: LastSyncResourceVersion`, where that version is the LIST
+/// response's `ListMeta.ResourceVersion` (`reflector.go:677`), not the
+/// resourceVersion of any one object: a Node unchanged for long carries an old
+/// RV that the server has compacted, so watching from it would 410 forever).
+/// The collection revision is read BEFORE the Node (`Storage::current_revision`,
+/// the LIST `ListMeta` revision; same revision-before-data ordering as the
+/// paginated list in `storage/src/lib.rs`), then the watch opens from it, so an
+/// update between the read and the watch connecting is replayed by the server
+/// rather than lost (`ApiStorage::watch` would connect lazily and miss it).
+/// A failed read yields `Reconnect` so the caller retries until a baseline
+/// exists (as `newNodeManager` waits for the node); a `Gone` watch error also
+/// reconnects, which re-reads a fresh collection revision.
+/// `between` runs after the reads and before the watch (test seam).
 pub(crate) async fn list_and_watch<S, F, Fut>(
     storage: &S,
     node_name: &str,
@@ -98,6 +104,13 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let key = format!("/registry/nodes/{node_name}");
+    let rv = match storage.current_revision().await {
+        Ok(rv) => rv,
+        Err(e) => {
+            tracing::warn!("pod CIDR collection revision read failed: {e}");
+            return Cycle::Reconnect;
+        }
+    };
     let node = match storage.get::<Node>(&key).await {
         Ok(n) => n,
         Err(e) => {
@@ -106,24 +119,6 @@ where
         }
     };
     between().await;
-    let rv = node
-        .metadata
-        .resource_version
-        .as_deref()
-        .and_then(|v| v.parse::<i64>().ok());
-    let Some(rv) = rv else {
-        tracing::warn!("node {node_name:?} has no numeric resourceVersion; retrying");
-        // Still honour a change visible in the baseline itself.
-        return watch_cycle(
-            Err(kubernetes_rs_common::Error::Storage(
-                "no resourceVersion".into(),
-            )),
-            &node,
-            node_name,
-            initial,
-        )
-        .await;
-    };
     let stream = storage.watch_from_revision(&key, rv).await;
     watch_cycle(stream, &node, node_name, initial).await
 }
@@ -228,6 +223,40 @@ mod tests {
         let storage = MemoryStorage::new();
         let key = "/registry/nodes/n1";
         storage.create(key, &node(&["10.0.0.0/24"])).await.unwrap();
+        let init = vec!["10.0.0.0/24".to_string()];
+        let s2 = storage.clone();
+        let cycle = list_and_watch(&storage, "n1", &init, || async move {
+            s2.update(key, &node(&["10.0.9.0/24"])).await.unwrap();
+        })
+        .await;
+        assert_eq!(cycle, Cycle::Exit);
+    }
+
+    // Regression (#4984 P2): the Node's own resourceVersion is far older than
+    // the collection revision and has aged out of the watch history, so a watch
+    // from it would be `Gone`. The cycle must watch from the collection
+    // revision instead and still catch a later change.
+    #[tokio::test]
+    async fn watches_from_collection_revision_not_the_nodes_old_rv() {
+        let storage = MemoryStorage::with_history_capacity(5);
+        let key = "/registry/nodes/n1";
+        let created = storage.create(key, &node(&["10.0.0.0/24"])).await.unwrap();
+        for i in 0..20 {
+            let mut other = Node::new(format!("other{i}"));
+            other.spec = None;
+            storage
+                .create(&format!("/registry/nodes/other{i}"), &other)
+                .await
+                .unwrap();
+        }
+        let node_rv: i64 = created.metadata.resource_version.unwrap().parse().unwrap();
+        assert!(
+            matches!(
+                storage.watch_from_revision(key, node_rv).await,
+                Err(kubernetes_rs_common::Error::Gone(_))
+            ),
+            "precondition: a watch from the Node's own RV is Gone"
+        );
         let init = vec!["10.0.0.0/24".to_string()];
         let s2 = storage.clone();
         let cycle = list_and_watch(&storage, "n1", &init, || async move {

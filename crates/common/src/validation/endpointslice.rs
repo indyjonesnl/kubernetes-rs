@@ -72,7 +72,11 @@ fn validate_hints(hints: &EndpointHints, fld_path: &Path) -> ErrorList {
     errs
 }
 
-fn validate_port(port: &EndpointPort, fld_path: &Path) -> ErrorList {
+fn validate_port<'a>(
+    port: &'a EndpointPort,
+    fld_path: &Path,
+    seen_names: &mut Vec<&'a str>,
+) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     // name: when present it must be a DNS-1123 label. Upstream
     // `validateEndpointSlicePorts` (discovery validation.go:183-185) validates
@@ -85,6 +89,15 @@ fn validate_port(port: &EndpointPort, fld_path: &Path) -> ErrorList {
                 errs.push(Error::invalid(&fld_path.child("name"), name.clone(), msg));
             }
         }
+    }
+    // Duplicate port names (validation.go:187-191); the defaulted-to-empty name
+    // is dereferenced unconditionally, so two nameless ports collide. Runs
+    // before the protocol/appProtocol checks, as upstream orders them.
+    let name = port.name.as_deref().unwrap_or("");
+    if seen_names.contains(&name) {
+        errs.push(Error::duplicate(&fld_path.child("name"), name.to_string()));
+    } else {
+        seen_names.push(name);
     }
     // protocol: required, then must be TCP/UDP/SCTP. Upstream
     // `validateEndpointSlicePorts` (discovery validation.go:193-197) emits
@@ -130,6 +143,27 @@ pub fn validate_endpoint_slice(slice: &EndpointSlice) -> ErrorList {
             slice.address_type.clone(),
             &["IPv4", "IPv6", "FQDN"],
         ));
+    }
+
+    let ports_path = Path::new("ports");
+    // Upstream caps the number of ports per slice (maxPorts).
+    if slice.ports.len() > MAX_PORTS {
+        errs.push(Error::too_many(&ports_path, slice.ports.len(), MAX_PORTS));
+    }
+    // validatePorts returns right after TooMany (validation.go:127-130).
+    let ports: &[EndpointPort] = if slice.ports.len() > MAX_PORTS {
+        &[]
+    } else {
+        &slice.ports
+    };
+    // Track port names for duplicate detection. Upstream
+    // `validateEndpointSlicePorts` (discovery validation.go:187-191) dereferences
+    // the (defaulted-to-empty) port name unconditionally, so two ports that both
+    // omit a name — or share one — collide on the second occurrence.
+    let mut seen_names: Vec<&str> = Vec::with_capacity(ports.len());
+    for (i, port) in ports.iter().enumerate() {
+        let idx = ports_path.index(i);
+        errs.extend(validate_port(port, &idx, &mut seen_names));
     }
 
     let eps_path = Path::new("endpoints");
@@ -216,34 +250,6 @@ pub fn validate_endpoint_slice(slice: &EndpointSlice) -> ErrorList {
         // hints (validation.go:161-163).
         if let Some(hints) = &ep.hints {
             errs.extend(validate_hints(hints, &eps_path.index(i).child("hints")));
-        }
-    }
-
-    let ports_path = Path::new("ports");
-    // Upstream caps the number of ports per slice (maxPorts).
-    if slice.ports.len() > MAX_PORTS {
-        errs.push(Error::too_many(&ports_path, slice.ports.len(), MAX_PORTS));
-    }
-    // validatePorts returns right after TooMany (validation.go:127-130).
-    let ports: &[EndpointPort] = if slice.ports.len() > MAX_PORTS {
-        &[]
-    } else {
-        &slice.ports
-    };
-    // Track port names for duplicate detection. Upstream
-    // `validateEndpointSlicePorts` (discovery validation.go:187-191) dereferences
-    // the (defaulted-to-empty) port name unconditionally, so two ports that both
-    // omit a name — or share one — collide on the second occurrence.
-    let mut seen_names: Vec<&str> = Vec::with_capacity(ports.len());
-    for (i, port) in ports.iter().enumerate() {
-        let idx = ports_path.index(i);
-        errs.extend(validate_port(port, &idx));
-
-        let name = port.name.as_deref().unwrap_or("");
-        if seen_names.contains(&name) {
-            errs.push(Error::duplicate(&idx.child("name"), name.to_string()));
-        } else {
-            seen_names.push(name);
         }
     }
 

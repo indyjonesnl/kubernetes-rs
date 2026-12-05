@@ -304,3 +304,23 @@ fn endpointslice_endpoints_hints() {
         "{errs:?}"
     );
 }
+
+/// Upstream `validatePorts` (validation.go:169-204) emits, per port: name
+/// errors, Duplicate, protocol, appProtocol — and `ValidateEndpointSlice`
+/// (:63-66) runs ports before endpoints.
+#[test]
+fn error_ordering_matches_upstream() {
+    let errs = validate_endpoint_slice(&es(json!({
+        "addressType": "IPv4",
+        "ports": [
+            {"name": "a", "protocol": "TCP"},
+            {"name": "a", "protocol": "BOGUS", "appProtocol": "-bad-"}
+        ],
+        "endpoints": [{"addresses": []}]
+    })));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap();
+    assert!(pos("ports[1].name") < pos("ports[1].protocol"));
+    assert!(pos("ports[1].protocol") < pos("ports[1].appProtocol"));
+    assert!(pos("ports[1].appProtocol") < pos("endpoints[0].addresses"));
+}

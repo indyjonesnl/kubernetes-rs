@@ -76,6 +76,7 @@ pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
 pub mod cache_metrics;
 pub mod cache_watcher;
+pub mod debug_socket;
 pub mod fieldmanager;
 pub mod response;
 pub mod router;

@@ -41,6 +41,34 @@ use std::time::Duration;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
+/// Maximum gRPC message size the controller client will decode, 16 MiB.
+///
+/// tonic's default decode limit is 4 MiB, the same as grpc-go's default
+/// receive limit, so a large `ListVolumes` page from a driver with many
+/// volumes would fail with `OutOfRange`. 16 MiB mirrors `maxMsgSize` in
+/// staging/src/k8s.io/cri-client/pkg/utils.go (applied through
+/// `grpc.MaxCallRecvMsgSize` in remote_runtime.go:98) and PR #4843 for the
+/// CRI client. Deviation: the csi-lib-utils `connection` package (the
+/// external-provisioner's dialer) is not present on this machine, so this
+/// limit is not cited from CSI sidecar source.
+pub const MAX_MSG_SIZE: usize = 16 * 1024 * 1024;
+
+fn controller_client(ch: Channel) -> ControllerClient<Channel> {
+    ControllerClient::new(ch).max_decoding_message_size(MAX_MSG_SIZE)
+}
+
+fn group_controller_client(ch: Channel) -> GroupControllerClient<Channel> {
+    GroupControllerClient::new(ch).max_decoding_message_size(MAX_MSG_SIZE)
+}
+
+fn identity_client(ch: Channel) -> IdentityClient<Channel> {
+    IdentityClient::new(ch).max_decoding_message_size(MAX_MSG_SIZE)
+}
+
+fn node_client(ch: Channel) -> proto::node_client::NodeClient<Channel> {
+    proto::node_client::NodeClient::new(ch).max_decoding_message_size(MAX_MSG_SIZE)
+}
+
 /// `--timeout` default of external-provisioner.
 pub const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -254,11 +282,8 @@ impl CsiControllerClient {
     /// Port of `GetNodeInfo` (external-provisioner `controller.go:350-355`):
     /// `NodeGetInfo` on the driver's socket, used by `--node-deployment`.
     pub async fn get_node_info(&self) -> Result<proto::NodeGetInfoResponse, ControllerError> {
-        self.call(
-            proto::node_client::NodeClient::new(self.channel()?)
-                .node_get_info(proto::NodeGetInfoRequest {}),
-        )
-        .await
+        self.call(node_client(self.channel()?).node_get_info(proto::NodeGetInfoRequest {}))
+            .await
     }
 
     /// Port of `GetDriverCapabilities` (`controller.go:331-348`) with
@@ -268,13 +293,13 @@ impl CsiControllerClient {
         let ch = self.channel()?;
         let plugin = self
             .call(
-                IdentityClient::new(ch.clone())
+                identity_client(ch.clone())
                     .get_plugin_capabilities(GetPluginCapabilitiesRequest {}),
             )
             .await?;
         let controller = self
             .call(
-                ControllerClient::new(ch)
+                controller_client(ch)
                     .controller_get_capabilities(ControllerGetCapabilitiesRequest {}),
             )
             .await?;
@@ -313,7 +338,7 @@ impl CsiControllerClient {
         let caps = self.get_driver_capabilities().await?;
         check_driver_capabilities(&caps, &RequiredCapabilities::for_request(&req))?;
         let resp = self
-            .call(ControllerClient::new(self.channel()?).create_volume(req))
+            .call(controller_client(self.channel()?).create_volume(req))
             .await?;
         match resp.volume {
             Some(v) if !v.volume_id.is_empty() => Ok(v),
@@ -330,7 +355,7 @@ impl CsiControllerClient {
                 "DeleteVolume: volume_id must be set".into(),
             ));
         }
-        self.call(ControllerClient::new(self.channel()?).delete_volume(req))
+        self.call(controller_client(self.channel()?).delete_volume(req))
             .await
             .map(|_| ())
     }
@@ -353,7 +378,7 @@ impl CsiControllerClient {
                         "DeleteVolume: volume_id must be set".into(),
                     ));
                 }
-                let mut client = ControllerClient::new(self.channel()?);
+                let mut client = controller_client(self.channel()?);
                 match client.delete_volume(req.clone()).await {
                     Ok(_) => return Ok(()),
                     Err(s) => last = Some(ControllerError::Grpc(Box::new(s))),
@@ -379,7 +404,7 @@ impl CsiControllerClient {
         req: ControllerPublishVolumeRequest,
     ) -> Result<HashMap<String, String>, ControllerError> {
         let resp = self
-            .call(ControllerClient::new(self.channel()?).controller_publish_volume(req))
+            .call(controller_client(self.channel()?).controller_publish_volume(req))
             .await?;
         Ok(resp.publish_context)
     }
@@ -390,7 +415,7 @@ impl CsiControllerClient {
         &self,
         req: ControllerUnpublishVolumeRequest,
     ) -> Result<(), ControllerError> {
-        self.call(ControllerClient::new(self.channel()?).controller_unpublish_volume(req))
+        self.call(controller_client(self.channel()?).controller_unpublish_volume(req))
             .await
             .map(|_| ())
     }
@@ -411,7 +436,7 @@ impl CsiControllerClient {
         &self,
         req: GetCapacityRequest,
     ) -> Result<crate::proto::GetCapacityResponse, ControllerError> {
-        self.call(ControllerClient::new(self.channel()?).get_capacity(req))
+        self.call(controller_client(self.channel()?).get_capacity(req))
             .await
     }
 
@@ -430,7 +455,7 @@ impl CsiControllerClient {
         loop {
             let resp = self
                 .call(
-                    ControllerClient::new(self.channel()?).list_volumes(ListVolumesRequest {
+                    controller_client(self.channel()?).list_volumes(ListVolumesRequest {
                         starting_token: token,
                         max_entries,
                     }),
@@ -471,7 +496,7 @@ impl CsiControllerClient {
         }
         self.require_snapshot().await?;
         let resp = self
-            .call(ControllerClient::new(self.channel()?).create_snapshot(req))
+            .call(controller_client(self.channel()?).create_snapshot(req))
             .await?;
         match resp.snapshot {
             Some(s) if !s.snapshot_id.is_empty() => Ok(s),
@@ -489,7 +514,7 @@ impl CsiControllerClient {
             ));
         }
         self.require_snapshot().await?;
-        self.call(ControllerClient::new(self.channel()?).delete_snapshot(req))
+        self.call(controller_client(self.channel()?).delete_snapshot(req))
             .await
             .map(|_| ())
     }
@@ -520,7 +545,7 @@ impl CsiControllerClient {
                 "CSI driver does not support volume expansion: controller EXPAND_VOLUME capability is not reported".into(),
             ));
         }
-        self.call(ControllerClient::new(self.channel()?).controller_expand_volume(req))
+        self.call(controller_client(self.channel()?).controller_expand_volume(req))
             .await
     }
 
@@ -551,7 +576,7 @@ impl CsiControllerClient {
                 "CSI driver does not support volume modification: controller MODIFY_VOLUME capability is not reported".into(),
             ));
         }
-        self.call(ControllerClient::new(self.channel()?).controller_modify_volume(req))
+        self.call(controller_client(self.channel()?).controller_modify_volume(req))
             .await
             .map(|_| ())
     }
@@ -568,7 +593,7 @@ impl CsiControllerClient {
         }
         self.require_group_snapshot().await?;
         let resp = self
-            .call(GroupControllerClient::new(self.channel()?).create_volume_group_snapshot(req))
+            .call(group_controller_client(self.channel()?).create_volume_group_snapshot(req))
             .await?;
         match resp.group_snapshot {
             Some(g) if !g.group_snapshot_id.is_empty() => Ok(g),
@@ -589,7 +614,7 @@ impl CsiControllerClient {
             ));
         }
         self.require_group_snapshot().await?;
-        self.call(GroupControllerClient::new(self.channel()?).delete_volume_group_snapshot(req))
+        self.call(group_controller_client(self.channel()?).delete_volume_group_snapshot(req))
             .await
             .map(|_| ())
     }
@@ -606,7 +631,7 @@ impl CsiControllerClient {
         }
         self.require_group_snapshot().await?;
         let resp = self
-            .call(GroupControllerClient::new(self.channel()?).get_volume_group_snapshot(req))
+            .call(group_controller_client(self.channel()?).get_volume_group_snapshot(req))
             .await?;
         resp.group_snapshot.ok_or_else(|| {
             ControllerError::InvalidResponse(
@@ -629,7 +654,7 @@ impl CsiControllerClient {
         }
         let group = self
             .call(
-                GroupControllerClient::new(self.channel()?)
+                group_controller_client(self.channel()?)
                     .group_controller_get_capabilities(GroupControllerGetCapabilitiesRequest {}),
             )
             .await?;
@@ -1463,6 +1488,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("", 7), ("t2", 7)]
         );
+    }
+
+    /// A `ListVolumes` page above tonic's 4 MiB default decode limit still
+    /// decodes: the client raises the limit to [`MAX_MSG_SIZE`].
+    #[tokio::test]
+    async fn list_volumes_accepts_response_larger_than_tonic_default() {
+        let mut f = Fake::full();
+        let entries = (0..6)
+            .map(|i| entry(&format!("{i}-{}", "x".repeat(1024 * 1024)), &["n1"]))
+            .collect::<Vec<_>>();
+        f.list_pages.insert(
+            String::new(),
+            ListVolumesResponse {
+                entries,
+                next_token: String::new(),
+            },
+        );
+        let (_d, client, _rec) = start(f);
+        let got = client.list_volumes(0).await.expect("large page decodes");
+        assert_eq!(got.len(), 6);
     }
 
     /// A driver error is surfaced (`failed to list volumes: ...`), not an

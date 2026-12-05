@@ -258,6 +258,17 @@ pub fn validate_dry_run(v: &str) -> Result<&'static str, String> {
     }
 }
 
+/// PATCH URL with `dryRun` / `fieldManager`, serialized like
+/// `VersionedParams(options, metav1.ParameterCodec)` (URL-encoded).
+pub fn patch_url(path: &str, server_dry_run: bool, field_manager: &str) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    if server_dry_run {
+        q.append_pair("dryRun", "All");
+    }
+    q.append_pair("fieldManager", field_manager);
+    format!("{path}?{}", q.finish())
+}
+
 /// Update labels on a resource (`RunLabel`, label.go:262, for one named object).
 pub async fn execute(
     client: &ApiClient,
@@ -339,11 +350,7 @@ pub async fn execute_with(
         } else {
             &opts.field_manager
         };
-        let patch_path = if dry_run == "server" {
-            format!("{path}?dryRun=All&fieldManager={manager}")
-        } else {
-            format!("{path}?fieldManager={manager}")
-        };
+        let patch_path = patch_url(&path, dry_run == "server", manager);
         client
             .patch(&patch_path, &patch, "application/merge-patch+json")
             .await

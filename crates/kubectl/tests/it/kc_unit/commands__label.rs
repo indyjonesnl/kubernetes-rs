@@ -141,7 +141,9 @@ mod tests {
 /// `cmdutil.GetDryRunStrategy` values and the `--list` / `--resource-version`
 /// plumbing of `RunLabel` (label.go:262-380).
 mod label_flags {
-    use kubernetes_rs_kubectl::commands::label::{label_func, parse_labels, validate_dry_run};
+    use kubernetes_rs_kubectl::commands::label::{
+        label_func, parse_labels, patch_url, validate_dry_run,
+    };
     use serde_json::json;
 
     #[test]
@@ -174,5 +176,17 @@ mod label_flags {
         label_func(&mut obj, false, "42", &set, &remove).unwrap();
         assert_eq!(obj["metadata"]["resourceVersion"], "42");
         assert_eq!(obj["metadata"]["labels"]["a"], "b");
+    }
+
+    #[test]
+    fn field_manager_is_url_encoded() {
+        assert_eq!(
+            patch_url("/api/v1/pods/p", true, "team&owner=platform x"),
+            "/api/v1/pods/p?dryRun=All&fieldManager=team%26owner%3Dplatform+x"
+        );
+        assert_eq!(
+            patch_url("/api/v1/pods/p", false, "kubectl-label"),
+            "/api/v1/pods/p?fieldManager=kubectl-label"
+        );
     }
 }

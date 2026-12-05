@@ -146,6 +146,7 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
     }
     if let Some(p) = vol.projected.as_mut() {
         p.default_mode.get_or_insert(DEFAULT_MODE);
+        kubernetes_rs_common::defaults::default_projected_service_account_tokens(p);
     }
     if let Some(i) = vol.iscsi.as_mut() {
         i.set_defaults();

@@ -113,6 +113,11 @@ where
                             | ClientWatchEvent::Modified(o)
                             | ClientWatchEvent::Deleted(o)
                             | ClientWatchEvent::Bookmark(o) => o,
+                            // Never produced by this source's decoder; a bare
+                            // bookmark has no object to filter, so pass it on.
+                            ClientWatchEvent::BookmarkResourceVersion(_) => {
+                                return Some(Ok((ev, rv)));
+                            }
                         };
                         match keep {
                             Some(k) if !k(obj) => None,

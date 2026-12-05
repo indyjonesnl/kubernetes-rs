@@ -104,6 +104,9 @@ pub struct Cluster {
     pub certificate_authority: String,
     pub certificate_authority_data: String,
     pub disable_compression: bool,
+    /// `proxy-url` (clientcmd/api/v1 `Cluster.ProxyURL`). Not yet applied to
+    /// the HTTP client; reported to exec plugins via `ConfigToExecCluster`.
+    pub proxy_url: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -125,6 +128,13 @@ pub struct AuthInfo {
     pub impersonate_user_extra: BTreeMap<String, Vec<String>>,
     pub username: String,
     pub password: String,
+    /// `AuthInfo.Exec`: the client.authentication.k8s.io credential plugin.
+    pub exec: Option<kubernetes_rs_client::exec_auth::ExecConfig>,
+    /// `AuthInfo.AuthProvider`: the legacy provider block. Not supported, but
+    /// `validateAuthInfo` rejects it together with `exec`, so it is kept to
+    /// detect that (clientcmd/validation.go:309-311).
+    #[serde(rename = "auth-provider")]
+    pub auth_provider: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -202,6 +212,25 @@ pub fn load_from_file(path: &Path) -> std::io::Result<Config> {
         resolve(&mut n.user.client_certificate);
         resolve(&mut n.user.client_key);
         resolve(&mut n.user.token_file);
+        // ResolveLocalPaths (loader.go:610): an exec command containing a path
+        // separator (`filepath.Separator`) is relative to the kubeconfig directory.
+        if let Some(e) = n.user.exec.as_mut() {
+            if e.command.contains(std::path::MAIN_SEPARATOR) {
+                resolve(&mut e.command);
+            }
+            // `SetDefaults_ExecConfig` (clientcmd/api/v1/defaults.go:27-37):
+            // v1beta1/v1alpha1 default interactiveMode to IfAvailable; other
+            // versions must declare it (validateAuthInfo then rejects "").
+            if e.interactive_mode.is_empty()
+                && matches!(
+                    e.api_version.as_str(),
+                    "client.authentication.k8s.io/v1beta1"
+                        | "client.authentication.k8s.io/v1alpha1"
+                )
+            {
+                e.interactive_mode = "IfAvailable".into();
+            }
+        }
         c.auth_infos.insert(n.name, n.user);
     }
     for n in raw.contexts {
@@ -670,6 +699,7 @@ pub fn build_api_client(
         "client-certificate-data",
     )?;
     let key = data_or_file(&a.client_key_data, &a.client_key, "client-key-data")?;
+    validate_exec(a)?;
     let token = bearer_token(a)?;
     if token.is_some() && !a.username.is_empty() {
         return Err("username/password or bearer token may be set, but not both".to_string());
@@ -689,10 +719,85 @@ pub fn build_api_client(
             .with_basic_auth(&a.username, &a.password)
             .map_err(|e| e.to_string())?;
     }
-    if let Some(t) = r.timeout {
-        client = client.with_request_timeout(t);
+    // `--request-timeout` defaults to "0" (cli-runtime genericclioptions
+    // config_flags.go:476, `Timeout: ptr.To("0")`) and zero is no timeout, so
+    // an unset flag removes the client's built-in safety timeout.
+    client = client
+        .with_request_timeout(r.timeout.unwrap_or_default())
+        .map_err(|e| format!("{e:#}"))?;
+    if let Some(exec) = &a.exec {
+        // rest/transport.go:122-137: `ConfigToExecCluster` only when
+        // provideClusterInfo, then `exec.GetAuthenticator` +
+        // `UpdateTransportConfig`.
+        let cluster = exec
+            .provide_cluster_info
+            .then(|| exec_cluster(c, &server))
+            .transpose()?;
+        let auth = kubernetes_rs_client::exec_auth::Authenticator::new(exec, cluster)?;
+        client = client.with_exec_authenticator(std::sync::Arc::new(auth));
     }
     Ok(client)
+}
+
+/// `ConfigToExecCluster` (rest/exec.go:31-61): the cluster the plugin is told
+/// about (`KUBERNETES_EXEC_INFO`). `server` is the effective `config.Host`
+/// (the one the HTTP client dials), the CA is the resolved data (inline or
+/// file) and a CA that cannot be loaded fails with upstream's message
+/// (`failed to load CA bundle for execProvider`), also under
+/// `insecure-skip-tls-verify`, since `dataFromSliceOrFile` runs regardless.
+fn exec_cluster(
+    c: &Cluster,
+    server: &str,
+) -> Result<kubernetes_rs_client::exec_auth::Cluster, String> {
+    let ca = data_or_file(
+        &c.certificate_authority_data,
+        &c.certificate_authority,
+        "certificate-authority-data",
+    )
+    .map_err(|e| format!("failed to load CA bundle for execProvider: {e}"))?;
+    Ok(kubernetes_rs_client::exec_auth::Cluster {
+        server: server.to_string(),
+        tls_server_name: c.tls_server_name.clone(),
+        insecure_skip_tls_verify: c.insecure_skip_tls_verify,
+        certificate_authority_data: ca.unwrap_or_default(),
+        proxy_url: c.proxy_url.clone(),
+        disable_compression: c.disable_compression,
+    })
+}
+
+/// The exec half of `validateAuthInfo` (clientcmd/validation.go:308-335).
+fn validate_exec(a: &AuthInfo) -> Result<(), String> {
+    let Some(e) = &a.exec else {
+        return Ok(());
+    };
+    let mut errs: Vec<String> = Vec::new();
+    if a.auth_provider.is_some() {
+        errs.push("authProvider cannot be provided in combination with an exec plugin".into());
+    }
+    if e.command.is_empty() {
+        errs.push("command must be specified to use exec authentication plugin".into());
+    }
+    if e.api_version.is_empty() {
+        errs.push("apiVersion must be specified to use exec authentication plugin".into());
+    }
+    if e.env.iter().any(|v| v.name.is_empty()) {
+        errs.push("env variable name must be specified to use exec authentication plugin".into());
+    }
+    match e.interactive_mode.as_str() {
+        "" => {
+            errs.push("interactiveMode must be specified to use exec authentication plugin".into())
+        }
+        "Never" | "IfAvailable" | "Always" => {}
+        other => errs.push(format!("invalid interactiveMode: {other:?}")),
+    }
+    if let Err(err) = kubernetes_rs_client::exec_auth::validate_plugin_policy(&e.plugin_policy) {
+        errs.push(format!("allowlist misconfiguration: {err}"));
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("[{}]", errs.join(", ")))
+    }
 }
 
 /// The loading rules for a `--kubeconfig` flag (`ExplicitPath`) or, without
@@ -703,4 +808,112 @@ pub fn loading_rules_for(flags: &ConfigFlags) -> LoadingRules {
         rules.explicit_path = p.to_string();
     }
     rules
+}
+
+#[cfg(test)]
+mod exec_cluster_tests {
+    use super::*;
+
+    /// `ConfigToExecCluster` copies the effective `config.Host`, the TLS
+    /// settings and the proxy (rest/exec.go:52-60), not the raw kubeconfig
+    /// `server` field.
+    #[test]
+    fn exec_cluster_reports_effective_server_and_settings() {
+        let c = Cluster {
+            tls_server_name: "sni.example".into(),
+            insecure_skip_tls_verify: true,
+            certificate_authority_data: "Q0E=".into(),
+            disable_compression: true,
+            proxy_url: "http://proxy:3128".into(),
+            ..Cluster::default()
+        };
+        let got = exec_cluster(&c, "https://localhost:6443").unwrap();
+        assert_eq!(got.server, "https://localhost:6443");
+        assert_eq!(got.tls_server_name, "sni.example");
+        assert!(got.insecure_skip_tls_verify);
+        assert_eq!(got.certificate_authority_data, b"CA");
+        assert_eq!(got.proxy_url, "http://proxy:3128");
+        assert!(got.disable_compression);
+    }
+
+    /// An unreadable CA is an error even with `insecure-skip-tls-verify`
+    /// (`dataFromSliceOrFile` runs regardless, rest/exec.go:32-35).
+    #[test]
+    fn exec_cluster_ca_load_error_is_propagated() {
+        let c = Cluster {
+            insecure_skip_tls_verify: true,
+            certificate_authority: "/nonexistent/ca.pem".into(),
+            ..Cluster::default()
+        };
+        let e = exec_cluster(&c, "https://h").unwrap_err();
+        assert!(
+            e.contains("failed to load CA bundle for execProvider"),
+            "{e}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod exec_defaults_tests {
+    use super::*;
+
+    fn load(yaml: &str) -> Config {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kubeconfig");
+        std::fs::write(&p, yaml).unwrap();
+        load_from_file(&p).unwrap()
+    }
+
+    fn user(api: &str, mode: &str, extra: &str) -> String {
+        format!(
+            "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n{extra}    exec:\n      apiVersion: {api}\n      command: plugin\n{mode}"
+        )
+    }
+
+    /// `SetDefaults_ExecConfig`: v1beta1 without interactiveMode is
+    /// IfAvailable and valid; v1 without it is rejected.
+    #[test]
+    fn interactive_mode_defaults_for_v1beta1_only() {
+        let c = load(&user("client.authentication.k8s.io/v1beta1", "", ""));
+        let a = &c.auth_infos["u"];
+        assert_eq!(a.exec.as_ref().unwrap().interactive_mode, "IfAvailable");
+        assert!(validate_exec(a).is_ok());
+
+        let c = load(&user("client.authentication.k8s.io/v1", "", ""));
+        let e = validate_exec(&c.auth_infos["u"]).unwrap_err();
+        assert!(e.contains("interactiveMode must be specified"), "{e}");
+
+        let c = load(&user(
+            "client.authentication.k8s.io/v1",
+            "      interactiveMode: Never\n",
+            "",
+        ));
+        assert!(validate_exec(&c.auth_infos["u"]).is_ok());
+
+        // An explicit value is never overwritten by the default.
+        let c = load(&user(
+            "client.authentication.k8s.io/v1beta1",
+            "      interactiveMode: Never\n",
+            "",
+        ));
+        assert_eq!(
+            c.auth_infos["u"].exec.as_ref().unwrap().interactive_mode,
+            "Never"
+        );
+    }
+
+    /// `validateAuthInfo` rejects auth-provider combined with exec.
+    #[test]
+    fn auth_provider_with_exec_is_rejected() {
+        let c = load(&user(
+            "client.authentication.k8s.io/v1",
+            "      interactiveMode: Never\n",
+            "    auth-provider:\n      name: gcp\n",
+        ));
+        let e = validate_exec(&c.auth_infos["u"]).unwrap_err();
+        assert!(
+            e.contains("authProvider cannot be provided in combination with an exec plugin"),
+            "{e}"
+        );
+    }
 }

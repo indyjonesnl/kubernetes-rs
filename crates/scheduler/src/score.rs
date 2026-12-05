@@ -139,6 +139,12 @@ pub struct ResourceAllocationScorer {
     /// "used to decide whether to use Requested or NonZeroRequested for cpu
     /// and memory": BalancedAllocation sets it, Fit does not.
     pub use_requested: bool,
+    /// `resourceAllocationScorer.enablePodLevelResources`
+    /// (resource_allocation.go:55, :231): whether `spec.resources` counts.
+    /// `NewBalancedAllocation` sets it (balanced_allocation.go:184); `NewFit`
+    /// does not, so Fit's score ignores pod-level resources (fit.go:63-92,
+    /// :224 sets only `Fit.enablePodLevelResources`, used by Filter).
+    pub enable_pod_level_resources: bool,
 }
 
 impl ResourceAllocationScorer {
@@ -172,6 +178,7 @@ impl ResourceAllocationScorer {
             strategy,
             resources: s.resources.clone(),
             use_requested: false,
+            enable_pod_level_resources: false,
         })
     }
 
@@ -181,6 +188,7 @@ impl ResourceAllocationScorer {
             strategy: Strategy::Balanced,
             resources,
             use_requested: true,
+            enable_pod_level_resources: true,
         }
     }
 
@@ -198,16 +206,60 @@ impl ResourceAllocationScorer {
         Self::balanced(args.resources)
     }
 
-    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246).
+    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246) over
+    /// `calculatePodResourceRequest` (:211-237): one `PodRequests` call with
+    /// `UseStatusResources: enableInPlacePodVerticalScaling` and, unless
+    /// `useRequested`, `NonMissingContainerRequests` = the scheduler's default
+    /// cpu/memory requests. Pod-level resources apply inside `pod_requests_opts`
+    /// when `PodLevelResources` is on (`SkipPodLevelResources: !enable...`).
     pub fn pod_requests(&self, pod: &Pod) -> Vec<i64> {
-        let raw = pod_request_amounts(pod);
-        let (cpu0, mem0) = non_zero_request_amounts(pod);
+        // `SkipPodLevelResources: !r.enablePodLevelResources` (:231).
+        let stripped;
+        let pod = if !self.enable_pod_level_resources
+            && pod.spec.as_ref().is_some_and(|s| s.resources.is_some())
+        {
+            let mut p = pod.clone();
+            if let Some(s) = p.spec.as_mut() {
+                s.resources = None;
+            }
+            stripped = p;
+            &stripped
+        } else {
+            pod
+        };
+        use kubernetes_rs_common::quantity::{Format, Quantity};
+        use kubernetes_rs_common::quota::{pod_requests_opts, ResourceList};
+        let use_status = crate::advanced::use_status_resources();
+        let non_missing = (!self.use_requested).then(|| {
+            let mut l = ResourceList::new();
+            l.insert(
+                "cpu".to_string(),
+                Quantity::from_milli_value(
+                    crate::advanced::DEFAULT_MILLI_CPU_REQUEST,
+                    Format::DecimalSI,
+                ),
+            );
+            l.insert(
+                "memory".to_string(),
+                Quantity::from_value(crate::advanced::DEFAULT_MEMORY_REQUEST, Format::DecimalSI),
+            );
+            l
+        });
+        let requests = pod_requests_opts(pod, non_missing.as_ref(), use_status);
+        let clamp = |v: i128| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         self.resources
             .iter()
-            .map(|r| match r.name.as_str() {
-                "cpu" if !self.use_requested => cpu0,
-                "memory" if !self.use_requested => mem0,
-                n => raw.get(n).copied().unwrap_or(0),
+            .map(|r| {
+                requests
+                    .get(r.name.as_str())
+                    .map(|q| {
+                        if r.name == "cpu" {
+                            clamp(q.milli_value())
+                        } else {
+                            clamp(q.value())
+                        }
+                    })
+                    .unwrap_or(0)
             })
             .collect()
     }

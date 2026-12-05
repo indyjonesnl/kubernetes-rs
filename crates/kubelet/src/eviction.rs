@@ -194,6 +194,9 @@ pub fn resolve_transition_period(
 /// non-zero window so transient blips don't immediately trigger.
 const HARD_MIN_OBSERVATION: Duration = Duration::from_secs(10);
 
+/// Upstream `immediateEvictionGracePeriodSeconds` (eviction_manager.go:62).
+pub const IMMEDIATE_EVICTION_GRACE_PERIOD_SECONDS: i64 = 1;
+
 /// Minimum interval between repeat "still under pressure" log lines.
 const PRESSURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -213,6 +216,12 @@ pub struct EvictionManager {
     pub last_observed_at: HashMap<EvictionSignal, Instant>,
     /// `--eviction-pressure-transition-period`
     pub transition_period: Duration,
+    /// `--eviction-max-pod-grace-period` (upstream `Config.MaxPodGracePeriodSeconds`,
+    /// kubelet.go:528). Cap on the kill grace period for soft thresholds.
+    pub max_pod_grace_period_seconds: i64,
+    /// Signals currently active because of a hard threshold (upstream
+    /// `isHardEvictionThreshold`: grace period 0).
+    pub hard_pressure_signals: HashSet<EvictionSignal>,
     /// The previously reported set of active hard-pressure signals.
     pub last_pressure_signals: HashSet<EvictionSignal>,
     /// When `last_pressure_signals` last transitioned.
@@ -278,9 +287,38 @@ impl EvictionManager {
             hard_observations: HashMap::new(),
             last_observed_at: HashMap::new(),
             transition_period,
+            max_pod_grace_period_seconds: 0,
+            hard_pressure_signals: HashSet::new(),
             last_pressure_signals: HashSet::new(),
             last_pressure_change: None,
             last_pressure_log: None,
+        }
+    }
+
+    /// Set `MaxPodGracePeriodSeconds` (`--eviction-max-pod-grace-period`).
+    pub fn with_max_pod_grace_period(mut self, seconds: i32) -> Self {
+        self.max_pod_grace_period_seconds = i64::from(seconds);
+        self
+    }
+
+    /// Grace period override for killing `pod` while reclaiming `signal`.
+    ///
+    /// Port of `synchronize` (eviction_manager.go:422-428): hard thresholds use
+    /// `immediateEvictionGracePeriodSeconds` (1); soft thresholds use
+    /// `MaxPodGracePeriodSeconds`, capped by the pod's
+    /// `terminationGracePeriodSeconds` when set. The runtime applies its own
+    /// 2s minimum (`minimumGracePeriodInSeconds`).
+    pub fn grace_period_override(&self, pod: &Pod, signal: &EvictionSignal) -> i64 {
+        if self.hard_pressure_signals.contains(signal) {
+            return IMMEDIATE_EVICTION_GRACE_PERIOD_SECONDS;
+        }
+        match pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.termination_grace_period_seconds)
+        {
+            Some(tgps) => self.max_pod_grace_period_seconds.min(tgps),
+            None => self.max_pod_grace_period_seconds,
         }
     }
 
@@ -358,6 +396,7 @@ impl EvictionManager {
 
         // Phase 3: compute the *reported* active set with transition gating.
         let mut active: HashSet<EvictionSignal> = HashSet::new();
+        let mut hard_active: HashSet<EvictionSignal> = HashSet::new();
 
         // (a) Newly exceeded signals: include if observation window elapsed
         //     OR if already in the previous active set.
@@ -367,6 +406,7 @@ impl EvictionManager {
                 now.saturating_duration_since(first_seen) >= HARD_MIN_OBSERVATION;
             if observed_long_enough || self.last_pressure_signals.contains(signal) {
                 active.insert(*signal);
+                hard_active.insert(*signal);
             }
         }
 
@@ -381,6 +421,7 @@ impl EvictionManager {
                     let elapsed_since_last_seen = now.saturating_duration_since(last_seen);
                     if elapsed_since_last_seen < self.transition_period {
                         active.insert(*signal);
+                        hard_active.insert(*signal);
                     }
                 }
             }
@@ -400,6 +441,8 @@ impl EvictionManager {
                 }
             }
         }
+
+        self.hard_pressure_signals = hard_active;
 
         // Phase 4: detect transitions and log accordingly.
         if active != self.last_pressure_signals {

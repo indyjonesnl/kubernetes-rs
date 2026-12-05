@@ -7590,12 +7590,13 @@ impl Kubelet {
                     p.metadata.namespace.as_deref().unwrap_or("default") == namespace
                         && p.metadata.name == name
                 }) {
-                    // Stop the pod (use short grace period for eviction)
-                    let grace = pod
-                        .spec
-                        .as_ref()
-                        .and_then(|s| s.termination_grace_period_seconds)
-                        .unwrap_or(30);
+                    // Upstream synchronize (eviction_manager.go:422-428): 1s for
+                    // hard thresholds, MaxPodGracePeriodSeconds for soft.
+                    let grace = self
+                        .eviction_manager
+                        .lock()
+                        .unwrap()
+                        .grace_period_override(pod, signal);
                     if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
                         error!("Failed to stop evicted pod {}: {}", pod_key, e);
                         continue;

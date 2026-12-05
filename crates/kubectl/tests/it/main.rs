@@ -23,6 +23,7 @@ mod describe_workloads;
 mod drain_tests;
 mod edit_editor_tests;
 mod exec_attach_portforward_tests;
+mod get_ignore_not_found;
 mod info_commands_tests;
 mod kc_unit;
 mod mock_client_example;

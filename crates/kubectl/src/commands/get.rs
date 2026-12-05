@@ -393,6 +393,7 @@ pub async fn execute_enhanced(
     watch: bool,
     show_labels: bool,
     sort_by: Option<&str>,
+    ignore_not_found: bool,
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
@@ -483,6 +484,7 @@ pub async fn execute_enhanced(
                 true,
                 printed_any,
                 true,
+                ignore_not_found,
             )
             .await?;
             printed_any = printed_any || printed;
@@ -506,6 +508,7 @@ pub async fn execute_enhanced(
                 false,
                 false,
                 resource_types.len() > 1,
+                ignore_not_found,
             )
             .await?;
         }
@@ -557,6 +560,7 @@ async fn execute_with_mapping(
     is_all: bool,
     leading_separator: bool,
     with_kind: bool,
+    ignore_not_found: bool,
 ) -> Result<bool> {
     use crate::ops::{get_value, list_value};
     use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table, TABLE_ACCEPT};
@@ -637,7 +641,8 @@ async fn execute_with_mapping(
                 crate::ops::list_table(client, mapping, namespace, all_namespaces, query).await?;
             if let Some(table) = Table::from_value(&resp) {
                 if table.rows.is_empty() {
-                    if is_all {
+                    // get.go:566 `trackingWriter.Written == 0 && !o.IgnoreNotFound`.
+                    if is_all || ignore_not_found {
                         return Ok(false);
                     }
                     if all_namespaces {
@@ -669,7 +674,8 @@ async fn execute_with_mapping(
         );
         if items.is_empty() && !custom_columns {
             // Under `get all` an empty kind is skipped silently.
-            if is_all {
+            // get.go:566 `trackingWriter.Written == 0 && !o.IgnoreNotFound`.
+            if is_all || ignore_not_found {
                 return Ok(false);
             }
             if all_namespaces {

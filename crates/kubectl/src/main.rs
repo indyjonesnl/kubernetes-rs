@@ -1349,6 +1349,7 @@ async fn main() -> Result<()> {
                 watch,
                 show_labels,
                 sort_by.as_deref(),
+                ignore_not_found,
             )
             .await;
             // get.go `r.IgnoreErrors(apierrors.IsNotFound)` for --ignore-not-found.

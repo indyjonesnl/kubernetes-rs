@@ -8388,9 +8388,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/combo-21:scheduler-empty+preemption-bad#outcome": {
-  "rust": "ok"
- },
  "Pod/create/combo-22:probe-period-neg+limit-badname#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8436,27 +8433,6 @@
  "Pod/create/combo-27:port-neg+port-hostport-high#outcome": {
   "rust": "decode"
  },
- "Pod/create/combo-29:hostname-bad+volume-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.volumes[1].name",
-      "message": "Duplicate value: \"v\"",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.volumes[1].name: Duplicate value: \"v\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/combo-30:limit-badname+volume-name-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8501,32 +8477,6 @@
  },
  "Pod/create/combo-35:port-neg+probe-noaction#outcome": {
   "rust": "decode"
- },
- "Pod/create/combo-36:mount-dup-path+preemption-bad+secctx-fsgroup-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].volumeMounts[1].mountPath",
-      "message": "Invalid value: \"/m\": must be unique",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.securityContext.fsGroup",
-      "message": "Invalid value: -1: must be between 0 and 2147483647, inclusive",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].volumeMounts[1].mountPath: Invalid value: \"/m\": must be unique, spec.securityContext.fsGroup: Invalid value: -1: must be between 0 and 2147483647, inclusive]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "Pod/create/combo-37:secctx-windows-linux-opts+scheduler-empty#outcome": {
   "rust": "ok"
@@ -8588,19 +8538,21 @@
       "field": "spec.tolerations[0].operator",
       "message": "Unsupported value: \"Bogus\": supported values: \"Equal\", \"Exists\"",
       "reason": "FieldValueNotSupported"
+     },
+     {
+      "field": "spec.subdomain",
+      "message": "Invalid value: \"Bad_Sub\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
      }
     ],
     "kind": "Pod",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.tolerations[0].operator: Unsupported value: \"Bogus\": supported values: \"Equal\", \"Exists\"",
+   "message": "Pod \"x\" is invalid: [spec.tolerations[0].operator: Unsupported value: \"Bogus\": supported values: \"Equal\", \"Exists\", spec.subdomain: Invalid value: \"Bad_Sub\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "Pod/create/combo-6:status-phase-set+setHostnameAsFQDN-long+nodeselector-bad#outcome": {
-  "rust": "ok"
  },
  "Pod/create/combo-8:hostnet-hostport-mismatch+toleration-exists-value+env-fieldref-bad#status": {
   "rust": {
@@ -8699,12 +8651,6 @@
  "Pod/create/ext-resource-fractional#outcome": {
   "rust": "ok"
  },
- "Pod/create/hostaliases-bad#outcome": {
-  "rust": "ok"
- },
- "Pod/create/hostname-bad#outcome": {
-  "rust": "ok"
- },
  "Pod/create/hugepages-nolimit#outcome": {
   "rust": "ok"
  },
@@ -8755,12 +8701,6 @@
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "Pod/create/nodename-bad#outcome": {
-  "rust": "ok"
- },
- "Pod/create/nodeselector-bad#outcome": {
-  "rust": "ok"
  },
  "Pod/create/overhead-neg#outcome": {
   "rust": "ok"
@@ -8815,12 +8755,6 @@
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "Pod/create/preemption-bad#outcome": {
-  "rust": "ok"
- },
- "Pod/create/priority-bad#outcome": {
-  "rust": "ok"
  },
  "Pod/create/pull-policy-bad#status": {
   "rust": {
@@ -8888,9 +8822,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/sa-bad#outcome": {
-  "rust": "ok"
- },
  "Pod/create/secctx-privileged-allowesc#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8940,9 +8871,6 @@
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "Pod/create/subdomain-bad#outcome": {
-  "rust": "ok"
  },
  "Pod/create/tgps-neg#outcome": {
   "rust": "invalid"
@@ -9008,58 +8936,6 @@
    },
    "kind": "Status",
    "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.httpGet.scheme: Unsupported value: \"FTP\": supported values: \"HTTP\", \"HTTPS\", spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -13,7 +13,9 @@\n    \"Env\": null,\n    \"Resources\": {\n     \"Limits\": null,\n-    \"Requests\": null,\n+    \"Requests\": {\n+     \"hugepages-2Mi\": \"2Mi\"\n+    },\n     \"Claims\": null\n    },\n    \"ResizePolicy\": null,\n@@ -21,7 +23,24 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": null,\n+    \"HTTPGet\": {\n+     \"Path\": \"/\",\n+     \"Port\": 80,\n+     \"Host\": \"\",\n+     \"Scheme\": \"FTP\",\n+     \"HTTPHeaders\": null\n+    },\n+    \"TCPSocket\": null,\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/update/combo-4:subdomain-bad+envfrom-prefix-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec",
-      "message": "Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -9,7 +9,16 @@\n    \"Args\": null,\n    \"WorkingDir\": \"\",\n    \"Ports\": null,\n-   \"EnvFrom\": null,\n+   \"EnvFrom\": [\n+    {\n+     \"Prefix\": \"1bad\",\n+     \"ConfigMapRef\": {\n+      \"Name\": \"c\",\n+      \"Optional\": null\n+     },\n+     \"SecretRef\": null\n+    }\n+   ],\n    \"Env\": null,\n    \"Resources\": {\n     \"Limits\": null,\n@@ -65,7 +74,7 @@\n  },\n  \"ImagePullSecrets\": null,\n  \"Hostname\": \"\",\n- \"Subdomain\": \"\",\n+ \"Subdomain\": \"Bad_Sub\",\n  \"SetHostnameAsFQDN\": null,\n  \"Affinity\": null,\n  \"SchedulerName\": \"default-scheduler\",\n",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -9,7 +9,16 @@\n    \"Args\": null,\n    \"WorkingDir\": \"\",\n    \"Ports\": null,\n-   \"EnvFrom\": null,\n+   \"EnvFrom\": [\n+    {\n+     \"Prefix\": \"1bad\",\n+     \"ConfigMapRef\": {\n+      \"Name\": \"c\",\n+      \"Optional\": null\n+     },\n+     \"SecretRef\": null\n+    }\n+   ],\n    \"Env\": null,\n    \"Resources\": {\n     \"Limits\": null,\n@@ -65,7 +74,7 @@\n  },\n  \"ImagePullSecrets\": null,\n  \"Hostname\": \"\",\n- \"Subdomain\": \"\",\n+ \"Subdomain\": \"Bad_Sub\",\n  \"SetHostnameAsFQDN\": null,\n  \"Affinity\": null,\n  \"SchedulerName\": \"default-scheduler\",\n",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/update/combo-5:image-spaces+priority-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].image",
-      "message": "Invalid value: \" busybox \": must not have leading or trailing whitespace",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.containers[0].image",
-      "message": "Invalid value: \" busybox \": must not have leading or trailing whitespace",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -27,7 +27,7 @@\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n-   \"ImagePullPolicy\": \"Always\",\n+   \"ImagePullPolicy\": \"IfNotPresent\",\n    \"SecurityContext\": null,\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n@@ -71,7 +71,7 @@\n  \"SchedulerName\": \"default-scheduler\",\n  \"Tolerations\": null,\n  \"HostAliases\": null,\n- \"PriorityClassName\": \"\",\n+ \"PriorityClassName\": \"Bad_PC\",\n  \"Priority\": null,\n  \"PreemptionPolicy\": null,\n  \"DNSConfig\": null,\n",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].image: Invalid value: \" busybox \": must not have leading or trailing whitespace, spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -27,7 +27,7 @@\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n-   \"ImagePullPolicy\": \"Always\",\n+   \"ImagePullPolicy\": \"IfNotPresent\",\n    \"SecurityContext\": null,\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n@@ -71,7 +71,7 @@\n  \"SchedulerName\": \"default-scheduler\",\n  \"Tolerations\": null,\n  \"HostAliases\": null,\n- \"PriorityClassName\": \"\",\n+ \"PriorityClassName\": \"Bad_PC\",\n  \"Priority\": null,\n  \"PreemptionPolicy\": null,\n  \"DNSConfig\": null,\n]",
    "reason": "Invalid",
    "status": "Failure"
   }

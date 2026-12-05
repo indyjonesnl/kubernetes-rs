@@ -44,6 +44,11 @@ use tower::service_fn;
 /// `--timeout` default of external-provisioner.
 pub const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `--timeout` default of external-attacher (`cmd/csi-attacher/main.go`:
+/// `flag.Duration("timeout", 15*time.Second, ..)`), also the per-probe timeout
+/// it passes to `rpc.ProbeForever`.
+pub const DEFAULT_ATTACHER_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// `controller.ProvisioningState` (sig-storage-lib-external-provisioner).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProvisioningState {
@@ -282,6 +287,11 @@ impl CsiControllerClient {
     /// status are retried; any other error (including `Unimplemented`) fails
     /// with "CSI driver probe failed", as upstream.
     pub async fn probe_forever(&self, interval: Duration) -> Result<(), ControllerError> {
+        // `time.NewTicker(probeInterval)` is created before the first probe and
+        // the first tick arrives one interval later; a tick that came due while
+        // a (slow) probe ran is pending and consumed at once (Go's ticker
+        // channel holds one tick, further missed ticks are dropped).
+        let mut next = tokio::time::Instant::now() + interval;
         loop {
             match self.probe().await {
                 Ok(true) => return Ok(()),
@@ -293,7 +303,11 @@ impl CsiControllerClient {
                     )))
                 }
             }
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep_until(next).await;
+            let now = tokio::time::Instant::now();
+            while next <= now {
+                next += interval;
+            }
         }
     }
 

@@ -407,7 +407,8 @@ where
         let attacher = Arc::new(controllers::csi_attacher::CsiAttacher::new(
             s,
             driver,
-            kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+            kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT),
         ));
         handles.push(tokio::spawn(async move {
             if let Err(e) = attacher.run().await {

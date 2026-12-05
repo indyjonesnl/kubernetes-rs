@@ -1500,7 +1500,8 @@ async fn main() -> Result<()> {
             controllers::csi_attacher::CsiAttacher::new(
                 storage.clone(),
                 driver,
-                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                    .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT),
             )
             .with_default_fs_type(args.csi_default_fstype.clone())
             .with_reconcile_sync(std::time::Duration::from_secs(

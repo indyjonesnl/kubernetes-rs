@@ -337,7 +337,7 @@ pub struct ResourceClaimStatus {
     pub deallocation_requested: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AllocationResult {
     /// Devices contains the result of allocating devices
@@ -351,6 +351,17 @@ pub struct AllocationResult {
         skip_serializing_if = "Option::is_none"
     )]
     pub node_selector: Option<NodeSelector>,
+
+    /// `AllocationResult.AllocationTimestamp` (`resource/v1/types.go:1552`,
+    /// `*metav1.Time`, protobuf field 5): when the allocation was made.
+    #[serde(
+        rename = "allocationTimestamp",
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::types::k8s_time::serialize",
+        deserialize_with = "crate::types::k8s_time::deserialize"
+    )]
+    pub allocation_timestamp: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -548,6 +559,14 @@ pub struct DeviceCondition {
     #[serde(default)]
     pub status: String,
 
+    /// `metav1.Condition.ObservedGeneration` (`int64`, `omitempty`).
+    #[serde(
+        rename = "observedGeneration",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub observed_generation: Option<i64>,
+
     #[serde(
         rename = "lastTransitionTime",
         default,
@@ -660,6 +679,16 @@ pub struct DeviceClassSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub suitable_nodes: Option<NodeSelector>,
+
+    /// `DeviceClassSpec.ExtendedResourceName` (`resource/v1/types.go:1827`,
+    /// protobuf field 4): the extended resource name this class's devices are
+    /// requested through.
+    #[serde(
+        rename = "extendedResourceName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extended_resource_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

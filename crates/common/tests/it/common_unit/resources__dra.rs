@@ -85,6 +85,7 @@ mod tests {
                 selectors: vec![],
                 config: vec![],
                 suitable_nodes: None,
+                ..Default::default()
             },
         };
 

@@ -90,12 +90,21 @@ struct PatchAuditAnnotation<'a> {
 /// and an explicit `"value":null` is kept.
 type PatchOpAnnotation = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
 
-/// Strip insignificant whitespace outside strings (`json.Compact`).
+/// `json.Compact` with `escape=true`, which `Marshal` applies to a
+/// `RawMessage` (encoding/json/indent.go `appendCompact`): insignificant
+/// whitespace is dropped, and `<`, `>`, `&` become `\u003c`, `\u003e`,
+/// `\u0026` and U+2028/U+2029 become `\u2028`/`\u2029`. Only string contents
+/// can hold those characters in valid JSON; numbers pass through untouched.
 fn compact_json(s: &str) -> String {
     let (mut out, mut in_str, mut esc) = (String::with_capacity(s.len()), false, false);
     for c in s.chars() {
         if in_str {
-            out.push(c);
+            match c {
+                '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                    out.push_str(&format!("\\u{:04x}", c as u32))
+                }
+                _ => out.push(c),
+            }
             match (esc, c) {
                 (true, _) => esc = false,
                 (false, '\\') => esc = true,
@@ -2263,6 +2272,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 admission_metrics::observe_webhook_fail_open(
                                     &webhook.name,
                                     admission_metrics::STEP_ADMIT,
+                                );
+                                // :212 `annotator.addFailedOpenAnnotation()`; the
+                                // call completed, so it was not `context.Canceled`.
+                                side_effects::add_raw_audit_annotation(
+                                    format!(
+                                        "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
+                                    ),
+                                    webhook.name.clone(),
                                 );
                                 if matches!(
                                     webhook.reinvocation_policy,
@@ -6862,6 +6879,33 @@ mod dispatcher_metrics_tests {
         format!("http://{addr}/admit")
     }
 
+    /// A webhook allowing every request with `patch` of `patch_type`.
+    async fn serve_patch(patch: &'static str, patch_type: &'static str) -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/admit",
+            post(move |Json(review): Json<AdmissionReview>| async move {
+                use base64::Engine;
+                let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                Json(AdmissionReview::new_response(AdmissionReviewResponse {
+                    uid,
+                    allowed: true,
+                    status: None,
+                    patch: Some(base64::engine::general_purpose::STANDARD.encode(patch)),
+                    patch_type: Some(patch_type.to_string()),
+                    audit_annotations: None,
+                    warnings: None,
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+        format!("http://{addr}/admit")
+    }
+
     const ADD_X: &str = r#"[{"op":"add","path":"/data","value":{"x":"1"}}]"#;
 
     /// One mutating webhook of a multi-webhook configuration: (name, url,
@@ -7037,6 +7081,39 @@ mod dispatcher_metrics_tests {
         );
     }
 
+    /// mutating/dispatcher.go:336-339 (undecodable patch) and :378-379
+    /// (unsupported patch type) are `ErrCallingWebhook`s: on Ignore the webhook
+    /// fails open and `addFailedOpenAnnotation()` runs (:212).
+    #[tokio::test]
+    async fn mutating_bad_patch_fails_open_with_annotation() {
+        for (case, patch, ty) in [
+            ("bad-json", "not json", "JSONPatch"),
+            (
+                "bad-type",
+                r#"[{"op":"add","path":"/data","value":{}}]"#,
+                "Other",
+            ),
+        ] {
+            let url = serve_patch(patch, ty).await;
+            let (r, ann) = run_mutating_multi(
+                &format!("bad-patch-{case}"),
+                vec![
+                    ("a", &url, "secrets", Fail, Never),
+                    ("b", &url, "configmaps", Ignore, Never),
+                ],
+            )
+            .await;
+            assert!(r.is_ok(), "{case}: {r:?}");
+            assert_eq!(
+                keys(&ann, "failed-open.mutating"),
+                ["round_0_index_1"],
+                "{case}"
+            );
+            assert_eq!(keys(&ann, "mutation"), ["round_0_index_1"], "{case}");
+            assert!(keys(&ann, "patch").is_empty(), "{case}: {ann:?}");
+        }
+    }
+
     /// A rest-client failure (unbuildable target) fails open at the webhook's
     /// accessor index, after an unmatched one, with a `mutated:false`
     /// annotation from the deferred `addMutationAnnotation`.
@@ -7139,6 +7216,14 @@ mod dispatcher_metrics_tests {
         assert_eq!(
             value(r#"[ { "path" : "/a/b", "value" : { "z": 1, "y": [ 1, 2 ] }, "op" : "add" } ]"#),
             wrap(r#"[{"op":"add","path":"/a/b","value":{"z":1,"y":[1,2]}}]"#)
+        );
+        assert_eq!(
+            value(
+                "[{\"op\":\"add\",\"path\":\"/a\",\"value\":\"<a>&b\u{2028}\u{2029}\",\"x\":1.50}]"
+            ),
+            wrap(
+                r#"[{"op":"add","path":"/a","value":"\u003ca\u003e\u0026b\u2028\u2029","x":1.50}]"#
+            )
         );
         assert_eq!(value("[]"), wrap("[]"));
     }

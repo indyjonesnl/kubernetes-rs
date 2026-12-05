@@ -3151,7 +3151,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // Only a served version is discoverable.
                     vs.iter().any(|v| {
                         v.get("name").and_then(|n| n.as_str()) == Some(version)
-                            && v.get("served").and_then(|s| s.as_bool()).unwrap_or(true)
+                            && v.get("served").and_then(|s| s.as_bool()).unwrap_or(false)
                     })
                 });
             if !served {
@@ -5780,8 +5780,9 @@ mod tests {
             r("v1").await.unwrap(),
             Some(("example_com_widgets".to_string(), true))
         );
-        // served defaults to true when absent in the stored object.
-        assert!(r("v2").await.unwrap().is_some());
+        // `if !v.Served` (customresource_discovery_controller.go:116): an
+        // absent `served` is false.
+        assert_eq!(r("v2").await.unwrap(), None);
         // served: false is not discoverable.
         assert_eq!(r("v0").await.unwrap(), None);
         assert_eq!(r("v9").await.unwrap(), None);

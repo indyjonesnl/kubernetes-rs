@@ -185,12 +185,27 @@ pub fn builtin_group_of(resource: &str) -> Option<&'static str> {
 }
 
 /// `(group, resource)` of a storage key `/registry/<resource>/...`.
-/// An unknown resource gets the group `"?"`, which no named rule matches.
+///
+/// A built-in resource comes from [`BUILTIN_GROUPS`]. A custom resource is
+/// stored under `<group with '.' -> '_'>_<plural>` (the api-server's
+/// `custom_resource.rs` `resource_type`); the reverse is unambiguous because a
+/// plural and a DNS-label group never contain `_`, so the segment splits at its
+/// last `_`. That gives the actual `schema.GroupResource` that upstream's
+/// `transformerFromOverrides` selects on (`widgets.example.com`,
+/// `*.example.com`, `*.*`). Anything else (internal registries) gets the group
+/// `"?"`, which no named rule matches.
 fn group_resource_of_key(key: &str) -> Option<(String, String)> {
     let rest = key.strip_prefix("/registry/")?;
     let resource = rest.split('/').next().filter(|r| !r.is_empty())?;
-    let group = builtin_group_of(resource).unwrap_or("?");
-    Some((group.to_string(), resource.to_string()))
+    if let Some(group) = builtin_group_of(resource) {
+        return Some((group.to_string(), resource.to_string()));
+    }
+    if let Some((group, plural)) = resource.rsplit_once('_') {
+        if !group.is_empty() && !plural.is_empty() {
+            return Some((group.replace('_', "."), plural.to_string()));
+        }
+    }
+    Some(("?".to_string(), resource.to_string()))
 }
 
 /// Shared, swappable handle to the active [`ResourceTransformers`]; the
@@ -371,14 +386,27 @@ mod backend {
             let mut upstream = std::mem::replace(&mut res.events, rx);
             tokio::spawn(async move {
                 while let Some(mut batch) = upstream.recv().await {
-                    batch.retain_mut(|ev| match Self::decode_event(&handle, ev) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            error!("dropping watch event that failed to decode: {e}");
-                            false
+                    // etcd3/watcher.go `transform`: an event that cannot be
+                    // decoded ends the watch (`sendError` then return) so the
+                    // client re-establishes it; dropping just that event would
+                    // present an incomplete stream as healthy. Events decoded
+                    // before the bad one are still delivered.
+                    let mut failed = false;
+                    let mut good = Vec::with_capacity(batch.len());
+                    for mut ev in batch.drain(..) {
+                        match Self::decode_event(&handle, &mut ev) {
+                            Ok(()) => good.push(ev),
+                            Err(e) => {
+                                error!("ending watch: event failed to decode: {e}");
+                                failed = true;
+                                break;
+                            }
                         }
-                    });
-                    if tx.send(batch).await.is_err() {
+                    }
+                    if !good.is_empty() && tx.send(good).await.is_err() {
+                        return;
+                    }
+                    if failed {
                         return;
                     }
                 }

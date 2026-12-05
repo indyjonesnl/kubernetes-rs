@@ -24,6 +24,12 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Row};
 
 fn secrets_encrypted(key_byte: u8) -> TransformerHandle {
+    encrypted_for(key_byte, vec![(String::new(), "secrets".to_string())])
+}
+
+/// AES-GCM for every `(group, resource)` override in `selectors`
+/// (`encryptionconfig` `transformerFromOverrides` keys, `*` wildcards included).
+fn encrypted_for(key_byte: u8, selectors: Vec<(String, String)>) -> TransformerHandle {
     let block = aes::new_cipher(&[key_byte; 32]).unwrap();
     let gcm = aes::new_gcm_transformer(&block).unwrap();
     let keyed = new_prefix_transformers(
@@ -41,7 +47,9 @@ fn secrets_encrypted(key_byte: u8) -> TransformerHandle {
         }],
     ));
     let mut overrides = HashMap::new();
-    overrides.insert((String::new(), "secrets".to_string()), chain);
+    for selector in selectors {
+        overrides.insert(selector, chain.clone());
+    }
     TransformerHandle::new(Arc::new(StaticTransformers::new(overrides)))
 }
 
@@ -158,4 +166,70 @@ async fn wrong_key_and_missing_config_cannot_read_ciphertext() {
     .unwrap();
     let err = st.get::<Value>(key).await.unwrap_err().to_string();
     assert!(err.contains("enc"), "{err}");
+}
+
+fn cr(name: &str) -> Value {
+    json!({"apiVersion":"example.com/v1","kind":"Widget",
+           "metadata":{"name":name,"namespace":"default"},"spec":{"size":3}})
+}
+
+#[tokio::test]
+async fn custom_resources_are_selected_by_their_real_group() {
+    // Custom resources are stored under `<group with _>_<plural>`
+    // (api-server custom_resource.rs). `widgets.example.com` and
+    // `*.example.com` must select them by group; a same-plural resource of
+    // another group must stay plaintext.
+    for selectors in [
+        vec![("example.com".to_string(), "widgets".to_string())],
+        vec![("example.com".to_string(), "*".to_string())],
+        vec![("*".to_string(), "*".to_string())],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("k.db").to_string_lossy().into_owned();
+        let st = RhinoStorage::with_transformers(&db, encrypted_for(7, selectors.clone()))
+            .await
+            .unwrap();
+        let mine = "/registry/example_com_widgets/default/w1";
+        let other = "/registry/other_org_widgets/default/w2";
+        st.create::<Value>(mine, &cr("w1")).await.unwrap();
+        st.create::<Value>(other, &cr("w2")).await.unwrap();
+        assert!(
+            raw_value(&db, mine).await.starts_with(b"k8s:enc:"),
+            "{selectors:?}: the selected CR group must be encrypted"
+        );
+        let named = selectors[0].0 != "*";
+        assert_eq!(
+            raw_value(&db, other).await.starts_with(b"k8s:enc:"),
+            !named,
+            "{selectors:?}: a same-plural CR of another group is encrypted only by `*.*`"
+        );
+        let got: Value = st.get(mine).await.unwrap();
+        assert_eq!(got["spec"]["size"], 3);
+    }
+}
+
+#[tokio::test]
+async fn a_watch_ends_when_an_event_cannot_be_decoded() {
+    // etcd3/watcher.go `transform`: a failed decode ends the watch instead of
+    // silently dropping the event from an otherwise healthy stream.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let writer = RhinoStorage::with_transformers(&db, secrets_encrypted(7))
+        .await
+        .unwrap();
+    let reader = RhinoStorage::with_transformers(&db, secrets_encrypted(9))
+        .await
+        .unwrap();
+    let mut w = reader.watch("/registry/secrets/").await.unwrap();
+    writer
+        .create::<Value>("/registry/secrets/default/s1", &secret())
+        .await
+        .unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(20), w.next())
+        .await
+        .expect("the watch must end, not hang");
+    match next {
+        None | Some(Err(_)) => {}
+        Some(Ok(ev)) => panic!("an undecodable event was delivered: {ev:?}"),
+    }
 }

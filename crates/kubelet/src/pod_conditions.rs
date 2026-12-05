@@ -300,14 +300,28 @@ pub fn generate_pod_conditions(
         c.last_transition_time = Some(now);
         c
     };
-    vec![
+    let mut out = Vec::with_capacity(5);
+    // `GeneratePodReadyToStartContainersCondition` (status/generate.go:270-288)
+    // is generated first (kubelet_pods.go:1957-2016) from the runtime's sandbox
+    // state (`PodSandboxChanged`), which no caller supplies yet (#5327). Until
+    // it does, carry forward a condition the pod already has (set by an
+    // upstream kubelet) rather than drop a kubelet-owned condition that
+    // nothing regenerates.
+    if let Some(prev) = existing
+        .iter()
+        .find(|c| c.condition_type == "PodReadyToStartContainers")
+    {
+        out.push(prev.clone());
+    }
+    out.extend([
         // kubelet_pods.go:1992-2000 appends Initialized, Ready, ContainersReady,
         // then PodScheduled.
         stamp(generate_pod_initialized_condition(pod, all, phase)),
         stamp(generate_pod_ready_condition(pod, existing, all, phase)),
         stamp(generate_containers_ready_condition(pod, all, phase)),
         stamp(condition(pod, "PodScheduled", "True", None, None)),
-    ]
+    ]);
+    out
 }
 
 #[cfg(test)]
@@ -322,6 +336,34 @@ mod tests {
             "spec": v
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn carries_an_existing_pod_ready_to_start_containers_condition_first() {
+        // #5327: nothing regenerates it yet, so an existing one is kept, first.
+        let p = pod(json!({"containers": [{"name": "a", "image": "i"}]}));
+        let existing: PodCondition =
+            serde_json::from_value(json!({"type": "PodReadyToStartContainers", "status": "True"}))
+                .unwrap();
+        let c = generate_pod_conditions(
+            &p,
+            &[existing],
+            None,
+            None,
+            &Phase::Running,
+            chrono::Utc::now(),
+        );
+        let types: Vec<&str> = c.iter().map(|c| c.condition_type.as_str()).collect();
+        assert_eq!(
+            types,
+            vec![
+                "PodReadyToStartContainers",
+                "Initialized",
+                "Ready",
+                "ContainersReady",
+                "PodScheduled"
+            ]
+        );
     }
 
     fn cs(name: &str, ready: bool, running: bool) -> ContainerStatus {

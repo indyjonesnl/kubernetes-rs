@@ -94,6 +94,34 @@ struct Args {
     )]
     etcd_compaction_interval: std::time::Duration,
 
+    /// `--etcd-healthcheck-timeout` (server/options/etcd.go:202): the timeout
+    /// of the `etcd` check on `/healthz` and `/livez`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_healthcheck_timeout: std::time::Duration,
+
+    /// `--etcd-readycheck-timeout` (server/options/etcd.go:205): the timeout
+    /// of the `etcd-readiness` check on `/readyz`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_readycheck_timeout: std::time::Duration,
+
     /// Log level
     #[arg(long, default_value = "info")]
     log_level: String,
@@ -1064,6 +1092,7 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
+            .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
             .with_profiling_enabled(args.upstream.profiling_enabled())
             .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
             .with_prometheus_client(prometheus_client)
@@ -1209,6 +1238,33 @@ mod tests {
         );
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=-1s"]).is_err());
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=abc"]).is_err());
+    }
+
+    /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
+    /// (server/options/etcd.go:202-206): Go durations defaulting to 2s.
+    #[test]
+    fn etcd_check_timeout_flags() {
+        let parse = |extra: &[&str]| {
+            let mut a = vec!["api-server"];
+            a.extend_from_slice(extra);
+            Args::try_parse_from(a).unwrap()
+        };
+        let a = parse(&[]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(2));
+        let a = parse(&[
+            "--etcd-healthcheck-timeout=500ms",
+            "--etcd-readycheck-timeout=5s",
+        ]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(5));
+        assert!(Args::try_parse_from(["api-server", "--etcd-readycheck-timeout=-1s"]).is_err());
     }
 
     /// `--feature-gates` must parse and be applicable (upstream

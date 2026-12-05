@@ -3081,6 +3081,7 @@ dependencies = [
  "serde_yaml",
  "serial_test",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "uuid",
 ]

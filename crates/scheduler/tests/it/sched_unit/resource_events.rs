@@ -183,4 +183,22 @@ mod tests {
         h.resync(vec![pv("a", "1")]);
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
+
+    /// `buildEvtResHandler` observes `EventHandlingLatency{event}` per dispatched
+    /// event (eventhandlers.go:520-580).
+    #[tokio::test]
+    async fn dispatch_observes_event_handling_latency() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let pvr = EventResource::PersistentVolume;
+        let ev = ClusterEvent::new(pvr, ActionType::ADD);
+        let hist = kubernetes_rs_scheduler::metrics::metrics()
+            .event_handling_latency
+            .with_label_values(&[ev.label().as_str()]);
+        let before = hist.get_sample_count();
+        let q = queue_with(&[ev], &count);
+        let mut h =
+            ResourceEventHandler::<PersistentVolume>::new(Arc::clone(&q), pvr, ActionType::ADD);
+        h.on_upsert(pv("a", "1"));
+        assert!(hist.get_sample_count() > before);
+    }
 }

@@ -15,7 +15,13 @@
 //! from storage here therefore returns the same picture `sync_pod` is
 //! about to act on.
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use axum::{
+    extract::{Request, State},
+    http::{header, Method, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::{List, Phase};
 use kubernetes_rs_common::Result;
@@ -110,11 +116,116 @@ pub fn healthz_router(kubelet: Option<Arc<Kubelet>>) -> Router {
     )
 }
 
-/// Minimal cAdvisor-shape JSON for `GET /stats/summary`. Upstream
-/// `[NodeConformance]` specs assert shape (`node.nodeName`, `pods[]`),
-/// not values, so we emit zero CPU/memory counters until the eviction
-/// manager's per-pod stats integration lands.
-async fn handle_stats_summary(State(state): State<ServerState>) -> impl IntoResponse {
+/// `url.ParseQuery` (`net/url/url.go:970`) as `Request.ParseForm` uses it:
+/// `&`-separated pairs, a `;` in a pair is an error, `+` and `%XX` are decoded
+/// and a malformed escape is an error. Returns the first error with the pairs
+/// that did parse, like Go's `Values`/`err` pair.
+fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
+    fn unescape(s: &str) -> std::result::Result<String, String> {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'%' => {
+                    let hex = s
+                        .get(i + 1..i + 3)
+                        .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+                    match hex {
+                        Some(h) => out.push(u8::from_str_radix(h, 16).expect("validated hex")),
+                        None => {
+                            let end = (i + 3).min(s.len());
+                            return Err(format!(
+                                "invalid URL escape \"{}\"",
+                                s.get(i..end).unwrap_or("%")
+                            ));
+                        }
+                    }
+                    i += 3;
+                }
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    let mut values = Vec::new();
+    let mut err = None;
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if pair.contains(';') {
+            err.get_or_insert_with(|| "invalid semicolon separator in query".to_string());
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match (unescape(k), unescape(v)) {
+            (Ok(k), Ok(v)) => values.push((k, v)),
+            (Err(e), _) | (_, Err(e)) => {
+                err.get_or_insert(e);
+            }
+        }
+    }
+    (values, err)
+}
+
+/// The `only_cpu_and_memory` check of `(*handler).handleSummary`
+/// (`pkg/kubelet/server/stats/handler.go:148-151`): true only when the form
+/// carries the key exactly once and its value is `true`.
+pub fn only_cpu_and_memory(form: &[(String, String)]) -> bool {
+    let mut it = form.iter().filter(|(k, _)| k == "only_cpu_and_memory");
+    matches!((it.next(), it.next()), (Some((_, v)), None) if v == "true")
+}
+
+/// `GET|POST /stats/summary` (`(*handler).handleSummary`,
+/// `handler.go:140-166`; the `/summary` route is registered for both methods,
+/// `handler.go:123-130`). `Request.ParseForm` reads the body of a POST with
+/// `application/x-www-form-urlencoded` before the URL query, and a parse
+/// failure answers 500 `Internal Error: parse form failed: ...` (`handleError`,
+/// `handler.go:176-185`).
+///
+/// With `only_cpu_and_memory=true` upstream calls
+/// `GetCPUAndMemoryStats` (CPU and memory only: no volume stats,
+/// `summary.go:129-159`), otherwise `Get`.
+async fn handle_stats_summary(State(state): State<ServerState>, req: Request) -> impl IntoResponse {
+    let is_post = req.method() == Method::POST;
+    let is_form_body = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.starts_with("application/x-www-form-urlencoded"))
+        .unwrap_or(false);
+    let query = req.uri().query().unwrap_or("").to_string();
+    let mut form = Vec::new();
+    let mut parse_err = None;
+    if is_post && is_form_body {
+        match axum::body::to_bytes(req.into_body(), 10 << 20).await {
+            Ok(b) => {
+                let (v, e) = parse_form_values(&String::from_utf8_lossy(&b));
+                form = v;
+                parse_err = e;
+            }
+            Err(e) => parse_err = Some(e.to_string()),
+        }
+    }
+    let (qv, qe) = parse_form_values(&query);
+    form.extend(qv);
+    parse_err = parse_err.or(qe);
+    if let Some(e) = parse_err {
+        tracing::error!(error = %e, "HTTP InternalServerError serving /stats/summary");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Internal Error: parse form failed: {e}"),
+        )
+            .into_response();
+    }
+    let only_cpu_and_memory = only_cpu_and_memory(&form);
+
     let pods = match pods_for_node(&state.storage, &state.node_name).await {
         Ok(list) => list.items,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -126,12 +237,16 @@ async fn handle_stats_summary(State(state): State<ServerState>) -> impl IntoResp
             // `makePodStorageStats` (`pkg/kubelet/stats/helper.go:494-499`):
             // `VolumeStats = append(ephemeral, persistent...)` when the
             // resource analyzer has stats for the pod.
-            let volume = state
-                .kubelet
-                .as_ref()
-                .and_then(|k| k.resource_analyzer.get())
-                .and_then(|a| a.get_pod_volume_stats(&p.metadata.uid))
-                .map(|v| v.all());
+            let volume = if only_cpu_and_memory {
+                None
+            } else {
+                state
+                    .kubelet
+                    .as_ref()
+                    .and_then(|k| k.resource_analyzer.get())
+                    .and_then(|a| a.get_pod_volume_stats(&p.metadata.uid))
+                    .map(|v| v.all())
+            };
             let mut summary = json!({
                 "podRef": {
                     "name": p.metadata.name,
@@ -178,7 +293,10 @@ pub fn read_only_router(state: ServerState) -> Router {
 pub fn auth_not_required_router(state: ServerState) -> Router {
     Router::new()
         .route("/pods", get(handle_list_pods))
-        .route("/stats/summary", get(handle_stats_summary))
+        .route(
+            "/stats/summary",
+            get(handle_stats_summary).post(handle_stats_summary),
+        )
         .with_state(state.clone())
         .merge(healthz_router(state.kubelet.clone()))
 }

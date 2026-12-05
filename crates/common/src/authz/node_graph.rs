@@ -23,7 +23,7 @@
 
 use crate::resources::podcertificaterequest::PodCertificateRequest;
 use crate::resources::{PersistentVolume, Pod};
-use prometheus::{register, HistogramOpts, HistogramVec};
+use prometheus::{HistogramOpts, HistogramVec};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, RwLock};
@@ -53,7 +53,7 @@ static GRAPH_ACTIONS_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["operation"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ = crate::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

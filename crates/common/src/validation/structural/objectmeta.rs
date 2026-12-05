@@ -30,7 +30,7 @@ use super::Structural;
 use crate::types::ObjectMeta;
 use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::is_dns1035_label;
-use crate::validation::objectmeta::{name_is_path_segment, validate_object_meta};
+use crate::validation::objectmeta::{name_is_path_segment, validate_object_meta_generic};
 
 /// `ObjectMetaOptions` (coerce.go:34-48).
 #[derive(Debug, Clone, Default)]
@@ -1081,7 +1081,7 @@ fn validate_embedded_resource(pth: Option<&Path>, x: &Map<String, Value>) -> Err
                             meta.name = "fakename".to_string();
                         }
                         let namespaced = meta.namespace.as_deref().is_some_and(|n| !n.is_empty());
-                        errs.extend(validate_object_meta(
+                        errs.extend(validate_object_meta_generic(
                             &meta,
                             namespaced,
                             name_is_path_segment,

@@ -26,6 +26,7 @@ mod tests {
 
     fn input(phase: Phase) -> ApiPodStatusInput {
         ApiPodStatusInput {
+            resize_conditions: Vec::new(),
             phase,
             message: Some("All containers started".into()),
             reason: None,
@@ -350,5 +351,32 @@ mod tests {
         let conds = s.conditions.unwrap();
         assert_eq!(conds.len(), 1);
         assert_eq!(conds[0].condition_type, "DisruptionTarget");
+    }
+
+    /// `generateAPIPodStatus` (kubelet_pods.go:1963-1976): the resize
+    /// conditions come from the status manager, not from the runtime-derived
+    /// (or carried-over) conditions.
+    #[test]
+    fn resize_conditions_come_only_from_the_resize_input() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "uid": "u"}, "spec": {"containers": []},
+            "status": {"phase": "Running", "conditions": [
+                {"type": "PodResizePending", "status": "True"},
+                {"type": "Custom", "status": "True"}]}
+        }))
+        .unwrap();
+        let mut input = input(Phase::Running);
+        // A stale carried-over resize condition must not survive...
+        input.conditions.push(cond("PodResizeInProgress", "True"));
+        // ...only the status manager's do.
+        input.resize_conditions = vec![cond("PodResizePending", "True")];
+        let s = generate_api_pod_status(&pod, input);
+        let types: Vec<String> = s
+            .conditions
+            .unwrap()
+            .into_iter()
+            .map(|c| c.condition_type)
+            .collect();
+        assert_eq!(types, ["Custom", "Ready", "PodResizePending"]);
     }
 }

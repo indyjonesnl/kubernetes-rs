@@ -8,6 +8,7 @@ mod cache;
 mod data_plane;
 mod debugger;
 mod default_preemption;
+mod device_taint_rules;
 mod diagnosis;
 mod framework_runtime;
 mod fwk;

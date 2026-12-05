@@ -595,10 +595,18 @@ fake_runtime_service! {
         let image_ref = image.image.clone();
         let status = v1::ContainerStatus {
             id: c.id.clone(),
-            metadata: Some(c.metadata.clone().unwrap_or(v1::ContainerMetadata {
-                name: "fake".into(),
-                attempt: 0,
-            })),
+            metadata: Some(c.metadata.clone().map_or_else(
+                || v1::ContainerMetadata {
+                    name: "fake".into(),
+                    attempt: 0,
+                },
+                |mut m| {
+                    if m.name.is_empty() {
+                        m.name = "fake".into();
+                    }
+                    m
+                },
+            )),
             state: c.state,
             created_at: if c.created_at == 0 { 1 } else { c.created_at },
             started_at,

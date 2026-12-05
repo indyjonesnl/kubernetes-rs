@@ -55,10 +55,22 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
-    /// `--goaway-chance` (server_run_options.go:367): fraction of HTTP/2 requests
-    /// answered with a GOAWAY. 0 (default) is off; max 0.02.
-    #[arg(long)]
+    /// `--goaway-chance` (server_run_options.go:367-371).
+    #[arg(
+        long,
+        help = "To prevent HTTP/2 clients from getting stuck on a single apiserver, randomly close a connection (GOAWAY). The client's other in-flight requests won't be affected, and the client will reconnect, likely landing on a different apiserver after going through the load balancer again. This argument sets the fraction of requests that will be sent a GOAWAY. Clusters with single apiservers, or which don't use a load balancer, should NOT enable this. Min is 0 (off), Max is .02 (1/50 requests); .001 (1/1000) is a recommended starting point."
+    )]
     pub goaway_chance: Option<f64>,
+
+    /// `--disable-http2-serving` (options/serving.go:168): no `h2` in ALPN.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "If true, HTTP2 serving will be disabled [default=false]"
+    )]
+    pub disable_http2_serving: Option<bool>,
 
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
@@ -531,6 +543,16 @@ mod tests {
         .unwrap();
         let e = a.upstream.validate().unwrap_err().to_string();
         assert!(e.contains("encryption at rest is not implemented"), "{e}");
+    }
+
+    #[test]
+    fn disable_http2_serving_flag_parses() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, None);
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(true));
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving=false"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(false));
     }
 
     #[test]

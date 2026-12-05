@@ -378,6 +378,15 @@ const ALL_RESOURCE_KINDS: &[&str] = &[
     "cronjobs",
 ];
 
+/// Human-readable printer flags (`HumanPrintFlags`,
+/// kubectl/pkg/cmd/get/humanreadable_flags.go): `-L/--label-columns` and
+/// `--show-kind`.
+#[derive(Debug, Clone, Default)]
+pub struct GetPrintExtras {
+    pub label_columns: Vec<String>,
+    pub show_kind: bool,
+}
+
 /// Enhanced execute with all new parameters — now backed by RestMapper.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_enhanced(
@@ -393,6 +402,41 @@ pub async fn execute_enhanced(
     watch: bool,
     show_labels: bool,
     sort_by: Option<&str>,
+) -> Result<()> {
+    execute_enhanced_with(
+        client,
+        resource_type,
+        name,
+        namespace,
+        all_namespaces,
+        output,
+        no_headers,
+        selector,
+        field_selector,
+        watch,
+        show_labels,
+        sort_by,
+        &GetPrintExtras::default(),
+    )
+    .await
+}
+
+/// [`execute_enhanced`] plus the `-L` / `--show-kind` printer flags.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_enhanced_with(
+    client: &ApiClient,
+    resource_type: &str,
+    name: Option<&str>,
+    namespace: Option<&str>,
+    all_namespaces: bool,
+    output: Option<&str>,
+    no_headers: bool,
+    selector: Option<&str>,
+    field_selector: Option<&str>,
+    watch: bool,
+    show_labels: bool,
+    sort_by: Option<&str>,
+    extras: &GetPrintExtras,
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
@@ -483,6 +527,7 @@ pub async fn execute_enhanced(
                 true,
                 printed_any,
                 true,
+                extras,
             )
             .await?;
             printed_any = printed_any || printed;
@@ -506,6 +551,7 @@ pub async fn execute_enhanced(
                 false,
                 false,
                 resource_types.len() > 1,
+                extras,
             )
             .await?;
         }
@@ -557,6 +603,7 @@ async fn execute_with_mapping(
     is_all: bool,
     leading_separator: bool,
     with_kind: bool,
+    extras: &GetPrintExtras,
 ) -> Result<bool> {
     use crate::ops::{get_value, list_value};
     use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table, TABLE_ACCEPT};
@@ -570,7 +617,7 @@ async fn execute_with_mapping(
     let print_opts = PrintOptions {
         no_headers,
         with_namespace: all_namespaces,
-        with_kind,
+        with_kind: with_kind || extras.show_kind,
         wide: output == Some("wide"),
         show_labels,
         kind: Some(if mapping.group.is_empty() {
@@ -578,7 +625,7 @@ async fn execute_with_mapping(
         } else {
             format!("{}.{}", mapping.kind, mapping.group)
         }),
-        column_labels: Vec::new(),
+        column_labels: extras.label_columns.clone(),
     };
 
     let format = output

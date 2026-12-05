@@ -2088,6 +2088,9 @@ impl IptablesManager {
             ("nat", "OUTPUT", self.hostports_chain.clone()),
             ("nat", "PREROUTING", self.hostports_chain.clone()),
             ("nat", "POSTROUTING", POSTROUTING_CHAIN.into()),
+            // kubernetes-rs only, not an upstream parity item: node_net.rs
+            // `sync_masq_chain` hooks `KUBERNETES_RS-MASQ` from POSTROUTING.
+            ("nat", "POSTROUTING", crate::node_net::MASQ_CHAIN.into()),
         ]
         .into_iter()
         .chain(
@@ -2120,7 +2123,13 @@ impl IptablesManager {
         // ends the loop quietly, anything else is an error.
         let mut remove_loop = |args: Vec<&str>| {
             for _ in 0..16 {
-                match Command::new(&self.iptables_cmd).args(&args).output() {
+                // `-w 5`: runner.run() always prepends the wait flag
+                // (iptables.go:484-487, `getIPTablesWaitFlag`).
+                match Command::new(&self.iptables_cmd)
+                    .args(["-w", "5"])
+                    .args(&args)
+                    .output()
+                {
                     Ok(o) if o.status.success() => {}
                     Ok(o) => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
@@ -2246,6 +2255,9 @@ impl IptablesManager {
             KUBE_PROXY_CANARY_CHAIN,
             "KUBE-SERVICES",
             "KUBE-NODEPORTS",
+            // kubernetes-rs only (node_net.rs `sync_masq_chain`); upstream has
+            // no such chain, so this is not a parity item.
+            crate::node_net::MASQ_CHAIN,
         ];
         let filter_known: Vec<&str> = vec![
             &self.services_chain,
@@ -2334,7 +2346,7 @@ impl IptablesManager {
     /// arguments (`iptables -S` then `-D` by the printed spec).
     fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
         let out = Command::new(&self.iptables_cmd)
-            .args(["-t", table, "-S", from_chain])
+            .args(["-w", "5", "-t", table, "-S", from_chain])
             .output()
             .context("failed to run iptables")?;
         if !out.status.success() {
@@ -2350,7 +2362,7 @@ impl IptablesManager {
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
             let del = Command::new(&self.iptables_cmd)
-                .args(["-t", table])
+                .args(["-w", "5", "-t", table])
                 .args(&spec)
                 .output()
                 .context("failed to run iptables")?;
@@ -3253,6 +3265,25 @@ mod tests {
         }
         // every flush line precedes every delete line (one transaction)
         assert!(data.rfind(" - [0:0]").unwrap() < data.find("-X ").unwrap());
+    }
+
+    #[test]
+    fn nat_teardown_includes_node_net_masq_chain() {
+        let existing = get_chains_from_table(
+            "*nat\n:POSTROUTING ACCEPT [0:0]\n:KUBERNETES_RS-MASQ - [0:0]\nCOMMIT\n",
+        );
+        let known = [crate::node_net::MASQ_CHAIN];
+        let data = teardown_restore_data("nat", &existing, &known, true).unwrap();
+        assert_eq!(
+            data,
+            "*nat\n:KUBERNETES_RS-MASQ - [0:0]\n-X KUBERNETES_RS-MASQ\nCOMMIT\n"
+        );
+        // its POSTROUTING hook is matched by target
+        let hook = format!(
+            "-A POSTROUTING -m addrtype ! --dst-type LOCAL -j {}",
+            crate::node_net::MASQ_CHAIN
+        );
+        assert!(jumps_to(&hook, crate::node_net::MASQ_CHAIN));
     }
 
     #[test]

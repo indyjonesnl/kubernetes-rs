@@ -7,6 +7,7 @@ use std::sync::Arc;
 #[cfg(feature = "api-client")]
 pub mod api_storage;
 pub mod busy;
+pub mod codec;
 pub mod concurrency;
 pub mod etcd;
 pub mod etcd_compactor;

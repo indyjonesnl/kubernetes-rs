@@ -19,7 +19,7 @@ tokio-tungstenite = "0.24"
 futures.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 serial_test = "3.0"
 tempfile = "3"
 rcgen = { workspace = true }

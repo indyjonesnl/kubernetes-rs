@@ -417,7 +417,7 @@ where
                 }
             }
             // Bookmark: rv progress only, no store change, no emit.
-            WatchEvent::Bookmark(_) => {}
+            WatchEvent::Bookmark(_) | WatchEvent::BookmarkResourceVersion(_) => {}
         }
     }
 
@@ -582,44 +582,145 @@ impl<T: DeserializeOwned + Send + Sync + 'static> ListWatch<T> for ApiListWatch 
         // lazily and yielded one at a time — the reflector applies each to its
         // store as it arrives, so a never-ending watch never blocks.
         //
-        // Bookmark frames are dropped (their payload is not a full object, only
-        // an rv marker). The reflector still advances its rv on every real
-        // Added/Modified/Deleted event, so dropping bookmarks only forgoes rv
-        // progress during fully-idle windows — acceptable here.
-        let raw =
-            watch_stream::<serde_json::Value>(&self.client, &self.path, rv.as_deref()).await?;
+        // reflector.go ListAndWatchWithContext:525-534: every watch asks for
+        // bookmarks (`AllowWatchBookmarks: true`) and carries a random server
+        // side `TimeoutSeconds` in [minWatchTimeout, 2*minWatchTimeout) so
+        // watches rotate instead of living until the connection dies.
+        let path = watch_options_path(&self.path, watch_timeout_seconds());
+        let raw = watch_stream::<serde_json::Value>(&self.client, &path, rv.as_deref()).await?;
         let mapped = raw.filter_map(|item| async move {
-            let event = match item {
-                Ok(e) => e,
-                Err(e) => return Some(Err(e)),
-            };
-            let value = match &event {
-                WatchEvent::Added(v)
-                | WatchEvent::Modified(v)
-                | WatchEvent::Deleted(v)
-                | WatchEvent::Bookmark(v) => v.clone(),
-            };
-            if matches!(event, WatchEvent::Bookmark(_)) {
-                return None; // rv-only marker, nothing to apply
+            match item {
+                Ok(event) => map_production_event::<T>(event),
+                Err(e) => Some(Err(e)),
             }
-            let obj_rv = value
-                .get("metadata")
-                .and_then(|m| m.get("resourceVersion"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let typed: T = match serde_json::from_value(value).context("decoding watch object") {
-                Ok(t) => t,
-                Err(e) => return Some(Err(e)),
-            };
-            let out = match event {
-                WatchEvent::Added(_) => WatchEvent::Added(typed),
-                WatchEvent::Modified(_) => WatchEvent::Modified(typed),
-                WatchEvent::Deleted(_) => WatchEvent::Deleted(typed),
-                WatchEvent::Bookmark(_) => unreachable!("handled above"),
-            };
-            Some(Ok((out, obj_rv)))
         });
         Ok(Box::pin(mapped))
+    }
+}
+
+/// One raw watch frame to the reflector's typed event. A Bookmark only
+/// advances the resourceVersion (`handleWatch` `case watch.Bookmark`,
+/// reflector.go: `setLastSyncResourceVersion`) and applies no store change; its
+/// object is partial, so only `metadata.resourceVersion` is read from it and it
+/// is never decoded into `T` (`meta.Accessor`, not a typed decode).
+fn map_production_event<T: DeserializeOwned>(
+    event: WatchEvent<serde_json::Value>,
+) -> Option<WatchItem<T>> {
+    let value = match &event {
+        WatchEvent::Added(v)
+        | WatchEvent::Modified(v)
+        | WatchEvent::Deleted(v)
+        | WatchEvent::Bookmark(v) => v.clone(),
+        WatchEvent::BookmarkResourceVersion(rv) => {
+            return Some(Ok((
+                WatchEvent::BookmarkResourceVersion(rv.clone()),
+                Some(rv.clone()),
+            )))
+        }
+    };
+    let obj_rv = value
+        .get("metadata")
+        .and_then(|m| m.get("resourceVersion"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if matches!(event, WatchEvent::Bookmark(_)) {
+        let rv = obj_rv?;
+        return Some(Ok((
+            WatchEvent::BookmarkResourceVersion(rv.clone()),
+            Some(rv),
+        )));
+    }
+    let typed: T = match serde_json::from_value(value).context("decoding watch object") {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e)),
+    };
+    let out = match event {
+        WatchEvent::Added(_) => WatchEvent::Added(typed),
+        WatchEvent::Modified(_) => WatchEvent::Modified(typed),
+        WatchEvent::Deleted(_) => WatchEvent::Deleted(typed),
+        WatchEvent::Bookmark(_) | WatchEvent::BookmarkResourceVersion(_) => {
+            unreachable!("handled above")
+        }
+    };
+    Some(Ok((out, obj_rv)))
+}
+
+/// `defaultMinWatchTimeout` (tools/cache/reflector.go:55): watch requests
+/// time out server-side after a random duration in `[min, 2*min)`.
+const MIN_WATCH_TIMEOUT_SECS: f64 = 300.0;
+
+/// `int64(r.minWatchTimeout.Seconds() * (rand.Float64() + 1.0))`
+/// (reflector.go:525).
+fn watch_timeout_seconds() -> i64 {
+    watch_timeout_for(rand::random::<f64>())
+}
+
+fn watch_timeout_for(rand01: f64) -> i64 {
+    (MIN_WATCH_TIMEOUT_SECS * (rand01 + 1.0)) as i64
+}
+
+/// Append `allowWatchBookmarks=true&timeoutSeconds=N` (reflector.go:530-534).
+fn watch_options_path(path: &str, timeout_seconds: i64) -> String {
+    let sep = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{sep}allowWatchBookmarks=true&timeoutSeconds={timeout_seconds}")
+}
+
+#[cfg(test)]
+mod watch_options_tests {
+    use super::*;
+
+    #[test]
+    fn watch_options_path_adds_bookmarks_and_timeout() {
+        assert_eq!(
+            watch_options_path("/api/v1/pods", 400),
+            "/api/v1/pods?allowWatchBookmarks=true&timeoutSeconds=400"
+        );
+        assert_eq!(
+            watch_options_path("/api/v1/pods?labelSelector=a%3Db", 301),
+            "/api/v1/pods?labelSelector=a%3Db&allowWatchBookmarks=true&timeoutSeconds=301"
+        );
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct NeedsSpec {
+        #[allow(dead_code)]
+        spec: serde_json::Map<String, serde_json::Value>,
+    }
+
+    #[test]
+    fn metadata_only_bookmark_advances_rv_even_when_it_cannot_decode_into_t() {
+        // A bookmark carries only metadata.resourceVersion; `NeedsSpec` cannot
+        // decode from it, yet the version must still reach the reflector.
+        let bookmark = WatchEvent::Bookmark(serde_json::json!({
+            "kind": "Pod", "apiVersion": "v1",
+            "metadata": {"resourceVersion": "4711"}
+        }));
+        let (ev, rv) = map_production_event::<NeedsSpec>(bookmark)
+            .expect("a bookmark is not dropped")
+            .expect("a bookmark is not an error");
+        assert!(matches!(ev, WatchEvent::BookmarkResourceVersion(ref v) if v == "4711"));
+        assert_eq!(rv.as_deref(), Some("4711"));
+    }
+
+    #[test]
+    fn ordinary_events_still_decode_into_t() {
+        let added = WatchEvent::Added(serde_json::json!({
+            "metadata": {"resourceVersion": "5"}, "spec": {}
+        }));
+        let (ev, rv) = map_production_event::<NeedsSpec>(added).unwrap().unwrap();
+        assert!(matches!(ev, WatchEvent::Added(_)));
+        assert_eq!(rv.as_deref(), Some("5"));
+        // A real event that does not decode is an error, not silence.
+        let bad = WatchEvent::Modified(serde_json::json!({"metadata": {"resourceVersion": "6"}}));
+        assert!(map_production_event::<NeedsSpec>(bad).unwrap().is_err());
+    }
+
+    #[test]
+    fn watch_timeout_is_in_min_to_twice_min() {
+        assert_eq!(watch_timeout_for(0.0), 300);
+        assert_eq!(watch_timeout_for(0.999), 599);
+        let t = watch_timeout_seconds();
+        assert!((300..600).contains(&t));
     }
 }
 

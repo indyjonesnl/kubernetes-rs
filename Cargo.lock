@@ -2651,6 +2651,7 @@ dependencies = [
  "chrono",
  "futures",
  "kubernetes-rs-test-support",
+ "rand 0.9.4",
  "rcgen",
  "reqwest",
  "rustls",

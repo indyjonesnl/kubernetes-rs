@@ -39,6 +39,7 @@ mod coverage_qos;
 mod cri_translate_e2e;
 mod csi_fake;
 mod dirs_unit;
+mod dra_plugin_test;
 mod ephemeral_containers_test;
 mod etc_hosts_hostaliases_test;
 mod eviction_test;

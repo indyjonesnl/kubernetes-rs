@@ -34,6 +34,23 @@ pub mod v1 {
     tonic::include_proto!("runtime.v1");
 }
 
+/// `AuthConfig` fields marked `[debug_redact = true]` upstream (api.proto:1624-1631).
+/// prost cannot honour that option, so `Debug` is written by hand (build.rs skips
+/// the derive): a `{:?}` or tracing field of a `PullImageRequest` must not leak
+/// registry credentials.
+impl std::fmt::Debug for v1::AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("auth", &"[REDACTED]")
+            .field("server_address", &self.server_address)
+            .field("identity_token", &"[REDACTED]")
+            .field("registry_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 use v1::image_service_client::ImageServiceClient;
 use v1::runtime_service_client::RuntimeServiceClient;
 
@@ -114,6 +131,17 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
     }
 }
 
+/// gRPC max receive message size, 16 MiB. Port of `maxMsgSize` in
+/// staging/src/k8s.io/cri-client/pkg/utils.go:25-27, applied as
+/// `grpc.MaxCallRecvMsgSize(maxMsgSize)` in remote_runtime.go:98 and
+/// remote_image.go:66 (tonic's default decode limit is 4 MiB).
+pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
+
+/// `minConnectionTimeout` (cri-client remote_runtime.go:62). With cri-client's
+/// backoff (100ms..3s) below it, grpc-go's per-attempt dial deadline
+/// `max(MinConnectTimeout, backoffFor)` (clientconn.go:1257-1272) is always 5s.
+pub const MIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
@@ -154,7 +182,21 @@ impl CriClient {
 
         // The URI is a placeholder required by Endpoint; the connector below
         // ignores its authority and always dials the fixed socket path.
-        let endpoint = Endpoint::try_from("http://[::]:50051").map_err(CriError::Endpoint)?;
+        // `minConnectionTimeout` (cri-client remote_runtime.go:59-62,108-118,
+        // `connParams.MinConnectTimeout`): a dial attempt is abandoned after 5s.
+        // grpc-go's `Backoff.BaseDelay`/`MaxDelay` (100ms/3s) also pace the
+        // redial schedule between failed attempts; tonic has no counterpart (a
+        // lazy channel redials when the next RPC drives it), so that part of
+        // the reconnect behaviour is a known parity gap, not an equivalent.
+        //
+        // Scope of the guarantee: tonic applies `connect_timeout` to the
+        // connector (the unix-socket dial), whereas grpc-go's deadline spans
+        // the whole transport attempt including the HTTP/2 handshake. A
+        // runtime that accepts the socket but never completes the handshake
+        // is therefore not bounded by this timeout (known parity gap).
+        let endpoint = Endpoint::try_from("http://[::]:50051")
+            .map_err(CriError::Endpoint)?
+            .connect_timeout(MIN_CONNECTION_TIMEOUT);
 
         // Lazy connection: like bollard's `Docker` handle, the socket is dialed
         // on the first RPC, not here — so the kubelet can construct the runtime
@@ -169,8 +211,9 @@ impl CriClient {
         }));
 
         Ok(Self {
-            runtime: RuntimeServiceClient::new(channel.clone()),
-            image: ImageServiceClient::new(channel),
+            runtime: RuntimeServiceClient::new(channel.clone())
+                .max_decoding_message_size(MAX_MSG_SIZE),
+            image: ImageServiceClient::new(channel).max_decoding_message_size(MAX_MSG_SIZE),
             socket,
             timeout: DEFAULT_RUNTIME_REQUEST_TIMEOUT,
         })
@@ -212,6 +255,48 @@ impl CriClient {
                 source: Box::new(source),
             })?;
         Ok(response.into_inner())
+    }
+
+    /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
+    /// global configuration, e.g. its cgroup driver.
+    pub async fn runtime_config(&mut self) -> Result<v1::RuntimeConfigResponse> {
+        let response = self
+            .runtime
+            .runtime_config(with_deadline(
+                v1::RuntimeConfigRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "RuntimeConfig",
+                source: Box::new(source),
+            })?;
+        Ok(response.into_inner())
+    }
+
+    /// Port of `getCgroupDriverFromCRI` (cmd/kubelet/app/server.go:1371-1417):
+    /// ask the runtime for its cgroup driver, retrying 3 times with a 2s sleep
+    /// on transient errors. `Ok(None)` means the kubelet config's `cgroupDriver`
+    /// stays in force (runtime lacks `RuntimeConfig`, or reports no Linux
+    /// config); an unknown driver is an error.
+    pub async fn cgroup_driver_from_cri(&mut self) -> Result<Option<CgroupDriverName>> {
+        let mut last_err = None;
+        for _ in 0..3 {
+            match self.runtime_config().await {
+                Ok(cfg) => return cgroup_driver_from_config(&cfg),
+                Err(CriError::Rpc { source, .. })
+                    if source.code() == tonic::Code::Unimplemented =>
+                {
+                    // CRI implementation doesn't support RuntimeConfig: fall back.
+                    return Ok(None);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        Err(last_err.expect("loop ran"))
     }
 
     // ---- Image lifecycle (ImageService) ------------------------------------
@@ -767,6 +852,90 @@ impl CriClient {
         Ok(resp.into_inner().url)
     }
 
+    /// `PodSandboxStats` (cri-client remote_runtime.go:749-775).
+    pub async fn pod_sandbox_stats(
+        &mut self,
+        pod_sandbox_id: &str,
+    ) -> Result<Option<v1::PodSandboxStats>> {
+        let request = v1::PodSandboxStatsRequest {
+            pod_sandbox_id: pod_sandbox_id.to_string(),
+        };
+        let resp = self
+            .runtime
+            .pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "PodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `ListPodSandboxStats` (remote_runtime.go:777-795).
+    pub async fn list_pod_sandbox_stats(
+        &mut self,
+        filter: Option<v1::PodSandboxStatsFilter>,
+    ) -> Result<Vec<v1::PodSandboxStats>> {
+        let request = v1::ListPodSandboxStatsRequest { filter };
+        let resp = self
+            .runtime
+            .list_pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `UpdatePodSandboxResources` (remote_runtime.go:625-648).
+    pub async fn update_pod_sandbox_resources(
+        &mut self,
+        request: v1::UpdatePodSandboxResourcesRequest,
+    ) -> Result<v1::UpdatePodSandboxResourcesResponse> {
+        let resp = self
+            .runtime
+            .update_pod_sandbox_resources(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "UpdatePodSandboxResources",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner())
+    }
+
+    /// `ListMetricDescriptors` (remote_runtime.go:~730), under `r.timeout`.
+    pub async fn list_metric_descriptors(&mut self) -> Result<Vec<v1::MetricDescriptor>> {
+        let resp = self
+            .runtime
+            .list_metric_descriptors(with_deadline(
+                v1::ListMetricDescriptorsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListMetricDescriptors",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().descriptors)
+    }
+
+    /// `ListPodSandboxMetrics` (remote_runtime.go:~905), under `r.timeout`.
+    pub async fn list_pod_sandbox_metrics(&mut self) -> Result<Vec<v1::PodSandboxMetrics>> {
+        let resp = self
+            .runtime
+            .list_pod_sandbox_metrics(with_deadline(
+                v1::ListPodSandboxMetricsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxMetrics",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().pod_metrics)
+    }
+
     /// Prepare a `port-forward` session to a sandbox, returning its URL.
     pub async fn port_forward(&mut self, pod_sandbox_id: &str, ports: &[i32]) -> Result<String> {
         let request = v1::PortForwardRequest {
@@ -782,6 +951,41 @@ impl CriClient {
                 source: Box::new(source),
             })?;
         Ok(resp.into_inner().url)
+    }
+}
+
+/// The kubelet `cgroupDriver` values a runtime can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupDriverName {
+    Systemd,
+    Cgroupfs,
+}
+
+impl CgroupDriverName {
+    /// The `KubeletConfiguration.cgroupDriver` string.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Cgroupfs => "cgroupfs",
+        }
+    }
+}
+
+/// The mapping half of `getCgroupDriverFromCRI` (server.go:1396-1416).
+pub fn cgroup_driver_from_config(
+    cfg: &v1::RuntimeConfigResponse,
+) -> Result<Option<CgroupDriverName>> {
+    // A missing linux config must not default to systemd (server.go:1396-1399).
+    let Some(linux) = &cfg.linux else {
+        return Ok(None);
+    };
+    match v1::CgroupDriver::try_from(linux.cgroup_driver) {
+        Ok(v1::CgroupDriver::Systemd) => Ok(Some(CgroupDriverName::Systemd)),
+        Ok(v1::CgroupDriver::Cgroupfs) => Ok(Some(CgroupDriverName::Cgroupfs)),
+        Err(_) => Err(CriError::Invalid(format!(
+            "runtime returned an unknown cgroup driver {}",
+            linux.cgroup_driver
+        ))),
     }
 }
 
@@ -832,6 +1036,29 @@ mod tests {
         assert!(empty.annotations.is_empty());
     }
 
+    /// `debug_redact`: a `PullImageRequest` formatted with `{:?}` carries no
+    /// credential (api.proto:1624-1631).
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let req = v1::PullImageRequest {
+            auth: Some(v1::AuthConfig {
+                username: "alice".into(),
+                password: "hunter2".into(),
+                auth: "YWxpY2U6aHVudGVyMg==".into(),
+                server_address: "registry.example.com".into(),
+                identity_token: "idtok-secret".into(),
+                registry_token: "regtok-secret".into(),
+            }),
+            ..Default::default()
+        };
+        let s = format!("{req:?}");
+        for secret in ["hunter2", "YWxpY2U6", "idtok-secret", "regtok-secret"] {
+            assert!(!s.contains(secret), "{secret} leaked in {s}");
+        }
+        assert!(s.contains("alice") && s.contains("registry.example.com"));
+        assert!(s.contains("[REDACTED]"));
+    }
+
     #[test]
     fn strips_unix_scheme() {
         assert_eq!(
@@ -846,6 +1073,11 @@ mod tests {
             normalize_socket_path(Path::new("/run/bare.sock")),
             PathBuf::from("/run/bare.sock")
         );
+    }
+
+    #[test]
+    fn upstream_connection_timeout() {
+        assert_eq!(MIN_CONNECTION_TIMEOUT, Duration::from_secs(5));
     }
 
     #[test]
@@ -926,6 +1158,104 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fake.pod_cidrs(), vec!["10.244.0.0/24".to_string()]);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The thin wrappers go through `with_deadline` and map a runtime error to
+    /// `CriError::Rpc` naming the RPC (the fake leaves these `UNIMPLEMENTED`).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn thin_wrappers_map_errors() {
+        let dir = std::env::temp_dir().join(format!("cri-thin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut c = CriClient::connect(&sock).await.unwrap();
+        fn rpc<T>(r: Result<T>) -> &'static str {
+            match r {
+                Err(CriError::Rpc { rpc, source }) => {
+                    assert_eq!(source.code(), tonic::Code::Unimplemented);
+                    rpc
+                }
+                _ => panic!("expected an Rpc error"),
+            }
+        }
+        assert_eq!(rpc(c.pod_sandbox_stats("x").await), "PodSandboxStats");
+        assert_eq!(
+            rpc(c.list_pod_sandbox_stats(None).await),
+            "ListPodSandboxStats"
+        );
+        assert_eq!(
+            rpc(c.update_pod_sandbox_resources(Default::default()).await),
+            "UpdatePodSandboxResources"
+        );
+        assert_eq!(
+            rpc(c.list_metric_descriptors().await),
+            "ListMetricDescriptors"
+        );
+        assert_eq!(
+            rpc(c.list_pod_sandbox_metrics().await),
+            "ListPodSandboxMetrics"
+        );
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A >4 MiB ListImages response must decode (upstream raises the receive
+    /// limit to 16 MiB, cri-client/pkg/utils.go:25-27).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn accepts_response_larger_than_tonic_default() {
+        let dir = std::env::temp_dir().join(format!("cri-bigmsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        for i in 0..6 {
+            fake.add_image(&format!("{i}-{}", "x".repeat(1024 * 1024)));
+        }
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        let images = client.list_images().await.expect("large response decodes");
+        assert_eq!(images.len(), 6);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Port of the `getCgroupDriverFromCRI` mapping (server.go:1396-1416).
+    #[test]
+    fn cgroup_driver_mapping() {
+        let cfg = |d: i32| v1::RuntimeConfigResponse {
+            linux: Some(v1::LinuxRuntimeConfiguration { cgroup_driver: d }),
+        };
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Systemd as i32)).unwrap(),
+            Some(CgroupDriverName::Systemd)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Cgroupfs as i32)).unwrap(),
+            Some(CgroupDriverName::Cgroupfs)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&v1::RuntimeConfigResponse { linux: None }).unwrap(),
+            None
+        );
+        assert!(cgroup_driver_from_config(&cfg(42)).is_err());
+    }
+
+    /// A runtime without `RuntimeConfig` falls back to the kubelet config.
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn cgroup_driver_unimplemented_falls_back() {
+        let dir = std::env::temp_dir().join(format!("cri-cgdrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        assert_eq!(client.cgroup_driver_from_cri().await.unwrap(), None);
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

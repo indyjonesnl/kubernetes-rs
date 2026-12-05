@@ -1,0 +1,2171 @@
+[
+ {
+  "id": "cm_apply_wrong_apiversion",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v2",
+     "data": {
+      "a": "1"
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_wrong_kind",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": {
+      "a": "1"
+     },
+     "kind": "Secret",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_no_gvk",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "data": {
+      "a": "1"
+     },
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_unknown_field",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       },
+       "f:nope": {}
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": {
+      "a": "1"
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     },
+     "nope": "x"
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_unknown_nested_metadata_field",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       },
+       "f:metadata": {
+        "f:nope": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": {
+      "a": "1"
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "nope": 1,
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_with_managed_fields",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": {
+      "a": "1"
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_wrong_type_data",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {}
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": "not-a-map",
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_wrong_type_value",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:data": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "data": {
+      "a": 5
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_owner_references_keyed",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:ownerReferences": {
+         "k:{\"uid\":\"u-1\"}": {
+          ".": {},
+          "f:apiVersion": {},
+          "f:kind": {},
+          "f:name": {},
+          "f:uid": {}
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "ownerReferences": [
+       {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "p",
+        "uid": "u-1"
+       }
+      ],
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:ownerReferences": {
+         "k:{\"uid\":\"u-1\"}": {
+          ".": {},
+          "f:apiVersion": {},
+          "f:kind": {},
+          "f:name": {},
+          "f:uid": {}
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:ownerReferences": {
+         "k:{\"uid\":\"u-2\"}": {
+          ".": {},
+          "f:apiVersion": {},
+          "f:kind": {},
+          "f:name": {},
+          "f:uid": {}
+         }
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "ownerReferences": [
+       {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "p",
+        "uid": "u-1"
+       },
+       {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "q",
+        "uid": "u-2"
+       }
+      ],
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "cm_apply_owner_references_conflict",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:ownerReferences": {
+         "k:{\"uid\":\"u-1\"}": {
+          ".": {},
+          "f:apiVersion": {},
+          "f:kind": {},
+          "f:name": {},
+          "f:uid": {}
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "ConfigMap",
+     "metadata": {
+      "name": "c",
+      "ownerReferences": [
+       {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "p",
+        "uid": "u-1"
+       }
+      ],
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".metadata.ownerReferences[uid=\"u-1\"].name"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:ownerReferences": {
+         "k:{\"uid\":\"u-1\"}": {
+          ".": {},
+          "f:apiVersion": {},
+          "f:kind": {},
+          "f:name": {},
+          "f:uid": {}
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "dep_container_order_follows_apply",
+  "issue": "#5038",
+  "reason": "list merge order (typed/merge.go visitListItems) not ported",
+  "rust": {
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {
+           "k:{\"name\":\"c1\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           },
+           "k:{\"name\":\"c2\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           }
+          }
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {
+           "k:{\"name\":\"c1\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           },
+           "k:{\"name\":\"c2\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           }
+          }
+         }
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply"
+     }
+    ],
+    "object": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {
+      "name": "d",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "selector": {
+       "matchLabels": {
+        "app": "x"
+       }
+      },
+      "template": {
+       "metadata": {
+        "labels": {
+         "app": "x"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "i1",
+          "name": "c1"
+         },
+         {
+          "image": "i2",
+          "name": "c2"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "dep_unknown_spec_field",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:bogus": {},
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {
+           "k:{\"name\":\"c1\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           }
+          }
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {
+      "name": "d",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "bogus": 1,
+      "selector": {
+       "matchLabels": {
+        "app": "x"
+       }
+      },
+      "template": {
+       "metadata": {
+        "labels": {
+         "app": "x"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "i1",
+          "name": "c1"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "dep_wrong_type_replicas",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:replicas": {},
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {
+           "k:{\"name\":\"c1\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           }
+          }
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {
+      "name": "d",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "replicas": "two",
+      "selector": {
+       "matchLabels": {
+        "app": "x"
+       }
+      },
+      "template": {
+       "metadata": {
+        "labels": {
+         "app": "x"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "i1",
+          "name": "c1"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "dep_wrong_type_containers",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {}
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {
+      "name": "d",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "selector": {
+       "matchLabels": {
+        "app": "x"
+       }
+      },
+      "template": {
+       "metadata": {
+        "labels": {
+         "app": "x"
+        }
+       },
+       "spec": {
+        "containers": "c1"
+       }
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "dep_duplicate_container_keys",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "apps/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:selector": {},
+        "f:template": {
+         "f:metadata": {
+          "f:labels": {
+           "f:app": {}
+          }
+         },
+         "f:spec": {
+          "f:containers": {
+           "k:{\"name\":\"c1\"}": {
+            ".": {},
+            "f:image": {},
+            "f:name": {}
+           }
+          }
+         }
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "metadata": {
+      "name": "d",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "selector": {
+       "matchLabels": {
+        "app": "x"
+       }
+      },
+      "template": {
+       "metadata": {
+        "labels": {
+         "app": "x"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "i1",
+          "name": "c1"
+         },
+         {
+          "image": "again",
+          "name": "c1"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "pod_status_subresource",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "2": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:status": {
+        "f:phase": {},
+        "f:podIPs": {}
+       }
+      },
+      "manager": "kubelet",
+      "operation": "Apply",
+      "subresource": "status",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Pod",
+     "metadata": {
+      "name": "p",
+      "uid": "uid-1"
+     },
+     "status": {
+      "phase": "Running",
+      "podIPs": [
+       {
+        "ip": "10.0.0.1"
+       }
+      ]
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "svc_apply_create",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {},
+        "f:selector": {},
+        "f:type": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ],
+      "selector": {
+       "a": "b"
+      },
+      "type": "ClusterIP"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "svc_ports_keyed_port_protocol",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.ports"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "svc_ports_conflict_target_port",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.ports"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "svc_ports_name_key_less",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "ports": [
+       {
+        "port": 80
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.ports"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "svc_update_cluster_ip_by_apiserver",
+  "issue": "#5037",
+  "reason": "no typed schema for this core/v1 field; the name-driven table differs (ownerReferences atomic, Service ports keyed, Pod status lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:clusterIP": {},
+        "f:clusterIPs": {}
+       }
+      },
+      "manager": "apiserver",
+      "operation": "Update",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "clusterIP": "10.0.0.1",
+      "clusterIPs": [
+       "10.0.0.1"
+      ],
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "2": {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:ports": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:clusterIP": {},
+        "f:clusterIPs": {}
+       }
+      },
+      "manager": "apiserver",
+      "operation": "Update",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Service",
+     "metadata": {
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "clusterIP": "10.0.0.1",
+      "clusterIPs": [
+       "10.0.0.1"
+      ],
+      "ports": [
+       {
+        "port": 80,
+        "protocol": "TCP",
+        "targetPort": 8080
+       }
+      ]
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "crd_preserve_unknown_subtree",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:free": {
+         "f:a": {
+          "f:b": {}
+         },
+         "f:l": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "free": {
+       "a": {
+        "b": 1
+       },
+       "l": [
+        1,
+        2
+       ]
+      }
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:free": {
+         "f:a": {
+          "f:b": {}
+         },
+         "f:l": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:free": {
+         "f:a": {
+          "f:c": {}
+         }
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "free": {
+       "a": {
+        "b": 1,
+        "c": 2
+       },
+       "l": [
+        1,
+        2
+       ]
+      }
+     }
+    },
+    "ok": true
+   },
+   "2": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.free.a.b"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:free": {
+         "f:a": {
+          "f:b": {}
+         },
+         "f:l": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:free": {
+         "f:a": {
+          "f:c": {}
+         }
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "crd_unknown_field_pruned_schema",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:name": {},
+        "f:nope": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "name": "a",
+      "nope": 1
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "crd_wrong_type",
+  "issue": "#5035",
+  "reason": "apply does not run versionCheckManager / managedFields-must-be-nil / typed conversion of the applied config (internal/versioncheck.go:46, structuredmerge.go:111-131)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:count": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "count": "x"
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "deduced_apply_create",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:a": {},
+        "f:b": {
+         "f:c": {}
+        },
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": 1,
+      "b": {
+       "c": "d"
+      },
+      "l": [
+       1,
+       2
+      ]
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "deduced_conflict_scalar",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": 1
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.a"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "deduced_nested_struct_granular",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:c": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "b": {
+       "c": "d"
+      }
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:c": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:e": {}
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "b": {
+       "c": "d",
+       "e": "f"
+      }
+     }
+    },
+    "ok": true
+   },
+   "2": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.b.c"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:c": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:e": {}
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "deduced_lists_are_atomic",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "l": [
+       1,
+       2
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "l": [
+       1,
+       2
+      ]
+     }
+    },
+    "ok": true
+   },
+   "2": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.l"
+      ],
+      [
+       "m2",
+       ".spec.l"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "deduced_list_of_maps_atomic",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "l": [
+       {
+        "name": "a",
+        "v": 1
+       }
+      ]
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.l"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:l": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ },
+ {
+  "id": "deduced_drop_field",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:a": {},
+        "f:b": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": 1,
+      "b": 2
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:a": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": 1
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "deduced_update_and_apply",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "3": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {
+         "f:c": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        ".": {},
+        "f:a": {}
+       }
+      },
+      "manager": "u1",
+      "operation": "Update",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {}
+       }
+      },
+      "manager": "u2",
+      "operation": "Update",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": 1,
+      "b": {
+       "c": 2
+      }
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "deduced_null_value",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:b": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "a": null,
+      "b": 1
+     }
+    },
+    "ok": true
+   }
+  }
+ },
+ {
+  "id": "deduced_number_kinds",
+  "issue": "#5039",
+  "reason": "schemaless CRD / preserveUnknownFields: NewDeducedTypeConverter semantics not used (undeclared children, null, 1==1.0, atomic lists)",
+  "rust": {
+   "0": {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:f": {},
+        "f:i": {},
+        "f:s": {},
+        "f:t": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "f": 1.5,
+      "i": 1,
+      "s": "x",
+      "t": true
+     }
+    },
+    "ok": true
+   },
+   "1": {
+    "err": {
+     "conflicts": [
+      [
+       "m1",
+       ".spec.i"
+      ]
+     ]
+    },
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:f": {},
+        "f:i": {},
+        "f:s": {},
+        "f:t": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  }
+ }
+]

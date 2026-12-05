@@ -388,7 +388,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut replicasets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut replicasets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ReplicaSet"),
+    )?;
 
     // Get the store revision for the list; never "0"/"" so informers can watch.
     let resource_version =
@@ -475,7 +479,11 @@ pub async fn list_all_replicasets(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut replicasets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut replicasets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ReplicaSet"),
+    )?;
 
     // Get the store revision for the list; never "0"/"" so informers can watch.
     let resource_version =

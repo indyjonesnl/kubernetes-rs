@@ -25,6 +25,7 @@ mod edit_editor_tests;
 mod exec_attach_portforward_tests;
 mod info_commands_tests;
 mod kc_unit;
+mod label_wiring;
 mod mock_client_example;
 mod plugin_handler;
 mod printers;

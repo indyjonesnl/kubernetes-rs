@@ -590,9 +590,18 @@ mod metrics {
     /// `legacyregistry.MustRegister` (metrics.go:96-98), done once.
     pub fn register() {
         REGISTER.call_once(|| {
-            let _ = prometheus::register(Box::new(STARTS.clone()));
-            let _ = prometheus::register(Box::new(LATENCIES.clone()));
-            let _ = prometheus::register(Box::new(FAILURES.clone()));
+            let _ = kubernetes_rs_common::observability::register_vec(
+                prometheus::default_registry(),
+                &*STARTS,
+            );
+            let _ = kubernetes_rs_common::observability::register_vec(
+                prometheus::default_registry(),
+                &*LATENCIES,
+            );
+            let _ = kubernetes_rs_common::observability::register_vec(
+                prometheus::default_registry(),
+                &*FAILURES,
+            );
         });
     }
 

@@ -1,0 +1,2336 @@
+[
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/allow-viewer",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/noop-no-binding",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/deny-verb",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/version-ignored",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/namespace",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/subresource-denied",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/subresource-allowed",
+  "reason": "RBAC: allowed by RoleBinding \"logs-b/ns1\" of Role \"logs\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/subresource-other-ns",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/subresource-wrong",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/subresource-none-vs-logrule",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/name-allowed",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"named-b\" of ClusterRole \"named\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/name-other",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/name-none",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/name-scale-sub",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"named-b\" of ClusterRole \"named\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/group-member",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"named-b\" of ClusterRole \"named\" to Group \"devs\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/group-only",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"named-b\" of ClusterRole \"named\" to Group \"devs\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/user-empty-groups-empty",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/user-empty-string",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/uid-extra",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/nonresource-allowed",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"healthz-b\" of ClusterRole \"healthz\" to Group \"ops\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/nonresource-prefix",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"healthz-b\" of ClusterRole \"healthz\" to Group \"ops\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/nonresource-denied",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/nonresource-other-path",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/nonresource-no-path",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.nonResourceAttributes",
+     "message": "Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.nonResourceAttributes: Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/both-attrs",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes",
+     "message": "Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes: Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/neither-attrs",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes",
+     "message": "Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+     "type": "FieldValueInvalid"
+    },
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: [spec.resourceAttributes: Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified, spec.user: Invalid value: \"\": at least one of user or group must be specified]",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/empty-spec",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/star-everything",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"all-b\" of ClusterRole \"all\" to User \"root\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/star-nonresource",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/serviceaccount",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"sa-b\" of ClusterRole \"sa-pods\" to ServiceAccount \"app/ns1\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/serviceaccount-other-ns",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sa-group",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/missing-role",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"name\":\"x\"}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"name\":\"x\"}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/metadata-name",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/metadata-namespace",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/metadata-uid-wiped",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/metadata-deletion-wiped",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"resourceVersion\":\"5\"}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"resourceVersion\":\"5\"}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/metadata-resource-version",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"annotations\":{\"a\":\"b\"}}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"annotations\":{\"a\":\"b\"}}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/metadata-annotations",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"labels\":{\"a\":\"b\"}}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"labels\":{\"a\":\"b\"}}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/metadata-labels",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"generateName\":\"x-\"}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"generateName\":\"x-\"}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/metadata-generate-name",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/verb-empty",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/verb-star",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/resource-empty",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/status-ignored",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/status-allowed-preset",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-label-raw-ok",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "sar/sel-label-raw-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "sar/sel-label-raw-bad-op",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.labelSelector.requirements",
+     "message": "Required value: when spec.resourceAttributes.labelSelector is specified, requirements or rawSelector is required",
+     "type": "FieldValueRequired"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.labelSelector.requirements: Required value: when spec.resourceAttributes.labelSelector is specified, requirements or rawSelector is required",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-label-raw-empty",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-label-req-ok",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-label-req-exists",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "sar/sel-label-req-bad-op",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.labelSelector.requirements[0].values",
+     "message": "Required value: must be specified when `operator` is 'In' or 'NotIn'",
+     "type": "FieldValueRequired"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.labelSelector.requirements[0].values: Required value: must be specified when `operator` is 'In' or 'NotIn'",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-label-req-in-noval",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.labelSelector.requirements[0].key",
+     "message": "Invalid value: \"!!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.labelSelector.requirements[0].key: Invalid value: \"!!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-label-req-bad-key",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector partially ignored due to parse error",
+  "id": "sar/sel-label-req-mixed",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.labelSelector.rawSelector",
+     "message": "Invalid value: \"a=b\": may not specified at the same time as requirements",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.labelSelector.rawSelector: Invalid value: \"a=b\": may not specified at the same time as requirements",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-label-both",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.labelSelector.rawSelector",
+     "message": "Invalid value: \"a==b==\": may not specified at the same time as requirements",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.labelSelector.rawSelector: Invalid value: \"a==b==\": may not specified at the same time as requirements",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-label-raw-bad-req-ok",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-field-raw-ok",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error",
+  "id": "sar/sel-field-raw-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-field-raw-neq",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-field-req-in",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "sar/sel-field-req-notin",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error",
+  "id": "sar/sel-field-req-in-two",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.fieldSelector.requirements[0].values",
+     "message": "Required value: must be specified when `operator` is 'In' or 'NotIn'",
+     "type": "FieldValueRequired"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.fieldSelector.requirements[0].values: Required value: must be specified when `operator` is 'In' or 'NotIn'",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-field-req-in-none",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error",
+  "id": "sar/sel-field-req-exists",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error",
+  "id": "sar/sel-field-req-bad-op",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector partially ignored due to parse error",
+  "id": "sar/sel-field-req-mixed",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.fieldSelector.requirements[0].key",
+     "message": "Required value: must be specified",
+     "type": "FieldValueRequired"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.fieldSelector.requirements[0].key: Required value: must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "sar/sel-field-req-empty-key",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error; spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "sar/sel-both-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "lsar/ok",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "lsar/md-ns-missing",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "lsar/md-ns-mismatch",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"ns2\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"ns2\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/attr-ns-mismatch",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/attr-ns-missing",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"ns1\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"ns1\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/no-path-ns",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "lsar/path-ns-differs",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.nonResourceAttributes",
+     "message": "Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: disallowed on this kind of request",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.nonResourceAttributes: Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: disallowed on this kind of request",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/nonresource",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.nonResourceAttributes",
+     "message": "Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes",
+     "type": "FieldValueInvalid"
+    },
+    {
+     "field": "spec.nonResourceAttributes",
+     "message": "Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: disallowed on this kind of request",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: [spec.nonResourceAttributes: Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes, spec.nonResourceAttributes: Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: disallowed on this kind of request]",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/both",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes",
+     "message": "Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes: Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/neither",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "lsar/subresource",
+  "reason": "RBAC: allowed by RoleBinding \"logs-b/ns1\" of Role \"logs\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "lsar/subresource-denied",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/no-user",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "lsar/md-uid-wiped",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"namespace\":\"ns1\",\"labels\":{\"a\":\"b\"}}: must be empty except for namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"namespace\":\"ns1\",\"labels\":{\"a\":\"b\"}}: must be empty except for namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/md-labels",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"name\":\"x\",\"namespace\":\"ns1\"}: must be empty except for namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"name\":\"x\",\"namespace\":\"ns1\"}: must be empty except for namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "lsar/md-name",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "lsar/selector-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/allow",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/noop",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/deny-verb",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/subresource",
+  "reason": "RBAC: allowed by RoleBinding \"logs-b/ns1\" of Role \"logs\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/subresource-denied",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/group-caller",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"named-b\" of ClusterRole \"named\" to Group \"devs\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/nonresource",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"healthz-b\" of ClusterRole \"healthz\" to Group \"ops\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/nonresource-denied",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.nonResourceAttributes",
+     "message": "Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.nonResourceAttributes: Invalid value: {\"Path\":\"/healthz\",\"Verb\":\"get\"}: cannot be specified in combination with resourceAttributes",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "ssar/both",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes",
+     "message": "Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes: Invalid value: null: exactly one of nonResourceAttributes or resourceAttributes must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "ssar/neither",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/metadata-namespace-cleared",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "metadata",
+     "message": "Invalid value: {\"name\":\"x\"}: must be empty",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: metadata: Invalid value: {\"name\":\"x\"}: must be empty",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "ssar/metadata-name",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/spec-user-ignored",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/spec-user-field",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/sa-caller",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"sa-b\" of ClusterRole \"sa-pods\" to ServiceAccount \"app/ns1\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.labelSelector ignored due to parse error",
+  "id": "ssar/selector-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector ignored due to parse error",
+  "id": "ssar/selector-field-bad",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "spec.resourceAttributes.fieldSelector partially ignored due to parse error",
+  "id": "ssar/selector-partial",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"viewer-b\" of ClusterRole \"viewer\" to User \"alice\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "ssar/missing-role",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-0",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-1",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-2",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-3",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-4",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-5",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-6",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-7",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-8",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-9",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-10",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-11",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-12",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-13",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-14",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-15",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-16",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-17",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-18",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-19",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-20",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-21",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-22",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-23",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-24",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-25",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-26",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-27",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-28",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-29",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-30",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"ns1\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"ns1\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-31",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-32",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-33",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-34",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-35",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-36",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-37",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "rand-38",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-39",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-40",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-41",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-42",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-43",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-44",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-45",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-46",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-47",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-48",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-49",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-50",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-51",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-52",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-53",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "rand-54",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-55",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-56",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-57",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-58",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-59",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"all-b\" of ClusterRole \"all\" to User \"root\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-60",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-61",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-62",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "rand-63",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-64",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-65",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-66",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-67",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-68",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-69",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-70",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-71",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-72",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-73",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-74",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-75",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-76",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-77",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-78",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "rand-79",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-80",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-81",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-82",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-83",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-84",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-85",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-86",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-87",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-88",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-89",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-90",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-91",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-92",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-93",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-94",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "code": 400,
+   "message": "the namespace of the provided object does not match the namespace sent on the request",
+   "reason": "BadRequest"
+  },
+  "evaluationError": "",
+  "id": "rand-95",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-96",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-97",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-98",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-99",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-100",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-101",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-102",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-103",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-104",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-105",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-106",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-107",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-108",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-109",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.user: Invalid value: \"\": at least one of user or group must be specified",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-110",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-111",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-112",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-113",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-114",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-115",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-116",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-117",
+  "reason": ""
+ },
+ {
+  "allowed": true,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-118",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"all-b\" of ClusterRole \"all\" to User \"root\""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-119",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-120",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-121",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-122",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-123",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"ghost\" not found"
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-124",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-125",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-126",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-127",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-128",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-129",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-130",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-131",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-132",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-133",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-134",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-135",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"ns1\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: spec.resourceAttributes.namespace: Invalid value: \"ns1\": must match metadata.namespace",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-136",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-137",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-138",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-139",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-140",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-141",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-142",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "error": {
+   "causes": [
+    {
+     "field": "spec.user",
+     "message": "Invalid value: \"\": at least one of user or group must be specified",
+     "type": "FieldValueInvalid"
+    },
+    {
+     "field": "spec.resourceAttributes.namespace",
+     "message": "Invalid value: \"ns1\": must match metadata.namespace",
+     "type": "FieldValueInvalid"
+    }
+   ],
+   "code": 422,
+   "message": ".authorization.k8s.io \"\" is invalid: [spec.user: Invalid value: \"\": at least one of user or group must be specified, spec.resourceAttributes.namespace: Invalid value: \"ns1\": must match metadata.namespace]",
+   "reason": "Invalid"
+  },
+  "evaluationError": "",
+  "id": "rand-143",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-144",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-145",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-146",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-147",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-148",
+  "reason": ""
+ },
+ {
+  "allowed": false,
+  "denied": false,
+  "evaluationError": "",
+  "id": "rand-149",
+  "reason": ""
+ }
+]

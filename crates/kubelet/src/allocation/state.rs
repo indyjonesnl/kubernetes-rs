@@ -182,7 +182,7 @@ const TMP_PREFIX: &str = ".";
 const KEY_MAX_LENGTH: usize = 250;
 
 /// `store.ValidateKey`.
-fn validate_key(key: &str) -> Result<(), StateError> {
+pub(crate) fn validate_key(key: &str) -> Result<(), StateError> {
     let ok = !key.is_empty()
         && key.len() <= KEY_MAX_LENGTH
         && key

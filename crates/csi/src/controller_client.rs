@@ -49,6 +49,10 @@ pub const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// it passes to `rpc.ProbeForever`.
 pub const DEFAULT_ATTACHER_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// external-attacher `csiTimeout = time.Second` ("Default timeout of short CSI
+/// calls like GetPluginInfo"): the context `rpc.GetDriverName` runs under.
+pub const ATTACHER_DRIVER_NAME_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// `controller.ProvisioningState` (sig-storage-lib-external-provisioner).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProvisioningState {
@@ -208,6 +212,9 @@ pub fn check_driver_capabilities(
 pub struct CsiControllerClient {
     endpoint: PathBuf,
     timeout: Duration,
+    /// Own timeout for `GetPluginInfo`; unset means `timeout` (external-provisioner
+    /// passes `--timeout` to `GetDriverName`, external-attacher uses `csiTimeout`).
+    driver_name_timeout: Option<Duration>,
 }
 
 impl CsiControllerClient {
@@ -215,7 +222,15 @@ impl CsiControllerClient {
         Self {
             endpoint: endpoint.into(),
             timeout: DEFAULT_OPERATION_TIMEOUT,
+            driver_name_timeout: None,
         }
+    }
+
+    /// Separate timeout for `GetDriverName` ([`ATTACHER_DRIVER_NAME_TIMEOUT`]
+    /// for the attacher).
+    pub fn with_driver_name_timeout(mut self, timeout: Duration) -> Self {
+        self.driver_name_timeout = Some(timeout);
+        self
     }
 
     /// Per-operation timeout (`--timeout`, default [`DEFAULT_OPERATION_TIMEOUT`]).
@@ -246,7 +261,15 @@ impl CsiControllerClient {
         &self,
         fut: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
     ) -> Result<T, ControllerError> {
-        match tokio::time::timeout(self.timeout, fut).await {
+        self.call_within(self.timeout, fut).await
+    }
+
+    async fn call_within<T>(
+        &self,
+        timeout: Duration,
+        fut: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+    ) -> Result<T, ControllerError> {
+        match tokio::time::timeout(timeout, fut).await {
             Ok(r) => r
                 .map(|r| r.into_inner())
                 .map_err(|s| ControllerError::Grpc(Box::new(s))),
@@ -261,7 +284,10 @@ impl CsiControllerClient {
     /// attacher name before sending controller RPCs. An empty name is an error.
     pub async fn get_driver_name(&self) -> Result<String, ControllerError> {
         let resp = self
-            .call(IdentityClient::new(self.channel()?).get_plugin_info(GetPluginInfoRequest {}))
+            .call_within(
+                self.driver_name_timeout.unwrap_or(self.timeout),
+                IdentityClient::new(self.channel()?).get_plugin_info(GetPluginInfoRequest {}),
+            )
             .await?;
         if resp.name.is_empty() {
             return Err(ControllerError::InvalidResponse(

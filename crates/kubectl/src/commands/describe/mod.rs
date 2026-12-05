@@ -7,7 +7,7 @@ pub mod workloads;
 
 use anyhow::Result;
 use chrono::Utc;
-use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::{Deployment, Namespace, Node, Pod, Service};
 
 /// `DescriberSettings` (describe.go): `--show-events` (default true) and
@@ -106,13 +106,10 @@ pub async fn execute_enhanced_with_settings(
     }
 }
 
-// Helper to convert GetError to anyhow::Error
-pub fn map_get_error(err: GetError) -> anyhow::Error {
-    match err {
-        GetError::NotFound(_) => anyhow::anyhow!("Resource not found"),
-        GetError::Other(e) => e,
-    }
-}
+// Helper to convert GetError to anyhow::Error. The typed status renders as
+// `Error from server (<reason>): <message>` instead of the legacy
+// "Resource not found" string.
+pub use crate::ops::map_get_error;
 
 pub fn format_duration(duration: chrono::Duration) -> String {
     let days = duration.num_days();

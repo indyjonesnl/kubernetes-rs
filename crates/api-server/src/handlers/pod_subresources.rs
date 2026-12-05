@@ -14,7 +14,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{ws::WebSocketUpgrade, Path, Query, Request, State},
+    extract::{ws::WebSocketUpgrade, Path, Request, State},
     http::{header, StatusCode, Uri},
     response::{IntoResponse, Response},
     Extension,
@@ -28,33 +28,6 @@ use kubernetes_rs_storage::Storage;
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::{debug, info};
-
-/// Simple percent-decoding for URL query parameters
-fn percent_decode_str(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let hi = chars.next().unwrap_or(b'0');
-            let lo = chars.next().unwrap_or(b'0');
-            let hex = [hi, lo];
-            if let Ok(s) = std::str::from_utf8(&hex) {
-                if let Ok(val) = u8::from_str_radix(s, 16) {
-                    result.push(val as char);
-                    continue;
-                }
-            }
-            result.push('%');
-            result.push(hi as char);
-            result.push(lo as char);
-        } else if b == b'+' {
-            result.push(' ');
-        } else {
-            result.push(b as char);
-        }
-    }
-    result
-}
 
 #[derive(Debug, Deserialize)]
 pub struct ExecQuery {
@@ -93,18 +66,33 @@ pub fn parse_exec_query(raw_query: &str) -> ExecQuery {
     let mut stdout = false;
     let mut stderr = false;
     let mut tty = false;
-    for pair in raw_query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            let value = percent_decode_str(value);
-            match key {
-                "command" => command.push(value),
-                "container" => container = Some(value),
-                "stdin" => stdin = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "stdout" => stdout = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "stderr" => stderr = kubernetes_rs_common::query::k8s_query_bool(&value),
-                "tty" => tty = kubernetes_rs_common::query::k8s_query_bool(&value),
-                _ => {}
+    // `Convert_Slice_string_To_bool` (apimachinery runtime/conversion.go:83-95)
+    // reads only the FIRST value of a repeated key, so a later duplicate
+    // never overrides it. Same for `container` (`Convert_Slice_string_To_string`).
+    let mut seen = [false; 5];
+    let mut first = |slot: usize, flag: &mut bool, value: &str| {
+        if !seen[slot] {
+            seen[slot] = true;
+            *flag = kubernetes_rs_common::query::k8s_query_bool(value);
+        }
+    };
+    // Go's `url.ParseQuery`: keys AND values are decoded and a bare key
+    // (`?stdin`) is the key with an empty value, which the bool conversion
+    // reads as true.
+    for (key, value) in url::form_urlencoded::parse(raw_query.as_bytes()) {
+        let value = value.into_owned();
+        match key.as_ref() {
+            "command" => command.push(value),
+            "container" => {
+                if container.is_none() {
+                    container = Some(value);
+                }
             }
+            "stdin" => first(0, &mut stdin, &value),
+            "stdout" => first(1, &mut stdout, &value),
+            "stderr" => first(2, &mut stderr, &value),
+            "tty" => first(3, &mut tty, &value),
+            _ => {}
         }
     }
     ExecQuery {
@@ -115,24 +103,6 @@ pub fn parse_exec_query(raw_query: &str) -> ExecQuery {
         stderr,
         tty,
     }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AttachQuery {
-    /// Container to attach to
-    pub container: Option<String>,
-    /// Redirect stdin
-    #[serde(default)]
-    pub stdin: bool,
-    /// Redirect stdout
-    #[serde(default)]
-    pub stdout: bool,
-    /// Redirect stderr
-    #[serde(default)]
-    pub stderr: bool,
-    /// Use TTY
-    #[serde(default)]
-    pub tty: bool,
 }
 
 /// GET /api/v1/namespaces/{namespace}/pods/{name}/log
@@ -329,16 +299,9 @@ pub async fn get_logs(
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
 
-    // Resolve container name (default to first container).
-    let container = if let Some(c) = container_name {
-        c
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
+    // `LogLocation`: the container, if given, must be valid; a single-container
+    // pod defaults (pkg/registry/core/pod/strategy.go:606-611 `validateContainer`).
+    let container = validate_container(container_name.as_deref().unwrap_or(""), &pod)?;
 
     // Require spec.nodeName — upstream returns 400 when the pod is unscheduled.
     let node_name = pod
@@ -713,8 +676,8 @@ pub(crate) fn reject_connect_dry_run(raw_query: &str) -> Result<()> {
 /// Port of `streamParams` (`pkg/registry/core/pod/strategy.go:688-724`):
 /// `stdin/stdout/stderr/tty` become `input/output/error/tty=1` when set
 /// (`pkg/apis/core/types.go:6724-6730`), `command` repeats per element (exec
-/// only). Used only when a mutating webhook changed the options, so an
-/// unmutated request keeps forwarding the client's raw query.
+/// only). Always used to build the kubelet query (`ExecLocation` /
+/// `AttachLocation`, strategy.go:785, :820).
 fn stream_query_from_options(options: &serde_json::Value, with_command: bool) -> String {
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
     for (field, param) in [
@@ -800,10 +763,7 @@ pub async fn run_connect_admission(
             )
             .await?;
         if let AdmissionResponse::Deny(reason) = mutating {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(mutated.unwrap_or(options))
     })
@@ -823,15 +783,58 @@ pub async fn run_connect_admission(
             )
             .await?
         {
-            return Err(Error::Forbidden(format!(
-                "admission webhook denied the request: {}",
-                reason
-            )));
+            return Err(Error::Forbidden(reason));
         }
         Ok(())
     })
     .await?;
     Ok(options)
+}
+
+/// Port of `validateContainer` (pkg/registry/core/pod/strategy.go:833-856) and
+/// `podHasContainerWithName` (:673). An empty `container` defaults to the only
+/// container; otherwise the name must match an init, regular or ephemeral
+/// container (`podutil.AllFeatureEnabledContainers`, visited in that order).
+pub(crate) fn validate_container(
+    container: &str,
+    pod: &kubernetes_rs_common::resources::Pod,
+) -> Result<String> {
+    let spec = pod.spec.as_ref();
+    let regular = spec.map(|s| s.containers.as_slice()).unwrap_or(&[]);
+    let names = || -> Vec<&str> {
+        let mut v: Vec<&str> = Vec::new();
+        if let Some(s) = spec {
+            v.extend(s.init_containers.iter().flatten().map(|c| c.name.as_str()));
+            v.extend(s.containers.iter().map(|c| c.name.as_str()));
+            v.extend(
+                s.ephemeral_containers
+                    .iter()
+                    .flatten()
+                    .map(|c| c.name.as_str()),
+            );
+        }
+        v
+    };
+    let pod_name = pod.metadata.name.as_str();
+    if container.is_empty() {
+        match regular.len() {
+            1 => Ok(regular[0].name.clone()),
+            0 => Err(Error::BadRequest(format!(
+                "a container name must be specified for pod {pod_name}"
+            ))),
+            _ => Err(Error::BadRequest(format!(
+                // Go formats a []string with %s as `[a b c]`.
+                "a container name must be specified for pod {pod_name}, choose one of: [{}]",
+                names().join(" ")
+            ))),
+        }
+    } else if names().contains(&container) {
+        Ok(container.to_string())
+    } else {
+        Err(Error::BadRequest(format!(
+            "container {container} is not valid for pod {pod_name}"
+        )))
+    }
 }
 
 /// GET/POST /api/v1/namespaces/{namespace}/pods/{name}/exec
@@ -895,20 +898,23 @@ pub async fn exec(
         &webhook_user_info,
     )
     .await?;
-    // `connecter.Connect` consumes the MUTATED opts (rest.go:204-216): when a
-    // webhook changed them, rebuild the kubelet query via `streamParams`.
-    let (raw_query, query_container) = if admitted != exec_options {
-        (
-            stream_query_from_options(&admitted, true),
-            options_container(&admitted),
-        )
-    } else {
-        (raw_query, query.container.clone())
-    };
+    // `connecter.Connect` consumes the (possibly MUTATED) opts (rest.go:204-216)
+    // and `ExecLocation` always rebuilds the kubelet query from them via
+    // `streamParams` (strategy.go:785): `input/output/error/tty=1` and one
+    // `command` per element, never the client's raw query. The kubelet's
+    // `remotecommand.NewOptions` only accepts the exact value "1".
+    let (raw_query, query_container) = (
+        stream_query_from_options(&admitted, true),
+        options_container(&admitted),
+    );
 
     // Fetch the pod and require spec.nodeName (upstream: 400 if unset).
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
+
+    // `streamLocation` validates the container before checking the node
+    // (strategy.go:765-770), so a bad container name wins over "no host".
+    let container_name = validate_container(query_container.as_deref().unwrap_or(""), &pod)?;
 
     let node_name = pod
         .spec
@@ -922,17 +928,6 @@ pub async fn exec(
             ))
         })?
         .to_string();
-
-    // Resolve the container name (default to first container).
-    let container_name = if let Some(container) = query_container {
-        container
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
 
     // Fetch the node and resolve kubelet connection parameters.
     let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, &node_name);
@@ -967,12 +962,13 @@ pub async fn attach(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
-    Query(query): Query<AttachQuery>,
     req: Request,
 ) -> Result<Response> {
     info!("Attaching to pod {}/{}", namespace, name);
 
     let raw_query = req.uri().query().unwrap_or("").to_string();
+    // `PodAttachOptions` come from the same query conversion as exec.
+    let query = parse_exec_query(&raw_query);
 
     // Save user info for webhook check before auth moves ownership
     let webhook_user_info = kubernetes_rs_common::admission::UserInfo {
@@ -1017,19 +1013,20 @@ pub async fn attach(
         &webhook_user_info,
     )
     .await?;
-    // `connecter.Connect` consumes the MUTATED opts (rest.go:204-216).
-    let (raw_query, query_container) = if admitted != attach_options {
-        (
-            stream_query_from_options(&admitted, false),
-            options_container(&admitted),
-        )
-    } else {
-        (raw_query, query.container.clone())
-    };
+    // `AttachLocation` rebuilds the kubelet query via `streamParams`
+    // (strategy.go:820), from the possibly mutated opts (rest.go:204-216).
+    let (raw_query, query_container) = (
+        stream_query_from_options(&admitted, false),
+        options_container(&admitted),
+    );
 
     // Fetch the pod and require spec.nodeName (upstream: 400 if unset).
     let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &name);
     let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
+
+    // `streamLocation` validates the container before checking the node
+    // (strategy.go:765-770), so a bad container name wins over "no host".
+    let container_name = validate_container(query_container.as_deref().unwrap_or(""), &pod)?;
 
     let node_name = pod
         .spec
@@ -1043,17 +1040,6 @@ pub async fn attach(
             ))
         })?
         .to_string();
-
-    // Resolve the container name (default to first container).
-    let container_name = if let Some(container) = query_container {
-        container
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.containers.first())
-            .map(|c| c.name.clone())
-            .ok_or_else(|| Error::InvalidResource("Pod has no containers".to_string()))?
-    };
 
     // Fetch the node and resolve kubelet connection parameters.
     let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, &node_name);
@@ -1446,5 +1432,124 @@ mod portforward_tunnel_dispatch_tests {
         spdy.insert("connection", "Upgrade".parse().unwrap());
         spdy.insert("upgrade", "SPDY/3.1".parse().unwrap());
         assert!(!should_tunnel_portforward(&spdy));
+    }
+}
+
+#[cfg(test)]
+mod validate_container_tests {
+    use super::*;
+    use kubernetes_rs_common::resources::{Container, EphemeralContainer, Pod, PodSpec};
+
+    fn pod(init: &[&str], regular: &[&str], eph: &[&str]) -> Pod {
+        let c = |n: &&str| Container {
+            name: n.to_string(),
+            ..Default::default()
+        };
+        Pod::new(
+            "p",
+            PodSpec {
+                init_containers: (!init.is_empty()).then(|| init.iter().map(c).collect()),
+                containers: regular.iter().map(c).collect(),
+                ephemeral_containers: (!eph.is_empty()).then(|| {
+                    eph.iter()
+                        .map(|n| EphemeralContainer {
+                            name: n.to_string(),
+                            ..Default::default()
+                        })
+                        .collect()
+                }),
+                ..Default::default()
+            },
+        )
+    }
+
+    // pkg/registry/core/pod/strategy.go validateContainer cases.
+    #[test]
+    fn single_container_defaults() {
+        assert_eq!(validate_container("", &pod(&[], &["a"], &[])).unwrap(), "a");
+    }
+
+    #[test]
+    fn no_containers_requires_name() {
+        let e = validate_container("", &pod(&[], &[], &[])).unwrap_err();
+        assert!(e
+            .to_string()
+            .contains("a container name must be specified for pod p"));
+        assert!(matches!(e, Error::BadRequest(_)));
+    }
+
+    #[test]
+    fn many_containers_list_all_kinds_in_order() {
+        let e = validate_container("", &pod(&["i"], &["a", "b"], &["e"])).unwrap_err();
+        let Error::BadRequest(m) = e else { panic!() };
+        assert_eq!(
+            m,
+            "a container name must be specified for pod p, choose one of: [i a b e]"
+        );
+    }
+
+    #[test]
+    fn named_container_must_exist_including_init_and_ephemeral() {
+        let p = pod(&["i"], &["a", "b"], &["e"]);
+        for n in ["i", "a", "e"] {
+            assert_eq!(validate_container(n, &p).unwrap(), n);
+        }
+        let Error::BadRequest(m) = validate_container("zz", &p).unwrap_err() else {
+            panic!()
+        };
+        assert_eq!(m, "container zz is not valid for pod p");
+    }
+}
+
+#[cfg(test)]
+mod stream_query_tests {
+    use super::*;
+
+    /// `streamParams` (strategy.go:685-724): the kubelet query carries only
+    /// `input/output/error/tty=1` and one `command` per element, whatever
+    /// spelling the client used (`stdout=true` -> `output=1`).
+    /// `Convert_Slice_string_To_bool` reads the first value only.
+    #[test]
+    fn stream_options_use_first_repeated_value() {
+        let q = parse_exec_query(
+            "stdin=0&stdin=1&stdout=1&stdout=0&stderr=false&stderr=1&tty=0&tty=1&container=a&container=b",
+        );
+        assert!(!q.stdin);
+        assert!(q.stdout);
+        assert!(!q.stderr);
+        assert!(!q.tty);
+        assert_eq!(q.container.as_deref(), Some("a"));
+    }
+
+    /// Go's `url.ParseQuery`: a bare key is the key with an empty value
+    /// (true for the bool conversion) and keys are percent-decoded.
+    #[test]
+    fn bare_and_encoded_stream_keys_are_parsed_like_go() {
+        let q = parse_exec_query("stdin");
+        assert!(q.stdin);
+        let q = parse_exec_query("stdin&stdout=1");
+        assert!(q.stdin && q.stdout);
+        let q = parse_exec_query("%73tdin=1&stdout=1");
+        assert!(q.stdin && q.stdout);
+        let q = parse_exec_query("command=a%20b&command=c+d");
+        assert_eq!(q.command, vec!["a b", "c d"]);
+    }
+
+    #[test]
+    fn kubelet_query_is_rebuilt_from_parsed_options() {
+        let q = parse_exec_query("command=ls&command=-la&stdout=true&stderr=yes&tty=1&stdin=false");
+        let options = serde_json::json!({
+            "stdin": q.stdin, "stdout": q.stdout, "stderr": q.stderr, "tty": q.tty,
+            "command": q.command,
+        });
+        assert_eq!(
+            stream_query_from_options(&options, true),
+            "output=1&error=1&tty=1&command=ls&command=-la"
+        );
+        // Attach carries no command.
+        assert_eq!(
+            stream_query_from_options(&options, false),
+            "output=1&error=1&tty=1"
+        );
     }
 }

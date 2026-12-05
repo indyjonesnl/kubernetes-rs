@@ -239,7 +239,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut service_accounts, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut service_accounts,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ServiceAccount"),
+    )?;
 
     let mut list = List::new("ServiceAccountList", "v1", service_accounts);
     list.metadata.resource_version = Some(
@@ -312,7 +316,11 @@ pub async fn list_all_serviceaccounts(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut service_accounts, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut service_accounts,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ServiceAccount"),
+    )?;
 
     let mut list = List::new("ServiceAccountList", "v1", service_accounts);
     list.metadata.resource_version = Some(

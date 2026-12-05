@@ -62,6 +62,10 @@ struct FakeState {
     log_paths: HashMap<String, String>,
     /// Upstream `FakeRuntimeService.InjectError("ReopenContainerLog", ..)`.
     reopen_log_error: Option<String>,
+    /// Pod CIDRs received through `UpdateRuntimeConfig`, in order.
+    pod_cidrs: Vec<String>,
+    /// Upstream `FakeRuntimeService.InjectError("UpdateRuntimeConfig", ..)`.
+    update_runtime_config_error: Option<String>,
     /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
     stop_timeouts: Vec<i64>,
     /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
@@ -159,6 +163,17 @@ impl FakeCri {
     /// (upstream `InjectError("ReopenContainerLog", err)`).
     pub fn fail_reopen_container_log(&self, message: &str) {
         self.state.lock().unwrap().reopen_log_error = Some(message.to_string());
+    }
+
+    /// Pod CIDRs the kubelet handed over with `UpdateRuntimeConfig`.
+    /// Make every `UpdateRuntimeConfig` fail with this status message
+    /// (`None` clears it).
+    pub fn fail_update_runtime_config(&self, message: Option<&str>) {
+        self.state.lock().unwrap().update_runtime_config_error = message.map(str::to_string);
+    }
+
+    pub fn pod_cidrs(&self) -> Vec<String> {
+        self.state.lock().unwrap().pod_cidrs.clone()
     }
 
     /// Seed an image the runtime already holds (`FakeImageService.Images`).
@@ -599,6 +614,27 @@ fake_runtime_service! {
         }))
     }
 
+    /// `UpdateRuntimeConfig`: records the pod CIDR (upstream
+    /// `FakeRuntimeService.UpdateRuntimeConfig` is a no-op).
+    async fn update_runtime_config(
+        &self,
+        request: Request<v1::UpdateRuntimeConfigRequest>,
+    ) -> Result<Response<v1::UpdateRuntimeConfigResponse>, Status> {
+        let cidr = request
+            .into_inner()
+            .runtime_config
+            .and_then(|c| c.network_config)
+            .map(|n| n.pod_cidr)
+            .unwrap_or_default();
+        let mut st = self.state.lock().unwrap();
+        st.record("UpdateRuntimeConfig");
+        if let Some(message) = st.update_runtime_config_error.clone() {
+            return Err(Status::unknown(message));
+        }
+        st.pod_cidrs.push(cidr);
+        Ok(Response::new(v1::UpdateRuntimeConfigResponse {}))
+    }
+
     /// `ReopenContainerLog` (upstream `FakeRuntimeService.ReopenContainerLog`):
     /// records the call and returns the injected error, if any.
     async fn reopen_container_log(
@@ -665,7 +701,6 @@ fake_runtime_service! {
         list_container_stats: ListContainerStatsRequest => ListContainerStatsResponse,
         pod_sandbox_stats: PodSandboxStatsRequest => PodSandboxStatsResponse,
         list_pod_sandbox_stats: ListPodSandboxStatsRequest => ListPodSandboxStatsResponse,
-        update_runtime_config: UpdateRuntimeConfigRequest => UpdateRuntimeConfigResponse,
         status: StatusRequest => StatusResponse,
         checkpoint_container: CheckpointContainerRequest => CheckpointContainerResponse,
         list_metric_descriptors: ListMetricDescriptorsRequest => ListMetricDescriptorsResponse,

@@ -774,38 +774,108 @@ fn is_compaction_error(err: &Error) -> bool {
 
 /// Resource-version sentinel for an "inconsistent" continue token — one issued
 /// after a compaction to let a client resume from the last key at the *current*
-/// revision. Encoded as `c1:-1:<key>`. Mirrors upstream's use of `rv = -1` in
+/// revision. Encoded with `rv = -1`. Mirrors upstream's use of `rv = -1` in
 /// `handleCompactedErrorForPaging` / `ValidateListOptions` (a negative rv means
 /// "read at the latest revision"; `0` is reserved for an invalid/empty rv).
 pub const INCONSISTENT_CONTINUE_RV: i64 = -1;
 
-/// Encode a continue token. Format: `c1:<rv>:<key>`. The version prefix lets
-/// us evolve the format without breaking existing clients.
-pub fn encode_default_token(start_key: &str, rv: i64) -> String {
-    format!("c1:{}:{}", rv, start_key)
+/// `storage.ErrInvalidStartRV` etc. (continue.go:30-34).
+const ERR_INVALID_START_RV: &str =
+    "continue key is not valid: incorrect encoded start resourceVersion (version meta.k8s.io/v1)";
+const ERR_EMPTY_START_KEY: &str =
+    "continue key is not valid: encoded start key empty (version meta.k8s.io/v1)";
+const ERR_GENERIC_INVALID_KEY: &str = "continue key is not valid";
+const ERR_UNRECOGNIZED_ENCODED_VERSION: &str =
+    "continue key is not valid: server does not recognize this encoded version";
+
+/// `continueToken` (continue.go:40-44): the wire shape of a continue token.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WireContinueToken {
+    #[serde(rename = "v", default, deserialize_with = "null_as_default")]
+    api_version: String,
+    #[serde(rename = "rv", default, deserialize_with = "null_as_default")]
+    resource_version: i64,
+    #[serde(rename = "start", default, deserialize_with = "null_as_default")]
+    start_key: String,
 }
 
-/// Decode a continue token produced by [`encode_default_token`].
-pub fn decode_default_token(token: &str) -> Result<ContinueToken> {
-    let rest = token.strip_prefix("c1:").ok_or_else(|| {
-        Error::InvalidResource(format!(
-            "malformed continue token (unknown version): {}",
-            token
-        ))
-    })?;
-    let (rv_str, start_key) = rest.split_once(':').ok_or_else(|| {
-        Error::InvalidResource(format!("malformed continue token (missing key): {}", token))
-    })?;
-    let rv: i64 = rv_str.parse().map_err(|_| {
-        Error::InvalidResource(format!(
-            "malformed continue token (bad resource version): {}",
-            token
-        ))
-    })?;
-    Ok(ContinueToken {
+/// Go's `json.Unmarshal` decodes `null` into a field's zero value (a no-op);
+/// serde would reject it for non-`Option` types.
+fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    Ok(<Option<T> as serde::Deserialize>::deserialize(d)?.unwrap_or_default())
+}
+
+/// `storage.EncodeContinue` (continue.go:84): base64url (no padding) of
+/// `{"v":"meta.k8s.io/v1","rv":N,"start":"<key>"}`. `start_key` is relative to
+/// the resource's key prefix, as in upstream.
+pub fn encode_default_token(start_key: &str, rv: i64) -> String {
+    use base64::Engine;
+    let out = serde_json::to_vec(&WireContinueToken {
+        api_version: "meta.k8s.io/v1".to_string(),
+        resource_version: rv,
         start_key: start_key.to_string(),
-        compacted_at: Some(rv),
     })
+    .unwrap_or_default();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+}
+
+/// Go `path.Clean` for a rooted path: collapses `//`, `.` and `..`, drops a
+/// trailing slash.
+fn go_path_clean(p: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// `storage.DecodeContinue` (continue.go:51): decodes a token produced by
+/// [`encode_default_token`], with upstream's validation and errors. A start key
+/// that is not already clean (`path.Clean`) is rejected, which defeats path
+/// traversal out of the resource prefix.
+pub fn decode_default_token(token: &str) -> Result<ContinueToken> {
+    use base64::Engine;
+    let invalid =
+        |detail: String| Error::InvalidResource(format!("{ERR_GENERIC_INVALID_KEY}: {detail}"));
+    let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|e| invalid(e.to_string()))?;
+    let c: WireContinueToken = serde_json::from_slice(&data).map_err(|e| invalid(e.to_string()))?;
+    match c.api_version.as_str() {
+        "meta.k8s.io/v1" => {
+            if c.resource_version == 0 {
+                return Err(Error::InvalidResource(ERR_INVALID_START_RV.to_string()));
+            }
+            if c.start_key.is_empty() {
+                return Err(Error::InvalidResource(ERR_EMPTY_START_KEY.to_string()));
+            }
+            let key = if c.start_key.starts_with('/') {
+                c.start_key.clone()
+            } else {
+                format!("/{}", c.start_key)
+            };
+            if go_path_clean(&key) != key {
+                return Err(invalid(c.start_key));
+            }
+            Ok(ContinueToken {
+                start_key: key[1..].to_string(),
+                compacted_at: Some(c.resource_version),
+            })
+        }
+        other => Err(Error::InvalidResource(format!(
+            "{ERR_UNRECOGNIZED_ENCODED_VERSION} {other}"
+        ))),
+    }
 }
 
 /// Event types for watch operations

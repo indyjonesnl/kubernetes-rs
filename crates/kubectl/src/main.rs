@@ -18,11 +18,15 @@ use types::{
 };
 
 #[derive(Parser)]
-#[command(name = "kubectl")]
+#[command(name = "kubectl", disable_help_subcommand = true)]
 #[command(about = "kubernetes-rs kubectl - Command line tool for kubernetes-rs")]
 struct Cli {
     #[command(flatten)]
     config_flags: ConfigFlags,
+
+    /// Treat warnings received from the server as errors and exit with a non-zero exit code
+    #[arg(long, global = true)]
+    warnings_as_errors: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -1223,9 +1227,73 @@ enum ConfigCommands {
 }
 */
 
+/// `NewDefaultKubectlCommandWithArgs` (cmd.go:107-163): before executing a
+/// built-in command, look for a `kubectl-<name>` plugin on PATH. An unknown
+/// subcommand is cobra's `Find` error (plugin lookup, else the parse error);
+/// `kubectl create <unknown>` is the one allowed subcommand-plugin case
+/// (`IsSubcommandPluginAllowed`).
+fn parse_cli_or_plugin() -> Cli {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use kubernetes_rs_kubectl::plugin_handler::{
+        dispatch_plugin, DefaultPluginHandler, FoundCommand,
+    };
+    let arguments: Vec<String> = std::env::args().collect();
+    let handler = DefaultPluginHandler::default();
+    let run = |found: Option<&FoundCommand>| {
+        // execute() replaces the process on success; only errors return.
+        if let Err(e) = dispatch_plugin(&handler, &arguments, found) {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+    match Cli::try_parse() {
+        Ok(cli) => {
+            if let Commands::Create {
+                file: None,
+                subcommand: None,
+                args,
+                ..
+            } = &cli.command
+            {
+                let subcommands = Cli::command()
+                    .find_subcommand("create")
+                    .map(|c| {
+                        c.get_subcommands()
+                            .map(|s| s.get_name().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                run(Some(&FoundCommand {
+                    name: "create".into(),
+                    args: args.clone(),
+                    subcommands,
+                }));
+            }
+            cli
+        }
+        Err(e) => {
+            if e.kind() == ErrorKind::InvalidSubcommand {
+                run(None);
+            }
+            e.exit()
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = parse_cli_or_plugin();
+    // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
+    // stderr is the default handler for every request.
+    let warning_writer = std::sync::Arc::new(kubernetes_rs_client::warnings::WarningWriter::new(
+        std::io::stderr(),
+        kubernetes_rs_client::warnings::WarningWriterOptions {
+            deduplicate: true,
+            color: std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        },
+    ));
+    kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
     // `ConfigFlags.ToRESTConfig`: kubeconfig chain (or --kubeconfig) plus the
     // global flag overrides. The namespace is the global `-n/--namespace`, else
@@ -1243,6 +1311,7 @@ async fn main() -> Result<()> {
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
         );
 
+    let cli_warnings_as_errors = cli.warnings_as_errors;
     match cli.command {
         Commands::Get {
             resource_type,
@@ -1981,5 +2050,13 @@ async fn main() -> Result<()> {
         }
     }
 
+    // PersistentPostRunE (cmd.go:200-212)
+    if cli_warnings_as_errors {
+        match warning_writer.warning_count() {
+            0 => {}
+            1 => anyhow::bail!("1 warning received"),
+            n => anyhow::bail!("{n} warnings received"),
+        }
+    }
     Ok(())
 }

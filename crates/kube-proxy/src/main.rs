@@ -34,8 +34,9 @@ struct Args {
     #[arg(long, default_value = "")]
     hostname_override: String,
 
-    /// Node name
-    #[arg(long)]
+    /// Node name. Not needed with `--cleanup`: `platformCleanup` runs before
+    /// any node lookup (options.go:367-370).
+    #[arg(long, default_value_if("cleanup", "true", Some("")))]
     node_name: String,
 
     /// Etcd endpoints (comma-separated)
@@ -192,6 +193,11 @@ struct Args {
     /// (the config file wins).
     #[arg(long)]
     profiling: bool,
+
+    /// If true, clean up the iptables rules and exit (options.go:104
+    /// `--cleanup`; `CleanupAndExit`).
+    #[arg(long)]
+    cleanup: bool,
 }
 
 fn parse_duration_flag(s: &str) -> Result<kubernetes_rs_kube_proxy::config::Duration, String> {
@@ -326,6 +332,18 @@ async fn main() -> Result<()> {
     }
 
     kubernetes_rs_common::tracing::init_basic_tracing("kube-proxy", &args.log_level)?;
+
+    // `Options.Run`: `platformCleanup(.., o.CleanupAndExit)`; with `--cleanup`
+    // the error (if any) is returned and the process exits (options.go:367-370).
+    if args.cleanup {
+        if kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers(
+            &args.cluster_cidr,
+            &args.node_port_range.replace('-', ":"),
+        ) {
+            anyhow::bail!("encountered an error while tearing down rules");
+        }
+        return Ok(());
+    }
     info!(
         "Starting kubernetes-rs kube-proxy {}",
         kubernetes_rs_common::build_info::version_line()
@@ -503,6 +521,19 @@ mod feature_gates_flag_tests {
                 .contains("unrecognized feature gate: fooBarBaz"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod cleanup_flag_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_flag_parses() {
+        let a = Args::try_parse_from(["kube-proxy", "--node-name", "n", "--cleanup"]).unwrap();
+        assert!(a.cleanup);
+        let a = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
+        assert!(!a.cleanup);
     }
 }
 

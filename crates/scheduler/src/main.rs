@@ -16,6 +16,7 @@ use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_scheduler::healthz::{
     build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
 };
+use kubernetes_rs_scheduler::informer_startup::{self, Phase};
 use kubernetes_rs_scheduler::scheduler::Scheduler;
 use kubernetes_rs_scheduler::{data_plane, profile, scheduler_config};
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
@@ -516,9 +517,10 @@ async fn main() -> Result<()> {
                 .with_extenders(extenders.clone())
                 .with_handlers_synced(handlers_synced.clone()),
         );
-        // server.go:291-293: with `DelayCacheUntilActive=false` the informers
+        // server.go:292-294: unless `DelayCacheUntilActive`, the informers
         // start and sync before leader election.
-        if !start_informers_or_cancel(&scheduler, &ctx).await {
+        let delay = profiles.delay_cache_until_active;
+        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, true).await {
             let _ = election.await;
             return Ok(());
         }
@@ -534,6 +536,14 @@ async fn main() -> Result<()> {
                 }
             }
             info!("Scheduler starting (leader acquired)");
+            // OnStartedLeading (server.go:303-307): with `DelayCacheUntilActive`
+            // the informers start only now (idempotent across re-acquisition).
+            if !start_informers_or_cancel(&scheduler, &ctx, Phase::OnStartedLeading, delay, true)
+                .await
+            {
+                let _ = election.await;
+                return Ok(());
+            }
             tokio::select! {
                 r = Arc::clone(&scheduler).run() => {
                     if let Err(e) = r {
@@ -565,7 +575,9 @@ async fn main() -> Result<()> {
                 .with_extenders(extenders.clone())
                 .with_handlers_synced(handlers_synced.clone()),
         );
-        if !start_informers_or_cancel(&scheduler, &ctx).await {
+        // No leader election: start immediately (server.go:292-294).
+        let delay = profiles.delay_cache_until_active;
+        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, false).await {
             return Ok(());
         }
         tokio::select! {
@@ -583,12 +595,15 @@ async fn main() -> Result<()> {
 async fn start_informers_or_cancel<S>(
     scheduler: &Arc<Scheduler<S>>,
     ctx: &kubernetes_rs_common::signal::ShutdownContext,
+    phase: informer_startup::Phase,
+    delay_cache_until_active: bool,
+    leader_election: bool,
 ) -> bool
 where
     S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
 {
     tokio::select! {
-        _ = scheduler.start_informers() => true,
+        _ = informer_startup::start_if_due(scheduler, phase, delay_cache_until_active, leader_election) => true,
         _ = ctx.cancelled() => {
             info!("Requested to terminate, exiting");
             false
@@ -694,7 +709,16 @@ async fn run_api_mode(
             .with_handlers_synced(handlers_synced.clone()),
     );
     info!("Scheduler starting (API mode, single instance, no leader election)");
-    if !start_informers_or_cancel(&scheduler, &ctx).await {
+    // API mode has no leader election: start immediately (server.go:292-294).
+    if !start_informers_or_cancel(
+        &scheduler,
+        &ctx,
+        Phase::BeforeElection,
+        profiles.delay_cache_until_active,
+        false,
+    )
+    .await
+    {
         return Ok(());
     }
     tokio::select! {

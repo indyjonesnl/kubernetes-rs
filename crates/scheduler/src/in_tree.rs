@@ -1355,9 +1355,10 @@ pub fn dynamic_resources_state_slices(
 /// Deviations: kubernetes-rs has no structured-parameters allocator, so an
 /// unallocated claim cannot be satisfied and rejects every node
 /// ("cannot allocate all claims"), and an allocated claim's devices must be
-/// advertised by a ResourceSlice of the node (driver, pool, device). A
-/// ResourceClaimTemplate reference is treated as the claim's name, as the
-/// previous inline check did (no `resourceclaim.Name` owner lookup);
+/// advertised by a ResourceSlice of the node (driver, pool, device).
+/// A ResourceClaimTemplate reference is resolved through the pod's
+/// `status.resourceClaimStatuses` and the claim's owner is checked
+/// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
 /// extended-resource DRA, device binding conditions, in-flight allocations
 /// and the allocator half of Reserve and PreBind (an unallocated claim never
 /// gets this far) are not ported; PreBind only records the pod in the
@@ -1398,17 +1399,27 @@ impl PreFilterPlugin for DynamicResources {
         };
         let mut claims = Vec::with_capacity(refs.len());
         for r in refs {
-            let name = match (&r.resource_claim_name, &r.resource_claim_template_name) {
-                (Some(n), _) | (None, Some(n)) => n,
-                (None, None) => {
-                    return unresolvable("ResourceClaim reference has no name or template".into())
-                }
+            // `foreachPodResourceClaim` (dynamicresources.go:366-400):
+            // `resourceclaim.Name`, a nil name is skipped, then the claim must
+            // exist, not be deleting and, for a template claim, be owned by
+            // the pod (`resourceclaim.IsForPod`).
+            let (name, must_check_owner) = match crate::dra_claim::name(pod, r) {
+                Ok(v) => v,
+                Err(e) => return unresolvable(e),
             };
-            match handle.resource_claim(ns, name).await {
+            let Some(name) = name else { continue };
+            match handle.resource_claim(ns, &name).await {
                 Ok(c) if c.metadata.deletion_timestamp.is_some() => {
                     return unresolvable(format!("resourceclaim {name:?} is being deleted"))
                 }
-                Ok(c) => claims.push(c),
+                Ok(c) => {
+                    if must_check_owner {
+                        if let Err(e) = crate::dra_claim::is_for_pod(pod, &c) {
+                            return unresolvable(e);
+                        }
+                    }
+                    claims.push(c)
+                }
                 Err(e) => return unresolvable(e),
             }
         }

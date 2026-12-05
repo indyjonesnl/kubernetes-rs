@@ -662,6 +662,25 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
     }
 }
 
+/// Attach the user namespace config to the sandbox's `NamespaceOption`:
+/// `NamespacesForPod` sets `UsernsOptions: userNs`
+/// (`pkg/kubelet/kuberuntime/util/util.go:104-131`), where `userNs` is the
+/// result of `GetOrCreateUserNamespaceMappings` (`userns::UsernsManager`).
+/// `None` leaves the field unset, as upstream does when the feature is off.
+pub fn set_sandbox_user_namespace(
+    cfg: &mut v1::PodSandboxConfig,
+    userns: Option<v1::UserNamespace>,
+) {
+    if let Some(ns) = cfg
+        .linux
+        .as_mut()
+        .and_then(|l| l.security_context.as_mut())
+        .and_then(|sc| sc.namespace_options.as_mut())
+    {
+        ns.userns_options = userns;
+    }
+}
+
 /// Translate env vars, resolving each `valueFrom` source in declared order.
 /// Literal values pass through; `fieldRef`/`resourceFieldRef` resolve from the
 /// pod; `configMapKeyRef`/`secretKeyRef` resolve from `config_maps`/`secrets`

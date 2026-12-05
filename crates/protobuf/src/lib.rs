@@ -168,6 +168,60 @@ impl Default for ProtoRegistry {
     }
 }
 
+/// A malformed protobuf message, worded as the Go generated `Unmarshal` code
+/// (`io.ErrUnexpectedEOF` is `unexpected EOF`; `proto: illegal wireType N`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError(pub String);
+
+impl DecodeError {
+    fn unexpected_eof() -> Self {
+        Self("unexpected EOF".to_string())
+    }
+    fn illegal_wire_type(wire_type: u8) -> Self {
+        Self(format!("proto: illegal wireType {wire_type}"))
+    }
+    /// `proto: wrong wireType = %d for field %s`. Upstream names the Go field
+    /// (`ObjectMeta`, `PodIP`); the schema only knows the JSON name, so this is
+    /// the JSON name with its first letter upper-cased.
+    fn wrong_wire_type(wire_type: u8, json_name: &str) -> Self {
+        let mut chars = json_name.chars();
+        let go_name: String = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        Self(format!(
+            "proto: wrong wireType = {wire_type} for field {go_name}"
+        ))
+    }
+    fn illegal_tag(msg_type: &str, field: u32, wire_type: u8) -> Self {
+        Self(format!(
+            "proto: {msg_type}: illegal tag {field} (wire type {wire_type})"
+        ))
+    }
+}
+
+/// The wire type the generated `Unmarshal` accepts for a field of this type:
+/// varint for integers and bools, fixed64 for doubles, length-delimited for
+/// everything else (strings, bytes, messages, map entries). A repeated field
+/// takes its element's wire type (the Kubernetes protos are proto2: no packed
+/// repeated scalars).
+fn expected_wire_type(field_type: &FieldType) -> u8 {
+    match field_type {
+        FieldType::Int | FieldType::Bool => WIRE_VARINT,
+        FieldType::Double => WIRE_64BIT,
+        FieldType::Repeated(inner) => expected_wire_type(inner),
+        _ => WIRE_LENGTH_DELIMITED,
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
 impl ProtoRegistry {
     /// Build the registry with all known K8s proto schemas.
     /// Field numbers are from the generated.proto files in k8s.io/api.
@@ -8085,36 +8139,62 @@ impl ProtoRegistry {
     }
 
     /// Decode a protobuf message to JSON using the schema for the given message type.
-    /// Returns None if the message type is not in the registry.
+    /// Returns None if the message type is not in the registry or the bytes are
+    /// not a well-formed message (see [`Self::decode_message_checked`] for why).
     pub fn decode_message(&self, msg_type: &str, data: &[u8]) -> Option<Value> {
-        let schema = self.schemas.get(msg_type)?;
-        let mut value = self.decode_with_schema(schema, msg_type, data);
+        self.decode_message_checked(msg_type, data).ok().flatten()
+    }
+
+    /// [`Self::decode_message`] that reports malformed input: `Ok(None)` is an
+    /// unregistered message type, `Err` is bytes the generated `Unmarshal` of
+    /// the message would reject (truncated varint / fixed value / length-
+    /// delimited field: `unexpected EOF`; unknown wire type: `proto: illegal
+    /// wireType N`; field number 0: `illegal tag 0`).
+    pub fn decode_message_checked(
+        &self,
+        msg_type: &str,
+        data: &[u8],
+    ) -> Result<Option<Value>, DecodeError> {
+        let Some(schema) = self.schemas.get(msg_type) else {
+            return Ok(None);
+        };
+        let mut value = self.decode_with_schema(schema, msg_type, data)?;
         drop_plain_zero_scalars(msg_type, &mut value);
-        Some(unwrap_json_schema_union(msg_type, value))
+        Ok(Some(unwrap_json_schema_union(msg_type, value)))
     }
 
     /// Decode protobuf bytes using a specific schema
-    fn decode_with_schema(&self, schema: &MessageSchema, msg_type: &str, data: &[u8]) -> Value {
+    fn decode_with_schema(
+        &self,
+        schema: &MessageSchema,
+        msg_type: &str,
+        data: &[u8],
+    ) -> Result<Value, DecodeError> {
         let mut obj = Map::new();
         let mut repeated_fields: HashMap<String, Vec<Value>> = HashMap::new();
         let mut pos = 0;
 
         while pos < data.len() {
             // Read tag as varint
-            let (tag, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
+            let (tag, new_pos) = read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
+            if field_num == 0 {
+                return Err(DecodeError::illegal_tag(msg_type, field_num, wire_type));
+            }
+            // The generated `Unmarshal` of a known field checks the wire type
+            // first: `fmt.Errorf("proto: wrong wireType = %d for field %s", ...)`.
+            if let Some((name, field_type)) = schema.fields.get(&field_num) {
+                if wire_type != expected_wire_type(field_type) {
+                    return Err(DecodeError::wrong_wire_type(wire_type, name));
+                }
+            }
 
             match wire_type {
                 WIRE_VARINT => {
-                    let (value, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
+                    let (value, new_pos) =
+                        read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
                     pos = new_pos;
 
                     if let Some((name, field_type)) = schema.fields.get(&field_num) {
@@ -8148,7 +8228,7 @@ impl ProtoRegistry {
                 }
                 WIRE_64BIT => {
                     if pos + 8 > data.len() {
-                        break;
+                        return Err(DecodeError::unexpected_eof());
                     }
                     let bits = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
                     pos += 8;
@@ -8166,14 +8246,12 @@ impl ProtoRegistry {
                     }
                 }
                 WIRE_LENGTH_DELIMITED => {
-                    let (len, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
+                    let (len, new_pos) =
+                        read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
                     pos = new_pos;
                     let len = len as usize;
                     if len_exceeds(pos, len, data.len()) {
-                        break;
+                        return Err(DecodeError::unexpected_eof());
                     }
                     let field_data = &data[pos..pos + len];
                     pos = pos.saturating_add(len);
@@ -8187,7 +8265,7 @@ impl ProtoRegistry {
                                 // the surrounding JSON struct sees them at the
                                 // top level (e.g. `Volume.volumeSource → emptyDir`).
                                 if let Some(Value::Object(inner)) =
-                                    self.decode_message(msg_type, field_data)
+                                    self.decode_message_checked(msg_type, field_data)?
                                 {
                                     for (k, v) in inner {
                                         obj.insert(k, v);
@@ -8195,7 +8273,7 @@ impl ProtoRegistry {
                                 }
                             }
                             FieldType::Repeated(_) => {
-                                let json_val = self.decode_field_value(field_type, field_data);
+                                let json_val = self.decode_field_value(field_type, field_data)?;
                                 repeated_fields
                                     .entry(name.clone())
                                     .or_default()
@@ -8254,7 +8332,7 @@ impl ProtoRegistry {
                             FieldType::MessageMap(ref msg_type) => {
                                 // map<string, Message> — decode MapEntry with message value
                                 let (key, val) =
-                                    self.decode_message_map_entry(msg_type, field_data);
+                                    self.decode_message_map_entry(msg_type, field_data)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8277,7 +8355,7 @@ impl ProtoRegistry {
                                 }
                             }
                             _ => {
-                                let json_val = self.decode_field_value(field_type, field_data);
+                                let json_val = self.decode_field_value(field_type, field_data)?;
                                 obj.insert(name.clone(), json_val);
                             }
                         }
@@ -8285,7 +8363,7 @@ impl ProtoRegistry {
                 }
                 WIRE_32BIT => {
                     if pos + 4 > data.len() {
-                        break;
+                        return Err(DecodeError::unexpected_eof());
                     }
                     let value = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
                     pos += 4;
@@ -8293,7 +8371,7 @@ impl ProtoRegistry {
                         obj.insert(name.clone(), json!(value));
                     }
                 }
-                _ => break,
+                w => return Err(DecodeError::illegal_wire_type(w)),
             }
         }
 
@@ -8302,12 +8380,16 @@ impl ProtoRegistry {
             obj.insert(name, Value::Array(values));
         }
 
-        Value::Object(obj)
+        Ok(Value::Object(obj))
     }
 
     /// Decode a single field value based on its type
-    fn decode_field_value(&self, field_type: &FieldType, data: &[u8]) -> Value {
-        match field_type {
+    fn decode_field_value(
+        &self,
+        field_type: &FieldType,
+        data: &[u8],
+    ) -> Result<Value, DecodeError> {
+        Ok(match field_type {
             FieldType::String => Value::String(String::from_utf8_lossy(data).to_string()),
             FieldType::Bytes => {
                 use base64::Engine;
@@ -8319,7 +8401,7 @@ impl ProtoRegistry {
                 // not a documented K8s pattern — decode as a normal message instead.
                 if msg_type == "Time" {
                     // K8s Time is a Timestamp proto — decode to RFC3339 string
-                    return decode_timestamp(data);
+                    return Ok(decode_timestamp(data));
                 }
                 if msg_type == "MicroTime" {
                     // K8s MicroTime is wire-identical to Time but its JSON form
@@ -8329,13 +8411,13 @@ impl ProtoRegistry {
                     // these fields as RFC3339 strings — most visibly
                     // `events.k8s.io/v1.Event.eventTime` (see canary run
                     // #26315095760).
-                    return decode_micro_timestamp(data);
+                    return Ok(decode_micro_timestamp(data));
                 }
                 if msg_type == "FieldsV1" {
                     // Inverse of the encode side: Raw is the JSON text of the
                     // field set, which is the JSON form of `fieldsV1`.
                     if let Some(raw) = self
-                        .decode_message("FieldsV1", data)
+                        .decode_message_checked("FieldsV1", data)?
                         .and_then(|v| v.get("Raw").and_then(|r| r.as_str().map(String::from)))
                     {
                         use base64::Engine;
@@ -8344,12 +8426,12 @@ impl ProtoRegistry {
                             .ok()
                             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                         {
-                            return parsed;
+                            return Ok(parsed);
                         }
                     }
-                    return Value::Object(Map::new());
+                    return Ok(Value::Object(Map::new()));
                 }
-                match self.decode_message(msg_type, data) {
+                match self.decode_message_checked(msg_type, data)? {
                     Some(v) => v,
                     None => {
                         // Unknown message type — try to decode generically
@@ -8388,7 +8470,7 @@ impl ProtoRegistry {
             }
             FieldType::Repeated(inner) => {
                 // Single element of a repeated field (not packed)
-                self.decode_field_value(inner, data)
+                self.decode_field_value(inner, data)?
             }
             FieldType::StringMap => {
                 // Should be handled at the caller level as MapEntry
@@ -8443,10 +8525,10 @@ impl ProtoRegistry {
                         if !len_exceeds(pos, len, data.len()) {
                             let raw = &data[pos..pos + len];
                             if let Ok(v) = serde_json::from_slice(raw) {
-                                return v;
+                                return Ok(v);
                             }
                             // If not valid JSON, return as string
-                            return Value::String(String::from_utf8_lossy(raw).to_string());
+                            return Ok(Value::String(String::from_utf8_lossy(raw).to_string()));
                         }
                     } else {
                         // Skip unknown fields
@@ -8473,7 +8555,7 @@ impl ProtoRegistry {
                 }
                 Value::Null
             }
-        }
+        })
     }
 
     // =====================================================================
@@ -8783,27 +8865,26 @@ impl ProtoRegistry {
     }
 
     /// Decode a protobuf map entry where value is a message type
-    fn decode_message_map_entry(&self, msg_type: &str, data: &[u8]) -> (String, Value) {
+    fn decode_message_map_entry(
+        &self,
+        msg_type: &str,
+        data: &[u8],
+    ) -> Result<(String, Value), DecodeError> {
         let mut key = String::new();
         let mut val = Value::Null;
         let mut pos = 0;
         while pos < data.len() {
-            let (tag, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
+            let (tag, new_pos) = read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
             if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) = match read_varint(data, pos) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let (len, new_pos) =
+                    read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
                 pos = new_pos;
                 let len = len as usize;
                 if len_exceeds(pos, len, data.len()) {
-                    break;
+                    return Err(DecodeError::unexpected_eof());
                 }
                 match field_num {
                     1 => {
@@ -8820,23 +8901,22 @@ impl ProtoRegistry {
                         } else if msg_type == "MicroTime" {
                             decode_micro_timestamp(slice)
                         } else {
-                            self.decode_message(msg_type, slice).unwrap_or(Value::Null)
+                            self.decode_message_checked(msg_type, slice)?
+                                .unwrap_or(Value::Null)
                         };
                     }
                     _ => {}
                 }
                 pos = pos.saturating_add(len);
             } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) = match read_varint(data, pos) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let (_, new_pos) =
+                    read_varint(data, pos).ok_or_else(DecodeError::unexpected_eof)?;
                 pos = new_pos;
             } else {
-                break;
+                return Err(DecodeError::illegal_wire_type(wire_type));
             }
         }
-        (key, val)
+        Ok((key, val))
     }
 
     /// Decode a full K8s protobuf-encoded resource (with k8s\0 prefix) to JSON.

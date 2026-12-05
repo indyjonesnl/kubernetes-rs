@@ -250,6 +250,105 @@ mod tests {
         }
     }
 
+    /// horizontal.go tolerancesForHpa: `Tolerances{a.tolerance, a.tolerance}`
+    /// then each direction's `spec.behavior.<dir>.tolerance` overrides the
+    /// controller-wide flag, for that direction only.
+    #[tokio::test]
+    async fn behavior_tolerance_overrides_controller_wide_flag_per_direction() {
+        use kubernetes_rs_common::resources::{
+            ContainerResourceMetricSource, HPAScalingRules, HorizontalPodAutoscalerBehavior,
+        };
+        let metric = MetricSpec {
+            metric_type: "ContainerResource".to_string(),
+            resource: None,
+            pods: None,
+            object: None,
+            external: None,
+            container_resource: Some(ContainerResourceMetricSource {
+                name: "cpu".to_string(),
+                container: "app".to_string(),
+                target: MetricTarget {
+                    target_type: "Utilization".to_string(),
+                    value: None,
+                    average_value: None,
+                    average_utilization: Some(50),
+                },
+            }),
+        };
+        let rules = |tolerance: &str| HPAScalingRules {
+            stabilization_window_seconds: None,
+            select_policy: None,
+            policies: None,
+            tolerance: Some(tolerance.to_string()),
+        };
+        // (usage %, current, behavior, expected). Flag is 0.5 throughout.
+        let cases: Vec<(i32, i32, Option<HorizontalPodAutoscalerBehavior>, bool)> = vec![
+            // ratio 1.4, no override: held by the flag.
+            (70, 2, None, false),
+            // scaleUp.tolerance=0.1 overrides the flag: scales up.
+            (
+                70,
+                2,
+                Some(HorizontalPodAutoscalerBehavior {
+                    scale_up: Some(rules("0.1")),
+                    scale_down: None,
+                }),
+                true,
+            ),
+            // scaleDown override does not affect the scale-up direction.
+            (
+                70,
+                2,
+                Some(HorizontalPodAutoscalerBehavior {
+                    scale_up: None,
+                    scale_down: Some(rules("0.1")),
+                }),
+                false,
+            ),
+            // ratio 0.6, no override: held by the flag.
+            (30, 10, None, false),
+            // scaleDown.tolerance=0.1 overrides the flag: scales down.
+            (
+                30,
+                10,
+                Some(HorizontalPodAutoscalerBehavior {
+                    scale_up: None,
+                    scale_down: Some(rules("0.1")),
+                }),
+                true,
+            ),
+            // scaleUp override does not affect the scale-down direction.
+            (
+                30,
+                10,
+                Some(HorizontalPodAutoscalerBehavior {
+                    scale_up: Some(rules("0.1")),
+                    scale_down: None,
+                }),
+                false,
+            ),
+        ];
+        for (i, (usage, current, behavior, scales)) in cases.into_iter().enumerate() {
+            let mut hpa = hpa_with_metric(metric.clone());
+            hpa.spec.behavior = behavior;
+            let mut fake = FakeMetricsClient::new();
+            fake.resource.insert(
+                "cpu/app".to_string(),
+                FakeMetricsClient::pods_info(&[("pod-a", 0, Some(usage))]),
+            );
+            let controller = HorizontalPodAutoscalerController::with_metrics_client(
+                Arc::new(MemoryStorage::new()),
+                Arc::new(fake),
+            )
+            .with_tolerance(0.5);
+            let (replicas, _) = controller
+                .calculate_replicas_for_metric(&metric, current, "default", &hpa)
+                .await
+                .unwrap();
+            assert_eq!(replicas != current, scales, "case {i}: got {replicas}");
+        }
+    }
+
     #[tokio::test]
     async fn container_resource_metric_scales_on_container_utilization() {
         use kubernetes_rs_common::resources::ContainerResourceMetricSource;

@@ -146,7 +146,22 @@ fn resolve_sibling(iptables: &str, name: &str) -> Option<String> {
 /// `newDualStackInternal`): the `ip6tables*` binaries are probed on their own
 /// tables, not inferred from the IPv4 result, since the two families can
 /// resolve to different backends.
-fn detect_iptables(family: IpFamily) -> (String, String) {
+///
+/// The result is computed once per family and cached for the process, so every
+/// writer in this process (the proxier, `--cleanup`, and `node_net`'s
+/// masquerade chain) programs and tears down through the same backend.
+pub(crate) fn detect_iptables(family: IpFamily) -> (String, String) {
+    static V4: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    static V6: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    match family {
+        IpFamily::V4 => &V4,
+        IpFamily::V6 => &V6,
+    }
+    .get_or_init(|| detect_iptables_uncached(family))
+    .clone()
+}
+
+fn detect_iptables_uncached(family: IpFamily) -> (String, String) {
     let probe =
         |name: &str| resolve_binary(&family.binary(name)).map(|p| (p.clone(), backend_signal(&p)));
     let nft = probe("iptables-nft");
@@ -3265,6 +3280,19 @@ mod tests {
         }
         // every flush line precedes every delete line (one transaction)
         assert!(data.rfind(" - [0:0]").unwrap() < data.find("-X ").unwrap());
+    }
+
+    // node_net's masq chain and --cleanup must use one backend (nft vs legacy).
+    #[test]
+    fn node_net_uses_the_proxier_backend_detection() {
+        let (cmd, _) = detect_iptables(IpFamily::V4);
+        assert_eq!(crate::node_net::iptables_binary(), cmd);
+        assert_eq!(detect_iptables(IpFamily::V4).0, cmd, "cached, stable");
+        assert_eq!(
+            IptablesManager::new_for_family(IpFamily::V4, String::new(), String::new())
+                .iptables_cmd,
+            cmd
+        );
     }
 
     #[test]

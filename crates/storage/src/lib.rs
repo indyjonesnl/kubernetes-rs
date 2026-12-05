@@ -23,6 +23,7 @@ pub mod ratelimiter;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
+pub mod transform;
 pub mod workqueue;
 pub mod workqueue_metrics;
 
@@ -45,9 +46,10 @@ pub use etcd::EtcdTlsConfig;
 
 // Re-export RhinoStorage when sqlite or redis features are enabled
 #[cfg(feature = "sqlite")]
-pub type RhinoStorage = rhino::RhinoStorage<::rhino::SqliteBackend>;
+pub type RhinoStorage = rhino::RhinoStorage<transform::TransformingBackend<::rhino::SqliteBackend>>;
 #[cfg(feature = "redis")]
-pub type RhinoRedisStorage = rhino::RhinoStorage<::rhino::RedisBackend>;
+pub type RhinoRedisStorage =
+    rhino::RhinoStorage<transform::TransformingBackend<::rhino::RedisBackend>>;
 
 /// Storage trait for persisting Kubernetes resources
 #[async_trait]
@@ -1327,6 +1329,24 @@ impl StorageBackend {
         config: StorageConfig,
         etcd_compaction_interval: std::time::Duration,
     ) -> Result<Self> {
+        Self::new_with_options(config, etcd_compaction_interval, None).await
+    }
+
+    /// [`StorageBackend::new_with_etcd_compaction_interval`] plus the value
+    /// transformers for encryption at rest (`--encryption-provider-config`).
+    /// Only the SQLite and Redis backends apply them; the etcd backend refuses
+    /// them rather than store plaintext the operator asked to encrypt.
+    pub async fn new_with_options(
+        config: StorageConfig,
+        etcd_compaction_interval: std::time::Duration,
+        transformers: Option<transform::TransformerHandle>,
+    ) -> Result<Self> {
+        if transformers.is_some() && matches!(config, StorageConfig::Etcd { .. }) {
+            return Err(Error::Storage(
+                "--encryption-provider-config is not supported with the etcd storage backend yet"
+                    .into(),
+            ));
+        }
         match config {
             StorageConfig::Etcd { endpoints, tls } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
@@ -1339,12 +1359,20 @@ impl StorageBackend {
             }
             #[cfg(feature = "sqlite")]
             StorageConfig::Sqlite { path } => {
-                let storage = RhinoStorage::new(&path).await?;
+                let storage = match transformers {
+                    Some(handle) => RhinoStorage::with_transformers(&path, handle).await?,
+                    None => RhinoStorage::new(&path).await?,
+                };
                 Ok(StorageBackend::Sqlite(storage))
             }
             #[cfg(feature = "redis")]
             StorageConfig::Redis { url } => {
-                let storage = RhinoRedisStorage::new_redis(&url).await?;
+                let storage = match transformers {
+                    Some(handle) => {
+                        RhinoRedisStorage::new_redis_with_transformers(&url, handle).await?
+                    }
+                    None => RhinoRedisStorage::new_redis(&url).await?,
+                };
                 Ok(StorageBackend::Redis(storage))
             }
         }

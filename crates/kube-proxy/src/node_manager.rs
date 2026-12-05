@@ -36,19 +36,17 @@ pub(crate) enum Cycle {
     Reconnect,
 }
 
-/// One watch connection: check the snapshot read after the watch was
-/// established, then consume events until the stream fails or ends.
+/// One watch connection over an already-read baseline `node`: compare it, then
+/// consume events until the stream fails or ends.
 pub(crate) async fn watch_cycle(
     stream: kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream>,
-    snapshot: Option<Node>,
+    node: &Node,
     node_name: &str,
     initial: &[String],
 ) -> Cycle {
-    if let Some(node) = snapshot {
-        if pod_cidrs_changed(initial, &node) {
-            log_changed(node_name, initial, &node);
-            return Cycle::Exit;
-        }
+    if pod_cidrs_changed(initial, node) {
+        log_changed(node_name, initial, node);
+        return Cycle::Exit;
     }
     match stream {
         Ok(mut stream) => {
@@ -79,6 +77,57 @@ pub(crate) async fn watch_cycle(
     Cycle::Reconnect
 }
 
+/// One list-then-watch round, the way a client-go reflector does it
+/// (`tools/cache/reflector.go` `ListAndWatch`: LIST, then WATCH with
+/// `ResourceVersion: LastSyncResourceVersion`). The Node is read first and the
+/// watch is opened FROM that object's resourceVersion, so an update between the
+/// read and the watch connecting is replayed by the server rather than lost
+/// (`ApiStorage::watch` would connect lazily and miss it). A failed read, or a
+/// Node without a numeric resourceVersion, yields `Reconnect` so the caller
+/// retries until a baseline exists (as `newNodeManager` waits for the node).
+/// `between` runs after the read and before the watch (test seam).
+pub(crate) async fn list_and_watch<S, F, Fut>(
+    storage: &S,
+    node_name: &str,
+    initial: &[String],
+    between: F,
+) -> Cycle
+where
+    S: Storage + Send + Sync,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let key = format!("/registry/nodes/{node_name}");
+    let node = match storage.get::<Node>(&key).await {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::warn!("pod CIDR node read failed: {e}");
+            return Cycle::Reconnect;
+        }
+    };
+    between().await;
+    let rv = node
+        .metadata
+        .resource_version
+        .as_deref()
+        .and_then(|v| v.parse::<i64>().ok());
+    let Some(rv) = rv else {
+        tracing::warn!("node {node_name:?} has no numeric resourceVersion; retrying");
+        // Still honour a change visible in the baseline itself.
+        return watch_cycle(
+            Err(kubernetes_rs_common::Error::Storage(
+                "no resourceVersion".into(),
+            )),
+            &node,
+            node_name,
+            initial,
+        )
+        .await;
+    };
+    let stream = storage.watch_from_revision(&key, rv).await;
+    watch_cycle(stream, &node, node_name, initial).await
+}
+
 /// Watch the node and call `exit(1)` when its PodCIDRs change.
 pub fn watch_pod_cidrs<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
@@ -87,12 +136,10 @@ pub fn watch_pod_cidrs<S: Storage + Send + Sync + 'static>(
     exit: Arc<dyn Fn(i32) + Send + Sync>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let key = format!("/registry/nodes/{node_name}");
         loop {
-            // Watch first, then read the snapshot, so an update in between is queued.
-            let stream = storage.watch(&key).await;
-            let snapshot = storage.get::<Node>(&key).await.ok();
-            if watch_cycle(stream, snapshot, &node_name, &initial).await == Cycle::Exit {
+            if list_and_watch(storage.as_ref(), &node_name, &initial, || async {}).await
+                == Cycle::Exit
+            {
                 exit(1);
                 return;
             }
@@ -148,14 +195,14 @@ mod tests {
         ))
     }
 
-    // A dropped watch reconnects (Reconnect), and the snapshot read after the
-    // reconnect catches a change made while disconnected.
+    // A dropped watch reconnects (Reconnect); a baseline that already differs
+    // exits even when the watch could not be established.
     #[tokio::test]
-    async fn watch_end_and_error_reconnect_and_snapshot_catches_missed_change() {
+    async fn watch_end_and_error_reconnect_and_baseline_catches_change() {
         let init = vec!["10.0.0.0/24".to_string()];
         let ended = futures::stream::empty().boxed();
         assert_eq!(
-            watch_cycle(Ok(ended), Some(node(&["10.0.0.0/24"])), "n1", &init).await,
+            watch_cycle(Ok(ended), &node(&["10.0.0.0/24"]), "n1", &init).await,
             Cycle::Reconnect
         );
         let errored = futures::stream::iter(vec![Err(kubernetes_rs_common::Error::Storage(
@@ -163,13 +210,41 @@ mod tests {
         ))])
         .boxed();
         assert_eq!(
-            watch_cycle(Ok(errored), None, "n1", &init).await,
+            watch_cycle(Ok(errored), &node(&["10.0.0.0/24"]), "n1", &init).await,
             Cycle::Reconnect
         );
         let failed = Err(kubernetes_rs_common::Error::Storage("no watch".into()));
         assert_eq!(
-            watch_cycle(failed, Some(node(&["10.0.1.0/24"])), "n1", &init).await,
+            watch_cycle(failed, &node(&["10.0.1.0/24"]), "n1", &init).await,
             Cycle::Exit
+        );
+    }
+
+    // Regression: the Node changes after the baseline read but before the watch
+    // is established (ApiStorage connects its HTTP watch lazily). Watching from
+    // the baseline's resourceVersion replays the update, so the cycle exits.
+    #[tokio::test]
+    async fn update_between_read_and_watch_connect_is_not_missed() {
+        let storage = MemoryStorage::new();
+        let key = "/registry/nodes/n1";
+        storage.create(key, &node(&["10.0.0.0/24"])).await.unwrap();
+        let init = vec!["10.0.0.0/24".to_string()];
+        let s2 = storage.clone();
+        let cycle = list_and_watch(&storage, "n1", &init, || async move {
+            s2.update(key, &node(&["10.0.9.0/24"])).await.unwrap();
+        })
+        .await;
+        assert_eq!(cycle, Cycle::Exit);
+    }
+
+    // A failed baseline read never starts a watch without a baseline.
+    #[tokio::test]
+    async fn missing_node_retries_instead_of_watching_blind() {
+        let storage = MemoryStorage::new();
+        let init = vec!["10.0.0.0/24".to_string()];
+        assert_eq!(
+            list_and_watch(&storage, "n1", &init, || async {}).await,
+            Cycle::Reconnect
         );
     }
 
@@ -180,7 +255,10 @@ mod tests {
         other.metadata.name = "n2".into();
         let s = futures::stream::iter(vec![modified(&other), modified(&node(&["10.0.9.0/24"]))])
             .boxed();
-        assert_eq!(watch_cycle(Ok(s), None, "n1", &init).await, Cycle::Exit);
+        assert_eq!(
+            watch_cycle(Ok(s), &node(&["10.0.0.0/24"]), "n1", &init).await,
+            Cycle::Exit
+        );
     }
 
     #[tokio::test]

@@ -162,6 +162,10 @@ pub struct Map {
     pub pod_initial_backoff_seconds: i64,
     /// `PodMaxBackoffSeconds` (`WithPodMaxBackoffSeconds`); 0 = unset, default 10.
     pub pod_max_backoff_seconds: i64,
+    /// `DelayCacheUntilActive` (types.go:92-96): wait to fill the informer
+    /// caches until elected leader. Consulted by `informer_startup`
+    /// (server.go:292-294, :303-307); default false.
+    pub delay_cache_until_active: bool,
 }
 
 /// `parallelize.DefaultParallelism` (parallelism.go:27).
@@ -174,6 +178,7 @@ pub struct GlobalOptions {
     pub parallelism: i32,
     pub pod_initial_backoff_seconds: i64,
     pub pod_max_backoff_seconds: i64,
+    pub delay_cache_until_active: bool,
 }
 
 impl Map {
@@ -343,5 +348,17 @@ mod global_options_tests {
             m.backoff_durations(),
             Some((Duration::from_secs(1), Duration::from_secs(10)))
         );
+    }
+
+    #[test]
+    fn delay_cache_until_active_is_read() {
+        let m = profiles_from_config(
+            "kind: KubeSchedulerConfiguration\ndelayCacheUntilActive: true\n",
+            false,
+        )
+        .unwrap();
+        assert!(m.delay_cache_until_active);
+        let m = profiles_from_config("kind: KubeSchedulerConfiguration\n", false).unwrap();
+        assert!(!m.delay_cache_until_active);
     }
 }

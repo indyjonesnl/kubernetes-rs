@@ -10,6 +10,14 @@
 //! `Illegal regex: <Go syntax error>` as upstream
 //! (`types.NewErr("Illegal regex: %v")`).
 //!
+//! Unicode data: Go's tables are Unicode 15.0.0, the `regex` crate's are 16,
+//! so every `\p{..}` / `\P{..}` is intersected with `\p{Age=15.0}`
+//! ([`unicode_class`]). Residual gap, found by diffing go1.26.8
+//! `unicode.SimpleFold` orbits against `(?i)` literals: the `regex` crate
+//! also folds the pairs Unicode 16 added, so under `(?i)` U+019B/U+A7DC,
+//! U+1C89/U+1C8A, U+A7CC/U+A7CD, U+A7DA/U+A7DB and Garay
+//! U+10D50..U+10D65 / U+10D70..U+10D85 match each other here and not in Go.
+//!
 //! Not ported: `FindRegexOptimization` / `FindAllRegexOptimization`
 //! (`regex.go`, via `cel.OptimizeRegex`), which compile a constant pattern at
 //! program creation so an invalid one fails then. The `cel` crate has no
@@ -30,6 +38,75 @@ const GO_DIGIT: &str = "0-9";
 const GO_WORD: &str = "0-9A-Za-z_";
 const GO_SPACE: &str = "\\t\\n\\x0C\\r ";
 
+/// Read the name after `\p` / `\P` (`parseUnicodeClass`): `{Name}` or one
+/// letter, and a leading `^` inside the braces flips the sign.
+fn take_unicode_name(cs: &[char], i: &mut usize, mut neg: bool) -> (bool, String) {
+    if cs.get(*i) != Some(&'{') {
+        let n = cs.get(*i).copied().unwrap_or('L');
+        *i += 1;
+        return (neg, n.to_string());
+    }
+    let mut j = *i + 1;
+    let mut name = String::new();
+    while j < cs.len() && cs[j] != '}' {
+        name.push(cs[j]);
+        j += 1;
+    }
+    *i = (j + 1).min(cs.len());
+    if let Some(rest) = name.strip_prefix('^') {
+        neg = !neg;
+        name = rest.to_string();
+    }
+    (neg, name)
+}
+
+/// The 66 Unicode noncharacters (`U+FDD0..U+FDEF`, `U+xFFFE`, `U+xFFFF`):
+/// `Cn` in Go's tables, yet carrying an age in the `regex` crate's.
+const NONCHARACTERS: &str = "\\x{FDD0}-\\x{FDEF}\\x{FFFE}\\x{FFFF}\\x{1FFFE}\\x{1FFFF}\\x{2FFFE}\\x{2FFFF}\\x{3FFFE}\\x{3FFFF}\\x{4FFFE}\\x{4FFFF}\\x{5FFFE}\\x{5FFFF}\\x{6FFFE}\\x{6FFFF}\\x{7FFFE}\\x{7FFFF}\\x{8FFFE}\\x{8FFFF}\\x{9FFFE}\\x{9FFFF}\\x{AFFFE}\\x{AFFFF}\\x{BFFFE}\\x{BFFFF}\\x{CFFFE}\\x{CFFFF}\\x{DFFFE}\\x{DFFFF}\\x{EFFFE}\\x{EFFFF}\\x{FFFFE}\\x{FFFFF}\\x{10FFFE}\\x{10FFFF}";
+
+/// A Go `\p{Name}` as a `regex` class. Go's tables are Unicode 15.0.0
+/// (`unicode.Version`, unchanged in go1.26.8) while `regex-syntax` carries
+/// Unicode 16, so a code point assigned in 16 would match `\p{L}` here but not
+/// in Go. The class is therefore intersected with `\p{Age=15.0}` (the
+/// code points assigned by 15.0): `\P{X}` is the complement of that
+/// intersection, as in Go where a post-15 code point is in no category and so
+/// is in every `\P`. Exceptions, from a differential run of every name in
+/// `go_regexp::UNICODE_NAMES` against go1.26.8 over all code points:
+/// * `Cn`/`Unassigned` is everything outside the 15.0 ages plus the
+///   noncharacters, and `C`/`Other` is `Cc|Cf|Co|Cn` (Go 1.25+ added `Cn` to
+///   `C`, `unicode/tables.go`);
+/// * `Cs`/`Surrogate` matches nothing a `&str` can hold (the crate rejects it);
+/// * U+1171E is `Mn` in 15.0 and `Mc` in 16;
+/// * `Any` needs no filter.
+fn unicode_class(neg: bool, name: &str) -> String {
+    let canon = String::from_utf8(crate::validation::go_regexp::canonical_name(name))
+        .unwrap_or_else(|_| name.to_string());
+    let unassigned = format!("[^\\p{{Age=15.0}}]{NONCHARACTERS}");
+    let assigned = format!("[\\p{{Age=15.0}}--[{NONCHARACTERS}]]");
+    // (positive class, complement when it cannot be a plain `[^..]`).
+    let (set, complement) = match canon.as_str() {
+        "Any" => return format!("\\{}{{Any}}", if neg { 'P' } else { 'p' }),
+        "Cn" | "Unassigned" => (format!("[{unassigned}]"), Some(assigned)),
+        // `[^..]` around a set holding U+D7FF / U+E000 matches them, so the
+        // complement of the two sets that reach them is spelled positively.
+        "C" | "Other" => (
+            format!("[[\\p{{Cc}}\\p{{Cf}}\\p{{Co}}&&\\p{{Age=15.0}}]{unassigned}]"),
+            Some(format!(
+                "[\\p{{Age=15.0}}--[\\p{{Cc}}\\p{{Cf}}\\p{{Co}}]--[{NONCHARACTERS}]]"
+            )),
+        ),
+        "Cs" | "Surrogate" => ("[^\\x00-\\x{10FFFF}]".to_string(), None),
+        "Mn" | "Nonspacingmark" => ("[[\\p{Mn}&&\\p{Age=15.0}]\\x{1171E}]".to_string(), None),
+        "Mc" | "Spacingmark" => ("[[\\p{Mc}&&\\p{Age=15.0}]--\\x{1171E}]".to_string(), None),
+        _ => (format!("[[\\p{{{name}}}]&&\\p{{Age=15.0}}]"), None),
+    };
+    match (neg, complement) {
+        (false, _) => set,
+        (true, Some(c)) => c,
+        (true, None) => format!("[^{set}]"),
+    }
+}
+
 /// Rewrite a Go (RE2) pattern into the `regex` crate's syntax with the same
 /// meaning. Go's Perl classes are ASCII-only (`\d` = `[0-9]`, `\w` =
 /// `[0-9A-Za-z_]`, `\s` = `[\t\n\f\r ]`, `\b` an ASCII word boundary) while
@@ -48,6 +125,11 @@ fn translate(pattern: &str) -> String {
         if c == '\\' && i + 1 < cs.len() {
             let e = cs[i + 1];
             i += 2;
+            if e == 'p' || e == 'P' {
+                let (neg, name) = take_unicode_name(&cs, &mut i, e == 'P');
+                out.push_str(&unicode_class(neg, &name));
+                continue;
+            }
             if in_class {
                 match e {
                     'd' => out.push_str(GO_DIGIT),

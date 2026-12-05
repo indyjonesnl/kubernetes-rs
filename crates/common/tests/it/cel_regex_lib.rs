@@ -155,3 +155,78 @@ fn illegal_regex_carries_the_go_syntax_error() {
         assert!(err.contains(want), "findAll {re}: {err}");
     }
 }
+
+/// Go's tables are Unicode 15.0.0 (`unicode.Version`, go1.26.8) while the
+/// `regex` crate carries Unicode 16, so code points assigned in 16 must be
+/// unassigned here as in Go. Expected values are Go `regexp` results: a
+/// differential run of every `\p{Name}` / `\P{Name}` over all code points
+/// against go1.26.8 had no mismatch.
+#[test]
+fn unicode_classes_use_go_unicode_15_tables() {
+    // U+1C89 CYRILLIC CAPITAL LETTER TJE and U+10D50 GARAY CAPITAL LETTER A:
+    // assigned in Unicode 16, so in no category or script for Go.
+    for ch in [r"Ᲊ", r"\U00010D50"] {
+        for pat in [
+            r"\\p{L}",
+            r"\\p{Lu}",
+            r"\\pL",
+            r"\\p{Cyrillic}",
+            r"\\p{Assigned}",
+            r"[\\p{L}]",
+            r"[^\\P{L}]",
+            r"\\p{^Cn}",
+            r"\\P{^L}",
+        ] {
+            assert_eq!(
+                eval(&format!("'{ch}'.find('{pat}') == ''")),
+                Ok(true),
+                "{pat} on {ch}"
+            );
+        }
+        for pat in [
+            r"\\P{L}",
+            r"\\P{Lu}",
+            r"\\p{Cn}",
+            r"\\p{Unassigned}",
+            r"\\pC",
+            r"\\p{Other}",
+            r"[^\\p{L}]",
+            r"[\\P{Assigned}]",
+        ] {
+            assert_eq!(
+                eval(&format!("'{ch}'.find('{pat}') == '{ch}'")),
+                Ok(true),
+                "{pat} on {ch}"
+            );
+        }
+    }
+    // Assigned in Unicode 15.0 and earlier: unchanged.
+    assert_eq!(eval(r"'Ж'.find('\\p{Cyrillic}') == 'Ж'"), Ok(true));
+    assert_eq!(eval(r"'Ж'.find('\\p{Lu}') == 'Ж'"), Ok(true));
+    assert_eq!(eval(r"'a'.find('\\P{L}') == ''"), Ok(true));
+    assert_eq!(eval(r"'1'.find('\\P{L}') == '1'"), Ok(true));
+    assert_eq!(eval(r"'͸'.find('\\p{Cn}') == '͸'"), Ok(true));
+    assert_eq!(eval(r"'͸'.find('\\p{Assigned}') == ''"), Ok(true));
+    assert_eq!(eval(r"'￾'.find('\\p{Cn}') == '￾'"), Ok(true));
+    assert_eq!(eval(r"'\u0001'.find('\\pC') == '\u0001'"), Ok(true));
+    assert_eq!(eval(r"'\u0001'.find('\\p{Cn}') == ''"), Ok(true));
+}
+
+/// U+1171E AHOM CONSONANT SIGN MEDIAL RA is `Mn` in Unicode 15 (Go) and `Mc`
+/// in 16.
+#[test]
+fn unicode_marks_follow_go_unicode_15() {
+    assert_eq!(
+        eval(r"'\U0001171E'.find('\\p{Mn}') == '\U0001171E'"),
+        Ok(true)
+    );
+    assert_eq!(eval(r"'\U0001171E'.find('\\p{Mc}') == ''"), Ok(true));
+    assert_eq!(
+        eval(r"'\U0001171E'.find('\\p{M}') == '\U0001171E'"),
+        Ok(true)
+    );
+    assert_eq!(
+        eval(r"'\U0001171E'.find('\\P{Mc}') == '\U0001171E'"),
+        Ok(true)
+    );
+}

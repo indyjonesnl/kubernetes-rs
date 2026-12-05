@@ -33,7 +33,8 @@ use proto::{
     ControllerGetCapabilitiesRequest, ControllerPublishVolumeRequest,
     ControllerUnpublishVolumeRequest, CreateSnapshotRequest, CreateVolumeRequest,
     DeleteSnapshotRequest, DeleteVolumeRequest, GetCapacityRequest, GetPluginCapabilitiesRequest,
-    ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest, Snapshot, Volume,
+    ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest, Snapshot,
+    ValidateVolumeCapabilitiesRequest, ValidateVolumeCapabilitiesResponse, Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -513,6 +514,28 @@ impl CsiControllerClient {
             .await
     }
 
+    /// `ValidateVolumeCapabilities` (CSI spec). Not invoked by the 1.35 kubelet
+    /// or attach/detach path; provided for completeness. `volume_id` and at
+    /// least one capability are REQUIRED. Returns the response so the caller can
+    /// tell `confirmed` from a `message` explaining the mismatch.
+    pub async fn validate_volume_capabilities(
+        &self,
+        req: ValidateVolumeCapabilitiesRequest,
+    ) -> Result<ValidateVolumeCapabilitiesResponse, ControllerError> {
+        if req.volume_id.is_empty() {
+            return Err(ControllerError::InvalidArgument(
+                "ValidateVolumeCapabilities: volume_id must be set".into(),
+            ));
+        }
+        if req.volume_capabilities.is_empty() {
+            return Err(ControllerError::InvalidArgument(
+                "ValidateVolumeCapabilities: volume_capabilities must be set".into(),
+            ));
+        }
+        self.call(ControllerClient::new(self.channel()?).validate_volume_capabilities(req))
+            .await
+    }
+
     /// `ControllerExpandVolume`, gated on the controller service and
     /// `EXPAND_VOLUME` (external-resizer `csi_resizer.go` `Resize` checks
     /// `supportsControllerResize` before calling `client.Expand`). Returns the
@@ -703,6 +726,7 @@ mod tests {
         delete_snapshot: Vec<DeleteSnapshotRequest>,
         list_volumes: Vec<ListVolumesRequest>,
         list_snapshots: Vec<ListSnapshotsRequest>,
+        validate: Vec<ValidateVolumeCapabilitiesRequest>,
         expand: Vec<ControllerExpandVolumeRequest>,
         modify: Vec<ControllerModifyVolumeRequest>,
         create_group: Vec<CreateVolumeGroupSnapshotRequest>,
@@ -883,6 +907,20 @@ mod tests {
                     }),
                 }],
                 next_token: String::new(),
+            }))
+        }
+        async fn validate_volume_capabilities(
+            &self,
+            r: Request<ValidateVolumeCapabilitiesRequest>,
+        ) -> Result<Response<ValidateVolumeCapabilitiesResponse>, Status> {
+            let req = r.into_inner();
+            self.rec.lock().unwrap().validate.push(req.clone());
+            Ok(Response::new(ValidateVolumeCapabilitiesResponse {
+                confirmed: Some(validate_volume_capabilities_response::Confirmed {
+                    volume_capabilities: req.volume_capabilities,
+                    ..Default::default()
+                }),
+                message: String::new(),
             }))
         }
         async fn controller_expand_volume(
@@ -1070,6 +1108,35 @@ mod tests {
         assert_eq!(sent.starting_token, "tok");
         assert_eq!(sent.source_volume_id, "vol-1");
         assert_eq!(sent.secrets.get("k").map(String::as_str), Some("v"));
+    }
+
+    #[tokio::test]
+    async fn validate_volume_capabilities_requires_id_and_capabilities() {
+        let (_d, client, rec) = start(Fake::full());
+        let err = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        let err = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest {
+                volume_id: "v".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        assert!(rec.lock().unwrap().validate.is_empty());
+        let resp = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest {
+                volume_id: "v".into(),
+                volume_capabilities: vec![VolumeCapability::default()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.confirmed.unwrap().volume_capabilities.len(), 1);
+        assert_eq!(rec.lock().unwrap().validate[0].volume_id, "v");
     }
 
     #[tokio::test]

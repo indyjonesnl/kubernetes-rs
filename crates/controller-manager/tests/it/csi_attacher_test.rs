@@ -83,6 +83,12 @@ impl Controller for Fake {
     ) -> Result<tonic::Response<ListSnapshotsResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("ListSnapshots"))
     }
+    async fn validate_volume_capabilities(
+        &self,
+        _r: tonic::Request<ValidateVolumeCapabilitiesRequest>,
+    ) -> Result<tonic::Response<ValidateVolumeCapabilitiesResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ValidateVolumeCapabilities"))
+    }
     async fn controller_get_capabilities(
         &self,
         _r: Request<ControllerGetCapabilitiesRequest>,

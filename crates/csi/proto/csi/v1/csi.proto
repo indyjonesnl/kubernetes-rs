@@ -34,6 +34,7 @@ service Controller {
   rpc ControllerPublishVolume (ControllerPublishVolumeRequest) returns (ControllerPublishVolumeResponse) {}
   rpc ControllerUnpublishVolume (ControllerUnpublishVolumeRequest) returns (ControllerUnpublishVolumeResponse) {}
   rpc ListVolumes (ListVolumesRequest) returns (ListVolumesResponse) {}
+  rpc ValidateVolumeCapabilities (ValidateVolumeCapabilitiesRequest) returns (ValidateVolumeCapabilitiesResponse) {}
   rpc GetCapacity (GetCapacityRequest) returns (GetCapacityResponse) {}
   rpc ControllerGetCapabilities (ControllerGetCapabilitiesRequest) returns (ControllerGetCapabilitiesResponse) {}
   rpc CreateSnapshot (CreateSnapshotRequest) returns (CreateSnapshotResponse) {}
@@ -225,6 +226,27 @@ message VolumeCondition {
 
 // ---- Identity + Controller service subset (external-provisioner / snapshotter
 // client side). Field numbers verified against the vendored csi.pb.go.
+
+// ValidateVolumeCapabilities (csi.pb.go:2251-2420; field numbers verified).
+message ValidateVolumeCapabilitiesRequest {
+  string volume_id = 1;
+  map<string, string> volume_context = 2;
+  repeated VolumeCapability volume_capabilities = 3;
+  map<string, string> parameters = 4;
+  map<string, string> secrets = 5;
+  map<string, string> mutable_parameters = 6;
+}
+
+message ValidateVolumeCapabilitiesResponse {
+  message Confirmed {
+    map<string, string> volume_context = 1;
+    repeated VolumeCapability volume_capabilities = 2;
+    map<string, string> parameters = 3;
+    map<string, string> mutable_parameters = 4;
+  }
+  Confirmed confirmed = 1;
+  string message = 2;
+}
 
 message GetPluginCapabilitiesRequest {}
 

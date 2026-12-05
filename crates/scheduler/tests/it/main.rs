@@ -19,6 +19,7 @@ mod extender_bind_preempt;
 mod extender_cycle;
 mod handlers_sync;
 mod healthz;
+mod informer_startup;
 mod oracle_preempt;
 mod oracle_schedqueue;
 mod oracle_scheduler;

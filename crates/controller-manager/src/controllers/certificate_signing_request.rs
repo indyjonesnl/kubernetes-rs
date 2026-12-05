@@ -10,6 +10,9 @@ use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
 use super::cert_authority::CertificateAuthority;
+use super::csr_approver_recognizers::{
+    is_node_client_cert, is_self_node_client_cert, parse_csr as parse_approver_csr,
+};
 use super::csr_signer_verify::{csr_verification_func_for_signer_name, parse_csr};
 
 /// Workers draining this controller's queue: upstream runs the signers and the
@@ -263,27 +266,27 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Ok(())
     }
 
-    /// Check if CSR should be auto-approved
+    /// Check if CSR should be auto-approved.
+    ///
+    /// Port of the recognizer half of `sarApprover.handle`
+    /// (`pkg/controller/certificates/approver/sarapprove.go`): only node client
+    /// certificates (`isNodeClientCert` / `isSelfNodeClientCert`) are ever
+    /// auto-approved. `kubernetes.io/kubelet-serving` is never auto-approved
+    /// upstream (it needs a human or an out-of-tree approver), and an
+    /// unparseable request fails closed.
+    ///
+    /// Deviation: upstream additionally requires a SubjectAccessReview for
+    /// `certificatesigningrequests/nodeclient` / `selfnodeclient`; there is no
+    /// authorizer in the controller-manager yet (tracked in the CSR approver
+    /// issue), so this gate is the recognizers alone.
     pub fn should_auto_approve(&self, csr: &CertificateSigningRequest) -> Result<bool> {
         if !self.auto_approve_kubelet_certs {
             return Ok(false);
         }
-
-        // Auto-approve kubelet client certificates
-        if csr.spec.signer_name == "kubernetes.io/kube-apiserver-client-kubelet" {
-            // Validate this is a kubelet certificate request
-            if csr.spec.usages.contains(&KeyUsage::ClientAuth)
-                && csr.spec.usages.contains(&KeyUsage::DigitalSignature)
-            {
-                return Ok(true);
-            }
-        }
-
-        // Auto-approve kubelet serving certificates
-        Ok(csr.spec.signer_name == "kubernetes.io/kubelet-serving"
-            && csr.spec.usages.contains(&KeyUsage::ServerAuth)
-            && csr.spec.usages.contains(&KeyUsage::DigitalSignature)
-            && csr.spec.usages.contains(&KeyUsage::KeyEncipherment))
+        let Ok(x509cr) = parse_approver_csr(&csr.spec.request) else {
+            return Ok(false);
+        };
+        Ok(is_self_node_client_cert(csr, &x509cr) || is_node_client_cert(csr, &x509cr))
     }
 
     /// Approve a CSR

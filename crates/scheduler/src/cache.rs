@@ -364,6 +364,16 @@ impl SchedulerCache {
             .collect()
     }
 
+    /// All pods recorded in the cache (assumed or confirmed), as `Dump()`
+    /// (cache.go) exposes them through its per-node `NodeInfo`s.
+    pub fn all_pods(&self) -> Vec<Pod> {
+        self.lock()
+            .pod_states
+            .values()
+            .map(|s| s.pod.clone())
+            .collect()
+    }
+
     /// `PodCount` (cache.go:356-367).
     pub fn pod_count(&self) -> usize {
         self.lock().pod_states.len()

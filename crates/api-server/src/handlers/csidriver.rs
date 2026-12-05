@@ -120,7 +120,11 @@ pub async fn list_csidrivers(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut drivers, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut drivers,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("storage.k8s.io", "v1", "CSIDriver"),
+    )?;
 
     let mut list = List::new("CSIDriverList", "storage.k8s.io/v1", drivers);
     list.metadata.resource_version = Some(

@@ -72,7 +72,7 @@ static SYNC_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["code"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
     c
 });
 
@@ -87,7 +87,7 @@ static SYNC_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["code"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(h.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &h);
     h
 });
 
@@ -190,7 +190,10 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
     pub fn on_config_map_event(event: &StoreEvent<Value>) -> Enqueue {
         let cm = match event {
             StoreEvent::Modified(cm) | StoreEvent::Deleted(cm) => cm,
-            StoreEvent::Added(_) => return Enqueue::Ignore,
+            StoreEvent::DeletedFinalStateUnknown { obj: Some(cm), .. } => cm,
+            StoreEvent::Added(_) | StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => {
+                return Enqueue::Ignore
+            }
         };
         if !is_root_ca_config_map(cm) {
             return Enqueue::Ignore;
@@ -208,7 +211,9 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
             StoreEvent::Modified(ns) if is_active(ns) => {
                 Enqueue::Namespace(ns.metadata.name.clone())
             }
-            StoreEvent::Modified(_) | StoreEvent::Deleted(_) => Enqueue::Ignore,
+            StoreEvent::Modified(_)
+            | StoreEvent::Deleted(_)
+            | StoreEvent::DeletedFinalStateUnknown { .. } => Enqueue::Ignore,
         }
     }
 

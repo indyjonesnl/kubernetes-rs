@@ -332,3 +332,27 @@ fn sync_allocatable_is_idempotent() {
     assert!(!sync_allocatable_with_capacity(&mut status, &reservation));
     assert_eq!(status.allocatable, first);
 }
+
+#[test]
+fn parse_resource_list_rejects_what_upstream_parse_resource_list_rejects() {
+    use kubernetes_rs_kubelet::reservation::parse_resource_list;
+    let m = |k: &str, v: &str| HashMap::from([(k.to_string(), v.to_string())]);
+
+    // server.go:1326-1348: valid cpu/memory/ephemeral-storage/pid pass.
+    let ok = parse_resource_list(Some(&HashMap::from([
+        ("cpu".to_string(), "100m".to_string()),
+        ("memory".to_string(), "1Gi".to_string()),
+        ("ephemeral-storage".to_string(), "1Gi".to_string()),
+        ("pid".to_string(), "100".to_string()),
+    ])))
+    .unwrap();
+    assert_eq!(ok.len(), 4);
+    assert!(parse_resource_list(None).unwrap().is_empty());
+
+    let err = parse_resource_list(Some(&m("memory", "lots"))).unwrap_err();
+    assert!(err.contains("failed to parse quantity \"lots\" for \"memory\" resource"));
+    let err = parse_resource_list(Some(&m("cpu", "-1"))).unwrap_err();
+    assert!(err.contains("resource quantity for \"cpu\" cannot be negative: -1"));
+    let err = parse_resource_list(Some(&m("nvidia.com/gpu", "1"))).unwrap_err();
+    assert_eq!(err, "cannot reserve \"nvidia.com/gpu\" resource");
+}

@@ -193,6 +193,17 @@ mod tests {
         assert_eq!(call_cost("isSorted", &[list], None), 4);
     }
 
+    /// cel-go `ext/sets.go` `trackSetsCost`: `1 + m*n*factor`, factor 2 for
+    /// `sets.equivalent` and 1 for the other two.
+    #[test]
+    fn sets_call_cost_is_quadratic_in_list_sizes() {
+        let l = |n: i64| Value::List(Arc::new((0..n).map(Value::Int).collect()));
+        assert_eq!(call_cost("sets.contains", &[l(3), l(4)], None), 13);
+        assert_eq!(call_cost("sets.intersects", &[l(3), l(4)], None), 13);
+        assert_eq!(call_cost("sets.equivalent", &[l(3), l(4)], None), 25);
+        assert_eq!(call_cost("sets.contains", &[l(0), l(4)], None), 1);
+    }
+
     type Outcome = (Vec<Result<Value, String>>, i64);
 
     // activation.go: the `TestRuntimeCELCostBudget` flow (`condition.ForInput`).

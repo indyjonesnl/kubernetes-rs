@@ -1,4 +1,4 @@
-//! Pod spec field validators that `validate_pod_spec_for` does not call yet.
+//! Pod spec field validators called from `validate_pod_spec_for`.
 //!
 //! Ported from `pkg/apis/core/validation/validation.go` (release-1.35),
 //! `ValidatePodSpec` (:4625-4740):

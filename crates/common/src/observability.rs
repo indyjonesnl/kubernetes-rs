@@ -276,6 +276,71 @@ impl StorageMetrics {
     }
 }
 
+type ResetHook = Box<dyn Fn() + Send + Sync>;
+
+static RESETTABLES: std::sync::Mutex<Vec<ResetHook>> = std::sync::Mutex::new(Vec::new());
+
+/// Register a process-global metric (one registered in
+/// `prometheus::default_registry()`, this port's `legacyregistry`) so that
+/// `DELETE /metrics` resets it. Upstream's registry tracks every `Resettable`
+/// metric registered through it (`kubeRegistry.resettables`); the prometheus
+/// crate cannot enumerate a registry's collectors, so owners opt in.
+pub fn register_resettable(hook: impl Fn() + Send + Sync + 'static) {
+    RESETTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Box::new(hook));
+}
+
+/// Hook for [`register_tracked`]: a labelled `*Vec` metric records its reset
+/// hook (the only kind upstream's `Resettable` covers); unlabelled counters,
+/// gauges and histograms do nothing, so they survive `DELETE /metrics`.
+pub trait TrackReset {
+    fn track_reset(&self) {}
+}
+
+impl<T: prometheus::core::MetricVecBuilder + 'static> TrackReset
+    for prometheus::core::MetricVec<T>
+{
+    fn track_reset(&self) {
+        let tracked = self.clone();
+        register_resettable(move || tracked.reset());
+    }
+}
+
+impl<P: prometheus::core::Atomic> TrackReset for prometheus::core::GenericCounter<P> {}
+impl<P: prometheus::core::Atomic> TrackReset for prometheus::core::GenericGauge<P> {}
+impl TrackReset for prometheus::Histogram {}
+
+/// `legacyregistry.MustRegister`: registers `collector` in `registry` and, for
+/// a labelled metric, tracks its `Reset` for `DELETE /metrics`, as
+/// `kubeRegistry.Register` appends every `Resettable` to `kr.resettables`
+/// (component-base/metrics/registry.go:325-345). Use it for everything put in
+/// the process-global registry.
+pub fn register_tracked<C>(registry: &Registry, collector: &C) -> prometheus::Result<()>
+where
+    C: prometheus::core::Collector + TrackReset + Clone + 'static,
+{
+    registry.register(Box::new(collector.clone()))?;
+    // The hook list is process-wide, so only the process-global registry
+    // (`legacyregistry`) joins it; a private registry's vectors are reset by
+    // their owner (`MetricsRegistry::reset`) and must not be retained here or
+    // reset by an unrelated `DELETE /metrics`.
+    if std::ptr::eq(registry, prometheus::default_registry()) {
+        collector.track_reset();
+    }
+    Ok(())
+}
+
+/// Alias kept for the labelled-metric call sites.
+pub use register_tracked as register_vec;
+
+fn reset_registered() {
+    for hook in RESETTABLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        hook();
+    }
+}
+
 /// Global metrics registry
 pub struct MetricsRegistry {
     pub registry: Registry,
@@ -312,6 +377,36 @@ impl MetricsRegistry {
         let metrics = Arc::new(KubeletMetrics::new(&self.registry)?);
         self.kubelet = Some(metrics);
         Ok(self)
+    }
+
+    /// Invoke Reset on every resettable (labelled `*Vec`) metric, as
+    /// `kubeRegistry.Reset` does for `kr.resettables`
+    /// (k8s.io/component-base/metrics/registry.go:395-402); unlabelled
+    /// counters/gauges are not `Resettable` upstream either. Also runs the
+    /// process-global hooks added with [`register_resettable`].
+    pub fn reset(&self) {
+        if let Some(m) = &self.api_server {
+            m.requests_total.reset();
+            m.request_duration_seconds.reset();
+            m.errors_total.reset();
+        }
+        if let Some(m) = &self.scheduler {
+            m.scheduling_attempts_total.reset();
+            m.scheduling_failures_total.reset();
+        }
+        if let Some(m) = &self.kubelet {
+            m.containers_started_total.reset();
+            m.container_failures_total.reset();
+            m.node_capacity.reset();
+            m.node_allocatable.reset();
+        }
+        if let Some(m) = &self.storage {
+            m.operations_total.reset();
+            m.operation_duration_seconds.reset();
+            m.errors_total.reset();
+            m.objects_count.reset();
+        }
+        reset_registered();
     }
 
     /// Get metrics in Prometheus text format

@@ -1,0 +1,827 @@
+{
+ "create-generate-name-duplicate-name#1": {
+  "reason": "NewGenerateNameConflict (errors.go:176-191): Rust check_generated_name_error builds the upstream message, but common::error resource_error_status re-renders every AlreadyExists as '{resource} \"{name}\" already exists', dropping the suffix and details.retryAfterSeconds=1. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "kind": "configmaps",
+     "name": "fixed"
+    },
+    "message": "configmaps \"fixed\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "create-while-terminating#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"a\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"a\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "delcol-invalid-options#1": {
+  "reason": "DeleteOptions.propagationPolicy is a typed enum in Rust, so an unknown value fails at decode; upstream carries a string and ValidateDeleteOptions answers 422 Invalid (DeleteOptions.meta.k8s.io, FieldValueNotSupported)",
+  "rust": {
+   "error": {
+    "decodeError": "unknown variant `Sideways`, expected one of `Orphan`, `Foreground`, `Background`"
+   },
+   "op": "deleteCollection"
+  }
+ },
+ "delcol-precondition-uid#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-0) does not match the UID in record (uid-1). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"b\": the UID in the precondition (uid-0) does not match the UID in record (uid-1). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "deleteCollection"
+  }
+ },
+ "delete-both-preconditions-uid-bad#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "delete-empty-uid-precondition#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "delete-return-deleted-object#1": {
+  "reason": "Delete returns the deleted object at the delete revision upstream (etcd3 conditionalDelete updates the object's resourceVersion to the txn revision); the Rust storage returns the last stored resourceVersion",
+  "rust": {
+   "immediate": true,
+   "object": {
+    "creationTimestamp": "set",
+    "data": {
+     "node": "m"
+    },
+    "labels": {
+     "prepare_create": "true"
+    },
+    "name": "a",
+    "namespace": "test",
+    "resourceVersion": "rv-0",
+    "uid": "uid-0"
+   },
+   "op": "delete"
+  }
+ },
+ "delete-rv-precondition-garbage#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (abc) does not match the ResourceVersion in record (rv-0). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition (abc) does not match the ResourceVersion in record (rv-0). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "delete-rv-precondition-mismatch#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "delete-uid-precondition-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "finalizers-delete-pending-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "finalizers-delete-then-recreate-conflict#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"a\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"a\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "graceful-always-default#1": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-always-rv-mismatch#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-always-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-default-rv-mismatch#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-default-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-mutating-rv-mismatch#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition (rv-0) does not match the ResourceVersion in record (rv-1). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "graceful-mutating-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "propagation-background-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "propagation-foreground-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "propagation-invalid-value#1": {
+  "reason": "DeleteOptions.propagationPolicy is a typed enum in Rust, so an unknown value fails at decode; upstream carries a string and ValidateDeleteOptions answers 422 Invalid (DeleteOptions.meta.k8s.io, FieldValueNotSupported)",
+  "rust": {
+   "error": {
+    "decodeError": "unknown variant `Sideways`, expected one of `Orphan`, `Foreground`, `Background`"
+   },
+   "op": "delete"
+  }
+ },
+ "propagation-orphan-uid-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (uid-1) does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-000#10": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-004#10": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-004#11": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-1). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"b\": the UID in the precondition () does not match the UID in record (uid-1). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-004#7": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-004#8": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-018#3": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-020#3": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"c\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"c\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-027#5": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "deleteCollection"
+  }
+ },
+ "random-031#10": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"c\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"c\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-031#11": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"c\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"c\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-036#3": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the object has been modified; please apply your changes to the latest version and try again"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"c\": the object has been modified; please apply your changes to the latest version and try again",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "random-039#11": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"a\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"a\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-042#4": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"c\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-046#5": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the object has been modified; please apply your changes to the latest version and try again"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"b\": the object has been modified; please apply your changes to the latest version and try again",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "random-065#5": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-070#7": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition (rv-1) does not match the ResourceVersion in record (rv-2). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"b\": the ResourceVersion in the precondition (rv-1) does not match the ResourceVersion in record (rv-2). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-071#11": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"c\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-071#6": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"c\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"c\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-077#8": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"c\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-079#3": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"b\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-081#7": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"b\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"b\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-085#2": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "deleteCollection"
+  }
+ },
+ "random-096#3": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "deleteCollection"
+  }
+ },
+ "random-101#4": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"a\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"a\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "random-109#11": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the ResourceVersion in the precondition () does not match the ResourceVersion in record (rv-0). The object might have been modified"
+    },
+    "message": "Operation cannot be fulfilled on ConfigMap \"a\": the ResourceVersion in the precondition () does not match the ResourceVersion in record (rv-0). The object might have been modified",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-116#2": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "delete"
+  }
+ },
+ "random-118#8": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "configmaps \"a\" already exists"
+    },
+    "message": "object is being deleted: configmaps \"a\" already exists",
+    "reason": "AlreadyExists",
+    "status": "Failure"
+   },
+   "op": "create"
+  }
+ },
+ "update-dry-run-stale#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the object has been modified; please apply your changes to the latest version and try again"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-future-rv#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the object has been modified; please apply your changes to the latest version and try again"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-missing-create-on-update-generate-name#0": {
+  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
+  "rust": {
+   "error": {
+    "code": 500,
+    "message": "Internal error occurred: metadata.name was not generated",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-missing-create-on-update-uid#0": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: client-uid, UID in object meta: ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-stale-rv#2": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "the object has been modified; please apply your changes to the latest version and try again"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-uid-precondition-after-recreate#3": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "uid-1"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-0, UID in object meta: uid-1",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-uid-precondition-mismatch#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "uid-0"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-1, UID in object meta: uid-0",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ },
+ "update-uid-precondition-mismatch-uncond#1": {
+  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
+  "rust": {
+   "error": {
+    "code": 409,
+    "details": {
+     "name": "uid-0"
+    },
+    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-1, UID in object meta: uid-0",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "op": "update"
+  }
+ }
+}

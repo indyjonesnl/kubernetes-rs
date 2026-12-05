@@ -246,7 +246,7 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
                     self.enqueue(job).await;
                 }
             }
-            StoreEvent::Deleted(_) => {}
+            StoreEvent::Deleted(_) | StoreEvent::DeletedFinalStateUnknown { .. } => {}
         }
     }
 

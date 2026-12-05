@@ -422,6 +422,184 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
     )));
 }
 
+/// `SetTransform` is applied to listed and watched objects before they reach
+/// the store and subscribers (cf. shared_informer_test.go TestTransformer).
+#[tokio::test]
+async fn transform_applies_to_list_and_watch_items() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Added(Obj {
+                name: "w".into(),
+                v: 5,
+            }),
+            Some("11".into()),
+        )]]),
+        list_result: (
+            vec![Obj {
+                name: "l".into(),
+                v: 1,
+            }],
+            "10".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Reflector::new(lw, key).with_transform(|mut o: Obj| {
+        o.v += 100;
+        Ok(o)
+    });
+    let mut rx = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert_eq!(r.store().get("l").unwrap().v, 101);
+    assert_eq!(r.store().get("w").unwrap().v, 105);
+    match rx.recv().await.unwrap() {
+        StoreEvent::Added(o) => assert_eq!(o.v, 105),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn strip_managed_fields_drops_only_managed_fields() {
+    let v = serde_json::json!({"metadata": {"name": "a", "managedFields": [{"manager": "x"}]}, "spec": {"x": 1}});
+    let out = kubernetes_rs_client::reflector::strip_managed_fields(v);
+    assert_eq!(
+        out,
+        serde_json::json!({"metadata": {"name": "a"}, "spec": {"x": 1}})
+    );
+}
+
+fn mock_with(list: Vec<Obj>, events: Vec<(WatchEvent<Obj>, Option<String>)>) -> Arc<MockLw> {
+    Arc::new(MockLw {
+        batches: Mutex::new(vec![events]),
+        list_result: (list, "10".into()),
+        watch_calls: Mutex::new(vec![]),
+    })
+}
+
+fn obj(name: &str, v: i64) -> Obj {
+    Obj {
+        name: name.into(),
+        v: v.try_into().unwrap(),
+    }
+}
+
+/// Modified events are transformed (queueActionInternalLocked runs for every
+/// non-Sync action).
+#[tokio::test]
+async fn transform_applies_to_watch_modified() {
+    let lw = mock_with(
+        vec![obj("a", 1)],
+        vec![(WatchEvent::Modified(obj("a", 2)), Some("11".into()))],
+    );
+    let r = Reflector::new(lw, key).with_transform(|mut o: Obj| {
+        o.v += 100;
+        Ok(o)
+    });
+    let mut rx = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert_eq!(r.store().get("a").unwrap().v, 102);
+    match rx.recv().await.unwrap() {
+        StoreEvent::Modified(o) => assert_eq!(o.v, 102),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Deleted events are transformed too, and the key is taken from the object
+/// as received (KeyOf precedes the transformer), so a transform that changes
+/// the key field still removes the right entry.
+#[tokio::test]
+async fn transform_applies_to_watch_deleted_with_original_key() {
+    let lw = mock_with(
+        vec![obj("a", 1), obj("b", 1)],
+        vec![(WatchEvent::Deleted(obj("a", 1)), Some("11".into()))],
+    );
+    let r = Reflector::new(lw, key).with_transform(|mut o: Obj| {
+        o.name = format!("renamed-{}", o.name);
+        Ok(o)
+    });
+    let mut rx = r.subscribe();
+    r.sync_once().await.unwrap();
+    // List keyed by the original name.
+    assert!(r.store().get("a").is_none(), "deleted by original key");
+    assert!(r.store().get("b").is_some());
+    match rx.recv().await.unwrap() {
+        StoreEvent::Deleted(o) => assert_eq!(o.name, "renamed-a"),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// A failing transform on a watch event is an error: nothing stored, nothing
+/// emitted, rv not advanced (so `run` re-lists).
+#[tokio::test]
+async fn transform_failure_on_watch_event_errors_without_storing() {
+    let lw = mock_with(
+        vec![obj("l", 1)],
+        vec![(WatchEvent::Added(obj("bad", 1)), Some("11".into()))],
+    );
+    let r = Reflector::new(lw, key).with_transform(|o: Obj| {
+        if o.name == "bad" {
+            anyhow::bail!("boom");
+        }
+        Ok(o)
+    });
+    let mut rx = r.subscribe();
+    assert!(r.sync_once().await.is_err());
+    assert!(r.store().get("bad").is_none());
+    assert!(r.store().get("l").is_some());
+    assert!(rx.try_recv().is_err(), "no event for a failed transform");
+}
+
+/// A failing transform on the LIST leaves the store untouched and the
+/// reflector unsynced (Replace fails; syncWith returns the error).
+#[tokio::test]
+async fn transform_failure_on_list_leaves_store_untouched() {
+    let lw = mock_with(vec![obj("ok", 1), obj("bad", 1)], vec![]);
+    let r = Reflector::new(lw, key).with_transform(|o: Obj| {
+        if o.name == "bad" {
+            anyhow::bail!("boom");
+        }
+        Ok(o)
+    });
+    assert!(r.sync_once().await.is_err());
+    assert!(r.store().is_empty());
+    assert!(!r.has_synced());
+}
+
+#[test]
+fn strip_managed_fields_without_managed_fields_is_noop() {
+    let v = serde_json::json!({"metadata": {"name": "a"}, "spec": {"x": 1}});
+    let out = kubernetes_rs_client::reflector::strip_managed_fields(v.clone());
+    assert_eq!(out, v);
+}
+
+#[test]
+fn strip_managed_fields_without_metadata_is_noop() {
+    let v = serde_json::json!({"spec": {"x": 1}});
+    assert_eq!(
+        kubernetes_rs_client::reflector::strip_managed_fields(v.clone()),
+        v
+    );
+    let v = serde_json::json!({"metadata": "not-an-object"});
+    assert_eq!(
+        kubernetes_rs_client::reflector::strip_managed_fields(v.clone()),
+        v
+    );
+}
+
+#[test]
+fn strip_managed_fields_preserves_other_metadata() {
+    let v = serde_json::json!({"metadata": {
+        "name": "a", "namespace": "n", "uid": "u", "resourceVersion": "5",
+        "labels": {"k": "v"}, "annotations": {"a": "b"},
+        "ownerReferences": [{"name": "o"}], "finalizers": ["f"],
+        "managedFields": [{"manager": "x"}]}});
+    let out = kubernetes_rs_client::reflector::strip_managed_fields(v);
+    let m = out["metadata"].as_object().unwrap();
+    assert!(!m.contains_key("managedFields"));
+    assert_eq!(m.len(), 8);
+    assert_eq!(m["labels"]["k"], "v");
+    assert_eq!(m["finalizers"][0], "f");
+}
+
 // ---- informer event semantics (client-go DeltaFIFO.Replace + processDeltas) ----
 
 fn ob(name: &str, v: u64) -> Obj {
@@ -910,4 +1088,37 @@ async fn relist_to_empty_list_emits_deletions_for_all_stale_keys() {
         }
     }
     assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
+}
+
+/// A transform failure on a watch event makes `sync_once` fail; as `run` does
+/// after any error, the held rv is dropped and the next cycle re-lists and
+/// recovers (upstream: `watchHandler` error -> `ListAndWatch` returns ->
+/// relist).
+#[tokio::test]
+async fn transform_failure_on_watch_then_relist_recovers() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![
+            vec![(WatchEvent::Added(obj("flaky", 1)), Some("11".into()))],
+            vec![],
+        ]),
+        list_result: (vec![obj("l", 1)], "10".into()),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = Arc::clone(&calls);
+    let r = Reflector::new(lw.clone(), key).with_transform(move |o: Obj| {
+        if o.name == "flaky" && c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            anyhow::bail!("transient");
+        }
+        Ok(o)
+    });
+    assert!(r.sync_once().await.is_err());
+    assert!(r.store().get("flaky").is_none());
+    r.reset_for_relist();
+    // The second watch session is empty, so this may report a short watch; the
+    // point is that the relist ran and the store is coherent.
+    let _ = r.sync_once().await;
+    assert!(r.has_synced());
+    assert!(r.store().get("l").is_some());
+    assert_eq!(lw.watch_calls.lock().unwrap().len(), 2);
 }

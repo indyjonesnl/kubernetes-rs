@@ -130,6 +130,9 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
+    /// `SetTransform` (shared_informer.go:513): applied to every listed and
+    /// watched object before it reaches the store and subscribers.
+    transform: Option<Transform<T>>,
     /// `backoffManager` state for 429 / connection-refused watches: the next
     /// delay and `lastBackoffStart` (`exponentialBackoffManagerImpl`,
     /// wait/backoff.go:390).
@@ -138,6 +141,22 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// default: existing consumers build their state from the store after
     /// `wait_for_cache_sync` and would count those objects twice.
     announce_initial_list: AtomicBool,
+}
+
+/// `cache.TransformFunc`: rewrites an object before it is stored.
+///
+/// Fallible like upstream `func(interface{}) (interface{}, error)`
+/// (delta_fifo.go `TransformFunc`).
+pub type Transform<T> = Arc<dyn Fn(T) -> Result<T> + Send + Sync>;
+
+/// `cache.TransformStripManagedFields` (tools/cache/controller.go) for
+/// JSON-valued informers: drops `metadata.managedFields`, which is large and
+/// unused by controllers (matters on a 512 MB node).
+pub fn strip_managed_fields(mut obj: serde_json::Value) -> serde_json::Value {
+    if let Some(meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+        meta.remove("managedFields");
+    }
+    obj
 }
 
 impl<T, K> Reflector<T, K>
@@ -157,8 +176,41 @@ where
             last_sync_rv: RwLock::new(String::new()),
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
+            transform: None,
             backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
             announce_initial_list: AtomicBool::new(false),
+        }
+    }
+
+    /// `SharedInformer.SetTransform` (shared_informer.go:513; applied in
+    /// `processDeltas`, controller.go): every object is passed through `f`
+    /// before it is stored or emitted. Set it before running the reflector.
+    ///
+    /// Upstream `TransformFunc` doc (delta_fifo.go): "It's recommended for the
+    /// TransformFunc to be idempotent. It MUST be idempotent if objects
+    /// already present in the cache are passed to the Replace() to avoid
+    /// re-mutating them." It runs on the hot path; keep it cheap.
+    ///
+    /// An `Err` aborts the sync like upstream (`queueActionInternalLocked`
+    /// returns it; `Replace`/`watchHandler` fail and `ListAndWatch` returns,
+    /// so `run` re-lists with backoff): the object is not stored and no
+    /// subscriber is notified. Deleted events are transformed too; the key is
+    /// derived from the object as received, before the transform
+    /// (`KeyOf(obj)` precedes `f.transformer(obj)`). Consequently changing
+    /// identity fields (name/namespace) in the transform is unsupported: the
+    /// stored key and the key of later events would no longer agree.
+    pub fn with_transform(mut self, f: impl Fn(T) -> Result<T> + Send + Sync + 'static) -> Self {
+        self.transform = Some(Arc::new(f));
+        self
+    }
+
+    /// Returns the key (computed from the untransformed object, as upstream)
+    /// and the transformed object.
+    fn apply_transform(&self, obj: T) -> Result<(String, T)> {
+        let key = (self.key_fn)(&obj);
+        match &self.transform {
+            Some(f) => Ok((key, f(obj).context("reflector transform")?)),
+            None => Ok((key, obj)),
         }
     }
 
@@ -272,7 +324,7 @@ where
     pub async fn sync_once(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
-            self.replace(items);
+            self.replace(items).context("reflector sync list")?;
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);
@@ -305,7 +357,7 @@ where
                     }
                     Err(e) => return Err(e.context("reflector watch event")),
                 };
-                self.apply_watch_event(event);
+                self.apply_watch_event(event)?;
                 // `setLastSyncResourceVersion(meta.GetResourceVersion())` runs for
                 // every event, an empty rv included.
                 self.set_last_sync_resource_version(&obj_rv.unwrap_or_default());
@@ -350,13 +402,20 @@ where
     /// controller.go:581-613): `OnAdd` for a new key, `OnUpdate` for a known
     /// one, `OnDelete(DeletedFinalStateUnknown)` for a known key missing from
     /// the list (sorted by key; client-go iterates a map, unordered).
-    fn replace(&self, items: Vec<T>) {
+    ///
+    /// Every item is transformed first (`queueActionInternalLocked`), so a
+    /// transform failure leaves the store untouched and notifies nobody
+    /// (`Replace` returns the error).
+    fn replace(&self, items: Vec<T>) -> Result<()> {
+        let items = items
+            .into_iter()
+            .map(|item| self.apply_transform(item))
+            .collect::<Result<Vec<_>>>()?;
         let mut events = Vec::new();
         {
             let mut store = self.store.write().unwrap();
             let mut seen = std::collections::HashSet::new();
-            for item in items {
-                let key = (self.key_fn)(&item);
+            for (key, item) in items {
                 seen.insert(key.clone());
                 let existed = store.insert(key, item.clone()).is_some();
                 events.push(if existed {
@@ -378,11 +437,12 @@ where
         }
         if !self.synced.load(Ordering::SeqCst) && !self.announce_initial_list.load(Ordering::SeqCst)
         {
-            return;
+            return Ok(());
         }
         for e in events {
             let _ = self.tx.send(e);
         }
+        Ok(())
     }
 
     /// `handleWatch` -> `DeltaFIFO.Add/Update/Delete` -> `processDeltas`
@@ -390,14 +450,18 @@ where
     /// the handler is told `OnAdd` or `OnUpdate` by whether the key is already
     /// known, NOT by the event type, and a delete of an unknown key is dropped
     /// (`DeltaFIFO.Delete`: neither in the queue nor in `knownObjects`).
-    fn apply_watch_event(&self, event: WatchEvent<T>) {
+    ///
+    /// The object is transformed first (Deleted included); a failure is
+    /// returned and nothing is stored or emitted.
+    fn apply_watch_event(&self, event: WatchEvent<T>) -> Result<()> {
         match event {
-            WatchEvent::Added(obj) | WatchEvent::Modified(obj) => {
+            WatchEvent::Added(o) | WatchEvent::Modified(o) => {
+                let (key, obj) = self.apply_transform(o)?;
                 let existed = self
                     .store
                     .write()
                     .unwrap()
-                    .insert((self.key_fn)(&obj), obj.clone())
+                    .insert(key, obj.clone())
                     .is_some();
                 let _ = self.tx.send(if existed {
                     StoreEvent::Modified(obj)
@@ -405,13 +469,9 @@ where
                     StoreEvent::Added(obj)
                 });
             }
-            WatchEvent::Deleted(obj) => {
-                let known = self
-                    .store
-                    .write()
-                    .unwrap()
-                    .remove(&(self.key_fn)(&obj))
-                    .is_some();
+            WatchEvent::Deleted(o) => {
+                let (key, obj) = self.apply_transform(o)?;
+                let known = self.store.write().unwrap().remove(&key).is_some();
                 if known {
                     let _ = self.tx.send(StoreEvent::Deleted(obj));
                 }
@@ -419,6 +479,7 @@ where
             // Bookmark: rv progress only, no store change, no emit.
             WatchEvent::Bookmark(_) | WatchEvent::BookmarkResourceVersion(_) => {}
         }
+        Ok(())
     }
 
     /// Forget the held watch rv so the next [`Reflector::sync_once`] lists

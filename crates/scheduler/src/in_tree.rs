@@ -1507,7 +1507,7 @@ impl ReservePlugin for DynamicResources {
                 .status
                 .as_ref()
                 .is_some_and(|st| st.allocation.is_some());
-            if !allocated || !is_reserved_for_pod(pod, claim) {
+            if !allocated || !crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
             let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
@@ -1541,14 +1541,6 @@ impl ReservePlugin for DynamicResources {
 /// `retry.DefaultRetry` (`Steps: 5`).
 const CLAIM_UPDATE_ATTEMPTS: usize = 5;
 
-/// `resourceclaim.IsReservedForPod`.
-fn is_reserved_for_pod(pod: &Pod, claim: &kubernetes_rs_common::resources::ResourceClaim) -> bool {
-    claim
-        .status
-        .as_ref()
-        .is_some_and(|s| s.reserved_for.iter().any(|r| r.uid == pod.metadata.uid))
-}
-
 #[async_trait]
 impl PreBindPlugin for DynamicResources {
     /// dynamicresources.go:1130-1144.
@@ -1573,7 +1565,7 @@ impl PreBindPlugin for DynamicResources {
             return Status::success();
         };
         for (index, claim) in s.claims.iter().enumerate() {
-            if is_reserved_for_pod(pod, claim) {
+            if crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
             match bind_claim(claim, pod, handle).await {

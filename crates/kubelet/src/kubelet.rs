@@ -508,6 +508,10 @@ pub struct Kubelet {
     /// Upstream: the `machineInfoFunc` cache behind the `MachineInfo` setter
     /// (pkg/kubelet/nodestatus/setters.go:194-276).
     pub node_capacity_info: crate::machine_info::NodeCapacityInfo,
+    /// `kl.maxPods` (`KubeletConfiguration.maxPods`, default 110).
+    max_pods: i64,
+    /// `kl.podsPerCore` (`KubeletConfiguration.podsPerCore`, 0 = no limit).
+    pods_per_core: i64,
     /// `node.Status.Allocatable` as the CRI runtime and the volume manager read
     /// it for downward-API defaults; written after every status sync.
     pub node_allocatable: crate::machine_info::SharedAllocatable,
@@ -1285,6 +1289,8 @@ impl Kubelet {
             runtime: Arc::new(runtime),
             container_runtime_version,
             node_capacity_info,
+            max_pods: crate::machine_info::MAX_PODS_DEFAULT,
+            pods_per_core: 0,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
             runtime_state: crate::runtime_state::RuntimeState::new(
@@ -1510,6 +1516,23 @@ impl Kubelet {
     /// overwriting the defaults (kubelet_node_status.go:350-357).
     pub fn with_node_labels(mut self, labels: HashMap<String, String>) -> Self {
         self.node_labels = labels;
+        self
+    }
+
+    /// Apply `maxPods` and `podsPerCore` (`NewMainKubelet` stores them as
+    /// `kl.maxPods` / `kl.podsPerCore`; the `MachineInfo` setter derives
+    /// `status.capacity[pods]` from them, nodestatus/setters.go:228-241).
+    /// Rebuilds the startup capacity from the machine so the first status
+    /// sync and the shared allocatable already reflect the values; a pinned
+    /// (`root: None`) capacity is left alone.
+    pub fn with_max_pods(mut self, max_pods: i64, pods_per_core: i64) -> Self {
+        self.max_pods = max_pods;
+        self.pods_per_core = pods_per_core;
+        if let Some(root) = self.node_capacity_info.root.clone() {
+            self.node_capacity_info =
+                crate::machine_info::NodeCapacityInfo::build(&root, max_pods, pods_per_core);
+            *self.node_allocatable.write().unwrap() = self.node_capacity_info.allocatable.clone();
+        }
         self
     }
 
@@ -2514,12 +2537,8 @@ impl Kubelet {
     fn set_machine_derived_status(&self, node: &mut Node) -> Option<String> {
         let info = &self.node_capacity_info;
         let status = node.status.get_or_insert_with(Default::default);
-        let rebooted = crate::machine_info::set_machine_info(
-            status,
-            info,
-            crate::machine_info::MAX_PODS_DEFAULT,
-            0,
-        );
+        let rebooted =
+            crate::machine_info::set_machine_info(status, info, self.max_pods, self.pods_per_core);
         let version = match &info.root {
             Some(root) => crate::machine_info::read_version_info(root),
             None => info.version_info.clone(),

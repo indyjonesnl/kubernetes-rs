@@ -26,11 +26,11 @@ fn store() -> IndexedStore<Pod> {
     let mut ix: HashMap<String, IndexFunc<Pod>> = HashMap::new();
     ix.insert(
         NAMESPACE_INDEX.into(),
-        meta_namespace_index_func(|p: &Pod| Some(p.ns.to_string())),
+        meta_namespace_index_func(|p: &Pod| Ok(p.ns.to_string())),
     );
     ix.insert(
         "label".into(),
-        Arc::new(|p: &Pod| p.labels.iter().map(|l| l.to_string()).collect()),
+        Arc::new(|p: &Pod| Ok(p.labels.iter().map(|l| l.to_string()).collect())),
     );
     IndexedStore::new(ix)
 }
@@ -75,13 +75,99 @@ fn replace_rebuilds_indices_and_add_indexers_indexes_existing_items() {
     assert_eq!(s.list_by_namespace("b").unwrap().len(), 1);
 
     let mut more: HashMap<String, IndexFunc<Pod>> = HashMap::new();
-    more.insert("name".into(), Arc::new(|p: &Pod| vec![p.name.to_string()]));
+    more.insert(
+        "name".into(),
+        Arc::new(|p: &Pod| Ok(vec![p.name.to_string()])),
+    );
     s.add_indexers(more).unwrap();
     assert_eq!(s.index_keys("name", "two").unwrap(), vec!["b/two"]);
     let mut clash: HashMap<String, IndexFunc<Pod>> = HashMap::new();
-    clash.insert("name".into(), Arc::new(|_: &Pod| vec![]));
+    clash.insert("name".into(), Arc::new(|_: &Pod| Ok(vec![])));
     assert!(s
         .add_indexers(clash)
         .unwrap_err()
         .contains("indexer conflict"));
+}
+
+#[test]
+fn meta_namespace_func_errors_without_meta_and_indexes_cluster_scoped_under_empty() {
+    // MetaNamespaceIndexFunc: "object has no meta" is an error, distinct from "".
+    let f = meta_namespace_index_func(|p: &Pod| {
+        if p.name == "nometa" {
+            Err("no accessor".to_string())
+        } else {
+            Ok(p.ns.to_string())
+        }
+    });
+    let err = f(&p("a", "nometa", &[])).unwrap_err();
+    assert!(err.contains("object has no meta"), "{err}");
+    assert_eq!(f(&p("", "node", &[])).unwrap(), vec![String::new()]);
+
+    let s = store();
+    s.insert("node1", p("", "node1", &[]));
+    assert_eq!(s.index_keys(NAMESPACE_INDEX, "").unwrap(), vec!["node1"]);
+}
+
+#[test]
+#[should_panic(
+    expected = "unable to calculate an index entry for key \"k\" on index \"namespace\""
+)]
+fn indexer_error_on_insert_panics_like_update_single_index() {
+    let mut ix: HashMap<String, IndexFunc<Pod>> = HashMap::new();
+    ix.insert(
+        NAMESPACE_INDEX.into(),
+        meta_namespace_index_func(|_: &Pod| Err("boom".to_string())),
+    );
+    IndexedStore::new(ix).insert("k", p("a", "x", &[]));
+}
+
+#[test]
+fn index_returns_error_for_unknown_index_and_indexer_failure() {
+    let s = store();
+    assert!(s.index("missing", &p("a", "x", &[])).is_err());
+    let mut more: HashMap<String, IndexFunc<Pod>> = HashMap::new();
+    more.insert("bad".into(), Arc::new(|_: &Pod| Err("nope".to_string())));
+    // no items yet, so adding the failing indexer does not panic
+    s.add_indexers(more).unwrap();
+    assert_eq!(s.index("bad", &p("a", "x", &[])).unwrap_err(), "nope");
+}
+
+#[test]
+fn index_dedups_objects_matching_several_values() {
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x", "y"]));
+    s.insert("a/two", p("a", "two", &["y"]));
+    s.insert("b/three", p("b", "three", &["z"]));
+    // a/one matches via both x and y; must appear once. a/two via y.
+    let got = s.index("label", &p("q", "q", &["x", "y", "y"])).unwrap();
+    assert_eq!(got.len(), 2);
+    let mut names: Vec<_> = got.iter().map(|p| p.name).collect();
+    names.sort();
+    assert_eq!(names, vec!["one", "two"]);
+}
+
+#[test]
+fn duplicate_values_from_one_object_index_key_once() {
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x", "x"]));
+    assert_eq!(s.index_keys("label", "x").unwrap(), vec!["a/one"]);
+    s.remove("a/one");
+    assert!(s.list_index_func_values("label").is_empty());
+}
+
+#[test]
+fn add_indexers_conflict_leaves_existing_unchanged() {
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x"]));
+    let mut mixed: HashMap<String, IndexFunc<Pod>> = HashMap::new();
+    mixed.insert("label".into(), Arc::new(|_: &Pod| Ok(vec!["other".into()])));
+    mixed.insert("fresh".into(), Arc::new(|_: &Pod| Ok(vec!["f".into()])));
+    assert!(s.add_indexers(mixed).is_err());
+    // existing indexer untouched, and the non-conflicting one was not added
+    assert_eq!(s.index_keys("label", "x").unwrap(), vec!["a/one"]);
+    assert!(s.index_keys("label", "other").unwrap().is_empty());
+    assert!(s.index_keys("fresh", "f").is_err());
+    let mut names: Vec<_> = s.get_indexers().keys().cloned().collect();
+    names.sort();
+    assert_eq!(names, vec!["label", "namespace"]);
 }

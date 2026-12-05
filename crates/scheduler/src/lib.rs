@@ -14,6 +14,7 @@ pub mod framework_runtime;
 pub mod fwk;
 pub mod healthz;
 pub mod in_tree;
+pub mod informer_startup;
 pub mod inter_pod_affinity_filter;
 pub mod inter_pod_affinity_score;
 pub mod metrics;

@@ -163,10 +163,8 @@ pub struct Map {
     /// `PodMaxBackoffSeconds` (`WithPodMaxBackoffSeconds`); 0 = unset, default 10.
     pub pod_max_backoff_seconds: i64,
     /// `DelayCacheUntilActive` (types.go:92-96): wait to fill the informer
-    /// caches until elected leader. Informers start in `Scheduler::run`, which
-    /// runs only once leadership is acquired, so every run behaves as `true`
-    /// (slower failover, lower idle memory); `false` (upstream's default)
-    /// would need the informers split from `run`.
+    /// caches until elected leader. Consulted by `informer_startup`
+    /// (server.go:292-294, :303-307); default false.
     pub delay_cache_until_active: bool,
 }
 

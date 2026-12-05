@@ -351,7 +351,9 @@ impl EtcdStorage {
         let mut options = etcd_client::ConnectOptions::new()
             .with_connect_timeout(DIAL_TIMEOUT)
             .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
-            .with_keep_alive_while_idle(true);
+            // factory/etcd3.go:342-349 never sets `PermitWithoutStream`, so the
+            // Go client does not probe when no RPC stream is active.
+            .with_keep_alive_while_idle(false);
         if let Some(tls_config) = tls_config {
             options = options.with_tls(tls_config);
         }

@@ -634,4 +634,54 @@ mod tests {
         let (buf, now) = ring_at(4, d / 6);
         assert_eq!(next_capacity(&buf, 5, now, d, 2, 10), 5);
     }
+
+    /// #3826: the FIRST watcher of a prefix gets its input queue sized from
+    /// the ring capacity already recorded for that prefix — not from the
+    /// fixed lower bound — exactly like the existing-watcher path. A prefix
+    /// whose ring grew past the lower bound would otherwise hand out a
+    /// queue starved of events (ceil(100/75) is clamped to only 10).
+    #[tokio::test]
+    async fn create_path_sizes_queue_from_recorded_ring_capacity() {
+        let source = Arc::new(FloorSource {
+            since_revs: std::sync::Mutex::new(Vec::new()),
+        });
+        let cache = WatchCache::from_source(source);
+        let prefix = "/registry/pods/ns-a/";
+        // A prior incarnation's grown ring: capacity recorded at 7500.
+        cache
+            .capacities
+            .write()
+            .await
+            .insert(prefix.to_string(), 7500);
+
+        let rx = cache.subscribe(prefix).await;
+        assert_eq!(
+            rx.chan_size(),
+            kubernetes_rs_api_server::cache_watcher::suggested_watch_channel_size(
+                7500,
+                EVENT_FRESH_DURATION,
+                false,
+                false,
+            ),
+            "create path queue must track the recorded ring capacity"
+        );
+        assert_eq!(rx.chan_size(), 100, "ceil(7500/75) clamped to max 100");
+
+        // A later subscriber on the same prefix sees the same sizing.
+        let rx2 = cache.subscribe(prefix).await;
+        assert_eq!(rx2.chan_size(), rx.chan_size());
+    }
+
+    /// A fresh prefix with no recorded capacity keeps the lower-bound-sized
+    /// floor (ceil(100/75)=2 -> min 10) — the behaviour the lower bound used
+    /// to imply on the create path, unchanged.
+    #[tokio::test]
+    async fn create_path_fresh_prefix_keeps_lower_bound_default() {
+        let source = Arc::new(FloorSource {
+            since_revs: std::sync::Mutex::new(Vec::new()),
+        });
+        let cache = WatchCache::from_source(source);
+        let rx = cache.subscribe("/registry/pods/ns-b/").await;
+        assert_eq!(rx.chan_size(), 10);
+    }
 }

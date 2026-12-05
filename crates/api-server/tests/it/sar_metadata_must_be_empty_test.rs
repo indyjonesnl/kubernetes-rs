@@ -33,12 +33,7 @@ async fn a_subject_access_review_with_metadata_is_invalid() {
 
     for (label, metadata) in [
         ("a name", json!({ "name": "review-1" })),
-        ("a namespace", json!({ "namespace": "default" })),
         ("labels", json!({ "labels": { "a": "b" } })),
-        (
-            "a uid",
-            json!({ "uid": "11111111-1111-1111-1111-111111111111" }),
-        ),
     ] {
         let (status, body) = api
             .send(
@@ -64,6 +59,46 @@ async fn a_subject_access_review_with_metadata_is_invalid() {
             "{label} must report the metadata rule, got: {message}"
         );
     }
+}
+
+/// The create handler clears a cluster-scoped object's namespace
+/// (`EnsureObjectNamespaceMatchesRequestNamespace`,
+/// `endpoints/handlers/create.go:165-178`), so a namespace in the metadata of
+/// a SubjectAccessReview is not an error (oracle case `sar/metadata-namespace`).
+#[tokio::test]
+async fn a_subject_access_review_namespace_is_cleared_not_faulted() {
+    let api = TestApiServer::new();
+    let (status, body) = api
+        .send(
+            "POST",
+            SAR,
+            Some("application/json"),
+            Some(&json!({
+                "apiVersion": "authorization.k8s.io/v1",
+                "kind": "SubjectAccessReview",
+                "metadata": { "namespace": "default" },
+                "spec": { "user": "alice", "resourceAttributes": resource_attributes("default") },
+            })),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    assert_eq!(body["metadata"], json!({}), "{body}");
+
+    // `WipeObjectMetaSystemFields` clears the uid too (oracle `sar/metadata-uid-wiped`).
+    let (status, body) = api
+        .send(
+            "POST",
+            SAR,
+            Some("application/json"),
+            Some(&json!({
+                "apiVersion": "authorization.k8s.io/v1",
+                "kind": "SubjectAccessReview",
+                "metadata": { "uid": "11111111-1111-1111-1111-111111111111" },
+                "spec": { "user": "alice", "resourceAttributes": resource_attributes("default") },
+            })),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
 }
 
 #[tokio::test]

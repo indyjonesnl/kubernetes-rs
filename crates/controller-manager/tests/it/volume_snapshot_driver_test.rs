@@ -42,6 +42,18 @@ struct Fake {
 
 #[tonic::async_trait]
 impl Identity for Fake {
+    async fn get_plugin_info(
+        &self,
+        _r: tonic::Request<GetPluginInfoRequest>,
+    ) -> Result<tonic::Response<GetPluginInfoResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("GetPluginInfo"))
+    }
+    async fn probe(
+        &self,
+        _r: tonic::Request<ProbeRequest>,
+    ) -> Result<tonic::Response<ProbeResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("Probe"))
+    }
     async fn get_plugin_capabilities(
         &self,
         _r: Request<GetPluginCapabilitiesRequest>,

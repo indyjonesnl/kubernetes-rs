@@ -1557,7 +1557,9 @@ async fn main() -> Result<()> {
             let controller = provisioner.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // klog.Fatalf / FlushAndExit(1): the supervisor restarts the process.
                     tracing::error!("CSI provisioner error: {}", e);
+                    std::process::exit(1);
                 }
             }
         });
@@ -1572,7 +1574,11 @@ async fn main() -> Result<()> {
             controllers::csi_attacher::CsiAttacher::new(
                 storage.clone(),
                 driver,
-                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                    .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT)
+                    .with_driver_name_timeout(
+                        kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
+                    ),
             )
             .with_default_fs_type(args.csi_default_fstype.clone())
             .with_reconcile_sync(std::time::Duration::from_secs(
@@ -1584,7 +1590,9 @@ async fn main() -> Result<()> {
             let controller = attacher.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // csi-attacher main.go: `klog.FlushAndExit(.., 1)`.
                     tracing::error!("CSI attacher error: {e}");
+                    std::process::exit(1);
                 }
             }
         });

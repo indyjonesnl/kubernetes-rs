@@ -25,7 +25,9 @@ import "google/protobuf/timestamp.proto";
 import "google/protobuf/wrappers.proto";
 
 service Identity {
+  rpc GetPluginInfo (GetPluginInfoRequest) returns (GetPluginInfoResponse) {}
   rpc GetPluginCapabilities (GetPluginCapabilitiesRequest) returns (GetPluginCapabilitiesResponse) {}
+  rpc Probe (ProbeRequest) returns (ProbeResponse) {}
 }
 
 service Controller {
@@ -226,6 +228,20 @@ message VolumeCondition {
 
 // ---- Identity + Controller service subset (external-provisioner / snapshotter
 // client side). Field numbers verified against the vendored csi.pb.go.
+
+message GetPluginInfoRequest {}
+
+message GetPluginInfoResponse {
+  string name = 1;
+  string vendor_version = 2;
+  map<string, string> manifest = 3;
+}
+
+message ProbeRequest {}
+
+message ProbeResponse {
+  google.protobuf.BoolValue ready = 1;
+}
 
 // ValidateVolumeCapabilities (csi.pb.go:2251-2420; field numbers verified).
 message ValidateVolumeCapabilitiesRequest {

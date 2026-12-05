@@ -33,8 +33,9 @@ use proto::{
     ControllerGetCapabilitiesRequest, ControllerPublishVolumeRequest,
     ControllerUnpublishVolumeRequest, CreateSnapshotRequest, CreateVolumeRequest,
     DeleteSnapshotRequest, DeleteVolumeRequest, GetCapacityRequest, GetPluginCapabilitiesRequest,
-    ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest, Snapshot,
-    ValidateVolumeCapabilitiesRequest, ValidateVolumeCapabilitiesResponse, Volume,
+    GetPluginInfoRequest, ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest,
+    ProbeRequest, Snapshot, ValidateVolumeCapabilitiesRequest, ValidateVolumeCapabilitiesResponse,
+    Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -44,6 +45,15 @@ use tower::service_fn;
 
 /// `--timeout` default of external-provisioner.
 pub const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `--timeout` default of external-attacher (`cmd/csi-attacher/main.go`:
+/// `flag.Duration("timeout", 15*time.Second, ..)`), also the per-probe timeout
+/// it passes to `rpc.ProbeForever`.
+pub const DEFAULT_ATTACHER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// external-attacher `csiTimeout = time.Second` ("Default timeout of short CSI
+/// calls like GetPluginInfo"): the context `rpc.GetDriverName` runs under.
+pub const ATTACHER_DRIVER_NAME_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `controller.ProvisioningState` (sig-storage-lib-external-provisioner).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +214,9 @@ pub fn check_driver_capabilities(
 pub struct CsiControllerClient {
     endpoint: PathBuf,
     timeout: Duration,
+    /// Own timeout for `GetPluginInfo`; unset means `timeout` (external-provisioner
+    /// passes `--timeout` to `GetDriverName`, external-attacher uses `csiTimeout`).
+    driver_name_timeout: Option<Duration>,
 }
 
 impl CsiControllerClient {
@@ -211,7 +224,15 @@ impl CsiControllerClient {
         Self {
             endpoint: endpoint.into(),
             timeout: DEFAULT_OPERATION_TIMEOUT,
+            driver_name_timeout: None,
         }
+    }
+
+    /// Separate timeout for `GetDriverName` ([`ATTACHER_DRIVER_NAME_TIMEOUT`]
+    /// for the attacher).
+    pub fn with_driver_name_timeout(mut self, timeout: Duration) -> Self {
+        self.driver_name_timeout = Some(timeout);
+        self
     }
 
     /// Per-operation timeout (`--timeout`, default [`DEFAULT_OPERATION_TIMEOUT`]).
@@ -242,7 +263,15 @@ impl CsiControllerClient {
         &self,
         fut: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
     ) -> Result<T, ControllerError> {
-        match tokio::time::timeout(self.timeout, fut).await {
+        self.call_within(self.timeout, fut).await
+    }
+
+    async fn call_within<T>(
+        &self,
+        timeout: Duration,
+        fut: impl std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+    ) -> Result<T, ControllerError> {
+        match tokio::time::timeout(timeout, fut).await {
             Ok(r) => r
                 .map(|r| r.into_inner())
                 .map_err(|s| ControllerError::Grpc(Box::new(s))),
@@ -250,6 +279,80 @@ impl CsiControllerClient {
                 tonic::Status::deadline_exceeded("context deadline exceeded"),
             ))),
         }
+    }
+
+    /// `rpc.GetDriverName` (csi-lib-utils `rpc/common.go`): the driver's
+    /// `GetPluginInfo` name, which sidecars compare to the provisioner /
+    /// attacher name before sending controller RPCs. An empty name is an error.
+    pub async fn get_driver_name(&self) -> Result<String, ControllerError> {
+        let resp = self
+            .call_within(
+                self.driver_name_timeout.unwrap_or(self.timeout),
+                IdentityClient::new(self.channel()?).get_plugin_info(GetPluginInfoRequest {}),
+            )
+            .await?;
+        if resp.name.is_empty() {
+            return Err(ControllerError::InvalidResponse(
+                "driver name is empty".into(),
+            ));
+        }
+        Ok(resp.name)
+    }
+
+    /// One `Probe` (csi-lib-utils `rpc.ProbeForever` loop body): `ready` unset
+    /// means ready (CSI spec: "If not set, the CO SHALL treat the plugin as
+    /// ready").
+    pub async fn probe(&self) -> Result<bool, ControllerError> {
+        let resp = self
+            .call(IdentityClient::new(self.channel()?).probe(ProbeRequest {}))
+            .await?;
+        Ok(resp.ready.unwrap_or(true))
+    }
+
+    /// `rpc.ProbeForever` (csi-lib-utils `rpc/common.go`): probe every
+    /// `interval` (`probeInterval = 1s`), each under the per-call timeout, until
+    /// the driver reports ready. Only `ready=false` and a `DeadlineExceeded`
+    /// status are retried; any other error (including `Unimplemented`) fails
+    /// with "CSI driver probe failed", as upstream.
+    pub async fn probe_forever(&self, interval: Duration) -> Result<(), ControllerError> {
+        // `time.NewTicker(probeInterval)` is created before the first probe and
+        // the first tick arrives one interval later; a tick that came due while
+        // a (slow) probe ran is pending and consumed at once (Go's ticker
+        // channel holds one tick, further missed ticks are dropped).
+        let mut next = tokio::time::Instant::now() + interval;
+        loop {
+            match self.probe().await {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(ControllerError::Grpc(s)) if s.code() == tonic::Code::DeadlineExceeded => {}
+                Err(e) => {
+                    return Err(ControllerError::InvalidResponse(format!(
+                        "CSI driver probe failed: {e}"
+                    )))
+                }
+            }
+            tokio::time::sleep_until(next).await;
+            let now = tokio::time::Instant::now();
+            while next <= now {
+                next += interval;
+            }
+        }
+    }
+
+    /// Readiness + identity gate a sidecar runs once at start-up, before its
+    /// first controller RPC (external-provisioner `csi-provisioner.go` /
+    /// csi-attacher `main.go`: `rpc.ProbeForever`, then `rpc.GetDriverName`
+    /// compared to `--provisioner` / the attacher name; failure is fatal).
+    /// A driver without `Probe` / `GetPluginInfo` is an error, as upstream.
+    pub async fn verify_driver(&self, expected_name: &str) -> Result<(), ControllerError> {
+        self.probe_forever(Duration::from_secs(1)).await?;
+        let name = self.get_driver_name().await?;
+        if name != expected_name {
+            return Err(ControllerError::InvalidArgument(format!(
+                "CSI driver name {name:?} does not match {expected_name:?}"
+            )));
+        }
+        Ok(())
     }
 
     /// Port of `GetNodeInfo` (external-provisioner `controller.go:350-355`):
@@ -747,6 +850,12 @@ mod tests {
         list_pages: HashMap<String, ListVolumesResponse>,
         capacity: Option<GetCapacityResponse>,
         group_caps: Vec<GroupControllerRpc>,
+        /// `GetPluginInfo` name; `None` answers `Unimplemented`.
+        plugin_name: Option<String>,
+        /// `Probe` answers, popped front-first; empty answers `Unimplemented`.
+        probe_answers: Arc<Mutex<Vec<Option<bool>>>>,
+        /// Number of leading `Probe` calls that hang past the client timeout.
+        probe_hangs: Arc<Mutex<usize>>,
     }
 
     impl Fake {
@@ -768,12 +877,47 @@ mod tests {
                 list_pages: HashMap::new(),
                 capacity: None,
                 group_caps: vec![GroupControllerRpc::CreateDeleteGetVolumeGroupSnapshot],
+                plugin_name: None,
+                probe_answers: Default::default(),
+                probe_hangs: Default::default(),
             }
         }
     }
 
     #[tonic::async_trait]
     impl Identity for Fake {
+        async fn get_plugin_info(
+            &self,
+            _r: Request<GetPluginInfoRequest>,
+        ) -> Result<Response<GetPluginInfoResponse>, Status> {
+            match &self.plugin_name {
+                Some(n) => Ok(Response::new(GetPluginInfoResponse {
+                    name: n.clone(),
+                    ..Default::default()
+                })),
+                None => Err(Status::unimplemented("GetPluginInfo")),
+            }
+        }
+        async fn probe(
+            &self,
+            _r: Request<ProbeRequest>,
+        ) -> Result<Response<ProbeResponse>, Status> {
+            let hang = {
+                let mut h = self.probe_hangs.lock().unwrap();
+                let hang = *h > 0;
+                *h = h.saturating_sub(1);
+                hang
+            };
+            if hang {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let mut a = self.probe_answers.lock().unwrap();
+            if a.is_empty() {
+                return Err(Status::unimplemented("Probe"));
+            }
+            let ready = a.remove(0);
+            Ok(Response::new(ProbeResponse { ready }))
+        }
         async fn get_plugin_capabilities(
             &self,
             _r: Request<GetPluginCapabilitiesRequest>,
@@ -1071,6 +1215,68 @@ mod tests {
                 snapshot_id: "snap-9".into(),
             })),
         }
+    }
+
+    /// csi-lib-utils `rpc.GetDriverName` / `rpc.ProbeForever`: unset `ready` is
+    /// ready, `ready=false` is retried, an empty name is an error.
+    #[tokio::test]
+    async fn probe_and_driver_name() {
+        let mut f = Fake::full();
+        f.plugin_name = Some("csi.example.com".into());
+        f.probe_answers = Arc::new(Mutex::new(vec![
+            Some(false),
+            Some(false),
+            None,
+            Some(true),
+            Some(false),
+        ]));
+        let (_d, client, _rec) = start(f);
+        assert_eq!(client.get_driver_name().await.unwrap(), "csi.example.com");
+        client
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .expect("ready after two not-ready probes");
+        assert!(client.probe().await.unwrap(), "explicit ready=true");
+        // Probe Unimplemented fails (upstream only retries DeadlineExceeded).
+        let (_d2, c2, _r) = start(Fake::full());
+        let err = c2
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CSI driver probe failed"), "{err}");
+    }
+
+    /// `ProbeForever` retries a `DeadlineExceeded` probe (`probeOnce` timed out)
+    /// and returns once the driver answers ready.
+    #[tokio::test]
+    async fn probe_forever_retries_deadline_exceeded() {
+        let mut f = Fake::full();
+        f.probe_hangs = Arc::new(Mutex::new(2));
+        f.probe_answers = Arc::new(Mutex::new(vec![None]));
+        let (_d, client, _rec) = start(f);
+        let client = client.with_timeout(Duration::from_millis(50));
+        client
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .expect("two timed-out probes are retried, the third is ready");
+    }
+
+    #[tokio::test]
+    async fn verify_driver_checks_the_name() {
+        let ready = || Arc::new(Mutex::new(vec![None, None, None]));
+        let mut f = Fake::full();
+        f.plugin_name = Some("csi.example.com".into());
+        f.probe_answers = ready();
+        let (_d, client, _rec) = start(f);
+        client.verify_driver("csi.example.com").await.unwrap();
+        let err = client.verify_driver("other.example.com").await.unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        // GetPluginInfo Unimplemented is an error (rpc.GetDriverName).
+        let mut f = Fake::full();
+        f.probe_answers = ready();
+        let (_d2, c2, _r) = start(f);
+        let err = c2.verify_driver("anything").await.unwrap_err();
+        assert_eq!(err.status().unwrap().code(), tonic::Code::Unimplemented);
     }
 
     /// `ListSnapshots` is gated on `LIST_SNAPSHOTS` and sends the request as is.

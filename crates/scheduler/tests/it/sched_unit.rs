@@ -5,6 +5,7 @@ mod async_preemption;
 mod batch;
 mod bind_plugins;
 mod cache;
+mod call_queue;
 mod data_plane;
 mod default_preemption;
 mod diagnosis;

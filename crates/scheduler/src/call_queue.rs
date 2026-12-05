@@ -3,8 +3,8 @@
 //! Ported from upstream `pkg/scheduler/backend/api_dispatcher/call_queue.go`
 //! (`callQueue`, `queuedAPICall`) and the `APICall` interface of
 //! `staging/src/k8s.io/kube-scheduler/framework/api_dispatcher.go:58-79`.
-//! Tests mirror `call_queue_test.go` (`TestCallQueueAdd`, `Pop`, `Finalize`,
-//! `SyncObject`, `Close`).
+//! Tests (`tests/it/sched_unit/call_queue.rs`) mirror `call_queue_test.go`
+//! (`TestCallQueueAdd`, `Pop`, `Finalize`, `SyncObject`, `Close`).
 //!
 //! For any object (identified by UID) at most one call is queued or in flight;
 //! a newer call for the same object is merged into, overwrites, or is skipped
@@ -14,6 +14,7 @@
 //! `goroutines_limiter.go`) is a follow-up slice.
 
 use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::types::ObjectMeta;
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,42 @@ use std::sync::{Arc, Mutex};
 /// A queued call shared between the queue map and the executing worker.
 pub type SharedCall = Arc<Mutex<QueuedApiCall>>;
 use tokio::sync::{mpsc, Notify};
+
+/// `metav1.Object` as far as the call queue needs it: an object with
+/// metadata (UID) that a call can be synchronised with. Implemented for
+/// `Pod` and for bare `ObjectMeta`; `Sync` implementations downcast via
+/// `as_any` the way upstream implementations type-assert `*v1.Pod`.
+pub trait ApiObject: Send + Any {
+    /// `GetUID()`.
+    fn uid(&self) -> &str;
+    /// Copy of the object (upstream returns a copy when it modifies one).
+    fn clone_box(&self) -> Box<dyn ApiObject>;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl ApiObject for Pod {
+    fn uid(&self) -> &str {
+        &self.metadata.uid
+    }
+    fn clone_box(&self) -> Box<dyn ApiObject> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl ApiObject for ObjectMeta {
+    fn uid(&self) -> &str {
+        &self.uid
+    }
+    fn clone_box(&self) -> Box<dyn ApiObject> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
 
 /// `APICallType`.
 pub type ApiCallType = &'static str;
@@ -56,7 +93,7 @@ pub trait ApiCall: Send + Any {
     /// same object into the receiver.
     fn merge(&mut self, old: &dyn ApiCall) -> Result<(), String>;
     /// `Sync(obj)`: synchronise with the object, returning a modified copy.
-    fn sync_pod(&mut self, pod: &Pod) -> Result<Pod, String>;
+    fn sync(&mut self, obj: &dyn ApiObject) -> Result<Box<dyn ApiObject>, String>;
     /// `IsNoOp()`.
     fn is_no_op(&self) -> bool;
     /// For `Merge` implementations to downcast the old call.
@@ -294,14 +331,14 @@ impl CallQueue {
 
     /// `syncObject` (:277-296): two-way synchronisation of `pod` with a
     /// pending call for it; a call that becomes a no-op is dropped.
-    pub fn sync_object(&self, pod: &Pod) -> Result<Pod, String> {
+    pub fn sync_object(&self, obj: &dyn ApiObject) -> Result<Box<dyn ApiObject>, String> {
         let mut st = self.lock();
-        let Some(call) = st.api_calls.get(&pod.metadata.uid).cloned() else {
-            return Ok(pod.clone());
+        let Some(call) = st.api_calls.get(obj.uid()).cloned() else {
+            return Ok(obj.clone_box());
         };
         let (synced, no_op, uid) = {
             let mut c = lock_call(&call);
-            let synced = c.call.sync_pod(pod);
+            let synced = c.call.sync(obj);
             (synced, c.call.is_no_op(), c.call.uid())
         };
         if no_op && !st.in_flight.contains(&uid) {
@@ -320,146 +357,13 @@ impl CallQueue {
         self.notify.notify_one();
     }
 
+    /// Number of pending (queued, not in flight) calls (test helper).
+    pub fn queued(&self) -> usize {
+        self.lock().calls_queue.len()
+    }
+
     /// Number of objects with a queued or in-flight call (test helper).
     pub fn tracked(&self) -> usize {
         self.lock().api_calls.len()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LOW: ApiCallType = "low";
-    const HIGH: ApiCallType = "high";
-
-    /// `mockAPICall` (call_queue_test.go).
-    struct Mock {
-        uid: String,
-        ty: ApiCallType,
-        no_op: bool,
-        merged: u32,
-    }
-
-    impl Mock {
-        fn boxed(uid: &str, ty: ApiCallType) -> Box<dyn ApiCall> {
-            Box::new(Mock {
-                uid: uid.into(),
-                ty,
-                no_op: false,
-                merged: 0,
-            })
-        }
-    }
-
-    impl ApiCall for Mock {
-        fn call_type(&self) -> ApiCallType {
-            self.ty
-        }
-        fn uid(&self) -> String {
-            self.uid.clone()
-        }
-        fn merge(&mut self, old: &dyn ApiCall) -> Result<(), String> {
-            let o = old.as_any().downcast_ref::<Mock>().unwrap();
-            self.merged = o.merged + 1;
-            Ok(())
-        }
-        fn sync_pod(&mut self, pod: &Pod) -> Result<Pod, String> {
-            self.no_op = true;
-            Ok(pod.clone())
-        }
-        fn is_no_op(&self) -> bool {
-            self.no_op
-        }
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-    }
-
-    fn relevances() -> ApiCallRelevances {
-        [(LOW, 1), (HIGH, 2)].into_iter().collect()
-    }
-
-    fn call(uid: &str, ty: ApiCallType) -> QueuedApiCall {
-        QueuedApiCall::new(Mock::boxed(uid, ty), None)
-    }
-
-    fn pod(uid: &str) -> Pod {
-        serde_json::from_value(serde_json::json!({
-            "metadata": {"name": uid, "uid": uid}, "spec": {"containers": []}
-        }))
-        .unwrap()
-    }
-
-    fn uid_of(c: &SharedCall) -> String {
-        lock_call(c).call.uid()
-    }
-
-    // TestCallQueueAdd: same type merges, lower relevance is skipped, higher
-    // overwrites, a no-op is skipped.
-    #[tokio::test]
-    async fn add_merge_skip_overwrite() {
-        let q = CallQueue::new(relevances());
-        q.add(call("a", LOW)).unwrap();
-        q.add(call("a", LOW)).unwrap(); // merged into the pending slot
-        assert_eq!(q.tracked(), 1);
-        // A higher-relevance call overwrites the pending low one.
-        q.add(call("a", HIGH)).unwrap();
-        // A lower-relevance call is now skipped and told so.
-        let (tx, mut rx) = mpsc::channel(4);
-        let skipped = QueuedApiCall::new(Mock::boxed("a", LOW), Some(tx));
-        assert!(matches!(q.add(skipped), Err(CallError::Skipped(_))));
-        assert!(matches!(rx.try_recv(), Ok(Err(CallError::Skipped(_)))));
-        let popped = q.pop().await.unwrap().unwrap();
-        assert_eq!(lock_call(&popped).call.call_type(), HIGH);
-
-        // A call that is a no-op from its creation is skipped.
-        let noop = Mock {
-            uid: "b".into(),
-            ty: LOW,
-            no_op: true,
-            merged: 0,
-        };
-        assert!(matches!(
-            q.add(QueuedApiCall::new(Box::new(noop), None)),
-            Err(CallError::Skipped(_))
-        ));
-    }
-
-    // TestCallQueuePop: FIFO order; close releases waiters.
-    #[tokio::test]
-    async fn pop_is_fifo_and_close_returns_none() {
-        let q = CallQueue::new(relevances());
-        q.add(call("a", LOW)).unwrap();
-        q.add(call("b", LOW)).unwrap();
-        assert_eq!(uid_of(&q.pop().await.unwrap().unwrap()), "a");
-        assert_eq!(uid_of(&q.pop().await.unwrap().unwrap()), "b");
-        q.close();
-        assert!(q.pop().await.unwrap().is_none());
-    }
-
-    // TestCallQueueFinalize: a call added while in flight is re-queued.
-    #[tokio::test]
-    async fn finalize_requeues_call_added_in_flight() {
-        let q = CallQueue::new(relevances());
-        q.add(call("a", LOW)).unwrap();
-        let first = q.pop().await.unwrap().unwrap();
-        q.add(call("a", HIGH)).unwrap(); // waits for the in-flight call
-        q.finalize(&first);
-        let second = q.pop().await.unwrap().unwrap();
-        assert_eq!(lock_call(&second).call.call_type(), HIGH);
-        q.finalize(&second);
-        assert_eq!(q.tracked(), 0);
-    }
-
-    // TestCallQueueSyncObject: a sync that makes the call a no-op removes it.
-    #[tokio::test]
-    async fn sync_object_drops_noop_pending_call() {
-        let q = CallQueue::new(relevances());
-        q.add(call("a", LOW)).unwrap();
-        let _ = q.sync_object(&pod("a")).unwrap();
-        assert_eq!(q.tracked(), 0);
-        // No call for the object: the object is returned unchanged.
-        assert_eq!(q.sync_object(&pod("zzz")).unwrap().metadata.uid, "zzz");
     }
 }

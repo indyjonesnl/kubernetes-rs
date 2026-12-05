@@ -329,3 +329,70 @@ mod tests {
         assert_eq!(cmd_array[2], "sleep 3600");
     }
 }
+
+/// `generateDebugContainer` (debug.go:670-690).
+mod ephemeral_container {
+    use kubernetes_rs_kubectl::commands::debug::{
+        build_ephemeral_container, DebugContainerOptions,
+    };
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn stdin_and_tty_follow_the_flags() {
+        let o = DebugContainerOptions::default();
+        let ec = build_ephemeral_container("d", "busybox", &[], &o).unwrap();
+        assert!(ec.get("stdin").is_none() && ec.get("tty").is_none());
+        assert_eq!(ec["terminationMessagePolicy"], "File");
+        let o = DebugContainerOptions {
+            interactive: true,
+            tty: true,
+            ..Default::default()
+        };
+        let ec = build_ephemeral_container("d", "busybox", &[], &o).unwrap();
+        assert_eq!(ec["stdin"], true);
+        assert_eq!(ec["tty"], true);
+    }
+
+    #[test]
+    fn args_become_command_unless_arguments_only() {
+        let o = DebugContainerOptions::default();
+        let ec = build_ephemeral_container("d", "i", &args(&["sh", "-c"]), &o).unwrap();
+        assert_eq!(ec["command"], serde_json::json!(["sh", "-c"]));
+        assert!(ec.get("args").is_none());
+        let o = DebugContainerOptions {
+            args_only: true,
+            ..Default::default()
+        };
+        let ec = build_ephemeral_container("d", "i", &args(&["--x"]), &o).unwrap();
+        assert_eq!(ec["args"], serde_json::json!(["--x"]));
+        assert!(ec.get("command").is_none());
+    }
+
+    #[test]
+    fn env_pull_policy_and_target() {
+        let o = DebugContainerOptions {
+            env: vec!["A=b".into()],
+            pull_policy: "IfNotPresent".into(),
+            target_container: Some("app".into()),
+            ..Default::default()
+        };
+        let ec = build_ephemeral_container("d", "i", &[], &o).unwrap();
+        assert_eq!(ec["env"][0]["name"], "A");
+        assert_eq!(ec["env"][0]["value"], "b");
+        assert_eq!(ec["imagePullPolicy"], "IfNotPresent");
+        assert_eq!(ec["targetContainerName"], "app");
+        let bad = DebugContainerOptions {
+            pull_policy: "Sometimes".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_ephemeral_container("d", "i", &[], &bad)
+                .unwrap_err()
+                .to_string(),
+            "invalid image pull policy: Sometimes"
+        );
+    }
+}

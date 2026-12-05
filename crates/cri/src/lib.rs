@@ -254,7 +254,9 @@ impl CriClient {
                 rpc: "Version",
                 source: Box::new(source),
             })?;
-        Ok(response.into_inner())
+        let response = response.into_inner();
+        verify_version(&response)?;
+        Ok(response)
     }
 
     /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
@@ -341,6 +343,7 @@ impl CriClient {
         auth: Option<v1::AuthConfig>,
         sandbox_config: Option<v1::PodSandboxConfig>,
     ) -> Result<String> {
+        let image_name = spec.image.clone();
         let request = v1::PullImageRequest {
             image: Some(spec),
             auth,
@@ -354,7 +357,14 @@ impl CriClient {
                 rpc: "PullImage",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().image_ref)
+        let image_ref = resp.into_inner().image_ref;
+        if image_ref.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "imageRef of image {:?} is not set",
+                image_name
+            )));
+        }
+        Ok(image_ref)
     }
 
     /// Look up an image's status; `None` if the runtime does not have it.
@@ -379,6 +389,7 @@ impl CriClient {
         spec: v1::ImageSpec,
         verbose: bool,
     ) -> Result<Option<v1::Image>> {
+        let image_name = spec.image.clone();
         let request = v1::ImageStatusRequest {
             image: Some(spec),
             verbose,
@@ -391,7 +402,17 @@ impl CriClient {
                 rpc: "ImageStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().image)
+        let image = resp.into_inner().image;
+        // remote_image.go:174-181
+        if image
+            .as_ref()
+            .is_some_and(|i| i.id.is_empty() || i.size == 0)
+        {
+            return Err(CriError::Invalid(format!(
+                "Id or size of image {image_name:?} is not set"
+            )));
+        }
+        Ok(image)
     }
 
     /// List every image the runtime holds (`ListImages` with no filter, as
@@ -452,6 +473,7 @@ impl CriClient {
         config: v1::PodSandboxConfig,
         runtime_handler: &str,
     ) -> Result<String> {
+        let metadata = config.metadata.clone();
         let request = v1::RunPodSandboxRequest {
             config: Some(config),
             runtime_handler: runtime_handler.to_string(),
@@ -464,7 +486,14 @@ impl CriClient {
                 rpc: "RunPodSandbox",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().pod_sandbox_id)
+        let id = resp.into_inner().pod_sandbox_id;
+        if id.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "PodSandboxId is not set for sandbox {:?}",
+                metadata
+            )));
+        }
+        Ok(id)
     }
 
     /// Stop a running pod sandbox (idempotent on the runtime side).
@@ -515,7 +544,11 @@ impl CriClient {
                 rpc: "PodSandboxStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner())
+        let resp = resp.into_inner();
+        if let Some(status) = &resp.status {
+            verify_sandbox_status(status)?;
+        }
+        Ok(resp)
     }
 
     // ---- Container lifecycle (RuntimeService) ------------------------------
@@ -528,6 +561,7 @@ impl CriClient {
         config: v1::ContainerConfig,
         sandbox_config: v1::PodSandboxConfig,
     ) -> Result<String> {
+        let metadata = config.metadata.clone();
         let request = v1::CreateContainerRequest {
             pod_sandbox_id: pod_sandbox_id.to_string(),
             config: Some(config),
@@ -541,7 +575,14 @@ impl CriClient {
                 rpc: "CreateContainer",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().container_id)
+        let id = resp.into_inner().container_id;
+        if id.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "ContainerId is not set for container {:?}",
+                metadata
+            )));
+        }
+        Ok(id)
     }
 
     /// Start a previously-created container.
@@ -634,7 +675,11 @@ impl CriClient {
                 rpc: "ContainerStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner())
+        let resp = resp.into_inner();
+        if let Some(status) = &resp.status {
+            verify_container_status(status)?;
+        }
+        Ok(resp)
     }
 
     /// `ReopenContainerLog` (`remote_runtime.go`): ask the runtime to reopen
@@ -836,7 +881,7 @@ impl CriClient {
                 rpc: "Exec",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
     }
 
     /// Prepare a streaming `attach` session, returning its URL.
@@ -849,7 +894,7 @@ impl CriClient {
                 rpc: "Attach",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
     }
 
     /// `PodSandboxStats` (cri-client remote_runtime.go:749-775).
@@ -950,7 +995,7 @@ impl CriClient {
                 rpc: "PortForward",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
     }
 }
 
@@ -987,6 +1032,83 @@ pub fn cgroup_driver_from_config(
             linux.cgroup_driver
         ))),
     }
+}
+
+/// Port of `Version` field check, cri-client/pkg/remote_runtime.go:187-205.
+fn verify_version(v: &v1::VersionResponse) -> Result<()> {
+    let mut missing = Vec::new();
+    if v.version.is_empty() {
+        missing.push("Version");
+    }
+    if v.runtime_name.is_empty() {
+        missing.push("RuntimeName");
+    }
+    if v.runtime_api_version.is_empty() {
+        missing.push("RuntimeApiVersion");
+    }
+    if v.runtime_version.is_empty() {
+        missing.push("RuntimeVersion");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(CriError::Invalid(format!(
+            "not all fields are set in VersionResponse (missing {})",
+            missing.join(", ")
+        )))
+    }
+}
+
+/// Port of `verifySandboxStatus`, cri-client/pkg/utils.go:29-48.
+pub fn verify_sandbox_status(status: &v1::PodSandboxStatus) -> Result<()> {
+    if status.id.is_empty() {
+        return Err(CriError::Invalid("status.Id is not set".into()));
+    }
+    let Some(m) = &status.metadata else {
+        return Err(CriError::Invalid("status.Metadata is not set".into()));
+    };
+    if m.name.is_empty() || m.namespace.is_empty() || m.uid.is_empty() {
+        return Err(CriError::Invalid(format!(
+            "metadata.Name, metadata.Namespace or metadata.Uid is not in metadata {m:?}"
+        )));
+    }
+    if status.created_at == 0 {
+        return Err(CriError::Invalid("status.CreatedAt is not set".into()));
+    }
+    Ok(())
+}
+
+/// Port of `verifyContainerStatus`, cri-client/pkg/utils.go:51-80.
+pub fn verify_container_status(status: &v1::ContainerStatus) -> Result<()> {
+    if status.id.is_empty() {
+        return Err(CriError::Invalid("status.Id is not set".into()));
+    }
+    let Some(m) = &status.metadata else {
+        return Err(CriError::Invalid("status.Metadata is not set".into()));
+    };
+    if m.name.is_empty() {
+        return Err(CriError::Invalid(format!(
+            "metadata.Name is not in metadata {m:?}"
+        )));
+    }
+    if status.created_at == 0 {
+        return Err(CriError::Invalid("status.CreatedAt is not set".into()));
+    }
+    if status.image.as_ref().is_none_or(|i| i.image.is_empty()) {
+        return Err(CriError::Invalid("status.Image is not set".into()));
+    }
+    if status.image_ref.is_empty() {
+        return Err(CriError::Invalid("status.ImageRef is not set".into()));
+    }
+    Ok(())
+}
+
+/// Exec/Attach/PortForward URL check (remote_runtime.go:571,598,624).
+fn verify_url(url: String) -> Result<String> {
+    if url.is_empty() {
+        return Err(CriError::Invalid("URL is not set".into()));
+    }
+    Ok(url)
 }
 
 /// Strip a `unix://` (or `unix:`) scheme from a socket path, leaving a bare
@@ -1258,6 +1380,99 @@ mod tests {
         assert_eq!(client.cgroup_driver_from_cri().await.unwrap(), None);
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ports of cri-client/pkg/utils_test.go `TestVerifySandboxStatus` and
+    /// `TestVerifyContainerStatus`, plus `TestVersion` missing-field check.
+    #[test]
+    fn verify_statuses_like_cri_client() {
+        let md = v1::PodSandboxMetadata {
+            name: "n".into(),
+            namespace: "ns".into(),
+            uid: "u".into(),
+            attempt: 0,
+        };
+        let ok = v1::PodSandboxStatus {
+            id: "a".into(),
+            metadata: Some(md.clone()),
+            created_at: 1,
+            ..Default::default()
+        };
+        assert!(verify_sandbox_status(&ok).is_ok());
+        for bad in [
+            v1::PodSandboxStatus {
+                id: "".into(),
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                metadata: None,
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                metadata: Some(v1::PodSandboxMetadata {
+                    uid: "".into(),
+                    ..md
+                }),
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                created_at: 0,
+                ..ok.clone()
+            },
+        ] {
+            assert!(verify_sandbox_status(&bad).is_err());
+        }
+
+        let cok = v1::ContainerStatus {
+            id: "c".into(),
+            metadata: Some(v1::ContainerMetadata {
+                name: "n".into(),
+                attempt: 0,
+            }),
+            created_at: 1,
+            image: Some(v1::ImageSpec {
+                image: "i".into(),
+                ..Default::default()
+            }),
+            image_ref: "r".into(),
+            ..Default::default()
+        };
+        assert!(verify_container_status(&cok).is_ok());
+        for bad in [
+            v1::ContainerStatus {
+                id: "".into(),
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                metadata: None,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                created_at: 0,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                image: None,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                image_ref: "".into(),
+                ..cok.clone()
+            },
+        ] {
+            assert!(verify_container_status(&bad).is_err());
+        }
+
+        let err = verify_version(&v1::VersionResponse {
+            version: "0.1.0".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "not all fields are set in VersionResponse (missing RuntimeName, RuntimeApiVersion, RuntimeVersion)"
+        );
+        assert!(verify_url(String::new()).is_err());
     }
 
     /// The generated client types exist and the version request is constructible.

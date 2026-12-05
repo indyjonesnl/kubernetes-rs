@@ -585,19 +585,33 @@ fake_runtime_service! {
             return Err(Status::internal(message.clone()));
         }
         let (started_at, finished_at) = st.container_times.get(&id).copied().unwrap_or_default();
-        let image_ref = c
-            .image
-            .as_ref()
-            .map(|i| i.image.clone())
-            .unwrap_or_default();
+        // Real runtimes always report an image (cri-client verifyContainerStatus
+        // rejects a status without one), so default it when a test created the
+        // container without one.
+        let image = c.image.clone().filter(|i| !i.image.is_empty()).unwrap_or(v1::ImageSpec {
+            image: "fake-image".to_string(),
+            ..Default::default()
+        });
+        let image_ref = image.image.clone();
         let status = v1::ContainerStatus {
             id: c.id.clone(),
-            metadata: c.metadata.clone(),
+            metadata: Some(c.metadata.clone().map_or_else(
+                || v1::ContainerMetadata {
+                    name: "fake".into(),
+                    attempt: 0,
+                },
+                |mut m| {
+                    if m.name.is_empty() {
+                        m.name = "fake".into();
+                    }
+                    m
+                },
+            )),
             state: c.state,
-            created_at: c.created_at,
+            created_at: if c.created_at == 0 { 1 } else { c.created_at },
             started_at,
             finished_at,
-            image: c.image.clone(),
+            image: Some(image),
             image_ref: if c.image_ref.is_empty() {
                 image_ref
             } else {
@@ -665,7 +679,25 @@ fake_runtime_service! {
         };
         let status = v1::PodSandboxStatus {
             id: sb.id.clone(),
-            metadata: sb.metadata.clone(),
+            // Real runtimes always report these (cri-client verifySandboxStatus
+            // rejects a status without them); default them for sloppy test configs.
+            metadata: Some(sb.metadata.clone().map_or_else(
+                || v1::PodSandboxMetadata {
+                    name: "fake".into(),
+                    namespace: "fake".into(),
+                    uid: "fake".into(),
+                    attempt: 0,
+                },
+                |mut m| {
+                    for f in [&mut m.name, &mut m.namespace, &mut m.uid] {
+                        if f.is_empty() {
+                            *f = "fake".into();
+                        }
+                    }
+                    m
+                },
+            )),
+            created_at: if sb.created_at == 0 { 1 } else { sb.created_at },
             state: sb.state,
             labels: sb.labels.clone(),
             annotations: sb.annotations.clone(),
@@ -771,6 +803,8 @@ impl ImageService for FakeCri {
             id: id.clone(),
             repo_tags: vec![spec.image.clone()],
             spec: Some(spec),
+            // ImageStatus requires a non-zero size (remote_image.go:175).
+            size: 1,
             ..Default::default()
         });
         Ok(Response::new(v1::PullImageResponse { image_ref: id }))

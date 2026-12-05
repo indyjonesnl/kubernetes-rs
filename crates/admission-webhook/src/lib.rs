@@ -34,6 +34,7 @@ use kubernetes_rs_common::{
     Result,
 };
 use kubernetes_rs_storage::Storage;
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,9 +53,33 @@ fn record_mutation_annotation(
 ) {
     side_effects::add_raw_audit_annotation(
         format!("mutation.webhook.admission.k8s.io/round_{round}_index_{idx}"),
-        serde_json::json!({"configuration": configuration, "webhook": webhook, "mutated": mutated})
-            .to_string(),
+        serde_json::to_string(&MutationAuditAnnotation {
+            configuration,
+            webhook,
+            mutated,
+        })
+        .unwrap_or_default(),
     );
+}
+
+/// `MutationAuditAnnotation` (mutating/dispatcher.go:463-467): fields marshal
+/// in declaration order, not sorted.
+#[derive(Serialize)]
+struct MutationAuditAnnotation<'a> {
+    configuration: &'a str,
+    webhook: &'a str,
+    mutated: bool,
+}
+
+/// `PatchAuditAnnotation` (mutating/dispatcher.go:470-475): declaration order;
+/// `patch` is an `interface{}` holding a non-nil slice, so `omitempty` keeps `[]`.
+#[derive(Serialize)]
+struct PatchAuditAnnotation<'a> {
+    configuration: &'a str,
+    webhook: &'a str,
+    patch: &'a [PatchOperation],
+    #[serde(rename = "patchType")]
+    patch_type: &'static str,
 }
 
 /// `webhookAnnotator.addPatchAnnotation` (dispatcher.go:438-459,
@@ -69,13 +94,13 @@ fn record_patch_annotation(
 ) {
     side_effects::add_request_level_annotation(
         format!("patch.webhook.admission.k8s.io/round_{round}_index_{idx}"),
-        serde_json::json!({
-            "configuration": configuration,
-            "webhook": webhook,
-            "patch": patch,
-            "patchType": "JSONPatch",
+        serde_json::to_string(&PatchAuditAnnotation {
+            configuration,
+            webhook,
+            patch,
+            patch_type: "JSONPatch",
         })
-        .to_string(),
+        .unwrap_or_default(),
     );
 }
 
@@ -400,12 +425,17 @@ fn observe_webhook_internal_error(
 /// (validating/dispatcher.go:142-163) fails open under `failurePolicy: Ignore`
 /// and counts `ObserveWebhookFailOpen`; otherwise the request fails with
 /// `NewInternalError("ValidatingAdmissionWebhook/<name> has panicked: <r>")`.
-fn validating_task_panic(name: &str, policy: &FailurePolicy, r: &str) -> Result<()> {
+fn validating_task_panic(name: &str, policy: &FailurePolicy, idx: usize, r: &str) -> Result<()> {
     if matches!(policy, FailurePolicy::Ignore) {
         warn!("Panic calling webhook, failing open {}: {}", name, r);
         admission_metrics::observe_webhook_fail_open(
             name,
             admission_metrics::STEP_VALIDATING_WEBHOOK,
+        );
+        // validating/dispatcher.go:152-155
+        side_effects::add_raw_audit_annotation(
+            format!("failed-open.validating.webhook.admission.k8s.io/round_0_index_{idx}"),
+            name.to_string(),
         );
         return Ok(());
     }
@@ -995,9 +1025,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             ca_bundle: Option<String>,
             failure_policy: FailurePolicy,
             request: AdmissionReviewRequest,
+            /// Position in `relevantHooks` (validating/dispatcher.go:96-106,
+            /// the `idx` of :112): a hook failing open on its REST client
+            /// still holds its slot.
+            index: usize,
         }
 
         let mut invocations = Vec::new();
+        let mut relevant_hooks = 0usize;
 
         for config in configs {
             if let Some(webhooks) = &config.webhooks {
@@ -1209,13 +1244,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     webhook.name
                                 );
                                 // dispatcher.go:152,207 / :396.
-                                let hook_index = invocations.len();
                                 side_effects::add_raw_audit_annotation(
                                     format!(
-                                        "failed-open.validating.webhook.admission.k8s.io/round_0_index_{hook_index}"
+                                        "failed-open.validating.webhook.admission.k8s.io/round_0_index_{relevant_hooks}"
                                     ),
                                     webhook.name.clone(),
                                 );
+                                relevant_hooks += 1;
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(
@@ -1280,7 +1315,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         ca_bundle,
                         failure_policy,
                         request,
+                        index: relevant_hooks,
                     });
+                    relevant_hooks += 1;
                 }
             }
         }
@@ -1301,9 +1338,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // See: dispatcher.go lines 126-131
         let mut handles = Vec::new();
         // (name, failurePolicy) per task, for the panic handler below.
-        let mut handle_meta: Vec<(String, FailurePolicy)> = Vec::new();
+        let mut handle_meta: Vec<(String, FailurePolicy, usize)> = Vec::new();
         for inv in invocations {
-            handle_meta.push((inv.webhook_name.clone(), inv.failure_policy.clone()));
+            handle_meta.push((
+                inv.webhook_name.clone(),
+                inv.failure_policy.clone(),
+                inv.index,
+            ));
             let review = AdmissionReview::new_request(inv.request.clone());
             // K8s caBundle is []byte in Go, which JSON-serializes as base64.
             // Try base64 decode first; if that fails, use raw bytes (might already be PEM).
@@ -1348,11 +1389,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     &result,
                     matches!(failure_policy, FailurePolicy::Ignore),
                 );
+                let canceled = result.as_ref().err().is_some_and(|f| f.canceled);
                 (
                     webhook_name,
                     failure_policy,
                     uid,
                     result.map_err(|f| f.error),
+                    canceled,
                 )
             }));
         }
@@ -1367,15 +1410,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // first one and return it after all results are processed.
         let mut first_outcome: Option<Result<AdmissionResponse>> = None;
 
-        for (hook_index, (result, (meta_name, meta_policy))) in
-            results.into_iter().zip(handle_meta).enumerate()
-        {
-            let (webhook_name, failure_policy, _uid, call_result) = match result {
+        for (result, (meta_name, meta_policy, hook_index)) in results.into_iter().zip(handle_meta) {
+            let (webhook_name, failure_policy, _uid, call_result, canceled) = match result {
                 Ok(r) => r,
                 Err(e) => {
                     error!("Webhook task panicked: {}", e);
                     if let Err(err) =
-                        validating_task_panic(&meta_name, &meta_policy, &e.to_string())
+                        validating_task_panic(&meta_name, &meta_policy, hook_index, &e.to_string())
                     {
                         first_outcome.get_or_insert(Err(err));
                     }
@@ -1415,14 +1456,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             "Webhook {} failed, failing open (Ignore): {}",
                             webhook_name, e
                         );
-                        // validating/dispatcher.go:152,207
-                        // (ValidatingAuditAnnotationFailedOpenKeyPrefix + "round_0_index_<idx>").
-                        side_effects::add_raw_audit_annotation(
-                            format!(
-                                "failed-open.validating.webhook.admission.k8s.io/round_0_index_{hook_index}"
-                            ),
-                            webhook_name.clone(),
-                        );
+                        // validating/dispatcher.go:202-211: a call ended by the
+                        // request's own cancellation (`context.Canceled`, not a
+                        // webhook timeout) is only logged, no failed-open
+                        // annotation. The Rust analogue of `context.Canceled`
+                        // is the request cancellation token firing
+                        // (`CallFailure::canceled`); the webhook's own timeout
+                        // is `DeadlineExceeded` upstream and still annotates.
+                        if !canceled {
+                            // :207 (ValidatingAuditAnnotationFailedOpenKeyPrefix +
+                            // "round_0_index_<idx>").
+                            side_effects::add_raw_audit_annotation(
+                                format!(
+                                    "failed-open.validating.webhook.admission.k8s.io/round_0_index_{hook_index}"
+                                ),
+                                webhook_name.clone(),
+                            );
+                        }
                     }
                     _ => {
                         warn!(
@@ -1609,11 +1659,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         let mut all_patches = Vec::new();
         let mut all_warnings = Vec::new();
         let mut should_reinvoke = false;
-        let mut matched_hook_counter = 0usize;
+        // `for i, hook := range hooks` (mutating/dispatcher.go:127):
+        // `hooks` is `hookSource.Webhooks()` (generic/webhook.go:260), every
+        // webhook of every configuration, matched or not; `i` is its position
+        // there and is the annotation index.
+        let mut hook_idx = 0usize;
 
         for config in configs {
             if let Some(webhooks) = &config.webhooks {
                 for (index, webhook) in webhooks.iter().enumerate() {
+                    let this_hook_idx = hook_idx;
+                    hook_idx += 1;
                     // The accessor UID, configuration/mutating_webhook_manager.go
                     // :140-143: "<configuration>/<webhook>/<n>" where n counts
                     // earlier webhooks of the same name (names are not unique).
@@ -1764,10 +1820,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         }
                     }
 
-                    // dispatcher.go:127-166: `i` indexes the matched hooks and
-                    // the round is 1 during reinvocation.
-                    let hook_idx = matched_hook_counter;
-                    matched_hook_counter += 1;
+                    // dispatcher.go:127,164-166: the round is 1 during
+                    // reinvocation; the index is the accessor-list position.
+                    let hook_idx = this_hook_idx;
                     let round = u8::from(is_reinvoke);
                     // dispatcher.go:150-153: during reinvocation a webhook is not
                     // called for the first time; only those the context marked.
@@ -1866,7 +1921,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
-                                // dispatcher.go:152,207 / :396.
+                                // dispatcher.go:247 (deferred) and :396.
+                                record_mutation_annotation(
+                                    round,
+                                    hook_idx,
+                                    &config.metadata.name,
+                                    &webhook.name,
+                                    false,
+                                );
                                 side_effects::add_raw_audit_annotation(
                                     format!(
                                         "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
@@ -1934,6 +1996,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             ignore_client_call_failures,
                         );
                     }
+                    let call_canceled = call_result.as_ref().err().is_some_and(|f| f.canceled);
+                    let mut call_failed = false;
                     let response = match call_result.map_err(|f| f.error) {
                         Ok(resp) => {
                             info!(
@@ -1943,6 +2007,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             resp
                         }
                         Err(e) => {
+                            // The deferred `addMutationAnnotation(false)` of the failing
+                            // call (dispatcher.go:247), before any early return below.
                             record_mutation_annotation(
                                 round,
                                 hook_idx,
@@ -1950,6 +2016,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 &webhook.name,
                                 false,
                             );
+                            call_failed = true;
                             let fp = webhook
                                 .failure_policy
                                 .as_ref()
@@ -1960,14 +2027,19 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                         "Mutating webhook {} failed (Ignore): {}",
                                         webhook.name, e
                                     );
-                                    // mutating/dispatcher.go:396 failedOpenAnnotationKey. The
-                                    // round is not tracked here (round 0).
-                                    side_effects::add_raw_audit_annotation(
-                                        format!(
-                                            "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
-                                        ),
-                                        webhook.name.clone(),
-                                    );
+                                    // mutating/dispatcher.go:207-213: `context.Canceled`
+                                    // (the request's cancellation token firing,
+                                    // `CallFailure::canceled`) is only logged; the
+                                    // webhook's own timeout (`DeadlineExceeded`) still
+                                    // annotates (:396 failedOpenAnnotationKey).
+                                    if !call_canceled {
+                                        side_effects::add_raw_audit_annotation(
+                                            format!(
+                                                "failed-open.mutating.webhook.admission.k8s.io/round_{round}_index_{hook_idx}"
+                                            ),
+                                            webhook.name.clone(),
+                                        );
+                                    }
                                     // `select { case <-ctx.Done(): return
                                     // NewTimeoutError(...)` after a fail-open
                                     // (mutating/dispatcher.go:216-223).
@@ -2168,13 +2240,15 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // defaulted (dispatcher.go:385 precedes :390).
                     let changed = object != object_before_call;
                     // dispatcher.go:247 (deferred) and :387.
-                    record_mutation_annotation(
-                        round,
-                        hook_idx,
-                        &config.metadata.name,
-                        &webhook.name,
-                        changed,
-                    );
+                    if !call_failed {
+                        record_mutation_annotation(
+                            round,
+                            hook_idx,
+                            &config.metadata.name,
+                            &webhook.name,
+                            changed,
+                        );
+                    }
                     if !patches.is_empty() && object.is_some() {
                         record_patch_annotation(
                             round,
@@ -6679,7 +6753,7 @@ mod dispatcher_metrics_tests {
             fx.audit_annotations,
             [(
                 "mutation.webhook.admission.k8s.io/round_0_index_0".to_string(),
-                r#"{"configuration":"mut.example.com","mutated":false,"webhook":"mut.example.com"}"#
+                r#"{"configuration":"mut.example.com","webhook":"mut.example.com","mutated":false}"#
                     .to_string()
             )]
         );
@@ -6703,6 +6777,311 @@ mod dispatcher_metrics_tests {
         let v: Value = serde_json::from_str(v).unwrap();
         assert_eq!(v["patchType"], "JSONPatch");
         assert_eq!(v["patch"][0]["path"], "/a");
+    }
+
+    /// A webhook server answering the n-th POST with `steps[n]` (the last one
+    /// repeats): `(http status, JSON patch)`; a patch is returned allowed.
+    async fn serve_seq(steps: Vec<(u16, Option<&'static str>)>) -> String {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/admit",
+            post(move |Json(review): Json<AdmissionReview>| {
+                let i = n.fetch_add(1, Ordering::SeqCst).min(steps.len() - 1);
+                let (status, patch) = steps[i];
+                async move {
+                    use base64::Engine;
+                    let uid = review.request.map(|r| r.uid).unwrap_or_default();
+                    let resp = AdmissionReviewResponse {
+                        uid,
+                        allowed: true,
+                        status: None,
+                        patch: patch.map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
+                        patch_type: patch.map(|_| "JSONPatch".to_string()),
+                        audit_annotations: None,
+                        warnings: None,
+                    };
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        Json(AdmissionReview::new_response(resp)),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+        format!("http://{addr}/admit")
+    }
+
+    const ADD_X: &str = r#"[{"op":"add","path":"/data","value":{"x":"1"}}]"#;
+
+    /// One mutating webhook of a multi-webhook configuration: (name, url,
+    /// resource it matches, failurePolicy, reinvocationPolicy).
+    type Hook<'a> = (&'a str, &'a str, &'a str, FailurePolicy, ReinvocationPolicy);
+
+    /// Run the full mutating pass (with reinvocation) over one configuration
+    /// `cfg` holding `hooks` in order, collecting the audit annotations as
+    /// `(key, value)` sorted by key.
+    async fn run_mutating_multi(
+        cfg: &str,
+        hooks: Vec<Hook<'_>>,
+    ) -> (Result<AdmissionResponse>, Vec<(String, String)>) {
+        let storage = Arc::new(MemoryStorage::new());
+        let webhooks = hooks
+            .into_iter()
+            .map(|(name, url, resource, policy, reinvocation)| {
+                let mut r = rule();
+                r.rule.resources = vec![resource.into()];
+                MutatingWebhook {
+                    name: name.into(),
+                    client_config: WebhookClientConfig {
+                        url: Some(url.into()),
+                        service: None,
+                        ca_bundle: None,
+                    },
+                    rules: vec![r],
+                    failure_policy: Some(policy),
+                    match_policy: None,
+                    namespace_selector: None,
+                    object_selector: None,
+                    side_effects: SideEffectClass::None,
+                    timeout_seconds: Some(2),
+                    admission_review_versions: vec!["v1".into()],
+                    match_conditions: None,
+                    reinvocation_policy: Some(reinvocation),
+                }
+            })
+            .collect();
+        let c = MutatingWebhookConfiguration {
+            api_version: "admissionregistration.k8s.io/v1".into(),
+            kind: "MutatingWebhookConfiguration".into(),
+            metadata: kubernetes_rs_common::types::ObjectMeta::new(cfg),
+            webhooks: Some(webhooks),
+        };
+        storage
+            .create(
+                &format!("/registry/mutatingwebhookconfigurations/{cfg}"),
+                &c,
+            )
+            .await
+            .unwrap();
+        let (res, fx) =
+            side_effects::collect(AdmissionWebhookManager::new(storage).run_mutating_webhooks(
+                &Operation::Create,
+                &gvk(),
+                &gvr(),
+                Some("default"),
+                "c",
+                Some(json!({"metadata": {"name": "c"}})),
+                None,
+                &user(),
+            ))
+            .await;
+        let mut ann = fx.audit_annotations;
+        ann.extend(fx.request_level_annotations);
+        ann.sort();
+        (res.map(|(r, _)| r), ann)
+    }
+
+    fn keys(ann: &[(String, String)], kind: &str) -> Vec<String> {
+        ann.iter()
+            .filter(|(k, _)| k.starts_with(&format!("{kind}.webhook.admission.k8s.io/")))
+            .map(|(k, _)| {
+                k.trim_start_matches(&format!("{kind}.webhook.admission.k8s.io/"))
+                    .to_string()
+            })
+            .collect()
+    }
+
+    use FailurePolicy::{Fail, Ignore};
+    use ReinvocationPolicy::{IfNeeded, Never};
+
+    /// mutating/dispatcher.go:127,164-166: `i` is the position in the whole
+    /// accessor list (`hookSource.Webhooks()`, generic/webhook.go:260), so a
+    /// non-matching first webhook still occupies index 0.
+    #[tokio::test]
+    async fn mutating_index_counts_unmatched_hooks() {
+        let b = serve_seq(vec![(200, None)]).await;
+        let (r, ann) = run_mutating_multi(
+            "idx-unmatched",
+            vec![
+                ("a", &b, "secrets", Fail, Never),
+                ("b", &b, "configmaps", Fail, Never),
+            ],
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(keys(&ann, "mutation"), ["round_0_index_1"]);
+    }
+
+    /// Several matching webhooks get sequential indices.
+    #[tokio::test]
+    async fn mutating_matching_hooks_get_sequential_indices() {
+        let b = serve_seq(vec![(200, None)]).await;
+        let (r, ann) = run_mutating_multi(
+            "idx-seq",
+            vec![
+                ("a", &b, "configmaps", Fail, Never),
+                ("b", &b, "configmaps", Fail, Never),
+                ("c", &b, "configmaps", Fail, Never),
+            ],
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(
+            keys(&ann, "mutation"),
+            ["round_0_index_0", "round_0_index_1", "round_0_index_2"]
+        );
+    }
+
+    /// A webhook skipped during reinvocation (never reinvocable) keeps its
+    /// original index for the ones that are reinvoked (round 1).
+    #[tokio::test]
+    async fn mutating_reinvocation_skipped_hook_keeps_index() {
+        let quiet = serve_seq(vec![(200, None)]).await;
+        let patching = serve_seq(vec![(200, Some(ADD_X))]).await;
+        // a: Never (skipped in round 1), b: IfNeeded, c patches in round 0.
+        let (r, ann) = run_mutating_multi(
+            "idx-reinvoke",
+            vec![
+                ("a", &quiet, "configmaps", Fail, Never),
+                ("b", &quiet, "configmaps", Fail, IfNeeded),
+                ("c", &patching, "configmaps", Fail, Never),
+            ],
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(
+            keys(&ann, "mutation"),
+            [
+                "round_0_index_0",
+                "round_0_index_1",
+                "round_0_index_2",
+                "round_1_index_1"
+            ]
+        );
+        assert_eq!(keys(&ann, "patch"), ["round_0_index_2"]);
+    }
+
+    /// A webhook failing open during reinvocation is annotated with round 1
+    /// (`failedOpenAnnotationKey`, mutating/dispatcher.go:396).
+    #[tokio::test]
+    async fn mutating_fail_open_during_reinvocation_uses_round_1() {
+        let flaky = serve_seq(vec![(200, None), (500, None)]).await;
+        let patching = serve_seq(vec![(200, Some(ADD_X))]).await;
+        let (r, ann) = run_mutating_multi(
+            "idx-fo-reinvoke",
+            vec![
+                ("a", &flaky, "configmaps", Ignore, IfNeeded),
+                ("b", &patching, "configmaps", Fail, Never),
+            ],
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(keys(&ann, "failed-open.mutating"), ["round_1_index_0"]);
+        assert_eq!(
+            ann.iter()
+                .find(|(k, _)| k.starts_with("failed-open.mutating"))
+                .unwrap()
+                .1,
+            "a"
+        );
+    }
+
+    /// A rest-client failure (unbuildable target) fails open at the webhook's
+    /// accessor index, after an unmatched one, with a `mutated:false`
+    /// annotation from the deferred `addMutationAnnotation`.
+    #[tokio::test]
+    async fn mutating_fail_open_index_after_unmatched() {
+        let b = serve_seq(vec![(200, None)]).await;
+        let (r, ann) = run_mutating_multi(
+            "idx-fo",
+            vec![
+                ("a", &b, "secrets", Fail, Never),
+                ("b", "http://127.0.0.1:1/admit", "configmaps", Ignore, Never),
+            ],
+        )
+        .await;
+        assert!(r.is_ok());
+        assert_eq!(keys(&ann, "failed-open.mutating"), ["round_0_index_1"]);
+        assert_eq!(keys(&ann, "mutation"), ["round_0_index_1"]);
+    }
+
+    /// mutating/dispatcher.go:207-213: `context.Canceled` on Ignore leaves no
+    /// failed-open annotation (the deferred mutation annotation is still
+    /// written, `mutated:false`).
+    #[tokio::test]
+    async fn mutating_cancelled_ignore_has_no_failed_open_annotation() {
+        let url = serve_hanging().await;
+        let ((r, ann), ()) = (
+            cancelled_after_call_starts(run_mutating_multi(
+                "idx-cancel",
+                vec![("a", &url, "configmaps", Ignore, Never)],
+            ))
+            .await,
+            (),
+        );
+        assert!(r.is_err());
+        assert!(keys(&ann, "failed-open.mutating").is_empty(), "{ann:?}");
+        assert_eq!(keys(&ann, "mutation"), ["round_0_index_0"]);
+    }
+
+    /// validating/dispatcher.go:202-211: `context.Canceled` on Ignore leaves
+    /// no failed-open annotation.
+    #[tokio::test]
+    async fn validating_cancelled_ignore_has_no_failed_open_annotation() {
+        let url = serve_hanging().await;
+        let (r, fx) = side_effects::collect(cancelled_after_call_starts(run_validating(
+            "idx-v-cancel",
+            &url,
+            FailurePolicy::Ignore,
+        )))
+        .await;
+        assert!(r.is_ok());
+        assert!(
+            fx.audit_annotations.is_empty(),
+            "{:?}",
+            fx.audit_annotations
+        );
+    }
+
+    /// A denying webhook still leaves its `mutation.*` annotation, with
+    /// `mutated:false` (the `defer` of callAttrMutatingHook).
+    #[tokio::test]
+    async fn mutating_denial_records_mutated_false() {
+        let url = serve(200, false, Some(403)).await;
+        let (r, fx) =
+            side_effects::collect(run_mutating("deny-ann", &url, FailurePolicy::Fail)).await;
+        assert!(matches!(r.unwrap(), AdmissionResponse::Deny(_)));
+        assert_eq!(
+            fx.audit_annotations,
+            [(
+                "mutation.webhook.admission.k8s.io/round_0_index_0".to_string(),
+                r#"{"configuration":"deny-ann","webhook":"deny-ann","mutated":false}"#.to_string()
+            )]
+        );
+    }
+
+    /// `MutationAuditAnnotation` / `PatchAuditAnnotation` marshal in
+    /// declaration order (mutating/dispatcher_test.go:28-120), keeping `[]`.
+    #[test]
+    fn annotation_values_follow_go_field_order() {
+        let (_, fx) = futures::executor::block_on(side_effects::collect(async {
+            record_mutation_annotation(0, 0, "test-config", "test-webhook", true);
+            record_patch_annotation(0, 0, "test-config", "test-webhook", &[]);
+        }));
+        assert_eq!(
+            fx.audit_annotations[0].1,
+            r#"{"configuration":"test-config","webhook":"test-webhook","mutated":true}"#
+        );
+        assert_eq!(
+            fx.request_level_annotations[0].1,
+            r#"{"configuration":"test-config","webhook":"test-webhook","patch":[],"patchType":"JSONPatch"}"#
+        );
     }
 
     async fn run_mutating(
@@ -7865,9 +8244,9 @@ mod dispatcher_failure_policy_tests {
     /// `ValidatingAdmissionWebhook/<name> has panicked: <r>`.
     #[test]
     fn validating_task_panic_follows_failure_policy() {
-        assert!(validating_task_panic("fp-panic-ign", &FailurePolicy::Ignore, "boom").is_ok());
+        assert!(validating_task_panic("fp-panic-ign", &FailurePolicy::Ignore, 0, "boom").is_ok());
         assert_eq!(fail_open("fp-panic-ign", "validating"), 1);
-        let e = validating_task_panic("fp-panic-fail", &FailurePolicy::Fail, "boom")
+        let e = validating_task_panic("fp-panic-fail", &FailurePolicy::Fail, 0, "boom")
             .expect_err("Fail policy must reject");
         assert!(
             e.to_string()

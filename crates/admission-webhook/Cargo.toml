@@ -13,6 +13,7 @@ path = "src/lib.rs"
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-discovery = { path = "../discovery" }
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tokio.workspace = true

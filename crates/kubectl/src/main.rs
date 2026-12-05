@@ -169,6 +169,11 @@ enum Commands {
         #[arg(short = 'f', long = "filename", num_args = 1..)]
         file: Vec<String>,
 
+        /// Process a kustomization directory. This flag can't be used
+        /// together with -f or -R.
+        #[arg(short = 'k', long = "kustomize")]
+        kustomize: Option<String>,
+
         /// Namespace for the resource
         #[arg(skip)]
         namespace: Option<String>,
@@ -1320,7 +1325,8 @@ async fn main() -> Result<()> {
             commands::delete::run(&client, &args, &opts).await?;
         }
         Commands::Apply {
-            file,
+            mut file,
+            kustomize,
             namespace,
             dry_run,
             server_side,
@@ -1331,6 +1337,23 @@ async fn main() -> Result<()> {
             validate,
             subcommand,
         } => {
+            // `-k` (builder.go:153): apply the built kustomization (apply.go uses
+            // `FilenameOptions.Kustomize`); the result is staged in a temp
+            // file that lives until the apply finishes.
+            let _kustomized;
+            if let Some(dir) = kustomize.as_deref() {
+                if !file.is_empty() || recursive {
+                    anyhow::bail!("only one of -f or -k can be specified");
+                }
+                let yaml = commands::kustomize::build_yaml(std::path::Path::new(dir))?;
+                let mut tmp = tempfile::Builder::new()
+                    .prefix("kustomize-")
+                    .suffix(".yaml")
+                    .tempfile()?;
+                std::io::Write::write_all(&mut tmp, yaml.as_bytes())?;
+                file.push(tmp.path().to_string_lossy().to_string());
+                _kustomized = tmp;
+            }
             if let Some(sub) = subcommand {
                 commands::apply::execute_subcommand(
                     &client,

@@ -90,3 +90,16 @@ fn empty_collection_message_is_suppressed_by_the_flag() {
         "{out}{err}"
     );
 }
+
+#[test]
+fn custom_columns_header_is_suppressed_for_an_empty_list_by_the_flag() {
+    let url = spawn_server();
+    let cc = "custom-columns=NAME:.metadata.name";
+    // get.go:739-757 printGeneric: an empty list still prints the header.
+    let (ok, out, err) = run(&url, &["pods", "-o", cc]);
+    assert!(ok && out.contains("NAME"), "{out}{err}");
+    // get.go:729: with --ignore-not-found nothing is printed.
+    let (ok, out, err) = run(&url, &["pods", "-o", cc, "--ignore-not-found"]);
+    assert!(ok, "{err}");
+    assert!(out.is_empty(), "{out}{err}");
+}

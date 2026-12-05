@@ -87,14 +87,14 @@ impl Bucket {
 
 /// `flowrate.NewReader` + `flowrate.NewWriter` over one connection: reads and
 /// writes are limited independently, each to the same rate.
-pub struct Throttled<T> {
+pub(crate) struct Throttled<T> {
     inner: T,
     read: Bucket,
     write: Bucket,
 }
 
 impl<T> Throttled<T> {
-    pub fn new(inner: T, bytes_per_sec: u64) -> Self {
+    pub(crate) fn new(inner: T, bytes_per_sec: u64) -> Self {
         let bytes_per_sec = bytes_per_sec.max(1);
         Throttled {
             inner,
@@ -111,6 +111,11 @@ impl<T: AsyncRead + Unpin> AsyncRead for Throttled<T> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        // `poll_acquire` always grants at least one byte, so an empty buffer
+        // must not reach it (`initialize_unfilled_to(1)` would overrun it).
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         let n = ready!(this.read.poll_acquire(cx, buf.remaining()));
         let mut sub = ReadBuf::new(buf.initialize_unfilled_to(n));
         let r = Pin::new(&mut this.inner).poll_read(cx, &mut sub);
@@ -195,5 +200,87 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(350));
         assert_eq!(got.len(), 5000);
         assert!(got.iter().enumerate().all(|(i, &v)| v == i as u8));
+    }
+
+    #[tokio::test]
+    async fn empty_read_buf_does_not_panic_or_consume_tokens() {
+        let (mut a, b) = tokio::io::duplex(64);
+        a.write_all(b"xyz").await.unwrap();
+        let mut r = Throttled::new(b, 10_000);
+        let mut empty = ReadBuf::new(&mut []);
+        std::future::poll_fn(|cx| Pin::new(&mut r).poll_read(cx, &mut empty))
+            .await
+            .unwrap();
+        assert!(empty.filled().is_empty());
+        let mut got = [0u8; 3];
+        r.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"xyz");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_byte_per_sec_makes_progress() {
+        let (a, mut b) = tokio::io::duplex(64);
+        let mut w = Throttled::new(a, 1);
+        let start = Instant::now();
+        w.write_all(b"abc").await.unwrap();
+        // First byte from the 1-token burst, then one per second.
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        drop(w);
+        let mut got = Vec::new();
+        b.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"abc");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_a_read_waiting_for_tokens_cancels_cleanly() {
+        let (mut a, b) = tokio::io::duplex(64);
+        a.write_all(b"ab").await.unwrap();
+        let mut r = Throttled::new(b, 1);
+        let mut one = [0u8; 1];
+        r.read_exact(&mut one).await.unwrap(); // burst token
+        let waited = tokio::time::timeout(Duration::from_millis(100), r.read_exact(&mut one)).await;
+        assert!(waited.is_err(), "second read must be waiting for a token");
+        // The cancelled read lost nothing: the next read still gets byte 2.
+        r.read_exact(&mut one).await.unwrap();
+        assert_eq!(&one, b"b");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn eof_is_reported_after_waiting_for_tokens() {
+        let (mut a, b) = tokio::io::duplex(64);
+        a.write_all(b"a").await.unwrap();
+        drop(a);
+        let mut r = Throttled::new(b, 1);
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"a");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn read_and_write_are_limited_independently() {
+        // Both directions saturated at once: each must take ~its own
+        // size/rate, not the sum (flowrate Reader and Writer are separate).
+        let (a, mut peer) = tokio::io::duplex(64 * 1024);
+        let mut t = Throttled::new(a, 1000);
+        peer.write_all(&[1u8; 2000]).await.unwrap();
+        let start = Instant::now();
+        let (mut rd, mut wr) = tokio::io::split(&mut t);
+        let reader = async {
+            let mut buf = vec![0u8; 2000];
+            rd.read_exact(&mut buf).await.unwrap();
+            start.elapsed()
+        };
+        let writer = async {
+            wr.write_all(&[2u8; 2000]).await.unwrap();
+            start.elapsed()
+        };
+        let (rt, wt) = tokio::join!(reader, writer);
+        for d in [rt, wt] {
+            assert!(d >= Duration::from_millis(1800), "too fast: {d:?}");
+            assert!(
+                d <= Duration::from_millis(2200),
+                "summed, not independent: {d:?}"
+            );
+        }
     }
 }

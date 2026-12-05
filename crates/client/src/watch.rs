@@ -24,6 +24,13 @@ pub enum WatchEvent<T> {
     Modified(T),
     Deleted(T),
     Bookmark(T),
+    /// A bookmark reduced to its `metadata.resourceVersion`. Bookmark objects
+    /// are partial (only the resourceVersion is meaningful), so they need not
+    /// decode into `T`; `meta.Accessor(event.Object)` in `handleWatch`
+    /// (reflector.go) reads the version without requiring a full object.
+    /// `watch_stream` itself never yields this; the reflector's
+    /// production list-watcher does.
+    BookmarkResourceVersion(String),
 }
 
 #[derive(Deserialize)]

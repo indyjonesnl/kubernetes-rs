@@ -13,6 +13,7 @@ pub mod cri_runtime;
 pub mod downward_api;
 pub mod events;
 pub mod eviction;
+pub mod eviction_notifier;
 pub mod flowcontrol;
 #[cfg(target_os = "linux")]
 pub mod fsquota;

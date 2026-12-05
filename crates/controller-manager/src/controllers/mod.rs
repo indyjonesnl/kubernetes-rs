@@ -20,6 +20,7 @@ pub mod csi_resizer;
 pub mod csi_topology;
 pub mod csr_approver_recognizers;
 pub mod csr_cleaner;
+pub mod csr_sar_approver;
 pub mod csr_signer_verify;
 pub mod daemonset;
 pub mod deployment;

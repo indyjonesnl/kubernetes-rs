@@ -185,9 +185,13 @@ enum Commands {
         #[arg(long)]
         server_side: bool,
 
-        /// Force apply (for conflicts)
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them (client-side apply)
         #[arg(long)]
         force: bool,
+
+        /// If true, server-side apply will force the changes against conflicts
+        #[arg(long = "force-conflicts")]
+        force_conflicts: bool,
 
         /// Process the directory used in -f recursively
         #[arg(short = 'R', long)]
@@ -1427,6 +1431,7 @@ async fn main() -> Result<()> {
             dry_run,
             server_side,
             force,
+            force_conflicts,
             recursive,
             field_manager,
             output,
@@ -1447,6 +1452,7 @@ async fn main() -> Result<()> {
                     dry_run: dry_run.clone(),
                     server_side,
                     force,
+                    force_conflicts,
                     recursive,
                     field_manager: field_manager.clone(),
                     output: output.clone(),

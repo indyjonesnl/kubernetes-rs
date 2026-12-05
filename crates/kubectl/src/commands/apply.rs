@@ -18,8 +18,11 @@ pub struct ApplyOptions {
     pub dry_run: Option<String>,
     /// Use server-side apply.
     pub server_side: bool,
-    /// Force apply (resolve conflicts).
+    /// `--force`: client-side delete and recreate on failed updates.
     pub force: bool,
+    /// `--force-conflicts`: take ownership of conflicting fields on a
+    /// server-side apply (`PatchOptions.Force`, apply.go:583).
+    pub force_conflicts: bool,
     /// Recurse into directories.
     pub recursive: bool,
     /// Field manager name for server-side apply.
@@ -38,6 +41,7 @@ impl Default for ApplyOptions {
             dry_run: None,
             server_side: false,
             force: false,
+            force_conflicts: false,
             recursive: false,
             field_manager: "kubectl-client-side-apply".to_string(),
             output: None,
@@ -46,8 +50,23 @@ impl Default for ApplyOptions {
     }
 }
 
+/// `ApplyOptions.Validate` flag conflicts (apply.go:391-424).
+pub fn validate_options(o: &ApplyOptions) -> Result<(), String> {
+    if o.force_conflicts && !o.server_side {
+        return Err("--force-conflicts only works with --server-side".into());
+    }
+    if o.server_side && o.force {
+        return Err("--force cannot be used with --server-side".into());
+    }
+    if o.dry_run.as_deref() == Some("server") && o.force {
+        return Err("--dry-run=server cannot be used with --force".into());
+    }
+    Ok(())
+}
+
 /// Main entry point that honours all ApplyOptions.
 pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) -> Result<()> {
+    validate_options(options).map_err(anyhow::Error::msg)?;
     // Build the list of file paths to process.
     let file_paths = collect_files(&options.files, options.recursive)?;
 
@@ -153,7 +172,7 @@ pub fn build_query_string(options: &ApplyOptions) -> String {
 
     if options.server_side {
         params.push(format!("fieldManager={}", options.field_manager));
-        if options.force {
+        if options.force_conflicts {
             params.push("force=true".to_string());
         }
     }

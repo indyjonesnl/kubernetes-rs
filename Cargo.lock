@@ -2711,6 +2711,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "schemars 1.2.1",
+ "semver",
  "serde",
  "serde_json",
  "serial_test",

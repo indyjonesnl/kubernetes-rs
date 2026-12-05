@@ -186,6 +186,37 @@ impl LeaseManager {
     }
 }
 
+/// `interpretWatchError` for `etcdrpc.ErrCompacted`
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go:31-35): a watch
+/// response carrying `CompactRevision != 0` (`WatchResponse.Err()`,
+/// client/v3/watch.go) is a ResourceExpired 410 whose message is below, which
+/// the watch handler turns into an ERROR event.
+pub(crate) fn compacted_watch_error() -> Error {
+    Error::Status(Box::new(kubernetes_rs_common::types::Status::failure(
+        "The resourceVersion for the provided watch is too old.",
+        "Expired",
+        410,
+    )))
+}
+
+/// End the stream right after the compaction error, as upstream's
+/// `startWatching` does (`etcd3/watcher.go:389-400`): on `wres.Err()` it calls
+/// `wc.sendError(err)` and `return`s, so no event with a higher
+/// resourceVersion than the error is ever delivered.
+pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
+    Box::pin(futures::stream::unfold(
+        (stream, false),
+        |(mut stream, done)| async move {
+            if done {
+                return None;
+            }
+            let item = stream.next().await?;
+            let done = matches!(&item, Err(e) if e.reason() == "Expired");
+            Some((item, (stream, done)))
+        },
+    ))
+}
+
 /// Whether a cached compaction floor alone settles "is `revision` compacted?".
 ///
 /// `Some(true)` means answer from memory; `None` means the floor cannot tell
@@ -955,6 +986,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => {
                     resp.events().iter().map(|event| {
                         let key = event
@@ -1030,7 +1064,7 @@ impl Storage for EtcdStorage {
             };
             futures::stream::iter(events)
         });
-        Ok(Box::pin(watch_stream))
+        Ok(end_after_compaction(Box::pin(watch_stream)))
     }
 
     async fn watch(&self, prefix: &str) -> Result<WatchStream> {
@@ -1053,6 +1087,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => resp
                     .events()
                     .iter()
@@ -1119,7 +1156,7 @@ impl Storage for EtcdStorage {
             futures::stream::iter(events)
         });
 
-        Ok(Box::pin(watch_stream))
+        Ok(end_after_compaction(Box::pin(watch_stream)))
     }
 
     async fn current_revision(&self) -> Result<i64> {
@@ -1288,5 +1325,55 @@ impl AuthzStorage for EtcdStorage {
         };
 
         Storage::list(self, &prefix).await
+    }
+}
+
+#[cfg(test)]
+mod watch_compaction_tests {
+    use super::*;
+
+    /// `interpretWatchError(etcdrpc.ErrCompacted)` is a ResourceExpired 410
+    /// (etcd3/errors.go:31-35): code 410, reason `Expired`.
+    #[test]
+    fn compacted_watch_error_is_410_expired() {
+        let e = compacted_watch_error();
+        assert_eq!(e.status_code(), 410);
+        assert_eq!(e.reason(), "Expired");
+        assert_eq!(
+            e.to_string(),
+            "The resourceVersion for the provided watch is too old."
+        );
+    }
+
+    fn ev(k: &str) -> Result<WatchEvent> {
+        Ok(WatchEvent::Deleted(k.to_string(), "{}".to_string()))
+    }
+
+    /// startWatching returns after sendError: nothing follows the error.
+    #[tokio::test]
+    async fn stream_ends_after_compaction_error() {
+        let items = vec![
+            ev("a"),
+            Err(compacted_watch_error()),
+            ev("after"),
+            ev("after2"),
+        ];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
+        let err = out[1].as_ref().unwrap_err();
+        assert_eq!((err.status_code(), err.reason()), (410, "Expired"));
+    }
+
+    /// Without a compaction error every event passes, including other errors.
+    #[tokio::test]
+    async fn normal_events_pass_through() {
+        let items = vec![ev("a"), Err(Error::Storage("x".into())), ev("b")];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 3);
     }
 }

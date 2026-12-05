@@ -312,7 +312,7 @@ where
                 // (upgradeaware.go:418-440; subresources.go:281-285 via
                 // `newThrottledUpgradeAwareProxyHandler`).
                 let res = match super::max_bytes_per_sec() {
-                    0 => tunnel(ws, backend).await,
+                    limit if limit <= 0 => tunnel(ws, backend).await,
                     limit => tunnel(ws, super::throttle::Throttled::new(backend, limit)).await,
                 };
                 if let Err(e) = res {

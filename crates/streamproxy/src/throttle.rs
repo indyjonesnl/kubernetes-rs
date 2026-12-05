@@ -10,78 +10,97 @@
 //! `newThrottledUpgradeAwareProxyHandler`), which kube-apiserver sets from
 //! `--max-connection-bytes-per-sec` (`pkg/capabilities/capabilities.go:33`).
 //!
-//! `flowrate` is a Go library with no Rust equivalent; this is a token bucket
-//! with the same observable contract (steady-state rate = limit, short bursts
-//! of up to 100 ms worth of bytes, the flowrate sample window).
+//! `flowrate.Monitor` (vendored `github.com/mxk/go-flowrate/flowrate`,
+//! `flowrate.go` `Limit` :168, `update` :213, `reset` :241, `waitNextSample`
+//! :253; `io.go` `Reader.Read` :44 and `Writer.Write` :96) is ported as
+//! [`Monitor`]. It is a fixed-window limiter, not a token bucket: each 100 ms
+//! sample (`New(0, 0)` defaults, `sRate = 100ms`) may carry
+//! `round(rate * 0.1)` bytes, never fewer than one. So the lowest achievable
+//! rate is 10 bytes/s even when a smaller limit is configured (the flowrate
+//! doc: "At least one byte is always allowed to be transferred in any given
+//! sampling period"). Like upstream, the window only rolls when the monitor is
+//! next consulted, and the sleep is the remainder of the sample (at least 5 ms).
 
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
 
-/// `capabilities.PerConnectionBandwidthLimitBytesPerSec` (0 = unlimited).
-static MAX_BYTES_PER_SEC: AtomicU64 = AtomicU64::new(0);
+/// `capabilities.PerConnectionBandwidthLimitBytesPerSec` (int64; throttling
+/// applies only when > 0).
+static MAX_BYTES_PER_SEC: AtomicI64 = AtomicI64::new(0);
 
 /// Set the process-wide per-connection limit (`--max-connection-bytes-per-sec`).
-pub fn set_max_bytes_per_sec(limit: u64) {
+pub fn set_max_bytes_per_sec(limit: i64) {
     MAX_BYTES_PER_SEC.store(limit, Ordering::Relaxed);
 }
 
-/// The process-wide per-connection limit; 0 means unlimited.
-pub fn max_bytes_per_sec() -> u64 {
+/// The process-wide per-connection limit; values `<= 0` mean unlimited.
+pub fn max_bytes_per_sec() -> i64 {
     MAX_BYTES_PER_SEC.load(Ordering::Relaxed)
 }
 
-struct Bucket {
-    rate: f64,
-    capacity: f64,
-    tokens: f64,
-    last: Instant,
+/// flowrate's default sampling rate (`New(0, 0)` -> `5 * clockRate` = 100ms).
+const SAMPLE_RATE: Duration = Duration::from_millis(100);
+/// `waitNextSample`'s `minWait`.
+const MIN_WAIT: Duration = Duration::from_millis(5);
+
+/// Port of `flowrate.Monitor`'s limiting half (blocking mode).
+struct Monitor {
+    /// Bytes allowed per sample: `round(rate * sRate)`, at least 1.
+    limit: i64,
+    /// `sBytes`: bytes transferred in the current sample.
+    s_bytes: i64,
+    /// `sLast`: start of the current sample.
+    s_last: Instant,
     sleep: Option<Pin<Box<Sleep>>>,
 }
 
-impl Bucket {
-    fn new(rate: u64) -> Self {
-        let rate = rate as f64;
-        // flowrate's sample window is 100ms; never below one byte.
-        let capacity = (rate / 10.0).max(1.0);
-        Bucket {
-            rate,
-            capacity,
-            tokens: capacity,
-            last: Instant::now(),
+impl Monitor {
+    fn new(rate: i64) -> Self {
+        let limit = ((rate as f64) * SAMPLE_RATE.as_secs_f64()).round() as i64;
+        Monitor {
+            limit: limit.max(1),
+            s_bytes: 0,
+            s_last: Instant::now(),
             sleep: None,
         }
     }
 
-    /// Grant between 1 and `want` bytes, or wait until at least one is available.
-    fn poll_acquire(&mut self, cx: &mut Context<'_>, want: usize) -> Poll<usize> {
+    /// `Monitor.update`: add `n` to the sample, rolling it when `sRate` elapsed.
+    fn update(&mut self, n: usize) -> Instant {
+        let now = Instant::now();
+        self.s_bytes += n as i64;
+        if now.duration_since(self.s_last) >= SAMPLE_RATE {
+            self.s_bytes = 0;
+            self.s_last = now;
+        }
+        now
+    }
+
+    /// `Monitor.Limit(want, rate, block=true)`: wait while the sample is full,
+    /// then allow up to the sample's remaining budget (at most `want`).
+    fn poll_limit(&mut self, cx: &mut Context<'_>, want: usize) -> Poll<usize> {
         loop {
             if let Some(s) = self.sleep.as_mut() {
                 ready!(s.as_mut().poll(cx));
                 self.sleep = None;
             }
-            let now = Instant::now();
-            self.tokens =
-                (self.tokens + (now - self.last).as_secs_f64() * self.rate).min(self.capacity);
-            self.last = now;
-            if self.tokens >= 1.0 {
-                let n = (self.tokens.floor() as usize).min(want).max(1);
-                self.tokens -= n as f64;
-                return Poll::Ready(n);
+            let now = self.update(0);
+            if self.s_bytes >= self.limit {
+                let wait = (self.s_last + SAMPLE_RATE)
+                    .saturating_duration_since(now)
+                    .max(MIN_WAIT);
+                self.sleep = Some(Box::pin(tokio::time::sleep(wait)));
+                continue;
             }
-            let wait = (1.0 - self.tokens) / self.rate;
-            self.sleep = Some(Box::pin(tokio::time::sleep(Duration::from_secs_f64(wait))));
+            return Poll::Ready(((self.limit - self.s_bytes) as usize).min(want));
         }
-    }
-
-    fn refund(&mut self, n: usize) {
-        self.tokens = (self.tokens + n as f64).min(self.capacity);
     }
 }
 
@@ -89,17 +108,17 @@ impl Bucket {
 /// writes are limited independently, each to the same rate.
 pub(crate) struct Throttled<T> {
     inner: T,
-    read: Bucket,
-    write: Bucket,
+    read: Monitor,
+    write: Monitor,
 }
 
 impl<T> Throttled<T> {
-    pub(crate) fn new(inner: T, bytes_per_sec: u64) -> Self {
+    pub(crate) fn new(inner: T, bytes_per_sec: i64) -> Self {
         let bytes_per_sec = bytes_per_sec.max(1);
         Throttled {
             inner,
-            read: Bucket::new(bytes_per_sec),
-            write: Bucket::new(bytes_per_sec),
+            read: Monitor::new(bytes_per_sec),
+            write: Monitor::new(bytes_per_sec),
         }
     }
 }
@@ -111,26 +130,21 @@ impl<T: AsyncRead + Unpin> AsyncRead for Throttled<T> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
-        // `poll_acquire` always grants at least one byte, so an empty buffer
+        // `poll_limit` always grants at least one byte, so an empty buffer
         // must not reach it (`initialize_unfilled_to(1)` would overrun it).
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        let n = ready!(this.read.poll_acquire(cx, buf.remaining()));
+        let n = ready!(this.read.poll_limit(cx, buf.remaining()));
         let mut sub = ReadBuf::new(buf.initialize_unfilled_to(n));
         let r = Pin::new(&mut this.inner).poll_read(cx, &mut sub);
         let filled = sub.filled().len();
-        match r {
-            Poll::Ready(Ok(())) => {
-                buf.advance(filled);
-                this.read.refund(n - filled);
-                Poll::Ready(Ok(()))
-            }
-            other => {
-                this.read.refund(n);
-                other
-            }
+        if let Poll::Ready(Ok(())) = r {
+            buf.advance(filled);
+            // `r.IO(...)` -> `Monitor.Update(n)` after the read.
+            this.read.update(filled);
         }
+        r
     }
 }
 
@@ -144,17 +158,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Throttled<T> {
         if data.is_empty() {
             return Pin::new(&mut this.inner).poll_write(cx, data);
         }
-        let n = ready!(this.write.poll_acquire(cx, data.len()));
-        match Pin::new(&mut this.inner).poll_write(cx, &data[..n]) {
-            Poll::Ready(Ok(w)) => {
-                this.write.refund(n - w);
-                Poll::Ready(Ok(w))
-            }
-            other => {
-                this.write.refund(n);
-                other
-            }
+        let n = ready!(this.write.poll_limit(cx, data.len()));
+        let r = Pin::new(&mut this.inner).poll_write(cx, &data[..n]);
+        if let Poll::Ready(Ok(w)) = r {
+            // `w.IO(...)` -> `Monitor.Update(n)` after the write.
+            this.write.update(w);
         }
+        r
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -218,17 +228,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_byte_per_sec_makes_progress() {
+    async fn below_ten_bytes_per_sec_floors_at_one_byte_per_sample() {
+        // `Monitor.Limit`: `round(1 * 0.1) = 0 -> 1` byte per 100ms sample, so
+        // a configured 1 B/s behaves as 10 B/s.
         let (a, mut b) = tokio::io::duplex(64);
         let mut w = Throttled::new(a, 1);
         let start = Instant::now();
         w.write_all(b"abc").await.unwrap();
-        // First byte from the 1-token burst, then one per second.
-        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
         drop(w);
         let mut got = Vec::new();
         b.read_to_end(&mut got).await.unwrap();
         assert_eq!(got, b"abc");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sample_budget_is_rate_times_100ms() {
+        // 250 B/s -> round(25) = 25 bytes per sample: 100 bytes = 4 samples.
+        let (a, _b) = tokio::io::duplex(1024);
+        let mut w = Throttled::new(a, 250);
+        let start = Instant::now();
+        w.write_all(&[0u8; 100]).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(300));
     }
 
     #[tokio::test(start_paused = true)]
@@ -238,7 +259,7 @@ mod tests {
         let mut r = Throttled::new(b, 1);
         let mut one = [0u8; 1];
         r.read_exact(&mut one).await.unwrap(); // burst token
-        let waited = tokio::time::timeout(Duration::from_millis(100), r.read_exact(&mut one)).await;
+        let waited = tokio::time::timeout(Duration::from_millis(50), r.read_exact(&mut one)).await;
         assert!(waited.is_err(), "second read must be waiting for a token");
         // The cancelled read lost nothing: the next read still gets byte 2.
         r.read_exact(&mut one).await.unwrap();

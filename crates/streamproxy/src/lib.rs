@@ -136,7 +136,7 @@ where
     // `if h.MaxBytesPerSec > 0 { flowrate.NewWriter/NewReader(backendConn, ..) }`
     // (upgradeaware.go:418-440).
     match max_bytes_per_sec() {
-        0 => splice_io(client, backend).await,
+        limit if limit <= 0 => splice_io(client, backend).await,
         limit => splice_io(client, throttle::Throttled::new(backend, limit)).await,
     }
 }

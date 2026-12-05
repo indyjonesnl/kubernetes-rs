@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures::StreamExt;
-use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::{
     CronJob, DaemonSet, Deployment, Job, Namespace, Node, PersistentVolume, PersistentVolumeClaim,
     Pod, Service, StatefulSet,
@@ -18,6 +18,11 @@ pub enum OutputFormat {
     JsonPath(String),
     /// `-o jsonpath-as-json=<template>` (`EnableJSONOutput`).
     JsonPathAsJson(String),
+    /// `-o custom-columns=<spec>` (`NewCustomColumnsPrinterFromSpec`).
+    CustomColumns(String),
+    /// `-o custom-columns-file=<file>` (`NewCustomColumnsPrinterFromTemplate`);
+    /// holds the template text read from the file.
+    CustomColumnsFile(String),
 }
 
 impl OutputFormat {
@@ -28,6 +33,15 @@ impl OutputFormat {
             "yaml" => Ok(Self::Yaml),
             "wide" => Ok(Self::Wide),
             "name" => Ok(Self::Name),
+            _ if s.starts_with("custom-columns=") => {
+                Ok(Self::CustomColumns(s["custom-columns=".len()..].to_string()))
+            }
+            _ if s.starts_with("custom-columns-file=") => {
+                let path = &s["custom-columns-file=".len()..];
+                let tpl = std::fs::read_to_string(path)
+                    .with_context(|| format!("Failed to read custom-columns file: {}", path))?;
+                Ok(Self::CustomColumnsFile(tpl))
+            }
             _ if s.starts_with("jsonpath=") => Ok(Self::JsonPath(s[9..].to_string())),
             _ if s.starts_with("jsonpath-as-json=") => {
                 Ok(Self::JsonPathAsJson(s["jsonpath-as-json=".len()..].to_string()))
@@ -39,15 +53,47 @@ impl OutputFormat {
                 Ok(Self::JsonPath(expr.trim().to_string()))
             }
             _ => anyhow::bail!(
-                "Unknown output format: {}. Supported formats: json, yaml, wide, name, jsonpath=<expr>",
+                "Unknown output format: {}. Supported formats: json, yaml, wide, name, custom-columns=<spec>, custom-columns-file=<file>, jsonpath=<expr>",
                 s
             ),
         }
     }
 }
 
+/// `-o custom-columns[-file]` (cmd/get/customcolumn.go `PrintObj`). A bare
+/// item list (the collection path) is wrapped in a `List` like kubectl's
+/// `v1.List`, so the header prints once and each item is a row.
+pub fn print_custom_columns(
+    value: &serde_json::Value,
+    format: &OutputFormat,
+    no_headers: bool,
+) -> Result<()> {
+    use crate::printers::custom_columns::CustomColumnsPrinter;
+    let mut printer = match format {
+        OutputFormat::CustomColumns(spec) => CustomColumnsPrinter::from_spec(spec, no_headers),
+        OutputFormat::CustomColumnsFile(tpl) => CustomColumnsPrinter::from_template(tpl),
+        _ => anyhow::bail!("not a custom-columns format"),
+    }
+    .map_err(anyhow::Error::msg)?;
+    let wrapped;
+    let obj = if value.is_array() {
+        wrapped = serde_json::json!({"kind": "List", "apiVersion": "v1", "items": value});
+        &wrapped
+    } else {
+        value
+    };
+    print!(
+        "{}",
+        printer.print_obj_aligned(obj).map_err(anyhow::Error::msg)?
+    );
+    Ok(())
+}
+
 pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Result<()> {
     match format {
+        OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_) => {
+            print_custom_columns(&serde_json::to_value(resource)?, format, false)?;
+        }
         OutputFormat::Json => {
             println!("{}", serde_json::to_string_pretty(resource)?);
         }
@@ -259,10 +305,10 @@ async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Res
         format!("{}{}&watch=true", api_path, query)
     };
 
-    let response = client.get_stream(&watch_path).await.map_err(|e| match e {
-        GetError::NotFound(_) => anyhow::anyhow!("Resource not found"),
-        GetError::Other(e) => e,
-    })?;
+    let response = client
+        .get_stream(&watch_path)
+        .await
+        .map_err(crate::ops::map_get_error)?;
 
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
@@ -551,25 +597,15 @@ async fn execute_with_mapping(
                     None
                 };
                 let path = crate::ops::build_path(mapping, ns, Some(n));
-                client.get_raw_with_accept(&path, TABLE_ACCEPT).await
+                client
+                    .get_with_accept(&path, TABLE_ACCEPT)
+                    .await
+                    .map_err(crate::ops::map_get_error)
             } else {
                 get_value(client, mapping, namespace, n).await
             }
         };
-        let value = single.await.map_err(|e| {
-            // Mirror kubectl's "Error from server (NotFound)" message when the
-            // underlying error string contains "not found".
-            let s = e.to_string();
-            if s.to_lowercase().contains("not found") {
-                anyhow::anyhow!(
-                    "Error from server (NotFound): {} \"{}\" not found",
-                    mapping.kind.to_lowercase() + "s",
-                    n
-                )
-            } else {
-                e
-            }
-        })?;
+        let value = single.await?;
         // selectors are not forwarded to single-item by-name GETs (they don't
         // apply).
         if leading_separator {
@@ -582,7 +618,14 @@ async fn execute_with_mapping(
                 None => print!("{}", printer.print_object(&value, "")?),
             }
         } else {
-            format_output(&value, &format)?;
+            if matches!(
+                format,
+                OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+            ) {
+                print_custom_columns(&value, &format, no_headers)?;
+            } else {
+                format_output(&value, &format)?;
+            }
         }
     } else {
         // Collection GET — all path logic (including the all-namespaces
@@ -617,7 +660,14 @@ async fn execute_with_mapping(
         }
         let mut items = list_value(client, mapping, namespace, all_namespaces, query).await?;
 
-        if items.is_empty() {
+        // A non-human-readable printer gets a `v1.List` even with zero items
+        // (`printGeneric`, cmd/get/get.go:739-757), so custom-columns still
+        // prints its header for an empty collection.
+        let custom_columns = matches!(
+            format,
+            OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+        );
+        if items.is_empty() && !custom_columns {
             // Under `get all` an empty kind is skipped silently.
             if is_all {
                 return Ok(false);
@@ -732,7 +782,18 @@ async fn execute_with_mapping(
             }
             _ => {
                 // Generic Value output: works for all formats and any kind.
-                format_output(&items, &format)?;
+                if matches!(
+                    format,
+                    OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+                ) {
+                    print_custom_columns(
+                        &serde_json::Value::Array(items.clone()),
+                        &format,
+                        no_headers,
+                    )?;
+                } else {
+                    format_output(&items, &format)?;
+                }
             }
         }
     }

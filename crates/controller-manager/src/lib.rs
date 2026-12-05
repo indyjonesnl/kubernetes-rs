@@ -1,6 +1,7 @@
 // Library interface for controller-manager
 pub mod cloud_provider;
 pub mod controllers;
+pub mod healthz;
 pub use controllers::*;
 
 use controllers::{
@@ -407,11 +408,18 @@ where
         let attacher = Arc::new(controllers::csi_attacher::CsiAttacher::new(
             s,
             driver,
-            kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+            kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT)
+                .with_driver_name_timeout(
+                    kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
+                ),
         ));
         handles.push(tokio::spawn(async move {
             if let Err(e) = attacher.run().await {
+                // csi-attacher main.go: `klog.FlushAndExit(.., 1)`; the supervisor
+                // restarts the process rather than leaving the attacher dead.
                 error!("CSI attacher error: {e}");
+                std::process::exit(1);
             }
         }));
     }

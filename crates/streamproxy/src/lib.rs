@@ -8,9 +8,10 @@ use http::{StatusCode, Uri};
 use http_body_util::BodyExt;
 pub use throttle::{max_bytes_per_sec, set_max_bytes_per_sec};
 pub use tls::{
-    kubelet_ca_roots, kubelet_certificate_authority, kubelet_client_identity_pem,
-    kubelet_client_paths, kubelet_proxy_connector, kubelet_proxy_connector_insecure,
-    kubelet_tls_config, set_kubelet_certificate_authority, set_kubelet_client_paths,
+    check_kubelet_transport_startup, disable_kubelet_client_identity, kubelet_ca_roots,
+    kubelet_certificate_authority, kubelet_client_identity_pem, kubelet_client_paths,
+    kubelet_proxy_connector, kubelet_proxy_connector_insecure, kubelet_tls_config,
+    set_kubelet_certificate_authority, set_kubelet_client_paths,
     with_kubelet_certificate_authority, with_kubelet_certificate_authority_sync,
     KubeletClientPaths, KubeletProxyConnector, KUBELET_CLIENT_CERT_ENV, KUBELET_CLIENT_KEY_ENV,
 };

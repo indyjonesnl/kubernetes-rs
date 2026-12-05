@@ -251,7 +251,15 @@ pub async fn list_validating_webhooks(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut configs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut configs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1",
+            "ValidatingWebhookConfiguration",
+        ),
+    )?;
 
     let mut list = List::new(
         "ValidatingWebhookConfigurationList",
@@ -344,7 +352,15 @@ pub async fn list_mutating_webhooks(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut configs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut configs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1",
+            "MutatingWebhookConfiguration",
+        ),
+    )?;
 
     let mut list = List::new(
         "MutatingWebhookConfigurationList",

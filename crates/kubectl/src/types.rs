@@ -823,9 +823,13 @@ pub enum ApplyCommands {
         /// Path to YAML file
         #[arg(short = 'f', long)]
         filename: String,
-        /// Create the annotation if it does not already exist
+        /// Will create 'last-applied-configuration' annotations if current
+        /// objects doesn't have one
         #[arg(long)]
         create_annotation: bool,
+        /// Must be "none", "server", or "client".
+        #[arg(long = "dry-run", num_args = 0..=1, default_missing_value = "unchanged", require_equals = true)]
+        dry_run: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,

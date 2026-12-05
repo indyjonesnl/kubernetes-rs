@@ -2513,24 +2513,34 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             _ => "",
         };
 
-        for policy in &policies {
+        // `Dispatch` runs every binding of a policy (`for _, binding := range
+        // hook.Bindings`, policy_dispatcher.go:Dispatch), each with its own
+        // `BindingMatches`, `CollectParams` and `parameterNotFoundAction`.
+        let policy_binding_pairs: Vec<(&Value, &Value)> = policies
+            .iter()
+            .flat_map(|policy| {
+                let policy_name = policy
+                    .get("metadata")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("");
+                bindings
+                    .iter()
+                    .filter(move |b| {
+                        b.get("spec")
+                            .and_then(|s| s.get("policyName"))
+                            .and_then(|n| n.as_str())
+                            == Some(policy_name)
+                    })
+                    .map(move |b| (policy, b))
+            })
+            .collect();
+        for (policy, binding) in policy_binding_pairs {
             let policy_name = policy
                 .get("metadata")
                 .and_then(|m| m.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
-
-            // Find the binding that references this policy
-            let matching_binding = bindings.iter().find(|b| {
-                b.get("spec")
-                    .and_then(|s| s.get("policyName"))
-                    .and_then(|n| n.as_str())
-                    == Some(policy_name)
-            });
-            if matching_binding.is_none() {
-                continue;
-            }
-            let binding = matching_binding.unwrap();
 
             // Check match conditions from spec.matchConstraints
             let match_resources = policy
@@ -5833,6 +5843,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cm.map(|r| r.1), Some(true));
+    }
+
+    /// Every binding of a policy is dispatched: the second one rejecting
+    /// rejects the request even though the first allows it
+    /// (policy_dispatcher.go `Dispatch`).
+    #[tokio::test]
+    async fn vap_every_binding_of_a_policy_is_evaluated() {
+        let storage = Arc::new(MemoryStorage::new());
+        let manager = AdmissionWebhookManager::new(storage.clone());
+        storage
+            .create::<serde_json::Value>(
+                "/registry/validatingadmissionpolicies/p",
+                &json!({
+                    "apiVersion": "admissionregistration.k8s.io/v1",
+                    "kind": "ValidatingAdmissionPolicy",
+                    "metadata": {"name": "p", "creationTimestamp": chrono::Utc::now().to_rfc3339()},
+                    "spec": {
+                        "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
+                        "matchConstraints": {"resourceRules": [{
+                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                        "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        for (b, param) in [("b1", "param-a"), ("b2", "param-b")] {
+            storage
+                .create::<serde_json::Value>(
+                    &format!("/registry/validatingadmissionpolicybindings/{b}"),
+                    &json!({
+                        "apiVersion": "admissionregistration.k8s.io/v1",
+                        "kind": "ValidatingAdmissionPolicyBinding",
+                        "metadata": {"name": b, "creationTimestamp": (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339()},
+                        "spec": {"policyName": "p", "validationActions": ["Deny"],
+                                 "paramRef": {"name": param, "namespace": "default", "parameterNotFoundAction": "Deny"}}
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        for (name, allowed) in [("param-a", "test"), ("param-b", "other")] {
+            storage
+                .create::<serde_json::Value>(
+                    &format!("/registry/configmaps/default/{name}"),
+                    &param_cm(name, allowed, json!({})),
+                )
+                .await
+                .unwrap();
+        }
+        let gvk = GroupVersionKind {
+            group: "".to_string(),
+            version: "v1".to_string(),
+            kind: "ConfigMap".to_string(),
+        };
+        let r = manager
+            .run_validating_admission_policies_ext(
+                &Operation::Create,
+                &gvk,
+                Some(&json!({"metadata": {"name": "test"}})),
+                None,
+                Some("configmaps"),
+                Some("default"),
+            )
+            .await;
+        assert!(r.is_err(), "the second binding must reject: {r:?}");
     }
 
     #[tokio::test]

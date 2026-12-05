@@ -8,6 +8,7 @@ pub mod exec_auth;
 pub mod http;
 pub mod kubeconfig;
 pub mod pager;
+pub mod protobuf_envelope;
 pub mod ratelimit;
 pub mod reflector;
 pub mod token_source;

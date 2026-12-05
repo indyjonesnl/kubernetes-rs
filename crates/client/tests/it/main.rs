@@ -19,6 +19,7 @@ mod kubeconfig_loading;
 mod list_envelope_test;
 mod oracle_watch;
 mod pager_test;
+mod protobuf_envelope_test;
 mod reflector_live_test;
 mod reflector_test;
 mod register_node_insecure_https_test;

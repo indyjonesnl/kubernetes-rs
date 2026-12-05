@@ -308,6 +308,19 @@ mod tests {
         let status: PodDisruptionBudgetStatus = serde_json::from_str(json).unwrap();
         let dp = status.disrupted_pods.expect("disruptedPods present");
         assert!(dp.contains_key("pod-0"));
+        // A zero time stays zero (it used to become now()).
+        assert_eq!(
+            *dp.get("pod-0").unwrap(),
+            kubernetes_rs_common::serde_helpers::k8s_time_map::zero_time()
+        );
+    }
+
+    #[test]
+    fn test_pdb_status_disrupted_pods_null_zero_time_roundtrips() {
+        let json = r#"{"disruptedPods": {"pod-0": null}}"#;
+        let status: PodDisruptionBudgetStatus = serde_json::from_str(json).unwrap();
+        let out = serde_json::to_string(&status).unwrap();
+        assert!(out.contains(r#""pod-0":null"#), "got: {out}");
     }
 
     #[test]

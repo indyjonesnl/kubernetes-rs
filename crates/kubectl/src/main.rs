@@ -96,11 +96,11 @@ enum Commands {
 
     /// Delete a resource
     Delete {
-        /// Resource type (pod, service, deployment, node, namespace)
+        /// Resource type (TYPE, TYPE/NAME or TYPE1,TYPE2)
         resource_type: Option<String>,
 
-        /// Resource name
-        name: Option<String>,
+        /// Resource name(s)
+        names: Vec<String>,
 
         /// Delete from file
         #[arg(short = 'f', long)]
@@ -114,16 +114,32 @@ enum Commands {
         #[arg(short = 'l', long)]
         selector: Option<String>,
 
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
         /// Delete all resources of the specified type
         #[arg(long)]
         all: bool,
+
+        /// If present, delete the requested resource(s) across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
+
+        /// Treat "resource not found" as a successful delete. Defaults to "true" when --all, -l or --field-selector is specified
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        ignore_not_found: Option<bool>,
+
+        /// Immediate shutdown (--grace-period=1)
+        #[arg(long)]
+        now: bool,
 
         /// Force deletion (grace-period=0 + cascade=Background)
         #[arg(long)]
         force: bool,
 
         /// Grace period in seconds before forceful termination
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         grace_period: Option<i64>,
 
         /// Cascade strategy: background, foreground, or orphan
@@ -134,9 +150,13 @@ enum Commands {
         #[arg(long)]
         dry_run: Option<String>,
 
-        /// Wait for resources to be fully deleted
-        #[arg(long)]
+        /// If true, wait for resources to be gone before returning
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = true)]
         wait: bool,
+
+        /// The length of time to wait before giving up on a delete, zero means determine a timeout from the size of the object
+        #[arg(long, default_value = "0s")]
+        timeout: String,
 
         /// Output format (only 'name' is supported: prints resource/name)
         #[arg(short = 'o', long)]
@@ -274,40 +294,76 @@ enum Commands {
 
     /// Get logs from a pod
     Logs {
-        /// Pod name
-        pod_name: String,
+        /// [POD | TYPE/NAME] [CONTAINER]
+        resources: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Container name (optional, for multi-container pods)
+        /// Print the logs of this container
         #[arg(short = 'c', long)]
         container: Option<String>,
 
-        /// Follow the logs
+        /// Specify if the logs should be streamed
         #[arg(short = 'f', long)]
         follow: bool,
 
-        /// Number of lines to show from the end of the logs
-        #[arg(long)]
+        /// Lines of recent log file to display. Defaults to -1 with no selector, showing all log lines otherwise 10, if a selector is provided
+        #[arg(long, allow_hyphen_values = true)]
         tail: Option<i64>,
 
-        /// Show timestamps
+        /// Include timestamps on each line in the log output
         #[arg(long)]
         timestamps: bool,
 
-        /// Show logs since a specific time (RFC3339)
+        /// Only return logs after a specific date (RFC3339)
         #[arg(long)]
         since_time: Option<String>,
 
-        /// Show logs since a duration ago (e.g., 5s, 2m, 1h)
+        /// Only return logs newer than a relative duration like 5s, 2m, or 3h
         #[arg(long)]
         since: Option<String>,
 
-        /// Show logs for previous container instance
+        /// Print the logs for the previous instance of the container in a pod if it exists
         #[arg(short = 'p', long)]
         previous: bool,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Get all containers' logs in the pod(s)
+        #[arg(long)]
+        all_containers: bool,
+
+        /// Get logs from all pod(s). Sets prefix to true
+        #[arg(long)]
+        all_pods: bool,
+
+        /// Prefix each log line with the log source (pod name and container name)
+        #[arg(long)]
+        prefix: bool,
+
+        /// Maximum bytes of logs to return. Defaults to no limit
+        #[arg(long, default_value_t = 0)]
+        limit_bytes: i64,
+
+        /// If watching / following pod logs, allow for any errors that occur to be non-fatal
+        #[arg(long)]
+        ignore_errors: bool,
+
+        /// Specify maximum number of concurrent logs to follow when using by a selector
+        #[arg(long, default_value_t = 5)]
+        max_log_requests: usize,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait until at least one pod is running
+        #[arg(long = "pod-running-timeout", default_value = "20s")]
+        pod_running_timeout: String,
+
+        /// Skip verifying the identity of the kubelet that logs are requested from
+        #[arg(long)]
+        insecure_skip_tls_verify_backend: bool,
     },
 
     /// Execute a command in a container
@@ -728,13 +784,18 @@ enum Commands {
         /// Resource type and name (e.g., pod/mypod)
         resource: Vec<String>,
 
-        /// Condition to wait for
-        #[arg(long)]
+        /// The condition to wait on: [create|delete|condition=condition-name[=condition-value]|jsonpath='{JSONPath expression}'=[JSONPath value]].
+        /// The default condition-value is true.
+        #[arg(long = "for")]
         for_condition: Option<String>,
 
-        /// Wait for deletion
+        /// Select all resources of the given type in the namespace
         #[arg(long)]
-        for_delete: bool,
+        all: bool,
+
+        /// If present, wait across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
 
         /// Namespace
         #[arg(skip)]
@@ -747,6 +808,10 @@ enum Commands {
         /// Label selector
         #[arg(short = 'l', long)]
         selector: Option<String>,
+
+        /// Output format. One of: (json, yaml, name).
+        #[arg(short = 'o', long = "output")]
+        output: Option<String>,
     },
 
     /// Show difference between current and applied configuration
@@ -1230,63 +1295,50 @@ async fn main() -> Result<()> {
         }
         Commands::Delete {
             resource_type,
-            name,
+            names,
             file,
             namespace,
             selector,
+            field_selector,
             all,
+            all_namespaces,
+            ignore_not_found,
+            now,
             force,
             grace_period,
             cascade,
             dry_run,
             wait,
+            timeout,
             output,
         } => {
             let mut opts = commands::delete::DeleteOptions {
-                grace_period,
+                grace_period: commands::delete::DeleteOptions::complete_grace(
+                    now,
+                    force,
+                    grace_period,
+                )?,
                 force,
                 cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
                 dry_run: dry_run.as_deref() == Some("server"),
                 wait,
                 output,
+                ignore_not_found: false,
+                timeout: Some(commands::exec::parse_go_duration(&timeout)?),
             };
             opts.resolve();
-
-            if let Some(file_path) = file {
-                commands::delete::execute_from_file(&client, &file_path, &opts).await?;
-            } else if all {
-                if let Some(rt) = resource_type {
-                    commands::delete::execute_delete_all(
-                        &client,
-                        &rt,
-                        namespace.as_deref().unwrap_or(&default_namespace),
-                        &opts,
-                    )
-                    .await?;
-                } else {
-                    anyhow::bail!("Must provide resource type when using --all");
-                }
-            } else if let (Some(rt), Some(n)) = (resource_type.clone(), name) {
-                commands::delete::execute_enhanced(
-                    &client,
-                    &rt,
-                    &n,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else if let (Some(rt), Some(sel)) = (resource_type, selector) {
-                commands::delete::execute_with_selector(
-                    &client,
-                    &rt,
-                    &sel,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else {
-                anyhow::bail!("Must provide either resource type/name, file, or selector");
-            }
+            let args = commands::delete::DeleteArgs {
+                resource_type,
+                names,
+                file,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                all_namespaces,
+                selector,
+                field_selector,
+                all,
+                ignore_not_found,
+            };
+            commands::delete::run(&client, &args, &opts).await?;
         }
         Commands::Apply {
             file,
@@ -1384,7 +1436,7 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Logs {
-            pod_name,
+            resources,
             namespace,
             container,
             follow,
@@ -1393,20 +1445,37 @@ async fn main() -> Result<()> {
             since_time,
             since,
             previous,
+            selector,
+            all_containers,
+            all_pods,
+            prefix,
+            limit_bytes,
+            ignore_errors,
+            max_log_requests,
+            pod_running_timeout,
+            insecure_skip_tls_verify_backend,
         } => {
-            commands::logs::execute_enhanced(
-                &client,
-                &pod_name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                container.as_deref(),
+            let mut args = commands::logs::LogsArgs {
+                resources,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                selector,
+                container,
+                all_containers,
+                all_pods,
+                prefix,
                 follow,
-                tail,
-                timestamps,
-                since_time.as_deref(),
-                since.as_deref(),
                 previous,
-            )
-            .await?;
+                timestamps,
+                limit_bytes,
+                tail,
+                since_time,
+                since,
+                ignore_errors,
+                max_log_requests,
+                pod_running_timeout: commands::exec::pod_running_timeout(&pod_running_timeout)?,
+                insecure_skip_tls_verify_backend,
+            };
+            commands::logs::execute(&client, &mut args).await?;
         }
         Commands::Exec {
             pod_name,
@@ -1697,19 +1766,25 @@ async fn main() -> Result<()> {
         Commands::Wait {
             resource,
             for_condition,
-            for_delete,
+            all,
+            all_namespaces,
             namespace,
             timeout,
             selector,
+            output,
         } => {
             commands::wait::execute(
                 &client,
-                &resource,
-                for_condition.as_deref(),
-                for_delete,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &timeout,
-                selector.as_deref(),
+                &commands::wait::WaitArgs {
+                    resources: &resource,
+                    for_condition: for_condition.as_deref().unwrap_or(""),
+                    namespace: namespace.as_deref().unwrap_or(&default_namespace),
+                    all_namespaces,
+                    all,
+                    timeout: &timeout,
+                    selector: selector.as_deref(),
+                    output: output.as_deref().unwrap_or(""),
+                },
             )
             .await?;
         }

@@ -655,6 +655,8 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
+    args.upstream.apply_allow_privileged();
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,
@@ -680,6 +682,15 @@ async fn main() -> Result<()> {
         ));
     }
 
+    // `--token-auth-file` (authenticator/config.go:134
+    // `newAuthenticatorFromTokenFile`): a bad file stops startup.
+    if let Some(path) = &args.upstream.token_auth_file {
+        let a = kubernetes_rs_middleware::tokenfile::TokenFileAuthenticator::from_csv_path(path)
+            .map_err(|e| anyhow::anyhow!("--token-auth-file: {e}"))?;
+        info!("Loaded {} static tokens from {path}", a.len());
+        kubernetes_rs_middleware::set_token_file_authenticator(std::sync::Arc::new(a));
+    }
+
     for msg in args.upstream.ignored_flags() {
         warn!("{msg}");
     }
@@ -696,6 +707,20 @@ async fn main() -> Result<()> {
         kubernetes_rs_streamproxy::kubelet_ca_roots()
             .map_err(|e| anyhow::anyhow!("--kubelet-certificate-authority: {e}"))?;
     }
+
+    // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    // the kubelet client identity the proxy transport presents to the kubelet.
+    // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
+    // whether or not the flags are set, and fails on an unreadable or invalid
+    // CA or unreadable credential file (`transport.New` error), but not on a
+    // readable malformed pair, which fails per connection (the cert loader is
+    // deferred). So apply the flags, then run the startup half of the transport
+    // build (flags, env, default files; absent default files stay optional).
+    args.upstream
+        .apply_kubelet_client_paths()
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
+    kubernetes_rs_streamproxy::check_kubelet_transport_startup()
+        .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
 
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
@@ -771,6 +796,14 @@ async fn main() -> Result<()> {
         #[cfg(feature = "sqlite")]
         "sqlite" => {
             info!("Using SQLite storage backend at: {}", args.data_dir);
+            if args.upstream.etcd_cafile.is_some()
+                || args.upstream.etcd_certfile.is_some()
+                || args.upstream.etcd_keyfile.is_some()
+            {
+                warn!(
+                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are ignored with --storage-backend=sqlite"
+                );
+            }
             StorageConfig::Sqlite {
                 path: args.data_dir.clone(),
             }
@@ -782,8 +815,13 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd: {:?}", etcd_endpoints);
+            // `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile`
+            // (etcd.go:177-183): load and validate the client TLS config once
+            // at startup; a failure stops the server here, before serving.
+            let etcd_tls = args.upstream.etcd_tls()?;
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: etcd_tls,
             }
         }
     };
@@ -1012,8 +1050,12 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
+            .with_profiling_enabled(args.upstream.profiling_enabled())
+            .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
             .with_prometheus_client(prometheus_client)
-            .with_anonymous_enabled(args.upstream.anonymous_enabled()),
+            .with_anonymous_enabled(args.upstream.anonymous_enabled())
+            .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
+            .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

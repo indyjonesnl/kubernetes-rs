@@ -635,6 +635,7 @@ async fn main() -> Result<()> {
                 info!("Connecting to etcd: {:?}", runtime_config.etcd_endpoints);
                 StorageConfig::Etcd {
                     endpoints: runtime_config.etcd_endpoints.clone(),
+                    tls: None,
                 }
             }
         };

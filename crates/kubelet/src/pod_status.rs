@@ -33,6 +33,12 @@ pub fn pod_condition_by_kubelet(condition_type: &str) -> bool {
     POD_CONDITIONS_BY_KUBELET.contains(&condition_type)
 }
 
+/// `PodResizePending` / `PodResizeInProgress`: owned by the allocation
+/// manager's status half, not by the runtime-derived conditions.
+fn is_resize_condition_type(condition_type: &str) -> bool {
+    matches!(condition_type, "PodResizePending" | "PodResizeInProgress")
+}
+
 /// What the caller observed; the generator adds everything derived from the
 /// pod's prior status.
 pub struct ApiPodStatusInput {
@@ -44,7 +50,14 @@ pub struct ApiPodStatusInput {
     pub pod_ip: Option<String>,
     pub pod_ips: Option<Vec<PodIP>>,
     /// Kubelet-owned conditions (Initialized/Ready/ContainersReady/...).
+    /// `PodResizePending` / `PodResizeInProgress` are ignored here: they come
+    /// from [`ApiPodStatusInput::resize_conditions`].
     pub conditions: Vec<PodCondition>,
+    /// The status manager's resize conditions
+    /// (`determinePodResizeStatus`, kubelet_pods.go:1874-1885), appended
+    /// after the preserved non-kubelet conditions (:1963-1976). Empty when
+    /// InPlacePodVerticalScaling is off or the pod is terminal.
+    pub resize_conditions: Vec<PodCondition>,
     pub container_statuses: Option<Vec<ContainerStatus>>,
     pub init_container_statuses: Option<Vec<ContainerStatus>>,
     pub ephemeral_container_statuses: Option<Vec<ContainerStatus>>,
@@ -104,6 +117,7 @@ impl ApiPodStatusInput {
             host_ips: prior.and_then(|s| s.host_i_ps.clone()).or(host_ips),
             pod_ip: prior.and_then(|s| s.pod_ip.clone()),
             pod_ips: prior.and_then(|s| s.pod_i_ps.clone()),
+            resize_conditions: Vec::new(),
             conditions: prior
                 .and_then(|s| s.conditions.as_ref())
                 .map(|cs| {
@@ -154,7 +168,13 @@ pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus
                 .collect()
         })
         .unwrap_or_default();
-    conditions.extend(input.conditions);
+    conditions.extend(
+        input
+            .conditions
+            .into_iter()
+            .filter(|c| !is_resize_condition_type(&c.condition_type)),
+    );
+    conditions.extend(input.resize_conditions);
 
     // "preserve the reason and message which is associated with the phase"
     // (kubelet_pods.go:1915-1926). Upstream's generated status never carries
@@ -204,6 +224,9 @@ pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus
         allocated_resources: prior.and_then(|s| s.allocated_resources.clone()),
         resource_claim_statuses: prior.and_then(|s| s.resource_claim_statuses.clone()),
         nominated_node_name: prior.and_then(|s| s.nominated_node_name.clone()),
+        resources: prior.and_then(|s| s.resources.clone()),
+        extended_resource_claim_status: prior
+            .and_then(|s| s.extended_resource_claim_status.clone()),
         host_ip: input.host_ip,
         host_i_ps: input.host_ips,
         pod_ip: input.pod_ip,
@@ -215,7 +238,6 @@ pub fn generate_api_pod_status(pod: &Pod, input: ApiPodStatusInput) -> PodStatus
         observed_generation: pod.metadata.generation,
         qos_class: input.qos_class,
         start_time: Some(input.start_time),
-        ..Default::default()
     }
 }
 

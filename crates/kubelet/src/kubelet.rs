@@ -358,10 +358,8 @@ pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
 /// extended resource capacity no longer lists, then copy every capacity entry
 /// minus the node-allocatable reservation, clamped at zero.
 ///
-/// `reservation` is the [`crate::reservation::hard_eviction_reservation`]
-/// map (resource name → reserved quantity) for this status sync. This kubelet
-/// reserves nothing via `--system-reserved`/`--kube-reserved` (not yet
-/// implemented), so the reservation carries only the eviction thresholds.
+/// `reservation` is the [`crate::reservation::node_allocatable_reservation`]
+/// map (resource name → reserved quantity) for this status sync.
 /// Returns whether allocatable changed.
 pub fn sync_allocatable_with_capacity(
     status: &mut kubernetes_rs_common::resources::NodeStatus,
@@ -622,6 +620,11 @@ pub struct Kubelet {
     /// `MonitorInterval` (kubelet.go:714-721). `None` keeps container log
     /// rotation off (tests / callers that do not configure it).
     pub container_log_config: Option<crate::container_log_manager::ContainerLogConfig>,
+    /// `--system-reserved` / `--kube-reserved` (`NodeConfig.SystemReserved`,
+    /// `NodeConfig.KubeReserved`), subtracted from allocatable by
+    /// [`crate::reservation::node_allocatable_reservation`]. `None` reserves nothing.
+    pub system_reserved: Option<HashMap<String, String>>,
+    pub kube_reserved: Option<HashMap<String, String>>,
     /// `kl.containerLogManager`, built and started by [`Kubelet::run`].
     pub container_log_manager:
         std::sync::OnceLock<Arc<dyn crate::container_log_manager::ContainerLogManager>>,
@@ -1323,6 +1326,8 @@ impl Kubelet {
             node_status_report_frequency: Duration::from_secs(300),
             image_gc_policy: None,
             container_log_config: None,
+            system_reserved: None,
+            kube_reserved: None,
             container_log_manager: std::sync::OnceLock::new(),
             volume_stats_agg_period: Duration::from_secs(60),
             resource_analyzer: std::sync::OnceLock::new(),
@@ -1532,6 +1537,17 @@ impl Kubelet {
     /// Apply `containerLogMaxSize`, `containerLogMaxFiles`,
     /// `containerLogMaxWorkers` and `containerLogMonitorInterval`
     /// (callers pass `effective_container_log_config()`).
+    /// Apply `systemReserved` / `kubeReserved` to the node-allocatable reservation.
+    pub fn with_node_reserved(
+        mut self,
+        system_reserved: Option<HashMap<String, String>>,
+        kube_reserved: Option<HashMap<String, String>>,
+    ) -> Self {
+        self.system_reserved = system_reserved;
+        self.kube_reserved = kube_reserved;
+        self
+    }
+
     pub fn with_container_log_config(
         mut self,
         cfg: crate::container_log_manager::ContainerLogConfig,
@@ -2539,7 +2555,7 @@ impl Kubelet {
         rebooted
     }
 
-    /// Hard-eviction reservation for this status sync (`nodeAllocatableReservationFunc`,
+    /// Node-allocatable reservation for this status sync (`nodeAllocatableReservationFunc`,
     /// cm/node_container_manager_linux.go:278-297). Read once per sync; the
     /// eviction-manager lock is released before the status is modified.
     fn node_allocatable_reservation(
@@ -2548,7 +2564,12 @@ impl Kubelet {
     ) -> HashMap<String, kubernetes_rs_common::quantity::Quantity> {
         let capacity = status.capacity.clone().unwrap_or_default();
         let manager = self.eviction_manager.lock().unwrap();
-        crate::reservation::hard_eviction_reservation(&manager.thresholds, &capacity)
+        crate::reservation::node_allocatable_reservation(
+            &manager.thresholds,
+            &capacity,
+            self.system_reserved.as_ref(),
+            self.kube_reserved.as_ref(),
+        )
     }
 
     /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`
@@ -4699,26 +4720,11 @@ impl Kubelet {
                             let init_container_statuses =
                                 self.get_init_container_statuses(&new_pod).await;
 
-                            // If any container has a readiness probe, start as not-ready
-                            // and let the probe check in the sync loop update Ready to True.
-                            let has_readiness_probe = new_pod
-                                .spec
-                                .as_ref()
-                                .map(spec_has_readiness_probe)
-                                .unwrap_or(false);
-                            let conditions = if has_readiness_probe {
-                                Self::not_ready_pod_conditions()
-                            } else if !readiness_gates_satisfied(&new_pod) {
-                                // Containers are ready, but an unsatisfied
-                                // readinessGate must hold Ready=False (upstream
-                                // GeneratePodReadyCondition). ContainersReady stays
-                                // True; the gate condition arrives later via the
-                                // status subresource and the reconcile loop flips
-                                // Ready to True.
-                                Self::pod_readiness_conditions(true, false)
-                            } else {
-                                Self::running_pod_conditions()
-                            };
+                            let conditions = Self::running_write_conditions(
+                                &new_pod,
+                                container_statuses.as_deref(),
+                                init_container_statuses.as_deref(),
+                            );
 
                             let ephemeral_container_statuses = self
                                 .runtime
@@ -5141,23 +5147,11 @@ impl Kubelet {
                     let qos = Self::compute_qos_class(&new_pod);
                     let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
 
-                    let has_readiness_probe = new_pod
-                        .spec
-                        .as_ref()
-                        .map(spec_has_readiness_probe)
-                        .unwrap_or(false);
-                    let conditions = if has_readiness_probe {
-                        Self::not_ready_pod_conditions()
-                    } else if !readiness_gates_satisfied(&new_pod) {
-                        // Containers are ready, but an unsatisfied readinessGate
-                        // must hold Ready=False (upstream GeneratePodReadyCondition).
-                        // ContainersReady stays True; the gate condition arrives
-                        // later via the status subresource and the reconcile loop
-                        // flips Ready to True.
-                        Self::pod_readiness_conditions(true, false)
-                    } else {
-                        Self::running_pod_conditions()
-                    };
+                    let conditions = Self::running_write_conditions(
+                        &new_pod,
+                        container_statuses.as_deref(),
+                        init_container_statuses.as_deref(),
+                    );
 
                     let ephemeral_container_statuses = self
                         .runtime
@@ -6812,10 +6806,13 @@ impl Kubelet {
                     .collect()
             })
             .unwrap_or_default();
-        let conditions = Self::merge_pod_conditions(
+        let mut incoming = Vec::new();
+        crate::pod_conditions::carry_pod_ready_to_start_containers(
             &prior_kubelet_conditions,
-            Self::pod_readiness_conditions(containers_ready, all_ready),
+            &mut incoming,
         );
+        incoming.extend(Self::pod_readiness_conditions(containers_ready, all_ready));
+        let conditions = Self::merge_pod_conditions(&prior_kubelet_conditions, incoming);
 
         // Deliberate divergence kept from the pre-migration Running branch:
         // the message is refreshed on every sync (upstream generateAPIPodStatus
@@ -6853,49 +6850,62 @@ impl Kubelet {
         )
     }
 
-    /// Build the standard pod conditions for a Running pod.
-    /// Real Kubernetes sets Initialized, PodScheduled, ContainersReady, and Ready=True
-    /// when all containers are running. The e2e conformance suite checks these conditions.
-    fn running_pod_conditions() -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
+    /// Conditions for the first Running status write, generated the way
+    /// upstream's `generateAPIPodStatus` does (kubelet_pods.go:1992-1994) from
+    /// the observed container statuses and the pod's existing conditions (the
+    /// readiness-gate conditions live there). Containers with a readiness probe
+    /// have not been probed yet, so they count as not ready here, as the
+    /// prober manager reports them before the first result; the per-cycle sync
+    /// then flips them. Replaces the hand-written all-True/not-ready sets.
+    fn running_write_conditions(
+        pod: &Pod,
+        container_statuses: Option<&[ContainerStatus]>,
+        init_container_statuses: Option<&[ContainerStatus]>,
+    ) -> Vec<PodCondition> {
+        let spec = pod.spec.as_ref();
+        let unprobed = |statuses: Option<&[ContainerStatus]>, probed: &dyn Fn(&str) -> bool| {
+            statuses.map(|list| {
+                list.iter()
+                    .cloned()
+                    .map(|mut s| {
+                        if probed(&s.name) {
+                            s.ready = false;
+                        }
+                        s
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let regular = unprobed(container_statuses, &|n| {
+            spec.is_some_and(|sp| {
+                sp.containers
+                    .iter()
+                    .any(|c| c.name == n && c.readiness_probe.is_some())
+            })
+        });
+        let init = unprobed(init_container_statuses, &|n| {
+            spec.and_then(|sp| sp.init_containers.as_ref())
+                .is_some_and(|ics| {
+                    ics.iter().any(|c| {
+                        c.name == n
+                            && c.restart_policy.as_deref() == Some("Always")
+                            && c.readiness_probe.is_some()
+                    })
+                })
+        });
+        let existing = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_deref())
+            .unwrap_or(&[]);
+        crate::pod_conditions::generate_pod_conditions(
+            pod,
+            existing,
+            regular.as_deref(),
+            init.as_deref(),
+            &Phase::Running,
+            chrono::Utc::now(),
+        )
     }
 
     fn not_ready_pod_conditions() -> Vec<PodCondition> {

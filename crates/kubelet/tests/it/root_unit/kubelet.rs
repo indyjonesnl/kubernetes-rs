@@ -3062,6 +3062,40 @@ mod tests {
         assert_eq!(status.container_statuses.as_ref().unwrap()[0].name, "app");
     }
 
+    /// #5327: nothing regenerates `PodReadyToStartContainers` yet, so the
+    /// regular Running sync carries an existing one forward, first among the
+    /// kubelet-owned conditions (as the generator orders it).
+    #[test]
+    fn running_branch_carries_pod_ready_to_start_containers() {
+        let stale = chrono::Utc::now() - chrono::Duration::seconds(60);
+        let pod = running_branch_pod(running_prior_status(vec![
+            cond("PodReadyToStartContainers", "True", stale),
+            cond("Ready", "False", stale),
+        ]));
+        let status = Kubelet::running_branch_api_status(
+            &pod,
+            running_branch_input(
+                vec![make_running_container_status("app")],
+                true,
+                true,
+                None,
+                None,
+            ),
+        );
+        let conds = status.conditions.unwrap();
+        let types: Vec<&str> = conds.iter().map(|c| c.condition_type.as_str()).collect();
+        assert_eq!(
+            types
+                .iter()
+                .filter(|t| **t == "PodReadyToStartContainers")
+                .count(),
+            1,
+            "{types:?}"
+        );
+        assert_eq!(types[0], "PodReadyToStartContainers", "{types:?}");
+        assert_eq!(conds[0].last_transition_time, Some(stale));
+    }
+
     /// Resize conditions (status manager's `GetPodResizeConditions`,
     /// kubelet_pods.go:1965-1974 `determinePodResizeStatus`) must survive a
     /// Running readiness sync: they are carried through `merge_pod_conditions`

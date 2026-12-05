@@ -646,7 +646,10 @@ fn canonical_binary_si(mantissa: i128, scale: i32) -> String {
         k += 1;
     }
     if k == 0 {
-        return canonical_decimal_si(mantissa, scale);
+        // Integer >= 1024 not divisible by 1024 stays BinarySI with exponent 0:
+        // plain digits, no decimal suffix (`CanonicalizeBytes`,
+        // quantity.go:440-458 -> `AsCanonicalBase1024Bytes`).
+        return value.to_string();
     }
     let suffix = binary_si_suffix(k);
     format!("{v}{suffix}")

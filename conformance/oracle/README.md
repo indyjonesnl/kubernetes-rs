@@ -53,6 +53,14 @@ finds.
 |---|---|---|
 | selectors (label, field) | P1 | done |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases, 2 pinned divergences) |
+
+| kubelet node allocatable (`MachineInfo` setter, reservation) | P1 | done (`nodealloc/`, 146 cases, 0 pinned) |
+| kubelet pod conditions (`status.Generate{ContainersReady,PodReady,PodInitialized}Condition`) | P1 | done (`podconditions/`, 4560 cases, 0 pinned); not yet called by the sync loop, which still hand-builds conditions |
+| kubelet in-place resize (`computePodResizeAction`) | P1 | done (`podresize/`, 1284 cases, 0 pinned); pure function, not yet called by the runtime manager (no actuated-state record exists in the kubelet yet) |
+| kubelet container statuses (`convertToAPIContainerStatuses`) | P1 | done (`containerstatus/`, 3000 cases, 0 pinned); pure port in `container_statuses.rs`, not yet called by `cri_runtime` (statuses come from the CRI directly) |
+| kubelet pod IPs (`sortPodIPs`, host-IP block of `generateAPIPodStatus`) | P1 | done (`podips/`, 3606 cases, 0 pinned); found and fixed IPv4-mapped IPv6 handling |
+| kubelet pod phase (`getPhase`) | P1 | done (`podphase/`, 2064 cases, 0 pinned); not yet wired into the sync loop |
+| kubelet pod status merge (`generateAPIPodStatus`, runtime-free part) | P1 | done (`podstatus/`, 304 cases, 0 pinned) |
 | scheduler framework plugins (node-local) | P1 | done (`scheduler/`, 321 cases, 5 bugs fixed; see its ORACLE.md for deferred plugins) |
 | scheduler preemption (victims, PDB, node pick, eligibility) | P1 | done (`preempt/`, 54 cases, no divergence) |
 | scheduler queue ordering (PrioritySort, activeQ) | P1 | done (`schedqueue/`, 28 cases, no divergence) |

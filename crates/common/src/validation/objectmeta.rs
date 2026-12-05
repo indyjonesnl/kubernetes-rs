@@ -367,6 +367,45 @@ pub fn validate_finalizer_name(value: &str, fld_path: &Path) -> ErrorList {
     errs
 }
 
+/// Standard (unqualified) finalizer names: `core.FinalizerKubernetes` plus the
+/// metav1 orphan / foreground-deletion finalizers
+/// (`pkg/apis/core/helper/helpers.go:303` `standardFinalizers`).
+const STANDARD_FINALIZER_NAMES: [&str; 3] = ["kubernetes", "orphan", "foregroundDeletion"];
+
+/// Upstream `validateKubeFinalizerName`
+/// (`pkg/apis/core/validation/validation.go:8184`): an unqualified finalizer
+/// name must be a standard one.
+pub fn validate_kube_finalizer_name(value: &str, fld_path: &Path) -> ErrorList {
+    let mut errs = Vec::new();
+    if value.split('/').count() == 1 && !STANDARD_FINALIZER_NAMES.contains(&value) {
+        errs.push(Error::invalid(
+            fld_path,
+            value.to_string(),
+            "name is neither a standard finalizer name nor is it fully qualified",
+        ));
+    }
+    errs
+}
+
+/// The extra loop core `ValidateObjectMeta` / `ValidateObjectMetaUpdate` /
+/// `ValidateObjectMetaWithOpts` run after the apimachinery validation
+/// (`pkg/apis/core/validation/validation.go:421-450`). Only kinds validated by
+/// the core package go through it; apiextensions (CRD) and apiregistration
+/// (APIService) call apimachinery's `ValidateObjectMeta*` directly
+/// (`apiextensions/validation/validation.go:100,251,289`,
+/// `apiregistration/validation/validation.go:35,98,122`) and use the
+/// `*_generic` functions.
+fn validate_kube_finalizer_names(finalizers: &Option<Vec<String>>, fld_path: &Path) -> ErrorList {
+    let mut errs = Vec::new();
+    for (i, f) in finalizers.iter().flatten().enumerate() {
+        errs.extend(validate_kube_finalizer_name(
+            f,
+            &fld_path.child("finalizers").index(i),
+        ));
+    }
+    errs
+}
+
 /// Upstream `ValidateFinalizers`. Both validates each finalizer name and
 /// rejects the `orphan` + `foregroundDeletion` combination.
 pub fn validate_finalizers(finalizers: &[String], fld_path: &Path) -> ErrorList {
@@ -455,7 +494,7 @@ pub fn validate_immutable_field<T: serde::Serialize + ?Sized>(
 /// the metadata of an object on creation. `name_fn` is the resource-specific
 /// name validator (typically [`name_is_dns_subdomain`] or
 /// [`name_is_dns_label`]).
-pub fn validate_object_meta(
+pub fn validate_object_meta_generic(
     meta: &ObjectMeta,
     requires_namespace: bool,
     name_fn: ValidateNameFunc,
@@ -501,7 +540,7 @@ pub fn validate_object_meta(
 /// except the name validator returns an [`ErrorList`] directly (so callers can
 /// shape the error path themselves) and `generateName` is *not* validated
 /// here — upstream assumes name generation has already run.
-pub fn validate_object_meta_with_opts(
+pub fn validate_object_meta_with_opts_generic(
     meta: &ObjectMeta,
     is_namespaced: bool,
     name_fn: ValidateNameFuncWithErrors,
@@ -613,7 +652,7 @@ pub fn validate_object_meta_accessor_with_opts_common(
 /// Enforces immutability of `name`, `namespace`, `uid`, `creationTimestamp`,
 /// `deletionTimestamp` and `deletionGracePeriodSeconds`, plus the
 /// finalizer-during-deletion rule and the generation-monotonicity rule.
-pub fn validate_object_meta_update(
+pub fn validate_object_meta_update_generic(
     new_meta: &ObjectMeta,
     old_meta: &ObjectMeta,
     fld_path: &Path,
@@ -750,4 +789,43 @@ fn validate_immutable_optional_int(
         None => serde_json::Value::Null,
     };
     vec![Error::invalid(fld_path, bad, FIELD_IMMUTABLE_ERROR_MSG)]
+}
+
+/// Core `ValidateObjectMeta` (`pkg/apis/core/validation/validation.go:432`):
+/// the apimachinery validation plus the standard-finalizer-name check.
+pub fn validate_object_meta(
+    meta: &ObjectMeta,
+    requires_namespace: bool,
+    name_fn: ValidateNameFunc,
+    fld_path: &Path,
+) -> ErrorList {
+    let mut errs = validate_object_meta_generic(meta, requires_namespace, name_fn, fld_path);
+    errs.extend(validate_kube_finalizer_names(&meta.finalizers, fld_path));
+    errs
+}
+
+/// Core `ValidateObjectMetaWithOpts` (`validation.go:421`).
+pub fn validate_object_meta_with_opts(
+    meta: &ObjectMeta,
+    is_namespaced: bool,
+    name_fn: ValidateNameFuncWithErrors,
+    fld_path: &Path,
+) -> ErrorList {
+    let mut errs = validate_object_meta_with_opts_generic(meta, is_namespaced, name_fn, fld_path);
+    errs.extend(validate_kube_finalizer_names(&meta.finalizers, fld_path));
+    errs
+}
+
+/// Core `ValidateObjectMetaUpdate` (`validation.go:443`).
+pub fn validate_object_meta_update(
+    new_meta: &ObjectMeta,
+    old_meta: &ObjectMeta,
+    fld_path: &Path,
+) -> ErrorList {
+    let mut errs = validate_object_meta_update_generic(new_meta, old_meta, fld_path);
+    errs.extend(validate_kube_finalizer_names(
+        &new_meta.finalizers,
+        fld_path,
+    ));
+    errs
 }

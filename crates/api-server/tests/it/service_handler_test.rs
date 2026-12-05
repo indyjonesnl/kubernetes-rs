@@ -473,7 +473,12 @@ async fn test_service_list_label_selector_filtering() {
 
     let mut params = HashMap::new();
     params.insert("labelSelector".to_string(), "app=web".to_string());
-    apply_selectors(&mut services, &params).unwrap();
+    apply_selectors(
+        &mut services,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )
+    .unwrap();
 
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].metadata.name, "svc-web");
@@ -482,7 +487,12 @@ async fn test_service_list_label_selector_filtering() {
     let mut services: Vec<Service> = storage.list(&prefix).await.unwrap();
     let mut params = HashMap::new();
     params.insert("labelSelector".to_string(), "tier=backend".to_string());
-    apply_selectors(&mut services, &params).unwrap();
+    apply_selectors(
+        &mut services,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )
+    .unwrap();
 
     assert_eq!(services.len(), 2);
     let names: Vec<&str> = services.iter().map(|s| s.metadata.name.as_str()).collect();
@@ -522,7 +532,12 @@ async fn test_service_list_field_selector_filtering() {
         "fieldSelector".to_string(),
         "metadata.name=svc-beta".to_string(),
     );
-    apply_selectors(&mut services, &params).unwrap();
+    apply_selectors(
+        &mut services,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )
+    .unwrap();
 
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].metadata.name, "svc-beta");
@@ -578,7 +593,12 @@ async fn test_service_list_combined_selectors() {
         "fieldSelector".to_string(),
         "metadata.name=svc-one".to_string(),
     );
-    apply_selectors(&mut services, &params).unwrap();
+    apply_selectors(
+        &mut services,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
+    )
+    .unwrap();
 
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].metadata.name, "svc-one");

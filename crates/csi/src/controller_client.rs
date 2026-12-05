@@ -33,7 +33,9 @@ use proto::{
     ControllerGetCapabilitiesRequest, ControllerPublishVolumeRequest,
     ControllerUnpublishVolumeRequest, CreateSnapshotRequest, CreateVolumeRequest,
     DeleteSnapshotRequest, DeleteVolumeRequest, GetCapacityRequest, GetPluginCapabilitiesRequest,
-    GetPluginInfoRequest, ListVolumesRequest, ProbeRequest, Snapshot, Volume,
+    GetPluginInfoRequest, ListSnapshotsRequest, ListSnapshotsResponse, ListVolumesRequest,
+    ProbeRequest, Snapshot, ValidateVolumeCapabilitiesRequest, ValidateVolumeCapabilitiesResponse,
+    Volume,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -596,6 +598,47 @@ impl CsiControllerClient {
             .map(|_| ())
     }
 
+    /// `ListSnapshots`, gated on `LIST_SNAPSHOTS`. external-snapshotter's
+    /// `GetSnapshotStatus` uses it to retrieve snapshot status, including for
+    /// pre-provisioned snapshots identified by `snapshot_id`.
+    pub async fn list_snapshots(
+        &self,
+        req: ListSnapshotsRequest,
+    ) -> Result<ListSnapshotsResponse, ControllerError> {
+        let caps = self.get_driver_capabilities().await?;
+        if !caps.plugin.contains(&PluginService::ControllerService)
+            || !caps.controller.contains(&ControllerRpc::ListSnapshots)
+        {
+            return Err(ControllerError::UnsupportedCapability(
+                "CSI driver does not support listing snapshots: controller LIST_SNAPSHOTS capability is not reported".into(),
+            ));
+        }
+        self.call(ControllerClient::new(self.channel()?).list_snapshots(req))
+            .await
+    }
+
+    /// `ValidateVolumeCapabilities` (CSI spec). Not invoked by the 1.35 kubelet
+    /// or attach/detach path; provided for completeness. `volume_id` and at
+    /// least one capability are REQUIRED. Returns the response so the caller can
+    /// tell `confirmed` from a `message` explaining the mismatch.
+    pub async fn validate_volume_capabilities(
+        &self,
+        req: ValidateVolumeCapabilitiesRequest,
+    ) -> Result<ValidateVolumeCapabilitiesResponse, ControllerError> {
+        if req.volume_id.is_empty() {
+            return Err(ControllerError::InvalidArgument(
+                "ValidateVolumeCapabilities: volume_id must be set".into(),
+            ));
+        }
+        if req.volume_capabilities.is_empty() {
+            return Err(ControllerError::InvalidArgument(
+                "ValidateVolumeCapabilities: volume_capabilities must be set".into(),
+            ));
+        }
+        self.call(ControllerClient::new(self.channel()?).validate_volume_capabilities(req))
+            .await
+    }
+
     /// `ControllerExpandVolume`, gated on the controller service and
     /// `EXPAND_VOLUME` (external-resizer `csi_resizer.go` `Resize` checks
     /// `supportsControllerResize` before calling `client.Expand`). Returns the
@@ -785,6 +828,8 @@ mod tests {
         create_snapshot: Vec<CreateSnapshotRequest>,
         delete_snapshot: Vec<DeleteSnapshotRequest>,
         list_volumes: Vec<ListVolumesRequest>,
+        list_snapshots: Vec<ListSnapshotsRequest>,
+        validate: Vec<ValidateVolumeCapabilitiesRequest>,
         expand: Vec<ControllerExpandVolumeRequest>,
         modify: Vec<ControllerModifyVolumeRequest>,
         create_group: Vec<CreateVolumeGroupSnapshotRequest>,
@@ -809,6 +854,8 @@ mod tests {
         plugin_name: Option<String>,
         /// `Probe` answers, popped front-first; empty answers `Unimplemented`.
         probe_answers: Arc<Mutex<Vec<Option<bool>>>>,
+        /// Number of leading `Probe` calls that hang past the client timeout.
+        probe_hangs: Arc<Mutex<usize>>,
     }
 
     impl Fake {
@@ -832,6 +879,7 @@ mod tests {
                 group_caps: vec![GroupControllerRpc::CreateDeleteGetVolumeGroupSnapshot],
                 plugin_name: None,
                 probe_answers: Default::default(),
+                probe_hangs: Default::default(),
             }
         }
     }
@@ -854,6 +902,15 @@ mod tests {
             &self,
             _r: Request<ProbeRequest>,
         ) -> Result<Response<ProbeResponse>, Status> {
+            let hang = {
+                let mut h = self.probe_hangs.lock().unwrap();
+                let hang = *h > 0;
+                *h = h.saturating_sub(1);
+                hang
+            };
+            if hang {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
             let mut a = self.probe_answers.lock().unwrap();
             if a.is_empty() {
                 return Err(Status::unimplemented("Probe"));
@@ -977,6 +1034,37 @@ mod tests {
                     ready_to_use: true,
                     ..Default::default()
                 }),
+            }))
+        }
+        async fn list_snapshots(
+            &self,
+            r: Request<ListSnapshotsRequest>,
+        ) -> Result<Response<ListSnapshotsResponse>, Status> {
+            let req = r.into_inner();
+            self.rec.lock().unwrap().list_snapshots.push(req.clone());
+            Ok(Response::new(ListSnapshotsResponse {
+                entries: vec![list_snapshots_response::Entry {
+                    snapshot: Some(Snapshot {
+                        snapshot_id: req.snapshot_id,
+                        ready_to_use: false,
+                        ..Default::default()
+                    }),
+                }],
+                next_token: String::new(),
+            }))
+        }
+        async fn validate_volume_capabilities(
+            &self,
+            r: Request<ValidateVolumeCapabilitiesRequest>,
+        ) -> Result<Response<ValidateVolumeCapabilitiesResponse>, Status> {
+            let req = r.into_inner();
+            self.rec.lock().unwrap().validate.push(req.clone());
+            Ok(Response::new(ValidateVolumeCapabilitiesResponse {
+                confirmed: Some(validate_volume_capabilities_response::Confirmed {
+                    volume_capabilities: req.volume_capabilities,
+                    ..Default::default()
+                }),
+                message: String::new(),
             }))
         }
         async fn controller_expand_volume(
@@ -1158,6 +1246,21 @@ mod tests {
         assert!(err.to_string().contains("CSI driver probe failed"), "{err}");
     }
 
+    /// `ProbeForever` retries a `DeadlineExceeded` probe (`probeOnce` timed out)
+    /// and returns once the driver answers ready.
+    #[tokio::test]
+    async fn probe_forever_retries_deadline_exceeded() {
+        let mut f = Fake::full();
+        f.probe_hangs = Arc::new(Mutex::new(2));
+        f.probe_answers = Arc::new(Mutex::new(vec![None]));
+        let (_d, client, _rec) = start(f);
+        let client = client.with_timeout(Duration::from_millis(50));
+        client
+            .probe_forever(Duration::from_millis(5))
+            .await
+            .expect("two timed-out probes are retried, the third is ready");
+    }
+
     #[tokio::test]
     async fn verify_driver_checks_the_name() {
         let ready = || Arc::new(Mutex::new(vec![None, None, None]));
@@ -1174,6 +1277,72 @@ mod tests {
         let (_d2, c2, _r) = start(f);
         let err = c2.verify_driver("anything").await.unwrap_err();
         assert_eq!(err.status().unwrap().code(), tonic::Code::Unimplemented);
+    }
+
+    /// `ListSnapshots` is gated on `LIST_SNAPSHOTS` and sends the request as is.
+    #[tokio::test]
+    async fn list_snapshots_is_capability_gated() {
+        let (_d, client, rec) = start(Fake::full());
+        let err = client
+            .list_snapshots(ListSnapshotsRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::UnsupportedCapability(_)));
+        assert!(rec.lock().unwrap().list_snapshots.is_empty());
+
+        let mut f = Fake::full();
+        f.ctrl_caps.push(ControllerRpc::ListSnapshots);
+        let (_d, client, rec) = start(f);
+        let resp = client
+            .list_snapshots(ListSnapshotsRequest {
+                snapshot_id: "snap-1".into(),
+                max_entries: 7,
+                starting_token: "tok".into(),
+                source_volume_id: "vol-1".into(),
+                secrets: [("k".to_string(), "v".to_string())].into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.entries.len(), 1);
+        assert_eq!(
+            resp.entries[0].snapshot.as_ref().unwrap().snapshot_id,
+            "snap-1"
+        );
+        let sent = rec.lock().unwrap().list_snapshots[0].clone();
+        assert_eq!(sent.snapshot_id, "snap-1");
+        assert_eq!(sent.max_entries, 7);
+        assert_eq!(sent.starting_token, "tok");
+        assert_eq!(sent.source_volume_id, "vol-1");
+        assert_eq!(sent.secrets.get("k").map(String::as_str), Some("v"));
+    }
+
+    #[tokio::test]
+    async fn validate_volume_capabilities_requires_id_and_capabilities() {
+        let (_d, client, rec) = start(Fake::full());
+        let err = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        let err = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest {
+                volume_id: "v".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ControllerError::InvalidArgument(_)));
+        assert!(rec.lock().unwrap().validate.is_empty());
+        let resp = client
+            .validate_volume_capabilities(ValidateVolumeCapabilitiesRequest {
+                volume_id: "v".into(),
+                volume_capabilities: vec![VolumeCapability::default()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.confirmed.unwrap().volume_capabilities.len(), 1);
+        assert_eq!(rec.lock().unwrap().validate[0].volume_id, "v");
     }
 
     #[tokio::test]

@@ -1040,6 +1040,39 @@ mod tests {
         );
     }
 
+    /// `validateContainerResourceDivisor` (validation.go:2992-3017), cases from
+    /// `TestValidateEnv`: cpu allows only 1m and 1; memory allows 1 and the SI
+    /// powers; the Invalid value is the resource name.
+    #[test]
+    fn env_resource_field_ref_divisor_is_restricted() {
+        let env = |resource: &str, divisor: &str| -> Vec<EnvVar> {
+            serde_json::from_value(serde_json::json!([{
+                "name": "A",
+                "valueFrom": {"resourceFieldRef": {"resource": resource, "divisor": divisor}}
+            }]))
+            .unwrap()
+        };
+        let errs = |resource: &str, divisor: &str| {
+            validate_env(&env(resource, divisor), &Path::new("env"), &test_opts())
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(errs("limits.cpu", "1m").is_empty());
+        assert!(errs("limits.cpu", "1").is_empty());
+        assert!(errs("limits.cpu", "1000m").is_empty());
+        assert_eq!(
+            errs("limits.cpu", "2"),
+            vec!["env[0].valueFrom.resourceFieldRef.divisor: Invalid value: \"limits.cpu\": only divisor's values 1m and 1 are supported with the cpu resource".to_string()],
+        );
+        assert!(errs("requests.memory", "1Mi").is_empty());
+        assert!(errs("requests.memory", "1000").is_empty());
+        assert!(!errs("requests.memory", "2Mi").is_empty());
+        assert!(!errs("limits.ephemeral-storage", "5").is_empty());
+        assert!(errs("limits.hugepages-2Mi", "1Gi").is_empty());
+        assert!(!errs("limits.hugepages-2Mi", "3").is_empty());
+    }
+
     #[test]
     fn env_names_and_prefixes_are_relaxed() {
         let env: Vec<EnvVar> = serde_json::from_value(serde_json::json!([
@@ -1145,7 +1178,12 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn security_context_error_cases() {
+        // `privileged: true` fixtures are rejected by the cluster-policy
+        // arm first unless the capability is enabled, so the full
+        // conflict/procMount assertions run with the capability on.
+        let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
         let e = sc_errs(serde_json::json!({"runAsUser": -1}), true);
         assert!(e[0].detail.contains("must be between"), "{e:?}");
         let e = sc_errs(serde_json::json!({"runAsGroup": -1}), true);
@@ -1176,6 +1214,61 @@ mod tests {
             e[0].error_type,
             kubernetes_rs_common::validation::field::ErrorType::NotSupported
         );
+    }
+
+    /// `ValidateSecurityContext` privileged arm (validation.go:8366-8370).
+    /// The upstream default is closed: `privileged: true` is rejected before
+    /// any other check.
+    #[test]
+    #[serial_test::serial]
+    fn security_context_privileged_rejected_by_default() {
+        kubernetes_rs_common::capabilities::reset_for_test();
+        let e = sc_errs(serde_json::json!({"privileged": true}), false);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert_eq!(
+            e[0].error_type,
+            kubernetes_rs_common::validation::field::ErrorType::Forbidden
+        );
+        assert_eq!(e[0].field, "field.privileged");
+        assert!(e[0].detail.contains("disallowed by cluster policy"));
+        kubernetes_rs_common::capabilities::reset_for_test();
+    }
+
+    /// Same fixture allowed once `--allow-privileged` is applied.
+    #[test]
+    #[serial_test::serial]
+    fn security_context_privileged_allowed_with_flag() {
+        let _g = kubernetes_rs_common::capabilities::with_allow_privileged(true);
+        let e = sc_errs(serde_json::json!({"privileged": true}), false);
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    /// The create path enforces the capability through
+    /// [`validate_pod_create`] (validate_container → validate_security_context).
+    #[test]
+    #[serial_test::serial]
+    fn pod_create_rejects_privileged_container_by_default() {
+        kubernetes_rs_common::capabilities::reset_for_test();
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "securityContext": {"privileged": true}
+            }]}
+        }))
+        .unwrap();
+        let errs = validate_pod_create(&pod, false);
+        assert!(
+            errs.iter()
+                .any(|e| e.to_string().contains("disallowed by cluster policy")),
+            "{errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.to_string().contains("securityContext.privileged")),
+            "{errs:?}"
+        );
+        kubernetes_rs_common::capabilities::reset_for_test();
     }
 
     #[test]

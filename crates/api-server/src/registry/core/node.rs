@@ -25,6 +25,9 @@ pub fn convert_to_internal(node: &mut Node) {
     if status.allocatable.is_none() && status.capacity.is_some() {
         status.allocatable = status.capacity.clone();
     }
+    // SetObjectDefaults_Node (zz_generated.defaults.go:121-125).
+    crate::handlers::defaults::default_resource_list(&mut status.capacity);
+    crate::handlers::defaults::default_resource_list(&mut status.allocatable);
 }
 
 /// `dropDisabledFields` (strategy.go:94-118). `spec.configSource` is not

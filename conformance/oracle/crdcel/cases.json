@@ -1,0 +1,8679 @@
+{
+ "seed": null,
+ "cases": [
+  {
+   "id": "plain-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  {
+   "id": "plain-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   }
+  },
+  {
+   "id": "plain-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "plain-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {}
+  },
+  {
+   "id": "plain-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {
+    "a": "x",
+    "b": 2
+   }
+  },
+  {
+   "id": "message-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": ""
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "message-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "a must be less than b"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "message-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "  padded  "
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "message-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "multi\nline"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "'a=' + string(self.a)"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "'x' + 'y'"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "self.zzz"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "1 + 1"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "''"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "'bad\\nnewline'"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "'a' * 3"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "string(self.a / 0)"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < self.b",
+      "message": "static",
+      "messageExpression": "self.a < self.b ? 'lt' : 'ge'"
+     }
+    ]
+   },
+   "object": {
+    "a": 5,
+    "b": 1
+   }
+  },
+  {
+   "id": "msgexpr-no-message",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "messageExpression": "'got ' + string(self.a)"
+     }
+    ]
+   },
+   "object": {
+    "a": 5
+   }
+  },
+  {
+   "id": "reason-FieldValueInvalid",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "reason": "FieldValueInvalid",
+      "message": "neg"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "reason-nested-FieldValueInvalid",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < 0",
+        "reason": "FieldValueInvalid",
+        "message": "neg"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1
+    }
+   }
+  },
+  {
+   "id": "reason-FieldValueForbidden",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "reason": "FieldValueForbidden",
+      "message": "neg"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "reason-nested-FieldValueForbidden",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < 0",
+        "reason": "FieldValueForbidden",
+        "message": "neg"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1
+    }
+   }
+  },
+  {
+   "id": "reason-FieldValueRequired",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "reason": "FieldValueRequired",
+      "message": "neg"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "reason-nested-FieldValueRequired",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < 0",
+        "reason": "FieldValueRequired",
+        "message": "neg"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1
+    }
+   }
+  },
+  {
+   "id": "reason-FieldValueDuplicate",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "reason": "FieldValueDuplicate",
+      "message": "neg"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "reason-nested-FieldValueDuplicate",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < 0",
+        "reason": "FieldValueDuplicate",
+        "message": "neg"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1
+    }
+   }
+  },
+  {
+   "id": "fieldpath-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".a",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".b",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".c.d",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".l[0]",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".m['k']",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".a.b",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     },
+     "s": {
+      "type": "string"
+     },
+     "c": {
+      "type": "object",
+      "properties": {
+       "d": {
+        "type": "integer"
+       }
+      }
+     },
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     },
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".s",
+      "message": "bad path"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2,
+    "s": "q",
+    "c": {
+     "d": 4
+    },
+    "l": [
+     7
+    ],
+    "m": {
+     "k": 9
+    }
+   }
+  },
+  {
+   "id": "fieldpath-reason",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a < 0",
+      "fieldPath": ".a",
+      "reason": "FieldValueForbidden",
+      "message": "no"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "scalar-int",
+   "schema": {
+    "type": "integer",
+    "x-kubernetes-validations": [
+     {
+      "rule": "self > 5"
+     }
+    ]
+   },
+   "object": 3
+  },
+  {
+   "id": "scalar-str",
+   "schema": {
+    "type": "string",
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.startsWith('a')"
+     }
+    ]
+   },
+   "object": "bcd"
+  },
+  {
+   "id": "scalar-bool",
+   "schema": {
+    "type": "boolean",
+    "x-kubernetes-validations": [
+     {
+      "rule": "self"
+     }
+    ]
+   },
+   "object": false
+  },
+  {
+   "id": "scalar-num",
+   "schema": {
+    "type": "number",
+    "x-kubernetes-validations": [
+     {
+      "rule": "self > 1.5"
+     }
+    ]
+   },
+   "object": 1.25
+  },
+  {
+   "id": "array-fail",
+   "schema": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "size(self) > 2"
+     }
+    ]
+   },
+   "object": [
+    1
+   ]
+  },
+  {
+   "id": "map-fail",
+   "schema": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "integer"
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "size(self) > 2"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "null-skipped",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "nullable": true,
+      "x-kubernetes-validations": [
+       {
+        "rule": "self > 100"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": null
+   }
+  },
+  {
+   "id": "int-or-string",
+   "schema": {
+    "x-kubernetes-int-or-string": true,
+    "x-kubernetes-validations": [
+     {
+      "rule": "type(self) == int ? self > 1 : self != ''"
+     }
+    ]
+   },
+   "object": 0
+  },
+  {
+   "id": "int-or-string-str",
+   "schema": {
+    "x-kubernetes-int-or-string": true,
+    "x-kubernetes-validations": [
+     {
+      "rule": "type(self) == int ? self > 1 : self != ''"
+     }
+    ]
+   },
+   "object": ""
+  },
+  {
+   "id": "multi-rule",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 10",
+      "message": "m1"
+     },
+     {
+      "rule": "self.b > 10",
+      "message": "m2"
+     },
+     {
+      "rule": "self.a < self.b"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2
+   }
+  },
+  {
+   "id": "rt-nosuchkey",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 0 && self.zzz > 0"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "rt-nosuchkey-opt",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.b > 0"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "rt-divzero",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "10 / self.a > 0"
+     }
+    ]
+   },
+   "object": {
+    "a": 0
+   }
+  },
+  {
+   "id": "rt-index",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.l[5] > 0"
+     }
+    ]
+   },
+   "object": {
+    "l": [
+     1
+    ]
+   }
+  },
+  {
+   "id": "rt-overflow",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a + 9223372036854775807 > 0"
+     }
+    ]
+   },
+   "object": {
+    "a": 5
+   }
+  },
+  {
+   "id": "rt-has-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "has(self.a) && self.a > 0"
+     }
+    ]
+   },
+   "object": {}
+  },
+  {
+   "id": "rt-msg-on-error",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "10 / self.a > 0",
+      "message": "custom"
+     }
+    ]
+   },
+   "object": {
+    "a": 0
+   }
+  },
+  {
+   "id": "nest-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "replicas": {
+        "type": "integer"
+       },
+       "min": {
+        "type": "integer"
+       },
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "integer"
+          },
+          "m": {
+           "type": "integer"
+          }
+         },
+         "x-kubernetes-validations": [
+          {
+           "rule": "self.n <= self.m",
+           "message": "item order"
+          }
+         ]
+        }
+       },
+       "byName": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "object",
+         "properties": {
+          "v": {
+           "type": "integer"
+          }
+         },
+         "x-kubernetes-validations": [
+          {
+           "rule": "self.v > 0",
+           "message": "positive"
+          }
+         ]
+        }
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "x-kubernetes-validations": [
+          {
+           "rule": "self != ''",
+           "message": "empty tag"
+          }
+         ]
+        }
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.replicas >= self.min",
+        "message": "replicas>=min"
+       }
+      ]
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.spec.replicas < 100",
+      "message": "root cap"
+     }
+    ]
+   },
+   "object": {
+    "spec": {
+     "replicas": 3,
+     "min": 1,
+     "items": [
+      {
+       "n": 1,
+       "m": 2
+      }
+     ],
+     "byName": {
+      "a": {
+       "v": 1
+      }
+     },
+     "tags": [
+      "x"
+     ]
+    }
+   }
+  },
+  {
+   "id": "nest-bad",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "replicas": {
+        "type": "integer"
+       },
+       "min": {
+        "type": "integer"
+       },
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "n": {
+           "type": "integer"
+          },
+          "m": {
+           "type": "integer"
+          }
+         },
+         "x-kubernetes-validations": [
+          {
+           "rule": "self.n <= self.m",
+           "message": "item order"
+          }
+         ]
+        }
+       },
+       "byName": {
+        "type": "object",
+        "additionalProperties": {
+         "type": "object",
+         "properties": {
+          "v": {
+           "type": "integer"
+          }
+         },
+         "x-kubernetes-validations": [
+          {
+           "rule": "self.v > 0",
+           "message": "positive"
+          }
+         ]
+        }
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "x-kubernetes-validations": [
+          {
+           "rule": "self != ''",
+           "message": "empty tag"
+          }
+         ]
+        }
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.replicas >= self.min",
+        "message": "replicas>=min"
+       }
+      ]
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.spec.replicas < 100",
+      "message": "root cap"
+     }
+    ]
+   },
+   "object": {
+    "spec": {
+     "replicas": 300,
+     "min": 400,
+     "items": [
+      {
+       "n": 3,
+       "m": 2
+      },
+      {
+       "n": 1,
+       "m": 2
+      },
+      {
+       "n": 5,
+       "m": 4
+      }
+     ],
+     "byName": {
+      "a": {
+       "v": 0
+      },
+      "b": {
+       "v": 2
+      },
+      "c": {
+       "v": -1
+      }
+     },
+     "tags": [
+      "",
+      "x",
+      ""
+     ]
+    }
+   }
+  },
+  {
+   "id": "trans-create",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a >= oldSelf.a",
+      "message": "a must not decrease"
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 1
+   }
+  },
+  {
+   "id": "trans-update-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a >= oldSelf.a",
+      "message": "a must not decrease"
+     }
+    ]
+   },
+   "object": {
+    "a": 2
+   },
+   "oldObject": {
+    "a": 1
+   }
+  },
+  {
+   "id": "trans-update-bad",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a >= oldSelf.a",
+      "message": "a must not decrease"
+     }
+    ]
+   },
+   "object": {
+    "a": 0
+   },
+   "oldObject": {
+    "a": 1
+   }
+  },
+  {
+   "id": "trans-update-missing-old-field",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a >= oldSelf.a",
+      "message": "a must not decrease"
+     }
+    ]
+   },
+   "object": {
+    "a": 0
+   },
+   "oldObject": {
+    "b": 1
+   }
+  },
+  {
+   "id": "trans-scalar-same",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self == oldSelf",
+        "message": "immutable"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "s": "x"
+   },
+   "oldObject": {
+    "s": "x"
+   }
+  },
+  {
+   "id": "trans-scalar-diff",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self == oldSelf",
+        "message": "immutable"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "s": "y"
+   },
+   "oldObject": {
+    "s": "x"
+   }
+  },
+  {
+   "id": "trans-scalar-new-field",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self == oldSelf",
+        "message": "immutable"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "s": "y"
+   },
+   "oldObject": {}
+  },
+  {
+   "id": "optold-create",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "!oldSelf.hasValue() || self >= oldSelf.value()",
+        "optionalOldSelf": true,
+        "message": "oos"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "optold-update-bad",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "!oldSelf.hasValue() || self >= oldSelf.value()",
+        "optionalOldSelf": true,
+        "message": "oos"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": 0
+   },
+   "oldObject": {
+    "a": 5
+   }
+  },
+  {
+   "id": "optold-update-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "!oldSelf.hasValue() || self >= oldSelf.value()",
+        "optionalOldSelf": true,
+        "message": "oos"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": 7
+   },
+   "oldObject": {
+    "a": 5
+   }
+  },
+  {
+   "id": "optold-update-new",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "!oldSelf.hasValue() || self >= oldSelf.value()",
+        "optionalOldSelf": true,
+        "message": "oos"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": 7
+   },
+   "oldObject": {}
+  },
+  {
+   "id": "trans-listmap",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "x-kubernetes-list-type": "map",
+      "x-kubernetes-list-map-keys": [
+       "k"
+      ],
+      "items": {
+       "type": "object",
+       "properties": {
+        "k": {
+         "type": "string"
+        },
+        "v": {
+         "type": "integer"
+        }
+       },
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.v >= oldSelf.v",
+         "message": "v monotone"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "object": {
+    "l": [
+     {
+      "k": "a",
+      "v": 1
+     },
+     {
+      "k": "b",
+      "v": 5
+     },
+     {
+      "k": "c",
+      "v": 0
+     }
+    ]
+   },
+   "oldObject": {
+    "l": [
+     {
+      "k": "b",
+      "v": 6
+     },
+     {
+      "k": "a",
+      "v": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "trans-list-atomic",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "v": {
+         "type": "integer"
+        }
+       },
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.v >= oldSelf.v",
+         "message": "atomic idx"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "object": {
+    "l": [
+     {
+      "v": 1
+     }
+    ]
+   },
+   "oldObject": {
+    "l": [
+     {
+      "v": 5
+     }
+    ]
+   }
+  },
+  {
+   "id": "rat-unchanged",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self > 10",
+        "message": "a>10"
+       }
+      ]
+     },
+     "b": {
+      "type": "integer"
+     }
+    }
+   },
+   "object": {
+    "a": 1,
+    "b": 2
+   },
+   "oldObject": {
+    "a": 1,
+    "b": 1
+   }
+  },
+  {
+   "id": "rat-changed",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self > 10",
+        "message": "a>10"
+       }
+      ]
+     },
+     "b": {
+      "type": "integer"
+     }
+    }
+   },
+   "object": {
+    "a": 2,
+    "b": 2
+   },
+   "oldObject": {
+    "a": 1,
+    "b": 1
+   }
+  },
+  {
+   "id": "rat-new-field",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self > 10",
+        "message": "a>10"
+       }
+      ]
+     },
+     "b": {
+      "type": "integer"
+     }
+    }
+   },
+   "object": {
+    "a": 2
+   },
+   "oldObject": {}
+  },
+  {
+   "id": "rat-parent-unchanged",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > self.b",
+        "message": "a>b"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1,
+     "b": 2
+    }
+   },
+   "oldObject": {
+    "spec": {
+     "a": 1,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "rat-parent-changed",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > self.b",
+        "message": "a>b"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 1,
+     "b": 3
+    }
+   },
+   "oldObject": {
+    "spec": {
+     "a": 1,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "rat-listmap",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "x-kubernetes-list-type": "map",
+      "x-kubernetes-list-map-keys": [
+       "k"
+      ],
+      "items": {
+       "type": "object",
+       "properties": {
+        "k": {
+         "type": "string"
+        },
+        "v": {
+         "type": "integer"
+        }
+       },
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.v > 0",
+         "message": "v>0"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "object": {
+    "l": [
+     {
+      "k": "a",
+      "v": 0
+     },
+     {
+      "k": "b",
+      "v": 0
+     }
+    ]
+   },
+   "oldObject": {
+    "l": [
+     {
+      "k": "a",
+      "v": 0
+     },
+     {
+      "k": "b",
+      "v": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "rat-list-atomic",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "v": {
+         "type": "integer"
+        }
+       },
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.v > 0",
+         "message": "v>0"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "object": {
+    "l": [
+     {
+      "v": 0
+     }
+    ]
+   },
+   "oldObject": {
+    "l": [
+     {
+      "v": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "rat-map",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "v": {
+         "type": "integer"
+        }
+       },
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.v > 0",
+         "message": "v>0"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "object": {
+    "m": {
+     "a": {
+      "v": 0
+     },
+     "b": {
+      "v": 0
+     }
+    }
+   },
+   "oldObject": {
+    "m": {
+     "a": {
+      "v": 0
+     },
+     "b": {
+      "v": 5
+     }
+    }
+   }
+  },
+  {
+   "id": "rat-transition-not-ratcheted",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer",
+      "x-kubernetes-validations": [
+       {
+        "rule": "self > 10 && self >= oldSelf",
+        "message": "t"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "a": 1
+   },
+   "oldObject": {
+    "a": 1
+   }
+  },
+  {
+   "id": "cost-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 1000
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.l.all(x, self.l.all(y, x + y >= 0))",
+      "message": "loop"
+     }
+    ]
+   },
+   "object": {
+    "l": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48,
+     49,
+     50,
+     51,
+     52,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59
+    ]
+   }
+  },
+  {
+   "id": "cost-small-budget",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 1000
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.l.all(x, self.l.all(y, x + y >= 0))",
+      "message": "loop"
+     }
+    ]
+   },
+   "object": {
+    "l": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48,
+     49,
+     50,
+     51,
+     52,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59
+    ]
+   },
+   "budget": 100
+  },
+  {
+   "id": "cost-tiny-budget",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 0"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   },
+   "budget": 1
+  },
+  {
+   "id": "cost-rules-drain",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 0",
+      "message": "r1"
+     },
+     {
+      "rule": "self.a > 1",
+      "message": "r2"
+     },
+     {
+      "rule": "self.a > 2",
+      "message": "r3"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   },
+   "budget": 4
+  },
+  {
+   "id": "cost-second-node",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > 5",
+        "message": "x"
+       }
+      ]
+     },
+     "y": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > 5",
+        "message": "y"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "x": {
+     "a": 1
+    },
+    "y": {
+     "a": 1
+    }
+   },
+   "budget": 3
+  },
+  {
+   "id": "fn-str",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "s": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.s.matches('^[a-z]+$')",
+      "message": "lower"
+     },
+     {
+      "rule": "self.s.size() < 4",
+      "message": "short"
+     }
+    ]
+   },
+   "object": {
+    "s": "ABCDEF"
+   }
+  },
+  {
+   "id": "fn-dt",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "t": {
+      "type": "string",
+      "format": "date-time"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "timestamp(self.t) > timestamp('2030-01-01T00:00:00Z')",
+      "message": "future"
+     }
+    ]
+   },
+   "object": {
+    "t": "2020-01-01T00:00:00Z"
+   }
+  },
+  {
+   "id": "fn-dur",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "d": {
+      "type": "string",
+      "format": "duration"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.d < duration('1h')",
+      "message": "short dur"
+     }
+    ]
+   },
+   "object": {
+    "d": "2h"
+   }
+  },
+  {
+   "id": "fn-quantity",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isLessThan(quantity('1'))",
+      "message": "small"
+     }
+    ]
+   },
+   "object": {
+    "q": "5"
+   }
+  },
+  {
+   "id": "fn-set",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "l": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.l.all(x, self.l.exists_one(y, y == x))",
+      "message": "uniq"
+     }
+    ]
+   },
+   "object": {
+    "l": [
+     "a",
+     "a",
+     "b"
+    ]
+   }
+  },
+  {
+   "id": "fn-map",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "m": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.m.all(k, k.startsWith('k')) && self.m.size() > 5",
+      "message": "prefixed"
+     }
+    ]
+   },
+   "object": {
+    "m": {
+     "k1": "a",
+     "k2": "b"
+    }
+   }
+  },
+  {
+   "id": "fn-url",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHostname() == 'ok'",
+      "message": "host"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://bad.example/x"
+   }
+  },
+  {
+   "id": "fn-escape",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "namespace": {
+      "type": "integer"
+     },
+     "self": {
+      "type": "integer"
+     },
+     "int": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.__namespace__ > 0 && self.__self__ > 0 && self.__int__ > 0",
+      "message": "esc"
+     }
+    ]
+   },
+   "object": {
+    "namespace": 0,
+    "self": 1,
+    "int": 1
+   }
+  },
+  {
+   "id": "fn-preserve",
+   "schema": {
+    "type": "object",
+    "x-kubernetes-preserve-unknown-fields": true,
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.size() > 5",
+      "message": "unk"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "fn-embedded",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "e": {
+      "type": "object",
+      "x-kubernetes-embedded-resource": true,
+      "x-kubernetes-preserve-unknown-fields": true,
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.metadata.name == 'x'",
+        "message": "name"
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "e": {
+     "apiVersion": "v1",
+     "kind": "Pod",
+     "metadata": {
+      "name": "y"
+     }
+    }
+   }
+  },
+  {
+   "id": "fn-root-meta",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.metadata.name == 'x'",
+      "message": "rootname"
+     }
+    ]
+   },
+   "object": {
+    "spec": 1,
+    "metadata": {
+     "name": "y"
+    }
+   },
+   "root": true
+  },
+  {
+   "id": "fn-bytes",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "b": {
+      "type": "string",
+      "format": "byte"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "size(self.b) > 5",
+      "message": "bytes"
+     }
+    ]
+   },
+   "object": {
+    "b": "YWJj"
+   }
+  },
+  {
+   "id": "quantity-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isLessThan(quantity('1'))"
+     }
+    ]
+   },
+   "object": {
+    "q": "5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isGreaterThan(quantity('10'))"
+     }
+    ]
+   },
+   "object": {
+    "q": "5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).compareTo(quantity('5')) == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).compareTo(quantity('0.2G')) == 0"
+     }
+    ]
+   },
+   "object": {
+    "q": "200M",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).compareTo(quantity('50Mi')) == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "50M",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).compareTo(quantity('50M')) == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "50Mi",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger()"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger()"
+     }
+    ]
+   },
+   "object": {
+    "q": "9999999999999999999999999999999999999G",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger()"
+     }
+    ]
+   },
+   "object": {
+    "q": "1500m",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "9999999999999999999999999999999999999G",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "1500m",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() > 1.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1500m",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() < 1.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "sign(quantity(self.q)) == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "-5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "sign(quantity(self.q)) == 1"
+     }
+    ]
+   },
+   "object": {
+    "q": "0",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "sign(quantity(self.q)) == -1"
+     }
+    ]
+   },
+   "object": {
+    "q": "3",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(quantity('20k')) == quantity('70k')"
+     }
+    ]
+   },
+   "object": {
+    "q": "40k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(quantity('20k')) == quantity('70k')"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(20) == quantity('50020')"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(20) == quantity('50021')"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).sub(quantity('20k')) == quantity('30k')"
+     }
+    ]
+   },
+   "object": {
+    "q": "40k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).sub(20000) == quantity('30k')"
+     }
+    ]
+   },
+   "object": {
+    "q": "40k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(20).sub(quantity('100k')).sub(-50000) == quantity('20')"
+     }
+    ]
+   },
+   "object": {
+    "q": "50k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.3Gi",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1,3G",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "10000k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "200K",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "Three",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "Mi",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e3",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E3",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": ".5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "+5",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "5 ",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q) == quantity('1000')"
+     }
+    ]
+   },
+   "object": {
+    "q": "1k",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-37",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q) == quantity('1000')"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Ki",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-38",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q) == quantity('1')"
+     }
+    ]
+   },
+   "object": {
+    "q": "1000m",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-39",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q) != quantity('1')"
+     }
+    ]
+   },
+   "object": {
+    "q": "1000m",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-40",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isLessThan(quantity(self.r))"
+     }
+    ]
+   },
+   "object": {
+    "q": "1",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-41",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isGreaterThan(quantity(self.r))"
+     }
+    ]
+   },
+   "object": {
+    "q": "1",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-42",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).add(quantity(self.r)).isGreaterThan(quantity('100'))"
+     }
+    ]
+   },
+   "object": {
+    "q": "1",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-43",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger()"
+     }
+    ]
+   },
+   "object": {
+    "q": "",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-44",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     },
+     "r": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "sign(quantity(self.q)) > 0"
+     }
+    ]
+   },
+   "object": {
+    "q": "abc",
+    "r": "2"
+   }
+  },
+  {
+   "id": "quantity-parse-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "Mi"
+   }
+  },
+  {
+   "id": "quantity-int-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "Mi"
+   }
+  },
+  {
+   "id": "quantity-flt-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "Mi"
+   }
+  },
+  {
+   "id": "quantity-isint-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "Mi"
+   }
+  },
+  {
+   "id": "quantity-parse-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "M"
+   }
+  },
+  {
+   "id": "quantity-int-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "M"
+   }
+  },
+  {
+   "id": "quantity-flt-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "M"
+   }
+  },
+  {
+   "id": "quantity-isint-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "M"
+   }
+  },
+  {
+   "id": "quantity-parse-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "Ki"
+   }
+  },
+  {
+   "id": "quantity-int-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "Ki"
+   }
+  },
+  {
+   "id": "quantity-flt-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "Ki"
+   }
+  },
+  {
+   "id": "quantity-isint-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "Ki"
+   }
+  },
+  {
+   "id": "quantity-parse-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "."
+   }
+  },
+  {
+   "id": "quantity-int-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "."
+   }
+  },
+  {
+   "id": "quantity-flt-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "."
+   }
+  },
+  {
+   "id": "quantity-isint-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "."
+   }
+  },
+  {
+   "id": "quantity-parse-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1."
+   }
+  },
+  {
+   "id": "quantity-int-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1."
+   }
+  },
+  {
+   "id": "quantity-flt-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1."
+   }
+  },
+  {
+   "id": "quantity-isint-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1."
+   }
+  },
+  {
+   "id": "quantity-parse-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.G"
+   }
+  },
+  {
+   "id": "quantity-int-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.G"
+   }
+  },
+  {
+   "id": "quantity-flt-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.G"
+   }
+  },
+  {
+   "id": "quantity-isint-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.G"
+   }
+  },
+  {
+   "id": "quantity-parse-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": ".5"
+   }
+  },
+  {
+   "id": "quantity-int-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": ".5"
+   }
+  },
+  {
+   "id": "quantity-flt-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": ".5"
+   }
+  },
+  {
+   "id": "quantity-isint-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": ".5"
+   }
+  },
+  {
+   "id": "quantity-parse-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "-.5"
+   }
+  },
+  {
+   "id": "quantity-int-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "-.5"
+   }
+  },
+  {
+   "id": "quantity-flt-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "-.5"
+   }
+  },
+  {
+   "id": "quantity-isint-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "-.5"
+   }
+  },
+  {
+   "id": "quantity-parse-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "-"
+   }
+  },
+  {
+   "id": "quantity-int-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "-"
+   }
+  },
+  {
+   "id": "quantity-flt-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "-"
+   }
+  },
+  {
+   "id": "quantity-isint-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "-"
+   }
+  },
+  {
+   "id": "quantity-parse-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "+"
+   }
+  },
+  {
+   "id": "quantity-int-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "+"
+   }
+  },
+  {
+   "id": "quantity-flt-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "+"
+   }
+  },
+  {
+   "id": "quantity-isint-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "+"
+   }
+  },
+  {
+   "id": "quantity-parse-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.5Mi"
+   }
+  },
+  {
+   "id": "quantity-int-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.5Mi"
+   }
+  },
+  {
+   "id": "quantity-flt-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.5Mi"
+   }
+  },
+  {
+   "id": "quantity-isint-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.5Mi"
+   }
+  },
+  {
+   "id": "quantity-parse-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e"
+   }
+  },
+  {
+   "id": "quantity-int-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e"
+   }
+  },
+  {
+   "id": "quantity-flt-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e"
+   }
+  },
+  {
+   "id": "quantity-isint-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e"
+   }
+  },
+  {
+   "id": "quantity-parse-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e3"
+   }
+  },
+  {
+   "id": "quantity-int-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e3"
+   }
+  },
+  {
+   "id": "quantity-flt-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e3"
+   }
+  },
+  {
+   "id": "quantity-isint-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e3"
+   }
+  },
+  {
+   "id": "quantity-parse-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E-3"
+   }
+  },
+  {
+   "id": "quantity-int-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E-3"
+   }
+  },
+  {
+   "id": "quantity-flt-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E-3"
+   }
+  },
+  {
+   "id": "quantity-isint-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E-3"
+   }
+  },
+  {
+   "id": "quantity-parse-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e+3"
+   }
+  },
+  {
+   "id": "quantity-int-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e+3"
+   }
+  },
+  {
+   "id": "quantity-flt-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e+3"
+   }
+  },
+  {
+   "id": "quantity-isint-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e+3"
+   }
+  },
+  {
+   "id": "quantity-parse-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1ee3"
+   }
+  },
+  {
+   "id": "quantity-int-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1ee3"
+   }
+  },
+  {
+   "id": "quantity-flt-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1ee3"
+   }
+  },
+  {
+   "id": "quantity-isint-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1ee3"
+   }
+  },
+  {
+   "id": "quantity-parse-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.5Ki"
+   }
+  },
+  {
+   "id": "quantity-int-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.5Ki"
+   }
+  },
+  {
+   "id": "quantity-flt-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.5Ki"
+   }
+  },
+  {
+   "id": "quantity-isint-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.5Ki"
+   }
+  },
+  {
+   "id": "quantity-parse-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "0"
+   }
+  },
+  {
+   "id": "quantity-int-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "0"
+   }
+  },
+  {
+   "id": "quantity-flt-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "0"
+   }
+  },
+  {
+   "id": "quantity-isint-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "0"
+   }
+  },
+  {
+   "id": "quantity-parse-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "00"
+   }
+  },
+  {
+   "id": "quantity-int-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "00"
+   }
+  },
+  {
+   "id": "quantity-flt-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "00"
+   }
+  },
+  {
+   "id": "quantity-isint-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "00"
+   }
+  },
+  {
+   "id": "quantity-parse-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "007"
+   }
+  },
+  {
+   "id": "quantity-int-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "007"
+   }
+  },
+  {
+   "id": "quantity-flt-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "007"
+   }
+  },
+  {
+   "id": "quantity-isint-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "007"
+   }
+  },
+  {
+   "id": "quantity-parse-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.0"
+   }
+  },
+  {
+   "id": "quantity-int-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.0"
+   }
+  },
+  {
+   "id": "quantity-flt-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.0"
+   }
+  },
+  {
+   "id": "quantity-isint-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.0"
+   }
+  },
+  {
+   "id": "quantity-parse-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1m"
+   }
+  },
+  {
+   "id": "quantity-int-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1m"
+   }
+  },
+  {
+   "id": "quantity-flt-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1m"
+   }
+  },
+  {
+   "id": "quantity-isint-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1m"
+   }
+  },
+  {
+   "id": "quantity-parse-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1u"
+   }
+  },
+  {
+   "id": "quantity-int-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1u"
+   }
+  },
+  {
+   "id": "quantity-flt-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1u"
+   }
+  },
+  {
+   "id": "quantity-isint-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1u"
+   }
+  },
+  {
+   "id": "quantity-parse-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1n"
+   }
+  },
+  {
+   "id": "quantity-int-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1n"
+   }
+  },
+  {
+   "id": "quantity-flt-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1n"
+   }
+  },
+  {
+   "id": "quantity-isint-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1n"
+   }
+  },
+  {
+   "id": "quantity-parse-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.0001n"
+   }
+  },
+  {
+   "id": "quantity-int-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.0001n"
+   }
+  },
+  {
+   "id": "quantity-flt-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.0001n"
+   }
+  },
+  {
+   "id": "quantity-isint-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1.0001n"
+   }
+  },
+  {
+   "id": "quantity-parse-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.1234567891m"
+   }
+  },
+  {
+   "id": "quantity-int-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.1234567891m"
+   }
+  },
+  {
+   "id": "quantity-flt-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.1234567891m"
+   }
+  },
+  {
+   "id": "quantity-isint-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "0.1234567891m"
+   }
+  },
+  {
+   "id": "quantity-parse-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1k1"
+   }
+  },
+  {
+   "id": "quantity-int-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1k1"
+   }
+  },
+  {
+   "id": "quantity-flt-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1k1"
+   }
+  },
+  {
+   "id": "quantity-isint-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1k1"
+   }
+  },
+  {
+   "id": "quantity-parse-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1 k"
+   }
+  },
+  {
+   "id": "quantity-int-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1 k"
+   }
+  },
+  {
+   "id": "quantity-flt-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1 k"
+   }
+  },
+  {
+   "id": "quantity-isint-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1 k"
+   }
+  },
+  {
+   "id": "quantity-parse-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": " 1"
+   }
+  },
+  {
+   "id": "quantity-int-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": " 1"
+   }
+  },
+  {
+   "id": "quantity-flt-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": " 1"
+   }
+  },
+  {
+   "id": "quantity-isint-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": " 1"
+   }
+  },
+  {
+   "id": "quantity-parse-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1_0"
+   }
+  },
+  {
+   "id": "quantity-int-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1_0"
+   }
+  },
+  {
+   "id": "quantity-flt-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1_0"
+   }
+  },
+  {
+   "id": "quantity-isint-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1_0"
+   }
+  },
+  {
+   "id": "quantity-parse-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "\u0661"
+   }
+  },
+  {
+   "id": "quantity-int-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "\u0661"
+   }
+  },
+  {
+   "id": "quantity-flt-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "\u0661"
+   }
+  },
+  {
+   "id": "quantity-isint-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "\u0661"
+   }
+  },
+  {
+   "id": "quantity-parse-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Gi"
+   }
+  },
+  {
+   "id": "quantity-int-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Gi"
+   }
+  },
+  {
+   "id": "quantity-flt-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Gi"
+   }
+  },
+  {
+   "id": "quantity-isint-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Gi"
+   }
+  },
+  {
+   "id": "quantity-parse-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Pi"
+   }
+  },
+  {
+   "id": "quantity-int-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Pi"
+   }
+  },
+  {
+   "id": "quantity-flt-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Pi"
+   }
+  },
+  {
+   "id": "quantity-isint-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1Pi"
+   }
+  },
+  {
+   "id": "quantity-parse-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "8Ei"
+   }
+  },
+  {
+   "id": "quantity-int-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "8Ei"
+   }
+  },
+  {
+   "id": "quantity-flt-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "8Ei"
+   }
+  },
+  {
+   "id": "quantity-isint-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "8Ei"
+   }
+  },
+  {
+   "id": "quantity-parse-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "9Ei"
+   }
+  },
+  {
+   "id": "quantity-int-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "9Ei"
+   }
+  },
+  {
+   "id": "quantity-flt-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "9Ei"
+   }
+  },
+  {
+   "id": "quantity-isint-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "9Ei"
+   }
+  },
+  {
+   "id": "quantity-parse-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "-9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-int-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "-9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-flt-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "-9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-isint-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "-9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-parse-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775807"
+   }
+  },
+  {
+   "id": "quantity-int-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775807"
+   }
+  },
+  {
+   "id": "quantity-flt-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775807"
+   }
+  },
+  {
+   "id": "quantity-isint-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775807"
+   }
+  },
+  {
+   "id": "quantity-parse-37",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-int-37",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-flt-37",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-isint-37",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "9223372036854775808"
+   }
+  },
+  {
+   "id": "quantity-parse-38",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e18"
+   }
+  },
+  {
+   "id": "quantity-int-38",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e18"
+   }
+  },
+  {
+   "id": "quantity-flt-38",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e18"
+   }
+  },
+  {
+   "id": "quantity-isint-38",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e18"
+   }
+  },
+  {
+   "id": "quantity-parse-39",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e19"
+   }
+  },
+  {
+   "id": "quantity-int-39",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e19"
+   }
+  },
+  {
+   "id": "quantity-flt-39",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e19"
+   }
+  },
+  {
+   "id": "quantity-isint-39",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e19"
+   }
+  },
+  {
+   "id": "quantity-parse-40",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "123456789012345678901234567890"
+   }
+  },
+  {
+   "id": "quantity-int-40",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "123456789012345678901234567890"
+   }
+  },
+  {
+   "id": "quantity-flt-40",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "123456789012345678901234567890"
+   }
+  },
+  {
+   "id": "quantity-isint-40",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "123456789012345678901234567890"
+   }
+  },
+  {
+   "id": "quantity-parse-41",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e-30"
+   }
+  },
+  {
+   "id": "quantity-int-41",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e-30"
+   }
+  },
+  {
+   "id": "quantity-flt-41",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e-30"
+   }
+  },
+  {
+   "id": "quantity-isint-41",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e-30"
+   }
+  },
+  {
+   "id": "quantity-parse-42",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "5ki"
+   }
+  },
+  {
+   "id": "quantity-int-42",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "5ki"
+   }
+  },
+  {
+   "id": "quantity-flt-42",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "5ki"
+   }
+  },
+  {
+   "id": "quantity-isint-42",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "5ki"
+   }
+  },
+  {
+   "id": "quantity-parse-43",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "5Ei1"
+   }
+  },
+  {
+   "id": "quantity-int-43",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "5Ei1"
+   }
+  },
+  {
+   "id": "quantity-flt-43",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "5Ei1"
+   }
+  },
+  {
+   "id": "quantity-isint-43",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "5Ei1"
+   }
+  },
+  {
+   "id": "quantity-parse-44",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E"
+   }
+  },
+  {
+   "id": "quantity-int-44",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E"
+   }
+  },
+  {
+   "id": "quantity-flt-44",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E"
+   }
+  },
+  {
+   "id": "quantity-isint-44",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E"
+   }
+  },
+  {
+   "id": "quantity-parse-45",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E+"
+   }
+  },
+  {
+   "id": "quantity-int-45",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E+"
+   }
+  },
+  {
+   "id": "quantity-flt-45",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E+"
+   }
+  },
+  {
+   "id": "quantity-isint-45",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1E+"
+   }
+  },
+  {
+   "id": "quantity-parse-46",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isQuantity(self.q)"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e1000"
+   }
+  },
+  {
+   "id": "quantity-int-46",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asInteger() == 424242"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e1000"
+   }
+  },
+  {
+   "id": "quantity-flt-46",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).asApproximateFloat() == 424242.0"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e1000"
+   }
+  },
+  {
+   "id": "quantity-isint-46",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "quantity(self.q).isInteger() && false"
+     }
+    ]
+   },
+   "object": {
+    "q": "1e1000"
+   }
+  },
+  {
+   "id": "quantity-msgexpr",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "sign(quantity(self.q)) < 0",
+      "message": "m",
+      "messageExpression": "'q=' + string(quantity(self.q).asInteger())"
+     }
+    ]
+   },
+   "object": {
+    "q": "7"
+   }
+  },
+  {
+   "id": "quantity-type-int",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "type(quantity(self.q)) == int"
+     }
+    ]
+   },
+   "object": {
+    "q": "7"
+   }
+  },
+  {
+   "id": "url-0",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://user:pw@example.com:8080/a/b%20c?q=1&q=2&z=#frag"
+   }
+  },
+  {
+   "id": "url-1",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHost() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://user:pw@example.com:8080/a/b?q=1"
+   }
+  },
+  {
+   "id": "url-2",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHostname() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com:8080/a"
+   }
+  },
+  {
+   "id": "url-3",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHostname() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://[::1]:80/a"
+   }
+  },
+  {
+   "id": "url-4",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHost() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://[::1]:80/a"
+   }
+  },
+  {
+   "id": "url-5",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getPort() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com:8080/a"
+   }
+  },
+  {
+   "id": "url-6",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getPort() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a"
+   }
+  },
+  {
+   "id": "url-7",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getEscapedPath() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a/b%20c/d%2Fe"
+   }
+  },
+  {
+   "id": "url-8",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getEscapedPath() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com"
+   }
+  },
+  {
+   "id": "url-9",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getEscapedPath() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a b"
+   }
+  },
+  {
+   "id": "url-10",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getQuery()['q'] == ['x']"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a?q=1&q=2"
+   }
+  },
+  {
+   "id": "url-11",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getQuery()['zz'] == ['x']"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a?q=1"
+   }
+  },
+  {
+   "id": "url-12",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "size(url(self.u).getQuery()) == 99"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a?q=1&r=2&s"
+   }
+  },
+  {
+   "id": "url-13",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getQuery()['q'] == ['x']"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a?q=%41%20b"
+   }
+  },
+  {
+   "id": "url-14",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "/just/a/path"
+   }
+  },
+  {
+   "id": "url-15",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "not a url"
+   }
+  },
+  {
+   "id": "url-16",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": ""
+   }
+  },
+  {
+   "id": "url-17",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "mailto:a@b.c"
+   }
+  },
+  {
+   "id": "url-18",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://example.com/a#frag"
+   }
+  },
+  {
+   "id": "url-19",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getEscapedPath() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://example.com/a#frag"
+   }
+  },
+  {
+   "id": "url-20",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getQuery()['q'] == ['x']"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://example.com/a?q=1#frag"
+   }
+  },
+  {
+   "id": "url-21",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHost() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://exa mple.com/"
+   }
+  },
+  {
+   "id": "url-22",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHost() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://example.com:abc/"
+   }
+  },
+  {
+   "id": "url-23",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHost() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "//example.com/a"
+   }
+  },
+  {
+   "id": "url-24",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getScheme() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "HTTP://EXAMPLE.com/A"
+   }
+  },
+  {
+   "id": "url-25",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u).getHostname() == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "u": "HTTP://EXAMPLE.com/A"
+   }
+  },
+  {
+   "id": "url-26",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a"
+   }
+  },
+  {
+   "id": "url-27",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "/a/b"
+   }
+  },
+  {
+   "id": "url-28",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "a/b"
+   }
+  },
+  {
+   "id": "url-29",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": ""
+   }
+  },
+  {
+   "id": "url-30",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://[::1"
+   }
+  },
+  {
+   "id": "url-31",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://a b/"
+   }
+  },
+  {
+   "id": "url-32",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "http://example.com/%zz"
+   }
+  },
+  {
+   "id": "url-33",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "mailto:x@y.z"
+   }
+  },
+  {
+   "id": "url-34",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "isURL(self.u)"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a#frag"
+   }
+  },
+  {
+   "id": "url-35",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "url(self.u) == url('https://example.com/')"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/"
+   }
+  },
+  {
+   "id": "url-36",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "u": {
+      "type": "string"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "type(url(self.u)) == string"
+     }
+    ]
+   },
+   "object": {
+    "u": "https://example.com/a"
+   }
+  },
+  {
+   "id": "allof-only-root-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-only-nested-prop-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "allOf": [
+       {
+        "x-kubernetes-validations": [
+         {
+          "rule": "self.a < self.b",
+          "message": "a<b in allOf"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-root-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-root-ok",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-root-fail-update",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a < self.b",
+        "message": "a<b in allOf"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 3,
+    "b": 2
+   },
+   "oldObject": {
+    "a": 1,
+    "b": 2
+   },
+   "root": true
+  },
+  {
+   "id": "allof-with-gate-nested-prop-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "spec": {
+      "type": "object",
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "type": "integer"
+       }
+      },
+      "x-kubernetes-validations": [
+       {
+        "rule": "true",
+        "message": "gate"
+       }
+      ],
+      "allOf": [
+       {
+        "x-kubernetes-validations": [
+         {
+          "rule": "self.a < self.b",
+          "message": "a<b in allOf"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "object": {
+    "spec": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-array-item-fail",
+   "schema": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "type": "integer"
+      },
+      "b": {
+       "type": "integer"
+      }
+     },
+     "x-kubernetes-validations": [
+      {
+       "rule": "true",
+       "message": "gate"
+      }
+     ],
+     "allOf": [
+      {
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.a < self.b",
+         "message": "a<b in allOf"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "object": [
+    {
+     "a": 1,
+     "b": 2
+    },
+    {
+     "a": 3,
+     "b": 2
+    }
+   ]
+  },
+  {
+   "id": "allof-with-gate-map-value-fail",
+   "schema": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "type": "integer"
+      },
+      "b": {
+       "type": "integer"
+      }
+     },
+     "x-kubernetes-validations": [
+      {
+       "rule": "true",
+       "message": "gate"
+      }
+     ],
+     "allOf": [
+      {
+       "x-kubernetes-validations": [
+        {
+         "rule": "self.a < self.b",
+         "message": "a<b in allOf"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "object": {
+    "k": {
+     "a": 3,
+     "b": 2
+    }
+   }
+  },
+  {
+   "id": "allof-with-gate-transition-fail",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a >= oldSelf.a",
+        "message": "no decrease"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   },
+   "oldObject": {
+    "a": 5
+   },
+   "root": true
+  },
+  {
+   "id": "allof-two-branches",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "true",
+      "message": "gate"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.a > 10",
+        "message": "first"
+       }
+      ]
+     },
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.b > 10",
+        "message": "second"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 1
+   },
+   "root": true
+  },
+  {
+   "id": "allof-plus-own-rule",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     },
+     "b": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a > 10",
+      "message": "own"
+     }
+    ],
+    "allOf": [
+     {
+      "x-kubernetes-validations": [
+       {
+        "rule": "self.b > 10",
+        "message": "allof"
+       }
+      ]
+     }
+    ]
+   },
+   "object": {
+    "a": 1,
+    "b": 1
+   },
+   "root": true
+  },
+  {
+   "id": "compile-error",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a >> 2"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "compile-type-error",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a == 'x'"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "compile-undeclared",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "foo > 1"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "compile-nonbool",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": "self.a + 1"
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  },
+  {
+   "id": "compile-empty-rule",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "integer"
+     }
+    },
+    "x-kubernetes-validations": [
+     {
+      "rule": ""
+     }
+    ]
+   },
+   "object": {
+    "a": 1
+   }
+  }
+ ]
+}

@@ -74,7 +74,7 @@ mod tests {
             s.write_all(&b).await.unwrap();
         });
         let ep = format!("unix://{}", sock.display());
-        let (eps, _bridges) = resolve_endpoints(vec![ep]).await.unwrap();
+        let (eps, _bridges) = resolve_endpoints(vec![ep], false).await.unwrap();
         let mut c = tokio::net::TcpStream::connect(&eps[0]).await.unwrap();
         c.write_all(b"ping").await.unwrap();
         let mut b = [0u8; 4];
@@ -84,9 +84,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unixs_is_rejected() {
-        assert!(resolve_endpoints(vec!["unixs:///x.sock".into()])
+    async fn unixs_is_rejected_without_tls_and_bridged_with_it() {
+        // `CredsRequire` with no credentials cannot connect.
+        assert!(resolve_endpoints(vec!["unixs:///x.sock".into()], false)
             .await
             .is_err());
+        // With a TLS configuration the bridge splices bytes; TLS stays end to end.
+        let dir = std::env::temp_dir().join(format!("etcd-eps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("kine.sock");
+        let _l = tokio::net::UnixListener::bind(&sock).unwrap();
+        let ep = format!("unixs://{}", sock.display());
+        let (eps, bridges) = resolve_endpoints(vec![ep], true).await.unwrap();
+        assert_eq!((eps.len(), bridges.len()), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `schemeToCredsRequirement` (endpoint.go:62-82) against the single TLS
+    /// configuration etcd-client applies to all endpoints.
+    #[test]
+    fn plan_tls_follows_creds_requirement() {
+        use kubernetes_rs_storage::etcd_endpoint::{plan_tls, TlsPlan};
+        let plan = |eps: &[&str]| plan_tls(&eps.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // https / bare host:port: use the credentials.
+        assert_eq!(
+            plan(&["https://a:2379", "b:2379"]).unwrap(),
+            TlsPlan::Use { server_name: None }
+        );
+        // http: credentials dropped, plain connection.
+        assert_eq!(plan(&["http://a:2379"]).unwrap(), TlsPlan::Drop);
+        assert_eq!(
+            plan(&["http://a:2379", "http://b:2379"]).unwrap(),
+            TlsPlan::Drop
+        );
+        // unix / unixs: credentials used, server name is the socket file name.
+        assert_eq!(
+            plan(&["unix:///run/kine.sock"]).unwrap(),
+            TlsPlan::Use {
+                server_name: Some("kine.sock".into())
+            }
+        );
+        assert_eq!(
+            plan(&["unixs:///run/k0s/kine.sock:2379"]).unwrap(),
+            TlsPlan::Use {
+                server_name: Some("kine.sock:2379".into())
+            }
+        );
+        // One client, one TLS decision: unexpressible mixes are refused.
+        assert!(plan(&["http://a:2379", "https://b:2379"]).is_err());
+        assert!(plan(&["unix:///a.sock", "https://b:2379"]).is_err());
+        assert!(plan(&["unix:///a.sock", "unix:///b.sock"]).is_err());
     }
 }

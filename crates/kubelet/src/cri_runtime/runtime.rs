@@ -2068,7 +2068,10 @@ impl CriContainerRuntime {
             if cfg.envs.iter().any(|e| e.key == key) {
                 continue; // explicit pod env overrides the injected default
             }
-            cfg.envs.push(v1::KeyValue { key, value });
+            cfg.envs.push(v1::KeyValue {
+                value: value.into_bytes(),
+                key,
+            });
         }
     }
 
@@ -2098,7 +2101,10 @@ impl CriContainerRuntime {
             if cfg.envs.iter().any(|e| e.key == key) {
                 continue;
             }
-            cfg.envs.push(v1::KeyValue { key, value });
+            cfg.envs.push(v1::KeyValue {
+                value: value.into_bytes(),
+                key,
+            });
         }
     }
 

@@ -670,7 +670,10 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
 /// pre-validating non-optional refs.
 /// Insert or override `key` in an ordered env list (env vars are name-unique;
 /// a later write replaces an earlier one in place, keeping its position).
-fn upsert_env(out: &mut Vec<v1::KeyValue>, key: String, value: String) {
+/// `KeyValue.value` is `bytes` (cri-api api.proto:840-843); upstream
+/// `makeEnvironmentVariables` fills it with `[]byte(e.Value)`
+/// (pkg/kubelet/kuberuntime/kuberuntime_container.go:401-404).
+fn upsert_env(out: &mut Vec<v1::KeyValue>, key: String, value: Vec<u8>) {
     match out.iter_mut().find(|kv| kv.key == key) {
         Some(kv) => kv.value = value,
         None => out.push(v1::KeyValue { key, value }),
@@ -862,19 +865,19 @@ fn env_vars(
                     for (k, v) in data {
                         let key = format!("{prefix}{k}");
                         seen.insert(key.clone(), v.clone());
-                        upsert_env(&mut out, key, v.clone());
+                        upsert_env(&mut out, key, v.clone().into_bytes());
                     }
                 }
             }
             if let Some(skr) = src.secret_ref.as_ref() {
                 if let Some(data) = secrets.get(&skr.name).and_then(|s| s.data.as_ref()) {
                     for (k, v) in data {
-                        // Secret data is decoded bytes; env values are the UTF-8
-                        // interpretation (upstream casts []byte→string).
+                        // Secret data is raw bytes; upstream casts []byte→string
+                        // and back, so the CRI value keeps the exact bytes. Only
+                        // the `$(VAR)` expansion map needs a (lossy) string.
                         let key = format!("{prefix}{k}");
-                        let val = String::from_utf8_lossy(v).into_owned();
-                        seen.insert(key.clone(), val.clone());
-                        upsert_env(&mut out, key, val);
+                        seen.insert(key.clone(), String::from_utf8_lossy(v).into_owned());
+                        upsert_env(&mut out, key, v.clone());
                     }
                 }
             }
@@ -885,28 +888,31 @@ fn env_vars(
     //    envFrom-supplied var of the same name.
     if let Some(env) = container.env.as_ref() {
         for e in env {
-            let value = if let Some(v) = e.value.as_ref() {
+            let value: Option<Vec<u8>> = if let Some(v) = e.value.as_ref() {
                 // Literal values get `$(VAR)` expanded against vars defined so
                 // far (upstream `makeEnvironmentVariables`); `valueFrom` does not.
-                Some(expand(v, &seen))
+                Some(expand(v, &seen).into_bytes())
             } else if let Some(src) = e.value_from.as_ref() {
                 if let Some(fr) = src.field_ref.as_ref() {
-                    pod_field_value(pod, &fr.field_path)
+                    pod_field_value(pod, &fr.field_path).map(String::into_bytes)
                 } else if let Some(rfr) = src.resource_field_ref.as_ref() {
                     container_resource_value(container, rfr, node_allocatable)
+                        .map(String::into_bytes)
                 } else if let Some(cmr) = src.config_map_key_ref.as_ref() {
                     config_maps
                         .get(&cmr.name)
                         .and_then(|cm| cm.data.as_ref())
                         .and_then(|d| d.get(&cmr.key).cloned())
+                        .map(String::into_bytes)
                 } else if let Some(skr) = src.secret_key_ref.as_ref() {
-                    // Secret data is the already-decoded bytes; env values are
-                    // the UTF-8 interpretation (upstream casts []byte→string).
+                    // Secret data is the already-decoded bytes; they pass through
+                    // unchanged (upstream `string(runtimeValBytes)` then
+                    // `[]byte(e.Value)` is byte-preserving).
                     secrets
                         .get(&skr.name)
                         .and_then(|s| s.data.as_ref())
                         .and_then(|d| d.get(&skr.key))
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        .cloned()
                 } else {
                     None
                 }
@@ -914,7 +920,7 @@ fn env_vars(
                 None
             };
             if let Some(v) = value {
-                seen.insert(e.name.clone(), v.clone());
+                seen.insert(e.name.clone(), String::from_utf8_lossy(&v).into_owned());
                 upsert_env(&mut out, e.name.clone(), v);
             }
         }
@@ -1743,7 +1749,12 @@ pub fn container_config_with_mounts(
     // `expandContainerCommandAndArgs`).
     let env_map: HashMap<String, String> = envs
         .iter()
-        .map(|kv| (kv.key.clone(), kv.value.clone()))
+        .map(|kv| {
+            (
+                kv.key.clone(),
+                String::from_utf8_lossy(&kv.value).into_owned(),
+            )
+        })
         .collect();
 
     Ok(v1::ContainerConfig {

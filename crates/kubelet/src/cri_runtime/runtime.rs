@@ -336,6 +336,18 @@ pub fn resize_container_filter(pod_uid: &str, container_name: &str) -> v1::Conta
     }
 }
 
+/// The container a resize acts on: the newest RUNNING instance. Exited
+/// instances of the same pod UID and container name (restarts) are never a
+/// target; updating one would be accepted by the runtime and leave the live
+/// container untouched.
+pub fn select_resize_target(containers: Vec<v1::Container>) -> Option<v1::Container> {
+    let running = v1::ContainerState::ContainerRunning as i32;
+    containers
+        .into_iter()
+        .filter(|c| c.state == running)
+        .max_by_key(|c| c.created_at)
+}
+
 /// True if the prior status shows a container that actually ran at least once
 /// (as opposed to a pre-start `Waiting`/`PodInitializing` placeholder). Mirrors
 /// upstream's `containerStatus != nil` guard — its runtime-derived `podStatus`
@@ -3371,17 +3383,30 @@ impl CriContainerRuntime {
         &self,
         pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> Result<()> {
         let Some(resources) = translate::linux_resources(container) else {
             return Ok(());
         };
+        // The exact container of the kubelet's runtime status
+        // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).
+        if let Some(id) = container_id {
+            let mut cri = self.cri.clone();
+            cri.update_container_resources(id, resources).await?;
+            return Ok(());
+        }
         let container_name = container.name.as_str();
         let mut cri = self.cri.clone();
         let filter = resize_container_filter(pod_uid, container_name);
         // A miss used to `return Ok(())`, so a resize that resolved to no
         // container reported success and the caller logged "Updated container
         // ... (resize)" over a no-op. Surface it instead.
-        let Some(running) = cri.list_containers(Some(filter)).await?.into_iter().next() else {
+        // Several instances share a pod UID and container name after
+        // restarts; upstream resizes the exact container of the runtime
+        // status (`kubeContainerStatus.ID`, kuberuntime_manager.go
+        // doPodResizeAction), the newest one that is running.
+        let found = cri.list_containers(Some(filter)).await?;
+        let Some(running) = select_resize_target(found) else {
             return Err(CriRuntimeError::ResizeTargetNotFound {
                 pod_uid: pod_uid.to_string(),
                 container: container_name.to_string(),
@@ -3390,6 +3415,34 @@ impl CriContainerRuntime {
         cri.update_container_resources(&running.id, resources)
             .await?;
         Ok(())
+    }
+
+    /// `PodCPUAndMemoryStats` memory half: `memory.usageBytes` per container
+    /// name of the pod, from the runtime's container stats.
+    pub async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        let Some(sandbox_id) = self.sandbox_id_for_pod(pod).await? else {
+            return Ok(Default::default());
+        };
+        let filter = v1::ContainerStatsFilter {
+            pod_sandbox_id: sandbox_id,
+            ..Default::default()
+        };
+        let mut cri = self.cri.clone();
+        let mut out = std::collections::HashMap::new();
+        for s in cri.list_container_stats(Some(filter)).await? {
+            let name = s
+                .attributes
+                .as_ref()
+                .and_then(|a| a.metadata.as_ref().map(|m| m.name.clone()))
+                .unwrap_or_default();
+            if let Some(usage) = s.memory.and_then(|m| m.usage_bytes.map(|v| v.value)) {
+                out.insert(name, usage);
+            }
+        }
+        Ok(out)
     }
 
     /// Per-container CPU/memory usage for the given pods, keyed by pod name.
@@ -4029,6 +4082,29 @@ pub fn create_sub_path_dirs(
                 );
             }
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
+    async fn update_container_resources(
+        &self,
+        pod_uid: &str,
+        container: &Container,
+        container_id: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        CriContainerRuntime::update_container_resources(self, pod_uid, container, container_id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> std::result::Result<std::collections::HashMap<String, u64>, String> {
+        CriContainerRuntime::container_memory_usage(self, pod)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

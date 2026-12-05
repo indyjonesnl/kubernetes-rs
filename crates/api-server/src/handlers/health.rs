@@ -265,6 +265,15 @@ pub async fn metrics(State(state): State<Arc<ApiServerState>>) -> String {
     state.metrics.gather()
 }
 
+/// `DELETE /metrics` (only routed with `--profiling`): upstream
+/// `routes.MetricsWithReset` -> `metrics.HandlerWithReset`
+/// (component-base/metrics/http.go:77-87) resets every resettable metric and
+/// answers `metrics reset\n`.
+pub async fn metrics_reset(State(state): State<Arc<ApiServerState>>) -> &'static str {
+    state.metrics.reset();
+    "metrics reset\n"
+}
+
 /// CPU profiling endpoint - returns pprof CPU profile
 /// This endpoint captures CPU profiling data for performance analysis
 #[cfg(feature = "pprof")]

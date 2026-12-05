@@ -2,9 +2,10 @@
 //! compatibility (#3908 / #1882).
 //!
 //! Policy for flags whose feature is not implemented:
-//! - security-relevant and would change what the operator thinks is enforced
-//!   (`--encryption-provider-config`): refuse to start, never silently store
-//!   plaintext;
+//! - security-relevant and would change what the operator thinks is enforced:
+//!   refuse to start rather than run without it (`--encryption-provider-config`
+//!   is enforced by the storage layer; the etcd backend refuses it, never
+//!   silently storing plaintext);
 //! - everything else: accept and log a WARN naming the flag.
 //!   `--tls-min-version`, `--tls-cipher-suites` and `--anonymous-auth` are
 //!   enforced.
@@ -31,8 +32,9 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub secure_port: Option<u16>,
 
-    /// `--encryption-provider-config` (etcd.go:186). Encryption at rest is
-    /// not implemented, so a value is a startup error.
+    /// `--encryption-provider-config` (etcd.go:186). Loaded by
+    /// `encryption_config` and applied by the SQLite/Redis storage backends;
+    /// the etcd backend refuses it at startup.
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
 
@@ -120,11 +122,15 @@ pub struct UpstreamCompatArgs {
     #[arg(long, value_delimiter = ',')]
     pub strict_transport_security_directives: Vec<String>,
 
-    /// `--profiling` (feature.go:54). No pprof handlers are served.
+    /// `--profiling` (feature.go:54). Default upstream is
+    /// `EnableProfiling: true` (config.go:440). Installs `/debug/pprof` and
+    /// `/debug/flags`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
-    /// `--contention-profiling` (feature.go). Accepted, ignored.
+    /// `--contention-profiling` (feature.go:57). Default upstream is
+    /// `false` (no `EnableContentionProfiling` default in NewConfig). Logged
+    /// and otherwise inert (no block profile in Rust).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
 
@@ -160,12 +166,6 @@ impl UpstreamCompatArgs {
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
-        }
-        if let Some(p) = &self.encryption_provider_config {
-            bail!(
-                "--encryption-provider-config={p} is not supported: encryption at rest is not \
-                 implemented, and starting would store Secrets unencrypted"
-            );
         }
         Ok(())
     }
@@ -346,16 +346,20 @@ impl UpstreamCompatArgs {
         }))
     }
 
+    /// `--profiling` (feature.go:54). Default upstream is `true`
+    /// (config.go:440).
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling.unwrap_or(true)
+    }
+
+    /// `--contention-profiling` (feature.go:57). Default upstream is `false`.
+    pub fn contention_profiling_enabled(&self) -> bool {
+        self.contention_profiling.unwrap_or(false)
+    }
+
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
-        let given = [
-            (self.profiling == Some(true), "--profiling"),
-            (
-                self.contention_profiling == Some(true),
-                "--contention-profiling",
-            ),
-            (self.cloud_provider.is_some(), "--cloud-provider"),
-        ];
+        let given = [(self.cloud_provider.is_some(), "--cloud-provider")];
         let out: Vec<String> = given
             .into_iter()
             .filter(|(g, _)| *g)
@@ -728,14 +732,17 @@ mod tests {
     }
 
     #[test]
-    fn encryption_provider_config_is_a_startup_error() {
+    fn encryption_provider_config_is_accepted() {
         let a = Args::try_parse_from([
             "kube-apiserver",
             "--encryption-provider-config=/etc/kubernetes/enc.yaml",
         ])
         .unwrap();
-        let e = a.upstream.validate().unwrap_err().to_string();
-        assert!(e.contains("encryption at rest is not implemented"), "{e}");
+        a.upstream.validate().unwrap();
+        assert_eq!(
+            a.upstream.encryption_provider_config.as_deref(),
+            Some("/etc/kubernetes/enc.yaml")
+        );
     }
 
     #[test]

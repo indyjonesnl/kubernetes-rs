@@ -1019,13 +1019,16 @@ pub async fn validate_service_account_claims(
     };
 
     let kube = claims.kubernetes.as_ref();
-    let namespace = kube
-        .map(|k| k.namespace.clone())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| claims.namespace.clone());
+    // A token with the `kubernetes.io` private claims is looked up by exactly
+    // those (claims.go:144-263): an empty namespace or name is a NotFound, not
+    // a reason to skip the lookup.
+    let namespace = match kube {
+        Some(k) => k.namespace.clone(),
+        None => claims.namespace.clone(),
+    };
     let (sa_name, sa_uid) = match kube {
-        Some(k) if !k.svcacct.name.is_empty() => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
-        _ => (
+        Some(k) => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
+        None => (
             claims
                 .sub
                 .strip_prefix("system:serviceaccount:")
@@ -1035,7 +1038,7 @@ pub async fn validate_service_account_claims(
             claims.uid.clone(),
         ),
     };
-    if sa_name.is_empty() || namespace.is_empty() {
+    if kube.is_none() && (sa_name.is_empty() || namespace.is_empty()) {
         // not a service-account-shaped token; nothing to look up
         return Ok(());
     }

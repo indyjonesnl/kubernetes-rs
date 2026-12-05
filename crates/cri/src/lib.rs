@@ -34,6 +34,23 @@ pub mod v1 {
     tonic::include_proto!("runtime.v1");
 }
 
+/// `AuthConfig` fields marked `[debug_redact = true]` upstream (api.proto:1624-1631).
+/// prost cannot honour that option, so `Debug` is written by hand (build.rs skips
+/// the derive): a `{:?}` or tracing field of a `PullImageRequest` must not leak
+/// registry credentials.
+impl std::fmt::Debug for v1::AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("auth", &"[REDACTED]")
+            .field("server_address", &self.server_address)
+            .field("identity_token", &"[REDACTED]")
+            .field("registry_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 use v1::image_service_client::ImageServiceClient;
 use v1::runtime_service_client::RuntimeServiceClient;
 
@@ -819,6 +836,90 @@ impl CriClient {
         Ok(resp.into_inner().url)
     }
 
+    /// `PodSandboxStats` (cri-client remote_runtime.go:749-775).
+    pub async fn pod_sandbox_stats(
+        &mut self,
+        pod_sandbox_id: &str,
+    ) -> Result<Option<v1::PodSandboxStats>> {
+        let request = v1::PodSandboxStatsRequest {
+            pod_sandbox_id: pod_sandbox_id.to_string(),
+        };
+        let resp = self
+            .runtime
+            .pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "PodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `ListPodSandboxStats` (remote_runtime.go:777-795).
+    pub async fn list_pod_sandbox_stats(
+        &mut self,
+        filter: Option<v1::PodSandboxStatsFilter>,
+    ) -> Result<Vec<v1::PodSandboxStats>> {
+        let request = v1::ListPodSandboxStatsRequest { filter };
+        let resp = self
+            .runtime
+            .list_pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `UpdatePodSandboxResources` (remote_runtime.go:625-648).
+    pub async fn update_pod_sandbox_resources(
+        &mut self,
+        request: v1::UpdatePodSandboxResourcesRequest,
+    ) -> Result<v1::UpdatePodSandboxResourcesResponse> {
+        let resp = self
+            .runtime
+            .update_pod_sandbox_resources(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "UpdatePodSandboxResources",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner())
+    }
+
+    /// `ListMetricDescriptors` (remote_runtime.go:~730), under `r.timeout`.
+    pub async fn list_metric_descriptors(&mut self) -> Result<Vec<v1::MetricDescriptor>> {
+        let resp = self
+            .runtime
+            .list_metric_descriptors(with_deadline(
+                v1::ListMetricDescriptorsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListMetricDescriptors",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().descriptors)
+    }
+
+    /// `ListPodSandboxMetrics` (remote_runtime.go:~905), under `r.timeout`.
+    pub async fn list_pod_sandbox_metrics(&mut self) -> Result<Vec<v1::PodSandboxMetrics>> {
+        let resp = self
+            .runtime
+            .list_pod_sandbox_metrics(with_deadline(
+                v1::ListPodSandboxMetricsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxMetrics",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().pod_metrics)
+    }
+
     /// Prepare a `port-forward` session to a sandbox, returning its URL.
     pub async fn port_forward(&mut self, pod_sandbox_id: &str, ports: &[i32]) -> Result<String> {
         let request = v1::PortForwardRequest {
@@ -919,6 +1020,29 @@ mod tests {
         assert!(empty.annotations.is_empty());
     }
 
+    /// `debug_redact`: a `PullImageRequest` formatted with `{:?}` carries no
+    /// credential (api.proto:1624-1631).
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let req = v1::PullImageRequest {
+            auth: Some(v1::AuthConfig {
+                username: "alice".into(),
+                password: "hunter2".into(),
+                auth: "YWxpY2U6aHVudGVyMg==".into(),
+                server_address: "registry.example.com".into(),
+                identity_token: "idtok-secret".into(),
+                registry_token: "regtok-secret".into(),
+            }),
+            ..Default::default()
+        };
+        let s = format!("{req:?}");
+        for secret in ["hunter2", "YWxpY2U6", "idtok-secret", "regtok-secret"] {
+            assert!(!s.contains(secret), "{secret} leaked in {s}");
+        }
+        assert!(s.contains("alice") && s.contains("registry.example.com"));
+        assert!(s.contains("[REDACTED]"));
+    }
+
     #[test]
     fn strips_unix_scheme() {
         assert_eq!(
@@ -994,6 +1118,47 @@ mod tests {
             }
             other => panic!("expected deadline exceeded, got {other}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The thin wrappers go through `with_deadline` and map a runtime error to
+    /// `CriError::Rpc` naming the RPC (the fake leaves these `UNIMPLEMENTED`).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn thin_wrappers_map_errors() {
+        let dir = std::env::temp_dir().join(format!("cri-thin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut c = CriClient::connect(&sock).await.unwrap();
+        fn rpc<T>(r: Result<T>) -> &'static str {
+            match r {
+                Err(CriError::Rpc { rpc, source }) => {
+                    assert_eq!(source.code(), tonic::Code::Unimplemented);
+                    rpc
+                }
+                _ => panic!("expected an Rpc error"),
+            }
+        }
+        assert_eq!(rpc(c.pod_sandbox_stats("x").await), "PodSandboxStats");
+        assert_eq!(
+            rpc(c.list_pod_sandbox_stats(None).await),
+            "ListPodSandboxStats"
+        );
+        assert_eq!(
+            rpc(c.update_pod_sandbox_resources(Default::default()).await),
+            "UpdatePodSandboxResources"
+        );
+        assert_eq!(
+            rpc(c.list_metric_descriptors().await),
+            "ListMetricDescriptors"
+        );
+        assert_eq!(
+            rpc(c.list_pod_sandbox_metrics().await),
+            "ListPodSandboxMetrics"
+        );
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

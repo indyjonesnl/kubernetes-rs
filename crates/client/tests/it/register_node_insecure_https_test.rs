@@ -141,6 +141,7 @@ async fn from_config_honours_insecure_skip_tls_verify() {
         client_cert_pem: None,
         client_key_pem: None,
         insecure_skip_tls_verify: true,
+        bearer_token_file: None,
     };
     let client = Arc::new(ApiClient::from_config(&cfg).expect("build client from config"));
 
@@ -165,6 +166,7 @@ async fn from_config_verifies_by_default() {
         client_cert_pem: None,
         client_key_pem: None,
         insecure_skip_tls_verify: false,
+        bearer_token_file: None,
     };
     let client = Arc::new(ApiClient::from_config(&cfg).expect("build client from config"));
 

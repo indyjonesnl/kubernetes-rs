@@ -304,7 +304,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pdbs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pdbs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("policy", "v1", "PodDisruptionBudget"),
+    )?;
 
     let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
     list.metadata.resource_version = Some(
@@ -373,7 +377,11 @@ pub async fn list_all(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pdbs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pdbs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("policy", "v1", "PodDisruptionBudget"),
+    )?;
 
     let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
     list.metadata.resource_version = Some(

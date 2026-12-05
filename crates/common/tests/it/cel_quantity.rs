@@ -1,4 +1,4 @@
-//! `kubernetes.quantity` (cel_quantity.rs), evaluated through the public CEL
+//! `kubernetes.quantity` (cel_k8s_libs.rs), evaluated through the public CEL
 //! entry points. Ported from `TestQuantity` in upstream
 //! `library/quantity_test.go`.
 
@@ -90,12 +90,42 @@ fn conversions() {
         eval(r#"quantity("50.703k").asApproximateFloat()"#).unwrap(),
         Value::Float(50703.0)
     );
-    int(r#"quantity("-3").sign()"#, -1);
-    int(r#"quantity("0").sign()"#, 0);
-    int(r#"quantity("2Gi").sign()"#, 1);
+    int(r#"sign(quantity("-3"))"#, -1);
+    int(r#"sign(quantity("0"))"#, 0);
+    int(r#"sign(quantity("-1"))"#, -1);
+    int(r#"sign(quantity("2Gi"))"#, 1);
 }
 
 #[test]
 fn wrong_receiver_is_an_error() {
     assert!(eval(r#"quantity("1").add("x")"#).is_err());
+}
+
+/// `int64Amount.AsInt64` (amount.go:78-88) rejects a negative scale, so a
+/// whole value parsed with milli scale is not an integer, while `50k` is.
+#[test]
+fn integer_conversion_follows_int64_amount_representation() {
+    f(r#"quantity("2000m").isInteger()"#);
+    let err = eval(r#"quantity("2000m").asInteger()"#);
+    assert!(err.unwrap_err().contains("cannot convert value to integer"));
+    t(r#"quantity("50k").isInteger()"#);
+    t(r#"quantity("50000000G").isInteger()"#);
+    int(r#"quantity("50k").sub(20000).asInteger()"#, 30000);
+}
+
+/// `quantityAddInt`/`quantitySubInt` convert the int operand with
+/// `resource.NewQuantity(n, resource.DecimalExponent)`; the receiver's format
+/// wins unless it is zero (`Quantity.Add`).
+#[test]
+fn int_operand_arithmetic() {
+    t(r#"quantity("1").add(1) == quantity("2")"#);
+    t(r#"quantity("1").sub(1) == quantity("0")"#);
+    int(r#"quantity("1").add(1).asInteger()"#, 2);
+    int(r#"sign(quantity("1").sub(1))"#, 0);
+    t(r#"quantity("1Ki").add(1) == quantity("1025")"#);
+}
+
+#[test]
+fn sign_is_global_only() {
+    assert!(eval(r#"quantity("1").sign()"#).is_err());
 }

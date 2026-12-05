@@ -765,9 +765,13 @@ async fn token_review_rejects_invalid_token() {
         body["status"]["authenticated"], false,
         "invalid token must NOT authenticate: {body}"
     );
-    assert!(
-        body["status"]["error"].as_str().is_some(),
-        "TokenReviewStatus.error must be set for failed auth: {body}"
+    // `Status.Error = err.Error()` (pkg/registry/authentication/tokenreview/
+    // storage.go:88-93); a token no authenticator claims is `(nil, false,
+    // nil)`, and the bearer-token request authenticator in front of them
+    // reports `invalidToken` (request/bearertoken/bearertoken.go:70-73).
+    assert_eq!(
+        body["status"]["error"], "invalid bearer token",
+        "an unclaimed token carries the bearer-token authenticator's error: {body}"
     );
 }
 

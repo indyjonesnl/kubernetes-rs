@@ -518,6 +518,7 @@ where
         params,
         None,
         None,
+        false,
     )
     .await
 }
@@ -550,6 +551,37 @@ where
         params,
         Some(converter),
         bookmark_gvk,
+        false,
+    )
+    .await
+}
+
+/// A custom resource watch: field labels are matched by JSON path (see
+/// [`WatchFieldSelector::resolve_for`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_namespaced_custom<T>(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    namespace: String,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: WatchObjectConverter,
+    bookmark_gvk: Option<(String, String)>,
+) -> Result<Response>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
+{
+    watch_namespaced_inner::<T>(
+        state,
+        auth_ctx,
+        namespace,
+        resource_type,
+        api_group,
+        params,
+        Some(converter),
+        bookmark_gvk,
+        true,
     )
     .await
 }
@@ -564,6 +596,7 @@ async fn watch_namespaced_inner<T>(
     params: WatchParams,
     converter: Option<WatchObjectConverter>,
     bookmark_gvk: Option<(String, String)>,
+    custom: bool,
 ) -> Result<Response>
 where
     T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
@@ -611,8 +644,15 @@ where
     let timeout_duration = Some(Duration::from_secs(
         params.timeout_seconds.unwrap_or(600).min(600),
     ));
+    let resolved_fs = WatchFieldSelector::resolve_for(
+        params.field_selector.as_deref(),
+        api_group,
+        resource_type,
+        custom,
+    )?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
     let requested_rv = params.resource_version.clone();
     let (bookmark_kind, bookmark_api_version) =
         bookmark_gvk.unwrap_or_else(|| resource_type_to_kind_and_version(resource_type, api_group));
@@ -621,11 +661,7 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -954,7 +990,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -1094,6 +1130,7 @@ where
         params,
         None,
         None,
+        false,
     )
     .await
 }
@@ -1123,6 +1160,35 @@ where
         params,
         Some(converter),
         bookmark_gvk,
+        false,
+    )
+    .await
+}
+
+/// A custom resource watch: field labels are matched by JSON path (see
+/// [`WatchFieldSelector::resolve_for`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_cluster_scoped_custom<T>(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: WatchObjectConverter,
+    bookmark_gvk: Option<(String, String)>,
+) -> Result<Response>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
+{
+    watch_cluster_scoped_inner::<T>(
+        state,
+        auth_ctx,
+        resource_type,
+        api_group,
+        params,
+        Some(converter),
+        bookmark_gvk,
+        true,
     )
     .await
 }
@@ -1136,6 +1202,7 @@ async fn watch_cluster_scoped_inner<T>(
     params: WatchParams,
     converter: Option<WatchObjectConverter>,
     bookmark_gvk: Option<(String, String)>,
+    custom: bool,
 ) -> Result<Response>
 where
     T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
@@ -1185,8 +1252,15 @@ where
     let timeout_duration = Some(Duration::from_secs(
         params.timeout_seconds.unwrap_or(600).min(600),
     ));
+    let resolved_fs = WatchFieldSelector::resolve_for(
+        params.field_selector.as_deref(),
+        api_group,
+        resource_type,
+        custom,
+    )?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
     let requested_rv = params.resource_version.clone();
     let (bookmark_kind, bookmark_api_version) =
         bookmark_gvk.unwrap_or_else(|| resource_type_to_kind_and_version(resource_type, api_group));
@@ -1195,11 +1269,7 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -1524,7 +1594,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -1765,18 +1835,73 @@ fn split_label_requirements(selector: &str) -> Vec<&str> {
 /// version silently passed any non-metadata field, so watch streams ignored CR
 /// field selectors entirely (conformance: CustomResourceFieldSelectors watch).
 /// Mirrors the LIST path (`handlers::filtering::apply_field_selector`).
-fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<String>) -> bool {
-    let selector = match selector {
-        Some(s) if !s.is_empty() => s,
-        _ => return true,
-    };
-    let parsed = match kubernetes_rs_common::field_selector::FieldSelector::parse(selector) {
-        Ok(p) => p,
-        Err(_) => return true, // unparseable selector: don't drop events
+fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<WatchFieldSelector>) -> bool {
+    let Some(selector) = selector else {
+        return true;
     };
     match serde_json::to_value(object) {
-        Ok(value) => parsed.matches(&value),
+        Ok(value) if selector.by_path => selector.selector.matches(&value),
+        Ok(value) => crate::handlers::filtering::field_selector_matches(
+            &selector.selector,
+            selector.rt,
+            &value,
+        ),
         Err(_) => true,
+    }
+}
+
+/// A watch's `fieldSelector`, resolved once at request start the way upstream
+/// does before opening the watch (`endpoints/handlers/get.go:212-224`): parsed,
+/// every label run through `Scheme.ConvertFieldLabel` (an unsupported one is a
+/// 400 before anything streams; aliases like `spec.host` are resolved) and
+/// then evaluated against the kind's `ToSelectableFields` set.
+#[derive(Clone, Debug)]
+pub struct WatchFieldSelector {
+    rt: kubernetes_rs_common::field_label::ResourceType,
+    selector: kubernetes_rs_common::field_selector::FieldSelector,
+    by_path: bool,
+}
+
+impl WatchFieldSelector {
+    /// `None` when there is nothing to filter on.
+    pub fn resolve(raw: Option<&str>, api_group: &str, resource: &str) -> Result<Option<Self>> {
+        Self::resolve_for(raw, api_group, resource, false)
+    }
+
+    /// `custom` is a custom resource: no registry strategy, so its labels were
+    /// validated against the CRD's `selectableFields` (`custom_resource.rs`)
+    /// and are matched by JSON path.
+    pub fn resolve_for(
+        raw: Option<&str>,
+        api_group: &str,
+        resource: &str,
+        custom: bool,
+    ) -> Result<Option<Self>> {
+        let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if custom {
+            let selector = kubernetes_rs_common::field_selector::FieldSelector::parse(raw)
+                .map_err(|e| Error::BadRequest(format!("Invalid field selector: {e}")))?;
+            return Ok((!selector.is_empty()).then_some(Self {
+                rt: kubernetes_rs_common::field_label::ResourceType::new("", "", ""),
+                selector,
+                by_path: true,
+            }));
+        }
+        let rt = kubernetes_rs_common::field_label::resource_type_for(api_group, resource);
+        let selector = crate::handlers::filtering::parse_field_selector(raw, rt)?;
+        Ok((!selector.is_empty()).then_some(Self {
+            rt,
+            selector,
+            by_path: false,
+        }))
+    }
+}
+
+impl std::fmt::Display for WatchFieldSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.selector, f)
     }
 }
 
@@ -1788,7 +1913,7 @@ fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<String>) -
 pub fn watch_added_matches<T: Serialize + HasMetadata>(
     object: &T,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> bool {
     let matches = matches_label_selector(object.metadata(), label_selector)
@@ -1825,7 +1950,7 @@ pub fn watch_added_matches<T: Serialize + HasMetadata>(
 pub fn watch_modified_event_type<T: Serialize + HasMetadata>(
     object: &T,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> Option<WatchEventType> {
     let has_selector = label_selector.is_some() || field_selector.is_some();
@@ -1910,11 +2035,11 @@ fn json_watch_event(
     event_type: &'static str,
     value: serde_json::Value,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> Option<(&'static str, serde_json::Value)> {
     let unfiltered = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
-    if unfiltered(label_selector) && unfiltered(field_selector) {
+    if unfiltered(label_selector) && field_selector.is_none() {
         return Some((event_type, value));
     }
     let meta = value
@@ -3170,15 +3295,14 @@ pub async fn watch_cluster_scoped_json(
     // cache ring, which is critical for CRD Established condition delivery —
     // the Go informer ignores a duplicate ADDED but processes a MODIFIED.
     let requested_rv = params.resource_version.clone();
+    let resolved_fs =
+        WatchFieldSelector::resolve(params.field_selector.as_deref(), api_group, resource_type)?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let watch_stream = match open_watch_stream(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -3216,7 +3340,7 @@ pub async fn watch_cluster_scoped_json(
     };
 
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
 
     tokio::spawn(async move {
         let mut latest_resource_version: Option<String> = Some(current_rev_str);
@@ -3319,7 +3443,7 @@ pub async fn watch_cluster_scoped_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;
@@ -3415,15 +3539,14 @@ pub async fn watch_namespaced_json(
 
     let prefix = build_prefix(resource_type, Some(&namespace));
     let requested_rv = params.resource_version.clone();
+    let resolved_fs =
+        WatchFieldSelector::resolve(params.field_selector.as_deref(), api_group, resource_type)?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let watch_stream = match open_watch_stream(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -3461,7 +3584,7 @@ pub async fn watch_namespaced_json(
     };
 
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
 
     tokio::spawn(async move {
         let mut latest_resource_version: Option<String> = Some(current_rev_str);
@@ -3564,7 +3687,7 @@ pub async fn watch_namespaced_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;

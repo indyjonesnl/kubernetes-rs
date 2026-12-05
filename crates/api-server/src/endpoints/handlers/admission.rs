@@ -1791,4 +1791,7 @@ fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effect
     if !fx.audit_annotations.is_empty() {
         crate::audit::add_audit_annotations(&fx.audit_annotations);
     }
+    if !fx.request_level_annotations.is_empty() {
+        crate::audit::add_audit_annotations_at_request_level(&fx.request_level_annotations);
+    }
 }

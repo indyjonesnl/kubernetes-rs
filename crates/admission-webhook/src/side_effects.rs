@@ -21,6 +21,10 @@ pub struct SideEffects {
     pub warnings: Vec<String>,
     /// `(<webhook name>/<key>, value)` from `response.AuditAnnotations`.
     pub audit_annotations: Vec<(String, String)>,
+    /// Annotations that are only kept at audit level Request or above
+    /// (`AddAnnotationWithLevel(key, value, auditinternal.LevelRequest)`, the
+    /// mutating `patch.webhook.admission.k8s.io/...` annotation).
+    pub request_level_annotations: Vec<(String, String)>,
 }
 
 tokio::task_local! {
@@ -42,6 +46,17 @@ pub async fn collect<F: Future>(fut: F) -> (F::Output, SideEffects) {
 /// `warning.AddWarning(ctx, "", w)`.
 pub(crate) fn add_warning(warning: &str) {
     let _ = COLLECTOR.try_with(|c| c.borrow_mut().warnings.push(warning.to_string()));
+}
+
+/// `attr.AddAnnotationWithLevel(key, value, LevelRequest)`.
+pub(crate) fn add_request_level_annotation(key: String, value: String) {
+    let _ = COLLECTOR.try_with(|c| c.borrow_mut().request_level_annotations.push((key, value)));
+}
+
+/// `attr.AddAnnotation(key, value)` with a key built by the dispatcher
+/// (the `failed-open.*` annotations).
+pub(crate) fn add_raw_audit_annotation(key: String, value: String) {
+    let _ = COLLECTOR.try_with(|c| c.borrow_mut().audit_annotations.push((key, value)));
 }
 
 /// `attr.AddAnnotation(webhookName + "/" + key, value)`.

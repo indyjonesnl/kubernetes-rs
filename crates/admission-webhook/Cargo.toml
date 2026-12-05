@@ -13,7 +13,8 @@ path = "src/lib.rs"
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-discovery = { path = "../discovery" }
-serde_json.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tracing.workspace = true
 tokio.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

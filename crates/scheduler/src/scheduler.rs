@@ -701,7 +701,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                     crate::debugger::dump_all(
                         &this.cache,
-                        nodes.as_deref().unwrap_or_default(),
+                        nodes.as_deref().ok(),
                         |n| q.nominated_pods_for_node(n),
                         &pending,
                         &summary,

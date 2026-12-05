@@ -148,6 +148,18 @@ pub fn print_pod(p: &Pod) -> String {
 /// `podQueue.NominatedPodsForNode(name)`; `node` is the node object, `None`
 /// when the cache still holds pods for a node that is gone (`Deleted`).
 pub fn print_node_info(name: &str, node: Option<&Node>, pods: &[Pod], nominated: &[Pod]) -> String {
+    node_info_text(name, node, &node.is_none().to_string(), pods, nominated)
+}
+
+/// [`print_node_info`] with the `Deleted:` value spelled out, for a caller
+/// that cannot tell whether the node still exists.
+fn node_info_text(
+    name: &str,
+    node: Option<&Node>,
+    deleted: &str,
+    pods: &[Pod],
+    nominated: &[Pod],
+) -> String {
     use kubernetes_rs_common::quota::{add, pod_requests, ResourceList};
     let requested = pods
         .iter()
@@ -157,8 +169,7 @@ pub fn print_node_info(name: &str, node: Option<&Node>, pods: &[Pod], nominated:
         .and_then(|s| s.allocatable.as_ref())
         .map(|a| a.iter().collect::<BTreeMap<_, _>>());
     let mut s = format!(
-        "Node name: {name}\nDeleted: {}\nRequested Resources: {requested:?}\nAllocatable Resources:{allocatable:?}\nScheduled Pods(number: {}):\n",
-        node.is_none(),
+        "Node name: {name}\nDeleted: {deleted}\nRequested Resources: {requested:?}\nAllocatable Resources:{allocatable:?}\nScheduled Pods(number: {}):\n",
         pods.len()
     );
     for p in pods {
@@ -173,21 +184,44 @@ pub fn print_node_info(name: &str, node: Option<&Node>, pods: &[Pod], nominated:
     s
 }
 
+/// `dumpNodes` (dumper.go:70-87), one entry per cached node. Upstream reads
+/// `Node() == nil` off the cache's own `NodeInfo`; here the node comes from the
+/// lister, so `nodes` is `None` when listing failed and a node's existence is
+/// unknown: it is then reported as such, not as deleted.
+pub fn dump_nodes(
+    cache: &SchedulerCache,
+    nodes: Option<&[Node]>,
+    nominated_for_node: impl Fn(&str) -> Vec<Pod>,
+) -> Vec<String> {
+    dump_cache(cache)
+        .iter()
+        .map(|(name, pods)| match nodes {
+            Some(nodes) => print_node_info(
+                name,
+                nodes.iter().find(|n| &n.metadata.name == name),
+                pods,
+                &nominated_for_node(name),
+            ),
+            None => node_info_text(
+                name,
+                None,
+                "unknown (node list unavailable)",
+                pods,
+                &nominated_for_node(name),
+            ),
+        })
+        .collect()
+}
+
 /// `DumpAll` (dumper.go:40-67): nodes then the scheduling queue, to the log.
 pub fn dump_all(
     cache: &SchedulerCache,
-    nodes: &[Node],
+    nodes: Option<&[Node]>,
     nominated_for_node: impl Fn(&str) -> Vec<Pod>,
     pending: &[Pod],
     summary: &str,
 ) {
-    let dumped: Vec<String> = dump_cache(cache)
-        .iter()
-        .map(|(name, pods)| {
-            let node = nodes.iter().find(|n| &n.metadata.name == name);
-            print_node_info(name, node, pods, &nominated_for_node(name))
-        })
-        .collect();
+    let dumped = dump_nodes(cache, nodes, nominated_for_node);
     tracing::info!(nodes = %dumped.join("\n\n"), "Dump of cached NodeInfo");
     let pod_data: String = pending.iter().map(print_pod).collect();
     tracing::info!(summary, pods = %pod_data, "Dump of scheduling queue");

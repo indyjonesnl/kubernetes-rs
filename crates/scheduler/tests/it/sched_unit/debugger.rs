@@ -83,3 +83,23 @@ async fn compare_signal_wakes_the_listener_each_time() {
         assert_eq!(got.unwrap(), Some(()));
     }
 }
+
+// A failed node listing says nothing about whether a node exists: the dump must
+// not claim every cached node was deleted (upstream reads `Node() == nil` off
+// the cache itself, dumper.go:70-87).
+#[test]
+fn a_failed_node_listing_does_not_report_nodes_as_deleted() {
+    let cache = SchedulerCache::default();
+    cache.add_pod(&pod("a", "n1", "100m")).unwrap();
+    let none = |_: &str| Vec::new();
+    let unknown = dump_nodes(&cache, None, none).join("\n");
+    assert!(!unknown.contains("Deleted: true"), "{unknown}");
+    assert!(unknown.contains("Deleted: unknown"), "{unknown}");
+    // A successful listing without the node still means deleted.
+    let gone = dump_nodes(&cache, Some(&[]), none).join("\n");
+    assert!(gone.contains("Deleted: true"), "{gone}");
+    let node: Node =
+        serde_json::from_value(serde_json::json!({"metadata": {"name": "n1"}})).unwrap();
+    let live = dump_nodes(&cache, Some(&[node]), none).join("\n");
+    assert!(live.contains("Deleted: false"), "{live}");
+}

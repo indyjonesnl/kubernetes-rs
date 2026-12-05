@@ -681,8 +681,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let _debugger = {
             let this = Arc::clone(&self);
             let q = Arc::clone(&queue);
+            // `signal.Notify(ch, compareSignal)` runs before the goroutine
+            // starts (debugger.go:55-60): register here, so a signal sent right
+            // after startup is never the default (terminating) action.
+            let sig = crate::debugger::CompareSignal::new();
+            if let Err(e) = &sig {
+                tracing::warn!(error = %e, "Cannot register the cache debugger signal");
+            }
             AbortOnDrop(tokio::spawn(async move {
-                let Ok(mut sig) = crate::debugger::CompareSignal::new() else {
+                let Ok(mut sig) = sig else {
                     return;
                 };
                 while sig.recv().await.is_some() {

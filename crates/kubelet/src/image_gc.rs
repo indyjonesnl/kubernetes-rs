@@ -60,9 +60,11 @@ static REGISTER_METRICS: Once = Once::new();
 
 pub fn register_metrics() {
     REGISTER_METRICS.call_once(|| {
-        prometheus::default_registry()
-            .register(Box::new(IMAGE_GARBAGE_COLLECTED_TOTAL.clone()))
-            .expect("image gc counter registered once");
+        kubernetes_rs_common::observability::register_vec(
+            prometheus::default_registry(),
+            &*IMAGE_GARBAGE_COLLECTED_TOTAL,
+        )
+        .expect("image gc counter registered once");
     });
 }
 

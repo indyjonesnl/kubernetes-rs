@@ -166,7 +166,7 @@ fn map_selector_string(m: Option<&Value>) -> String {
     pairs.join(",")
 }
 
-fn node_name(p: &Value) -> &str {
+pub(crate) fn node_name(p: &Value) -> &str {
     p.pointer("/spec/nodeName")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -179,24 +179,24 @@ fn ready_condition(p: &Value) -> Option<&Value> {
         .find(|c| c.get("type").and_then(Value::as_str) == Some("Ready"))
 }
 
-fn is_ready(p: &Value) -> bool {
+pub(crate) fn is_ready(p: &Value) -> bool {
     ready_condition(p).and_then(|c| c.get("status").and_then(Value::as_str)) == Some("True")
 }
 
-fn ts(v: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn ts(v: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
     v.and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|t| t.with_timezone(&chrono::Utc))
 }
 
-fn ready_time(p: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn ready_time(p: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
     if !is_ready(p) {
         return None;
     }
     ts(ready_condition(p).and_then(|c| c.get("lastTransitionTime")))
 }
 
-fn max_restarts(p: &Value) -> (i64, i64) {
+pub(crate) fn max_restarts(p: &Value) -> (i64, i64) {
     let count = |c: &Value| c.get("restartCount").and_then(Value::as_i64).unwrap_or(0);
     let regular = p
         .pointer("/status/containerStatuses")
@@ -232,7 +232,7 @@ fn max_restarts(p: &Value) -> (i64, i64) {
 }
 
 /// `afterOrZero`: t1 is after t2; a zero time counts as after a non-zero one.
-fn after_or_zero(
+pub(crate) fn after_or_zero(
     t1: Option<chrono::DateTime<chrono::Utc>>,
     t2: Option<chrono::DateTime<chrono::Utc>>,
 ) -> bool {
@@ -306,7 +306,7 @@ pub fn sort_active_pods_reverse(pods: &mut [Value]) {
 }
 
 /// `AllContainerNames`.
-fn all_container_names(pod: &Value) -> String {
+pub(crate) fn all_container_names(pod: &Value) -> String {
     let names = |ptr: &str, suffix: &str| -> Vec<String> {
         pod.pointer(ptr)
             .and_then(Value::as_array)
@@ -324,7 +324,7 @@ fn all_container_names(pod: &Value) -> String {
     all.join(", ")
 }
 
-fn find_container_by_name(pod: &Value, name: &str) -> bool {
+pub(crate) fn find_container_by_name(pod: &Value, name: &str) -> bool {
     [
         "/spec/containers",
         "/spec/initContainers",
@@ -468,7 +468,7 @@ fn kind_of(obj: &Value) -> String {
 
 /// `GetFirstPod`/`GetPodList`: the best pod matching the selector, waiting
 /// (watch from the list's resourceVersion) for one to appear.
-async fn get_first_pod(
+pub(crate) async fn get_first_pod(
     client: &ApiClient,
     namespace: &str,
     selector: &str,

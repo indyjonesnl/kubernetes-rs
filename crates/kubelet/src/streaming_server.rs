@@ -42,13 +42,16 @@ impl ExecParams {
     ///
     /// Supports repeated `command=` keys (upstream passes each argv element as a
     /// separate `command=` value). Boolean params (`stdin`, `stdout`, `stderr`,
-    /// `tty`) accept `"true"` / `"1"` (case-insensitive); anything else is false.
+    /// `tty`) are true only for the exact value `"1"` (`remotecommand.NewOptions`,
+    /// httpstream.go:52-55); anything else is false.
     pub fn from_query(query: &str) -> Self {
         let mut command = Vec::new();
         let mut stdin = false;
         let mut stdout = false;
         let mut stderr = false;
         let mut tty = false;
+        // First-value-wins per stdin/stdout/stderr/tty (`FormValue`).
+        let mut seen = [false; 4];
 
         for pair in query.split('&') {
             let (key, value) = if let Some(pos) = pair.find('=') {
@@ -72,10 +75,13 @@ impl ExecParams {
                 // Without "input"/"output"/"error", a vanilla api-server's exec
                 // request parses to all-false streams and the CRI rejects it
                 // with "one of stdin, stdout, or stderr must be set".
-                "input" | "stdin" => stdin = is_true(&value),
-                "output" | "stdout" => stdout = is_true(&value),
-                "error" | "stderr" => stderr = is_true(&value),
-                "tty" => tty = is_true(&value),
+                // `remotecommand.NewOptions` (httpstream.go:52-55):
+                // `req.FormValue(param) == "1"` - exactly "1", and the FIRST
+                // value of a repeated key (`FormValue`).
+                "input" | "stdin" => first_one(&mut seen[0], &mut stdin, &value),
+                "output" | "stdout" => first_one(&mut seen[1], &mut stdout, &value),
+                "error" | "stderr" => first_one(&mut seen[2], &mut stderr, &value),
+                "tty" => first_one(&mut seen[3], &mut tty, &value),
                 _ => {}
             }
         }
@@ -86,6 +92,34 @@ impl ExecParams {
             stderr,
             tty,
         }
+    }
+}
+
+impl ExecParams {
+    /// Port of `remotecommandserver.NewOptions`
+    /// (staging/src/k8s.io/kubelet/pkg/cri/streaming/remotecommand/httpstream.go:51-72):
+    /// stderr is dropped under a tty ("Access to exec with tty and stderr is
+    /// not supported, bypassing stderr"), and a request with none of
+    /// stdin/stdout/stderr is rejected. `getExec`/`getAttach`
+    /// (pkg/kubelet/server/server.go:943-989) answer that error with HTTP 400
+    /// before touching the pod or the runtime.
+    pub fn into_options(mut self) -> Result<Self, &'static str> {
+        if self.tty && self.stderr {
+            self.stderr = false;
+        }
+        if !self.stdin && !self.stdout && !self.stderr {
+            return Err("you must specify at least 1 of stdin, stdout, stderr");
+        }
+        Ok(self)
+    }
+}
+
+/// `req.FormValue(name) == "1"` for one option: only the first occurrence of
+/// the key counts and only the exact value "1" is true.
+fn first_one(seen: &mut bool, flag: &mut bool, value: &str) {
+    if !*seen {
+        *seen = true;
+        *flag = value == "1";
     }
 }
 
@@ -359,6 +393,14 @@ async fn exec_proxy(
     params: &ExecParams,
     req: axum::extract::Request,
 ) -> Response {
+    let params = match params.clone().into_options() {
+        Ok(p) => p,
+        Err(msg) => {
+            warn!("exec_proxy: {msg}");
+            return (StatusCode::BAD_REQUEST, msg).into_response();
+        }
+    };
+    let params = &params;
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -446,6 +488,14 @@ async fn attach_proxy(
     params: &ExecParams,
     req: axum::extract::Request,
 ) -> Response {
+    let params = match params.clone().into_options() {
+        Ok(p) => p,
+        Err(msg) => {
+            warn!("attach_proxy: {msg}");
+            return (StatusCode::BAD_REQUEST, msg).into_response();
+        }
+    };
+    let params = &params;
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -1259,5 +1309,70 @@ fn cri_container_gone(
                 Err(_) => false,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod exec_options_tests {
+    use super::*;
+
+    // remotecommand/httpstream_test.go-style NewOptions cases.
+    #[test]
+    fn no_streams_is_rejected() {
+        let e = ExecParams::from_query("command=ls&tty=1")
+            .into_options()
+            .unwrap_err();
+        assert_eq!(e, "you must specify at least 1 of stdin, stdout, stderr");
+        assert!(ExecParams::from_query("").into_options().is_err());
+    }
+
+    #[test]
+    fn tty_drops_stderr() {
+        let o = ExecParams::from_query("output=1&error=1&tty=1")
+            .into_options()
+            .unwrap();
+        assert!(o.stdout && o.tty && !o.stderr);
+    }
+
+    #[test]
+    fn tty_with_only_stderr_is_rejected() {
+        // stderr is bypassed first, leaving no stream (upstream order).
+        assert!(ExecParams::from_query("error=1&tty=1")
+            .into_options()
+            .is_err());
+    }
+
+    /// httpstream.go:52-55: only the exact value "1" enables an option.
+    #[test]
+    fn only_exact_one_enables_an_option() {
+        for q in [
+            "input=true",
+            "input=yes",
+            "input=",
+            "input",
+            "output=TRUE",
+            "error=t",
+        ] {
+            assert!(ExecParams::from_query(q).into_options().is_err(), "{q}");
+        }
+        // tty=true is not a TTY, so stderr stays enabled.
+        let o = ExecParams::from_query("error=1&tty=true")
+            .into_options()
+            .unwrap();
+        assert!(o.stderr && !o.tty);
+    }
+
+    /// `FormValue` returns the first value of a repeated key.
+    #[test]
+    fn first_value_of_a_repeated_key_wins() {
+        let p = ExecParams::from_query("input=0&input=1&output=1");
+        assert!(!p.stdin && p.stdout);
+    }
+
+    #[test]
+    fn any_single_stream_is_accepted() {
+        for q in ["input=1", "output=1", "error=1"] {
+            assert!(ExecParams::from_query(q).into_options().is_ok(), "{q}");
+        }
     }
 }

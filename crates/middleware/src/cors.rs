@@ -86,6 +86,46 @@ impl Cors {
     }
 }
 
+/// `validateCorsAllowedOriginList`
+/// (`pkg/server/options/server_run_options.go:277`): every pattern must be
+/// non-empty, compile, and pin to the start (`^` or `//`) and end (`$` or `:`)
+/// of the host (CVE-2022-1996). Errors are aggregated like
+/// `errors.NewAggregate` (`[a, b]`).
+pub fn validate_cors_allowed_origin_list(list: &[String]) -> Result<(), String> {
+    const HELP: &str = "an origin regular expression that matches the entire host, e.g. ^https://example\\.com(:|$)";
+    let mut errs: Vec<String> = Vec::new();
+    for re in list {
+        if re.is_empty() {
+            errs.push(format!(
+                "empty value in --cors-allowed-origins, help: {HELP}"
+            ));
+            continue;
+        }
+        let r: Result<(), String> = (|| {
+            Regex::new(re).map_err(|e| e.to_string())?;
+            let pin_start = re.contains('^') || re.contains("//");
+            let pin_end = re.contains('$') || re.contains(':');
+            if !pin_start || !pin_end {
+                return Err(
+                    "regular expression does not pin to start/end of host in the origin header"
+                        .to_string(),
+                );
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            errs.push(format!(
+                "--cors-allowed-origins has an invalid regular expression: {e}, help: {HELP}"
+            ));
+        }
+    }
+    match errs.len() {
+        0 => Ok(()),
+        1 => Err(errs.remove(0)),
+        _ => Err(format!("[{}]", errs.join(", "))),
+    }
+}
+
 /// `compileRegexps`.
 pub fn compile_regexps(patterns: &[String]) -> Result<Vec<Regex>, regex::Error> {
     patterns.iter().map(|p| Regex::new(p)).collect()
@@ -116,10 +156,15 @@ pub async fn with_cors(State(cors): State<Arc<Cors>>, req: Request, next: Next) 
         // Dispatch to the next handler.
         next.run(req).await
     };
+    // cors.go sets these BEFORE calling the handler, so a header the handler
+    // sets itself wins: insert only when absent.
     let h = resp.headers_mut();
     let mut set = |name: &'static str, value: &str| {
         if let Ok(v) = HeaderValue::from_str(value) {
-            h.insert(HeaderName::from_static(name), v);
+            let name = HeaderName::from_static(name);
+            if !h.contains_key(&name) {
+                h.insert(name, v);
+            }
         }
     };
     set("access-control-allow-origin", &origin);
@@ -128,4 +173,23 @@ pub async fn with_cors(State(cors): State<Arc<Cors>>, req: Request, next: Next) 
     set("access-control-expose-headers", &cors.expose_headers);
     set("access-control-allow-credentials", &cors.allow_credentials);
     resp
+}
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+    fn v(s: &[&str]) -> Result<(), String> {
+        validate_cors_allowed_origin_list(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+    #[test]
+    fn pins_required() {
+        assert!(v(&["^https://a\\.io$"]).is_ok());
+        assert!(v(&["//a\\.io(:|$)"]).is_ok());
+        assert!(v(&["a\\.io"]).unwrap_err().contains("does not pin"));
+        assert!(v(&["^a\\.io"]).unwrap_err().contains("does not pin"));
+        assert!(v(&["a\\.io$"]).unwrap_err().contains("does not pin"));
+        assert!(v(&[""]).unwrap_err().contains("empty value"));
+        assert!(v(&["(unclosed"]).unwrap_err().contains("invalid regular"));
+        assert!(v(&["x", ""]).unwrap_err().starts_with('['));
+    }
 }

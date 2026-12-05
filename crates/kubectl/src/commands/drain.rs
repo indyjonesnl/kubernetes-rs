@@ -809,10 +809,7 @@ impl<'a> Helper<'a> {
             let page: Value = match self.client.get(&path).await {
                 Ok(v) => v,
                 Err(e) => {
-                    let e = match e {
-                        GetError::NotFound(_) => anyhow!("Resource not found"),
-                        GetError::Other(e) => e,
-                    };
+                    let e = crate::ops::map_get_error(e);
                     // resource.EnhanceListError(err, options, "/v1, Resource=pods")
                     let e = enhance_list_error(
                         e,

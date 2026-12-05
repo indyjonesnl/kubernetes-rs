@@ -193,69 +193,28 @@ pub fn dump_all(
     tracing::info!(summary, pods = %pod_data, "Dump of scheduling queue");
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// `compareSignal` (pkg/scheduler/backend/cache/debugger/signal.go,
+/// signal_windows.go): the signal that triggers the cache compare and dump.
+/// SIGUSR2 on Unix; SIGINT (`os.Interrupt`, Ctrl+C) on Windows.
+pub struct CompareSignal {
+    #[cfg(unix)]
+    inner: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    inner: tokio::signal::windows::CtrlC,
+}
 
-    fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|x| x.to_string()).collect()
+impl CompareSignal {
+    /// Register for the signal (`signal.Notify(ch, compareSignal)`).
+    pub fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let inner = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())?;
+        #[cfg(windows)]
+        let inner = tokio::signal::windows::ctrl_c()?;
+        Ok(Self { inner })
     }
 
-    // comparer_test.go TestCompareNodes / TestComparePods shapes.
-    #[test]
-    fn compare_strings_reports_missed_and_redundant() {
-        let cases = [
-            (s(&["a", "b", "c"]), s(&["a", "b", "c"]), s(&[]), s(&[])),
-            (s(&["a", "b", "c"]), s(&["a", "b"]), s(&["c"]), s(&[])),
-            (s(&["a", "b"]), s(&["a", "b", "c"]), s(&[]), s(&["c"])),
-            (s(&["a", "d"]), s(&["b", "d"]), s(&["a"]), s(&["b"])),
-            (s(&[]), s(&["x"]), s(&[]), s(&["x"])),
-        ];
-        for (actual, cached, m, r) in cases {
-            assert_eq!(compare_strings(actual, cached), (m, r));
-        }
-    }
-
-    fn pod(name: &str, node: &str, cpu: &str) -> Pod {
-        serde_json::from_value(serde_json::json!({
-            "metadata": {"name": name, "namespace": "ns", "uid": format!("u-{name}")},
-            "spec": {"nodeName": node, "containers": [{"name": "c",
-                "resources": {"requests": {"cpu": cpu}}}]}
-        }))
-        .unwrap()
-    }
-
-    // dumper.go:70-87: Deleted, Requested and Allocatable are part of the dump.
-    #[test]
-    fn node_dump_has_deleted_requested_and_allocatable() {
-        let node: Node = serde_json::from_value(serde_json::json!({
-            "metadata": {"name": "n1"},
-            "status": {"allocatable": {"cpu": "4"}}
-        }))
-        .unwrap();
-        let pods = [pod("a", "n1", "100m"), pod("b", "n1", "200m")];
-        let live = print_node_info("n1", Some(&node), &pods, &[]);
-        assert!(live.starts_with("Node name: n1\nDeleted: false\nRequested Resources: "));
-        assert!(
-            live.contains("Allocatable Resources:Some({\"cpu\": \"4\"})"),
-            "{live}"
-        );
-        assert!(live.contains("Scheduled Pods(number: 2):"));
-        assert!(live.contains("mantissa: 300, scale: -3"), "{live}");
-        let gone = print_node_info("n1", None, &pods, &[pods[0].clone()]);
-        assert!(gone.contains("Deleted: true"));
-        assert!(gone.contains("Nominated Pods(number: 1):"));
-    }
-
-    // comparer.go:47-55: a lister error aborts the comparison.
-    #[test]
-    fn a_list_error_is_returned_not_turned_into_redundant_pods() {
-        let cache = SchedulerCache::default();
-        cache.add_pod(&pod("cached", "n1", "1")).unwrap();
-        let err = compare(&Ok(vec![]), &Err("boom".into()), &cache, &[]).unwrap_err();
-        assert_eq!(err, "list pods: boom");
-        let err = compare(&Err("down".into()), &Ok(vec![]), &cache, &[]).unwrap_err();
-        assert_eq!(err, "list nodes: down");
-        assert!(compare(&Ok(vec![]), &Ok(vec![]), &cache, &[]).is_ok());
+    /// The next delivery; `None` when the signal stream is closed.
+    pub async fn recv(&mut self) -> Option<()> {
+        self.inner.recv().await
     }
 }

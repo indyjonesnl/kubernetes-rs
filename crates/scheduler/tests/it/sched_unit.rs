@@ -6,6 +6,7 @@ mod batch;
 mod bind_plugins;
 mod cache;
 mod data_plane;
+mod debugger;
 mod default_preemption;
 mod diagnosis;
 mod framework_runtime;

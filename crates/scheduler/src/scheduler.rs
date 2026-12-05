@@ -682,9 +682,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let this = Arc::clone(&self);
             let q = Arc::clone(&queue);
             AbortOnDrop(tokio::spawn(async move {
-                let Ok(mut sig) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())
-                else {
+                let Ok(mut sig) = crate::debugger::CompareSignal::new() else {
                     return;
                 };
                 while sig.recv().await.is_some() {

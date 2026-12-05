@@ -2803,7 +2803,6 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
- "tokio-tungstenite",
  "tonic",
  "tonic-build",
  "tower 0.4.13",

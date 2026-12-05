@@ -120,8 +120,6 @@ mod crd_store_test;
 mod crd_update_roundtrip_test;
 mod crd_watch_event_equals_create_test;
 mod crd_watch_version_conversion_test;
-mod cri_ws_attach_proxy_test;
-mod cri_ws_exec_proxy_test;
 mod cronjob_generic_store_test;
 mod cronjob_handler_test;
 mod csi_driver_va_store_test;

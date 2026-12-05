@@ -1618,6 +1618,17 @@ impl Kubelet {
         self
     }
 
+    /// Apply `serializeImagePulls` / `maxParallelImagePulls` (see
+    /// `CriContainerRuntime::with_image_pulls`). Must be called right after
+    /// construction, before the runtime handle is shared.
+    pub fn with_image_pulls(mut self, serialize: bool, max_parallel: Option<i32>) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let updated = rt.clone().with_image_pulls(serialize, max_parallel);
+        *rt = updated;
+        self
+    }
+
     /// The CRI per-request timeout in effect (test/diagnostic accessor).
     pub fn runtime_request_timeout(&self) -> Duration {
         self.runtime.runtime_request_timeout()

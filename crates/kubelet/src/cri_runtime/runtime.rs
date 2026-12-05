@@ -554,6 +554,49 @@ pub struct CriContainerRuntime {
     /// without checking who may access it.
     pub image_pull_manager:
         Option<Arc<dyn crate::image_manager::image_pull_manager_core::ImagePullManager>>,
+    /// `imageManager.puller` (`image_manager.go:90-95`): serial by default
+    /// (`serializeImagePulls` defaults to true), shared across clones so the
+    /// limit holds across every pod sync.
+    pub image_puller: crate::image_manager::image_puller::ImagePuller,
+}
+
+/// The `kubecontainer.ImageService` of one pull: binds the image spec,
+/// sandbox config and memoised credentials to the runtime's pull path.
+struct PullService<'a> {
+    rt: &'a CriContainerRuntime,
+    cri: &'a mut CriClient,
+    spec: v1::ImageSpec,
+    pod: Option<&'a Pod>,
+    sandbox_cfg: Option<&'a v1::PodSandboxConfig>,
+    creds_cell: &'a PullCredsCell,
+}
+
+impl crate::image_manager::image_puller::ImageService for PullService<'_> {
+    type Creds = crate::credentialprovider::TrackedAuthConfig;
+
+    async fn pull_image(
+        &mut self,
+    ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
+        self.rt
+            .pull_image(
+                self.cri,
+                self.spec.clone(),
+                self.pod,
+                self.sandbox_cfg,
+                self.creds_cell,
+            )
+            .await
+    }
+
+    /// `puller.go:58-61`: best-effort `GetImageSize` (an `ImageStatus`).
+    async fn get_image_size(&mut self) -> u64 {
+        self.cri
+            .image_status_spec(self.spec.clone(), false)
+            .await
+            .ok()
+            .flatten()
+            .map_or(0, |i| i.size)
+    }
 }
 
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
@@ -585,7 +628,17 @@ impl CriContainerRuntime {
             node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
             image_pull_manager: None,
+            image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
         })
+    }
+
+    /// Select the puller from `serializeImagePulls` / `maxParallelImagePulls`
+    /// (`NewImageManager`, `image_manager.go:90-95`). Call before the runtime
+    /// handle is shared.
+    pub fn with_image_pulls(mut self, serialize: bool, max_parallel: Option<i32>) -> Self {
+        self.image_puller =
+            crate::image_manager::image_puller::ImagePuller::new(serialize, max_parallel);
+        self
     }
 
     /// A clone of the CRI client (its channels are shared) for components that
@@ -1096,52 +1149,43 @@ impl CriContainerRuntime {
         )
         .await;
         let started = std::time::Instant::now();
-        let (image_ref, used_creds) = match self
-            .pull_image(
-                cri,
-                spec.clone(),
-                event_ctx.map(|(p, _)| p),
-                sandbox_cfg,
-                creds_cell,
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                log_it(
-                    EventType::Warning,
-                    "Failed",
-                    format!("Failed to pull image {image:?}: {e}"),
-                )
-                .await;
-                let (message, kind) = im::eval_cri_pull_err(image, &e.to_string());
-                self.pull_back_off.record_failure(
-                    &back_off_key,
-                    kind,
-                    &message,
-                    std::time::Instant::now(),
-                );
-                return Err(ImageManagerError { kind, message }.into());
-            }
+        // `m.puller.pullImage` (`image_manager.go:358`).
+        let mut service = PullService {
+            rt: self,
+            cri,
+            spec,
+            pod: event_ctx.map(|(p, _)| p),
+            sandbox_cfg,
+            creds_cell,
         };
+        let pulled = self.image_puller.pull_image(&mut service).await;
+        if let Some(e) = pulled.err {
+            log_it(
+                EventType::Warning,
+                "Failed",
+                format!("Failed to pull image {image:?}: {e}"),
+            )
+            .await;
+            let (message, kind) = im::eval_cri_pull_err(image, &e.to_string());
+            self.pull_back_off.record_failure(
+                &back_off_key,
+                kind,
+                &message,
+                std::time::Instant::now(),
+            );
+            return Err(ImageManagerError { kind, message }.into());
+        }
+        let (image_ref, used_creds, size) =
+            (pulled.image_ref, pulled.credentials_used, pulled.image_size);
         // `m.backOff.GC()` (`image_manager.go:378`).
         self.pull_back_off.record_success(std::time::Instant::now());
-        // `puller.go:58-61`: best-effort `GetImageSize` (an `ImageStatus`).
-        let size = if image_ref.is_empty() {
-            0
-        } else {
-            cri.image_status_spec(spec, false)
-                .await
-                .ok()
-                .flatten()
-                .map_or(0, |i| i.size)
-        };
-        let took = im::go_duration_string(started.elapsed());
+        let took = im::go_duration_string(pulled.pull_duration);
+        let took_incl_waiting = im::go_duration_string(started.elapsed());
         log_it(
             EventType::Normal,
             "Pulled",
             format!(
-                "Successfully pulled image {image:?} in {took} ({took} including waiting). Image size: {size} bytes."
+                "Successfully pulled image {image:?} in {took} ({took_incl_waiting} including waiting). Image size: {size} bytes."
             ),
         )
         .await;

@@ -78,48 +78,132 @@ pub fn extract_selector(resource_type: &str, resource: &Value) -> Result<BTreeMa
     Ok(selector)
 }
 
-/// Extract container ports from a resource to auto-detect --port when not specified.
-pub fn extract_ports(resource: &Value) -> Vec<i32> {
-    let containers = resource
+/// Pod spec of the exposed object (`getPorts`/`getMultiProtocols` take a PodSpec).
+fn pod_containers(resource: &Value) -> Option<&Vec<Value>> {
+    resource
         .pointer("/spec/containers")
-        .or_else(|| resource.pointer("/spec/template/spec/containers"));
+        .or_else(|| resource.pointer("/spec/template/spec/containers"))
+        .and_then(Value::as_array)
+}
 
-    let mut ports = Vec::new();
-    if let Some(Value::Array(containers)) = containers {
-        for container in containers {
-            if let Some(Value::Array(cports)) = container.get("ports") {
-                for p in cports {
-                    if let Some(port) = p.get("containerPort").and_then(|v| v.as_i64()) {
-                        ports.push(port as i32);
-                    }
-                }
+/// `(port, protocol)` pairs of the exposed object in declaration order:
+/// container ports for pods/controllers, `spec.ports` for a Service
+/// (polymorphichelpers/portsforobject.go, multiprotocolsforobject.go).
+fn object_port_protocols(resource: &Value) -> Vec<(i32, String)> {
+    let mut out = Vec::new();
+    let mut push = |p: &Value, key: &str| {
+        if let Some(port) = p.get(key).and_then(Value::as_i64) {
+            // An empty protocol is defaulted to TCP
+            let proto = p
+                .get("protocol")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("TCP");
+            out.push((port as i32, proto.to_string()));
+        }
+    };
+    if resource.get("kind").and_then(Value::as_str) == Some("Service") {
+        for p in resource
+            .pointer("/spec/ports")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            push(p, "port");
+        }
+    } else if let Some(containers) = pod_containers(resource) {
+        for c in containers {
+            for p in c
+                .get("ports")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                push(p, "containerPort");
             }
+        }
+    }
+    out
+}
+
+/// Ports of a resource to auto-detect `--port`, duplicates removed
+/// (`getPorts` / `getServicePorts`).
+pub fn extract_ports(resource: &Value) -> Vec<i32> {
+    let mut ports: Vec<i32> = Vec::new();
+    for (p, _) in object_port_protocols(resource) {
+        if !ports.contains(&p) {
+            ports.push(p);
         }
     }
     ports
 }
 
-/// Port selection from `--port` or the introspected container ports.
-/// `None` means a headless Service with no ports (expose.go:336-352).
-pub fn resolve_port(port: Option<i32>, detected: &[i32], headless: bool) -> Result<Option<i32>> {
+/// port -> protocols of the exposed object (`getMultiProtocols`).
+pub fn extract_protocols(resource: &Value) -> BTreeMap<i32, Vec<String>> {
+    let mut map: BTreeMap<i32, Vec<String>> = BTreeMap::new();
+    for (p, proto) in object_port_protocols(resource) {
+        map.entry(p).or_default().push(proto);
+    }
+    map
+}
+
+/// Port selection from `--port` or the introspected ports (expose.go:336-352).
+/// A headless Service (`--cluster-ip=None`) may have no ports; otherwise all
+/// introspected ports are reused.
+pub fn resolve_ports(port: Option<i32>, detected: &[i32], headless: bool) -> Result<Vec<i32>> {
     if let Some(p) = port {
-        return Ok(Some(p));
+        return Ok(vec![p]);
     }
-    match detected.len() {
-        0 if headless => Ok(None),
-        0 => anyhow::bail!(
-            "couldn't find port via --port flag or introspection; use --port to specify"
-        ),
-        1 => Ok(Some(detected[0])),
-        _ => anyhow::bail!(
-            "resource has multiple ports ({}); use --port to specify which one",
-            detected
-                .iter()
-                .map(|p| p.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+    if detected.is_empty() && !headless {
+        anyhow::bail!("couldn't find port via --port flag or introspection");
     }
+    Ok(detected.to_vec())
+}
+
+/// The `ports` loop of `createService` (expose.go:456-522). `protocol` empty
+/// means `--protocol` was not given; `protocols` is the exposed object's
+/// port -> protocols map.
+pub fn build_service_ports(
+    ports: &[i32],
+    protocol: &str,
+    protocols: &BTreeMap<i32, Vec<String>>,
+    target_port: Option<i32>,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut push = |name: Option<String>, port: i32, protocol: &str| {
+        let mut sp = json!({
+            "protocol": protocol,
+            "port": port,
+            "targetPort": target_port.unwrap_or(port),
+        });
+        if let Some(n) = name {
+            sp["name"] = json!(n);
+        }
+        out.push(sp);
+    };
+    for (i, &port) in ports.iter().enumerate() {
+        // multiple ports each need a distinct generated name
+        let name = (ports.len() > 1).then(|| format!("port-{}", i + 1));
+        if protocol.is_empty() && !protocols.is_empty() {
+            let mut proto = "TCP".to_string();
+            if let Some(found) = protocols.get(&port) {
+                if found.len() == 1 {
+                    proto = found[0].clone();
+                } else if !found.is_empty() {
+                    for fp in found {
+                        let n = format!("port-{}-{}", i + 1, fp.to_lowercase());
+                        push(Some(n), port, fp);
+                    }
+                    continue;
+                }
+            }
+            push(name, port, &proto);
+        } else {
+            let proto = if protocol.is_empty() { "TCP" } else { protocol };
+            push(name, port, proto);
+        }
+    }
+    out
 }
 
 /// Build a Service JSON object from the given parameters.
@@ -298,25 +382,28 @@ pub async fn execute_with(
     // 3. Determine the port (expose.go:336-352: zero introspected ports are
     // only an error when the Service is not headless, `--cluster-ip=None`)
     let headless = extras.cluster_ip.as_deref() == Some("None");
-    let port = resolve_port(port, &extract_ports(&resource), headless)?;
+    let ports = resolve_ports(port, &extract_ports(&resource), headless)?;
 
     // 4. Service name defaults to the resource name
     let service_name = name.unwrap_or(resource_name);
 
-    // 5. Build the Service
+    // 5. Build the Service; protocols are derived from the exposed object
+    // unless --protocol is given (expose.go:357-365)
     let mut service = build_service(
         service_name,
         namespace,
         &selector,
-        port.unwrap_or(0),
+        0,
         target_port,
         protocol,
         service_type,
     );
-    if port.is_none() {
-        // Headless Service with no ports (service.go:115-139 `isHeadlessService`).
-        service["spec"]["ports"] = json!([]);
-    }
+    service["spec"]["ports"] = json!(build_service_ports(
+        &ports,
+        protocol,
+        &extract_protocols(&resource),
+        target_port
+    ));
     apply_extras(&mut service, Some(&labels), extras).map_err(anyhow::Error::msg)?;
 
     // 6. POST the Service to the API server

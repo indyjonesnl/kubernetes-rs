@@ -1842,6 +1842,24 @@ impl Kubelet {
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         info!("Kubelet started for node: {}", self.node_name);
 
+        // `watchdog.NewHealthChecker` + `healthChecker.Start(ctx)`
+        // (`cmd/kubelet/app/server.go:606-612`): a misconfigured watchdog is
+        // fatal; a disabled one is a no-op. `SetHealthCheckers(kl, ...)`
+        // (`kubelet.go:1890-1892`) supplies the syncloop check; the container
+        // manager contributes no extra checkers here. The kubelet runs for the
+        // life of the process, so the stop future never resolves.
+        let health_checker = std::sync::Arc::new(
+            crate::watchdog::HealthChecker::new(std::sync::Arc::new(
+                crate::watchdog::DefaultWatchdogClient,
+            ))
+            .map_err(|e| anyhow::anyhow!("create health checker: {e}"))?,
+        );
+        {
+            let k = Arc::clone(self);
+            health_checker.set_health_checkers(move || k.sync_loop_health_check(), Vec::new());
+        }
+        let _ = health_checker.start(std::future::pending::<()>());
+
         // `kl.dnsConfigurer.CheckLimitsForResolvConf` at syncLoop start
         // (`kubelet.go:2524-2526`).
         self.runtime.check_limits_for_resolv_conf().await;

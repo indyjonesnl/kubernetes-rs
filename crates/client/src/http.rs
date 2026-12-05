@@ -60,6 +60,9 @@ pub struct ApiClient {
     /// connect-timeout + TCP keepalive so a dead connection is detected.
     stream_client: Client,
     token: Option<String>,
+    /// `Config.WarningHandler` (rest/config.go): receives the `Warning` response
+    /// headers; `None` uses the process default (`SetDefaultWarningHandler`).
+    warning_handler: Option<Arc<dyn crate::warnings::WarningHandler>>,
     /// `Config.BearerTokenFile`: a bound ServiceAccount token re-read from disk
     /// every minute (`NewCachedFileTokenSource`, transport/token_source.go:69).
     /// When set, `token` is only the fallback if a re-read fails
@@ -670,6 +673,7 @@ impl ApiClient {
             basic_auth: None,
             extra_headers: Vec::new(),
             exec_auth: None,
+            warning_handler: None,
             token_source: None,
             base_tls,
             static_cert_auth: identity.is_some(),
@@ -751,6 +755,7 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            warning_handler: self.warning_handler.clone(),
             token_source: self.token_source.clone(),
             base_tls: self.base_tls.clone(),
             static_cert_auth: self.static_cert_auth,
@@ -789,6 +794,28 @@ impl ApiClient {
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.extra_headers = headers;
         self
+    }
+
+    /// `Config.WarningHandler`: where `Warning` response headers go. Without
+    /// one the process-wide default applies (`SetDefaultWarningHandler`; the
+    /// logger until set).
+    pub fn with_warning_handler(mut self, h: Arc<dyn crate::warnings::WarningHandler>) -> Self {
+        self.warning_handler = Some(h);
+        self
+    }
+
+    /// `handleWarnings(resp.Header, r.warningHandler)` (rest/request.go:842).
+    fn handle_response_warnings(&self, r: &reqwest::Response) {
+        let headers: Vec<String> = r
+            .headers()
+            .get_all(reqwest::header::WARNING)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(String::from))
+            .collect();
+        if headers.is_empty() {
+            return;
+        }
+        crate::warnings::handle_warnings(&headers, self.warning_handler.as_deref());
     }
 
     /// Re-read the bearer token from `path` (`Config.BearerTokenFile`).
@@ -1065,7 +1092,10 @@ impl ApiClient {
                 && retry.is_next_retry(false, resp.as_ref(), err.as_ref(), Some(&retryable));
             if !again {
                 return match result {
-                    Ok(r) => Ok(r),
+                    Ok(r) => {
+                        self.handle_response_warnings(&r);
+                        Ok(r)
+                    }
                     Err(e) => {
                         let cur = anyhow::Error::from(e);
                         match retry.wrap_previous_error(Some(cur)) {

@@ -18,11 +18,15 @@ use types::{
 };
 
 #[derive(Parser)]
-#[command(name = "kubectl")]
+#[command(name = "kubectl", disable_help_subcommand = true)]
 #[command(about = "kubernetes-rs kubectl - Command line tool for kubernetes-rs")]
 struct Cli {
     #[command(flatten)]
     config_flags: ConfigFlags,
+
+    /// Treat warnings received from the server as errors and exit with a non-zero exit code
+    #[arg(long, global = true)]
+    warnings_as_errors: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -1226,6 +1230,16 @@ enum ConfigCommands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
+    // stderr is the default handler for every request.
+    let warning_writer = std::sync::Arc::new(kubernetes_rs_client::warnings::WarningWriter::new(
+        std::io::stderr(),
+        kubernetes_rs_client::warnings::WarningWriterOptions {
+            deduplicate: true,
+            color: std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        },
+    ));
+    kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
     // `ConfigFlags.ToRESTConfig`: kubeconfig chain (or --kubeconfig) plus the
     // global flag overrides. The namespace is the global `-n/--namespace`, else
@@ -1243,6 +1257,7 @@ async fn main() -> Result<()> {
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
         );
 
+    let cli_warnings_as_errors = cli.warnings_as_errors;
     match cli.command {
         Commands::Get {
             resource_type,
@@ -1981,5 +1996,13 @@ async fn main() -> Result<()> {
         }
     }
 
+    // PersistentPostRunE (cmd.go:200-212)
+    if cli_warnings_as_errors {
+        match warning_writer.warning_count() {
+            0 => {}
+            1 => anyhow::bail!("1 warning received"),
+            n => anyhow::bail!("{n} warnings received"),
+        }
+    }
     Ok(())
 }

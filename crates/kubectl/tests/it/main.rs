@@ -34,3 +34,4 @@ mod scale_patch_label_tests;
 mod scale_wiring;
 mod top_tests;
 mod wait_tests;
+mod warnings_as_errors;

@@ -81,14 +81,14 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         HealthChecker::ready("log", Ok(())),
     ];
     let storage_state = state.clone();
+    // `etcd` is one check shared by healthz and livez (`AddHealthChecks`);
+    // `etcd-readiness` is the readyz one (etcd.go:359-369).
+    let ready = endpoint == HealthEndpoint::Readyz;
     checks.push(HealthChecker::new(
-        match endpoint {
-            HealthEndpoint::Readyz => "etcd-readiness",
-            _ => "etcd",
-        },
+        if ready { "etcd-readiness" } else { "etcd" },
         move || {
             let state = storage_state.clone();
-            Box::pin(async move { check_storage(&state).await })
+            Box::pin(async move { check_storage(&state, ready).await })
         },
     ));
     let hooks = crate::post_start_hooks::global();
@@ -245,19 +245,20 @@ pub async fn readyz_check(
     handle_single_check(&checks, &name).await
 }
 
-/// Storage connectivity check (the `etcd` / `etcd-readiness` checks).
-async fn check_storage(state: &Arc<ApiServerState>) -> Result<(), String> {
-    use kubernetes_rs_common::resources::namespace::Namespace;
-    use kubernetes_rs_storage::Storage;
-
-    // Try to list namespaces as a health check
-    state
-        .storage
-        .list::<Namespace>("/registry/namespaces/")
+/// Storage connectivity check (the `etcd` / `etcd-readiness` checks): the
+/// `newETCD3Check` closure of the matching endpoint (factory/etcd3.go:153-223),
+/// a bounded `Get` of `/registry/health` behind a rate limiter, not a list of
+/// every namespace.
+async fn check_storage(state: &Arc<ApiServerState>, ready: bool) -> Result<(), String> {
+    let check = if ready {
+        &state.storage_ready_check
+    } else {
+        &state.storage_health_check
+    };
+    check
+        .check(&*state.storage)
         .await
-        .map_err(|e| format!("Storage check failed: {}", e))?;
-
-    Ok(())
+        .map_err(|e| format!("Storage check failed: {}", e))
 }
 
 /// Metrics endpoint - returns Prometheus metrics

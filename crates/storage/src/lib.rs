@@ -20,6 +20,7 @@ pub mod metadata;
 pub mod metrics;
 pub mod preconditions;
 pub mod ratelimiter;
+pub mod readiness;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
@@ -656,6 +657,19 @@ pub trait Storage: Send + Sync {
     /// Check if a revision has been compacted (no longer available)
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool>;
 
+    /// `etcd3ProberMonitor.Probe` (storagebackend/factory/etcd3.go:257-270):
+    /// one `Get` of `/<prefix>/health`, `/registry/health` here, wrapping a
+    /// failure as "error getting data from etcd". The key does not exist, and
+    /// a missing key is a successful etcd `Get`, so `NotFound` is a pass. The
+    /// timeout and rate limit of the `etcd` / `etcd-readiness` checks are
+    /// applied by [`readiness::ReadinessCheck`].
+    async fn readiness_check(&self) -> Result<()> {
+        match self.get::<serde_json::Value>("/registry/health").await {
+            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+            Err(e) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
+        }
+    }
+
     /// `storage.Interface.Stats` (storage/interfaces.go): the object count and
     /// estimated average object size under `prefix`.
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
@@ -1243,6 +1257,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
 
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool> {
         (**self).is_revision_compacted(revision).await
+    }
+
+    async fn readiness_check(&self) -> Result<()> {
+        (**self).readiness_check().await
     }
 
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {

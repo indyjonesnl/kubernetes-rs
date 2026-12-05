@@ -234,6 +234,18 @@ pub fn floor_settles_compaction(floor: i64, revision: i64) -> Option<bool> {
     }
 }
 
+/// etcd client dial/keepalive settings from `storagebackend/factory/etcd3.go`
+/// (:63-71, applied in `newETCD3Client` :346-348).
+///
+/// "The short keepalive timeout and interval have been chosen to aggressively
+/// detect a failed etcd server without introducing much overhead."
+pub const KEEPALIVE_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+/// See [`KEEPALIVE_TIME`].
+pub const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// `dialTimeout`: 20s, because shorter times make TLS connections fail on
+/// heavily loaded arm64 CPUs (upstream issue #64649) -- relevant to a Pi.
+pub const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Keys fetched per `RangeRequest` when listing a prefix, chosen to stay well
 /// under the default 4MB gRPC message limit.
 const DEFAULT_LIST_PAGE_SIZE: i64 = 500;
@@ -337,11 +349,11 @@ impl EtcdStorage {
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
         let mut options = etcd_client::ConnectOptions::new()
-            .with_keep_alive(
-                std::time::Duration::from_secs(10),
-                std::time::Duration::from_secs(3),
-            )
-            .with_keep_alive_while_idle(true);
+            .with_connect_timeout(DIAL_TIMEOUT)
+            .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
+            // factory/etcd3.go:342-349 never sets `PermitWithoutStream`, so the
+            // Go client does not probe when no RPC stream is active.
+            .with_keep_alive_while_idle(false);
         if let Some(tls_config) = tls_config {
             options = options.with_tls(tls_config);
         }
@@ -1559,5 +1571,19 @@ mod watch_compaction_tests {
             .collect()
             .await;
         assert_eq!(out.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod dial_options_tests {
+    use super::*;
+
+    /// Pins the values of `factory/etcd3.go` `keepaliveTime`,
+    /// `keepaliveTimeout` and `dialTimeout`.
+    #[test]
+    fn dial_options_match_upstream_constants() {
+        assert_eq!(KEEPALIVE_TIME.as_secs(), 30);
+        assert_eq!(KEEPALIVE_TIMEOUT.as_secs(), 10);
+        assert_eq!(DIAL_TIMEOUT.as_secs(), 20);
     }
 }

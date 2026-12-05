@@ -669,6 +669,10 @@ async fn main() -> Result<()> {
     if let Some(policy) = args.upstream.tls_policy().map_err(|e| anyhow::anyhow!(e))? {
         kubernetes_rs_common::tls::set_serving_tls_policy(policy);
     }
+    // `--disable-http2-serving` (serving.go:168): `h2` leaves the ALPN list.
+    kubernetes_rs_common::tls::set_disable_http2_serving(
+        args.upstream.disable_http2_serving == Some(true),
+    );
     args.bind_address =
         upstream_flags::resolve_bind_address(&args.bind_address, args.upstream.secure_port)?;
     // Upstream serves TLS whenever a serving cert/key is configured.
@@ -749,6 +753,11 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
     kubernetes_rs_streamproxy::check_kubelet_transport_startup()
         .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
+
+    // `--max-connection-bytes-per-sec` -> `capabilities.Initialize`
+    // (pkg/capabilities/capabilities.go:33), read by the throttled upgrade-aware
+    // proxy (pod exec/attach/portforward).
+    kubernetes_rs_streamproxy::set_max_bytes_per_sec(args.upstream.max_connection_bytes_per_sec);
 
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
@@ -1109,6 +1118,23 @@ async fn main() -> Result<()> {
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
+    // server/config.go:1075:
+    //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
+    // mounts WithProbabilisticGoaway. The filter marks the response; the
+    // connection is closed by `accept_loop`'s per-connection GOAWAY
+    // (`CloseOnResponse`), so the TLS listener below is served by it then.
+    let goaway_chance = args
+        .upstream
+        .goaway_chance
+        .filter(|c| *c > 0.0 && args.tls && args.upstream.disable_http2_serving != Some(true));
+    let app = match goaway_chance {
+        Some(chance) => {
+            kubernetes_rs_middleware::secure_serving::filters::with_probabilistic_goaway(
+                app, chance,
+            )
+        }
+        None => app,
+    };
 
     // `--debug-socket-path`: serve the unprotected /debug/pprof and /debug/flags
     // routes on an unauthenticated unix socket (installAPI, config.go:1111-1116;
@@ -1173,38 +1199,42 @@ async fn main() -> Result<()> {
         info!("HTTPS server listening on {}", args.bind_address);
         let addr = args.bind_address.parse()?;
 
-        // Configure HTTP/2 settings to match K8s API server.
-        // K8s sets these in secure_serving.go:175-199:
-        //   MaxConcurrentStreams = 100
-        //   MaxUploadBufferPerStream = 256KB
-        //   IdleTimeout = 90s
-        //
-        // Hyper defaults (64KB window, 200 streams) cause watch stream
-        // stalls with many concurrent watches — the flow control windows
-        // fill up and events can't be delivered, causing client-go's
-        // "Watch failed: context canceled" errors.
-        //
+        // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
         // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
-        // serving-only) in sync — the Server type differs by acceptor, so the
-        // tuning can't be hoisted into a plain fn without naming both types.
+        // serving-only) in sync.
         macro_rules! apply_http2_tuning {
             ($server:expr) => {{
-                let builder = $server.http_builder();
-                // Set timer first — required for HTTP/2 keepalive to function
-                builder
-                    .http2()
-                    .timer(hyper_util::rt::TokioTimer::new())
-                    .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
-                    .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
-                    .max_concurrent_streams(1000) // High limit — watch timeout (2min) handles stream recycling
-                    // HTTP/2 PING keepalive: send PING frames to keep connections alive.
-                    // Without this, network intermediaries (Podman Machine virtio-net,
-                    // Docker Desktop proxy) may close idle TCP connections, killing
-                    // watch streams with "context canceled".
-                    // K8s Go server uses net.KeepAlive = 3 minutes on the TCP listener.
-                    .keep_alive_interval(std::time::Duration::from_secs(30))
-                    .keep_alive_timeout(std::time::Duration::from_secs(20));
+                tune_http2($server.http_builder());
             }};
+        }
+
+        if goaway_chance.is_some() {
+            // Per-connection GOAWAY needs the hyper connection, which
+            // `axum_server` does not expose: serve with the shared accept loop
+            // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
+            let acceptor = match mtls {
+                Some((acceptor, ca_reload)) => {
+                    // The CA/cert reload tasks must outlive the server.
+                    std::mem::forget(ca_reload);
+                    acceptor
+                }
+                None => kubernetes_rs_api_server::peer_cert_acceptor::PeerCertAcceptor::new(
+                    plain_config.expect("set when no client CA"),
+                ),
+            };
+            let mut builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            tune_http2(&mut builder);
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            kubernetes_rs_middleware::secure_serving::serve::accept_loop(
+                listener,
+                app,
+                acceptor,
+                builder,
+                kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new(),
+            )
+            .await?;
+            return Ok(());
         }
 
         if let Some((acceptor, _ca_reload)) = mtls {
@@ -1229,6 +1259,30 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// HTTP/2 settings matching K8s secure_serving.go:175-199: MaxConcurrentStreams
+/// 100 / MaxUploadBufferPerStream 256KB / IdleTimeout 90s upstream.
+///
+/// Hyper defaults (64KB window, 200 streams) cause watch stream stalls with many
+/// concurrent watches: the flow control windows fill up and events can't be
+/// delivered, causing client-go's "Watch failed: context canceled" errors.
+fn tune_http2(
+    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+) {
+    // Set timer first: required for HTTP/2 keepalive to function.
+    builder
+        .http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
+        .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
+        .max_concurrent_streams(1000) // watch timeout (2min) handles stream recycling
+        // HTTP/2 PING keepalive: network intermediaries (Podman Machine
+        // virtio-net, Docker Desktop proxy) may close idle TCP connections,
+        // killing watch streams with "context canceled". K8s Go server uses
+        // net.KeepAlive = 3 minutes on the TCP listener.
+        .keep_alive_interval(std::time::Duration::from_secs(30))
+        .keep_alive_timeout(std::time::Duration::from_secs(20));
 }
 
 #[cfg(test)]

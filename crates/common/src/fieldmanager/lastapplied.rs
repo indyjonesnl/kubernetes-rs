@@ -18,6 +18,7 @@ use super::apply::path_string;
 use super::fieldset::Set;
 use super::versionconverter::UpdateFailure;
 use super::FieldManager;
+use crate::validation::objectmeta::validate_annotations_size;
 
 /// `LastAppliedConfigAnnotation` (lastapplied.go:31).
 pub const LAST_APPLIED_CONFIG_ANNOTATION: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -98,4 +99,84 @@ impl FieldManager {
             .difference(&comparison.added)
             .difference(&comparison.removed))
     }
+}
+
+/// `hasLastApplied` (lastappliedupdater.go:70): the annotation is present and
+/// non-empty.
+fn has_last_applied(obj: &Value) -> bool {
+    obj.pointer("/metadata/annotations")
+        .and_then(|a| a.get(LAST_APPLIED_CONFIG_ANNOTATION))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+}
+
+/// `buildLastApplied` (lastappliedupdater.go:83): the applied object without
+/// the annotation, encoded as `runtime.Encode(UnstructuredJSONScheme, obj)`
+/// does, i.e. `json.Encoder.Encode`: HTML-escaped (`<`, `>`, `&`, U+2028,
+/// U+2029) and newline-terminated.
+fn build_last_applied(config: &Value) -> String {
+    let mut obj = config.clone();
+    if let Some(annotations) = obj
+        .pointer_mut("/metadata/annotations")
+        .and_then(Value::as_object_mut)
+    {
+        annotations.remove(LAST_APPLIED_CONFIG_ANNOTATION);
+    }
+    let encoded = serde_json::to_string(&obj).unwrap_or_default();
+    let mut out = String::with_capacity(encoded.len() + 1);
+    for c in encoded.chars() {
+        match c {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// `SetLastApplied` (lastapplied.go:35): set the annotation, and drop it again
+/// when the object's annotations then exceed `ValidateAnnotationsSize`.
+fn set_last_applied(obj: &mut Value, value: String) {
+    let Some(root) = obj.as_object_mut() else {
+        return;
+    };
+    let Some(meta) = root
+        .entry("metadata")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+    else {
+        return;
+    };
+    let annotations = meta
+        .entry("annotations")
+        .or_insert_with(|| Value::Object(Default::default()));
+    let Some(annotations) = annotations.as_object_mut() else {
+        return;
+    };
+    annotations.insert(
+        LAST_APPLIED_CONFIG_ANNOTATION.to_string(),
+        Value::String(value),
+    );
+    let strings: std::collections::HashMap<String, String> = annotations
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+        .collect();
+    if validate_annotations_size(&strings).is_some() {
+        annotations.remove(LAST_APPLIED_CONFIG_ANNOTATION);
+    }
+}
+
+/// `lastAppliedUpdater.Apply` (lastappliedupdater.go:43-65), after the inner
+/// apply succeeded: sync the client-side apply annotation only from `kubectl`
+/// server-side apply, and only when the annotation already exists. To opt out,
+/// users specify a different field manager.
+pub(super) fn last_applied_updater_apply(mut live: Value, config: &Value, manager: &str) -> Value {
+    if manager == "kubectl" && has_last_applied(&live) {
+        set_last_applied(&mut live, build_last_applied(config));
+    }
+    live
 }

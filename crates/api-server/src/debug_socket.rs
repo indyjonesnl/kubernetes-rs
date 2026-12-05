@@ -17,10 +17,10 @@
 //! exits (the same lifecycle as the main HTTP server, which has no graceful
 //! shutdown path).
 //!
-//! The routes intentionally duplicate (rather than share) the `/debug/pprof`
-//! and `/debug/flags` logic that PR #4761 installs behind the auth chain: this
-//! module must not depend on an unmerged PR. If that PR merges, a follow-up can
-//! deduplicate.
+//! The routes duplicate (rather than share) the `/debug/pprof` and
+//! `/debug/flags` logic of `server_debug.rs` (PR #4761, merged); upstream shares
+//! one implementation. Deduplication is tracked in issue #5348, together with
+//! the Go-runtime pprof profiles (#5306), which `server_debug.rs` also lacks.
 
 use anyhow::{Context, Result};
 use axum::body::Bytes;

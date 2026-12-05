@@ -27,7 +27,7 @@ chrono.workspace = true
 # UDS connector: tonic 0.12 rides hyper 1.x, so a tokio UnixStream must be wrapped
 # in hyper_util's TokioIo before tonic's transport will accept it.
 hyper-util = { version = "0.1", features = ["client", "tokio"] }
-# Stream helpers (exec/attach/log): WebSocket client for CRI streaming server.
+# CRI streaming URL and container log helpers.
 url = "2.5.8"
 kubernetes-rs-common = { path = "../common" }
 # In-process fake CRI RuntimeService for tests (feature `fake-server`, #1115).

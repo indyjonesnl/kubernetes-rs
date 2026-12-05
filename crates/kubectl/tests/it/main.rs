@@ -7,6 +7,7 @@
 //! Add a new test file as `tests/it/<name>.rs` plus a `mod <name>;` line
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
+mod annotate_wiring;
 mod apply_tests;
 mod auth_tests;
 mod command_tests;
@@ -25,6 +26,7 @@ mod edit_editor_tests;
 mod exec_attach_portforward_tests;
 mod info_commands_tests;
 mod kc_unit;
+mod label_wiring;
 mod mock_client_example;
 mod plugin_handler;
 mod printers;

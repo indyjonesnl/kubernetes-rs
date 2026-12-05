@@ -79,6 +79,7 @@ pub mod cache_watcher;
 pub mod fieldmanager;
 pub mod response;
 pub mod router;
+pub mod server_debug;
 pub mod ssa;
 pub mod startup;
 pub mod state;

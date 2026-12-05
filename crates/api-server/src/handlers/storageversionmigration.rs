@@ -232,7 +232,15 @@ pub async fn list(
         &params,
     )
     .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storagemigration.k8s.io",
+            "v1beta1",
+            "StorageVersionMigration",
+        ),
+    )?;
 
     let mut list = List::new(
         "StorageVersionMigrationList",

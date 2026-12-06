@@ -1097,6 +1097,7 @@ async fn main() -> Result<()> {
                     }),
                     on_new_leader: None,
                 },
+                watch_dog: None,
             },
         )?);
 

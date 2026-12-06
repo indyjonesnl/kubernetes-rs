@@ -91,6 +91,9 @@ pub struct ElectionConfig {
     pub release_on_cancel: bool,
     pub name: String,
     pub callbacks: LeaderCallbacks,
+    /// `LeaderElectionConfig.WatchDog` (leaderelection.go:149-151): registered
+    /// with the elector by [`LeaderElector::run_or_die`].
+    pub watch_dog: Option<Arc<HealthzAdaptor>>,
 }
 
 pub struct Observed {
@@ -138,6 +141,18 @@ impl LeaderElector {
                 reported_leader: String::new(),
             }),
         })
+    }
+
+    /// `RunOrDie` (leaderelection.go:224-235): registers the configured
+    /// watchdog (`WatchDog.SetLeaderElection(le)`) and then runs. Upstream
+    /// builds the elector here and panics on a bad config; Rust callers build
+    /// it with [`LeaderElector::new`] (which returns that error) and hand over
+    /// the `Arc` the watchdog needs to hold.
+    pub async fn run_or_die(self: Arc<Self>, ctx: ShutdownContext) {
+        if let Some(wd) = &self.config.watch_dog {
+            wd.set_leader_election(self.clone());
+        }
+        self.run(ctx).await
     }
 
     /// `Run` (leaderelection.go:196-206): returns when `ctx` is cancelled or
@@ -404,10 +419,17 @@ impl LeaderElector {
             .to_std()
             .unwrap_or(Duration::ZERO);
         if since > self.config.lease_duration + max_tolerable_expired_lease {
-            return Err(Error::Internal(format!(
-                "failed election to renew leadership on lease {}",
-                self.config.name
-            )));
+            // Upstream returns a plain `fmt.Errorf`; `Error::Internal` would
+            // prefix "Internal error: ", so use the verbatim-Display Status
+            // variant (500) to keep the exact upstream text.
+            return Err(Error::Status(Box::new(crate::types::Status::failure(
+                format!(
+                    "failed election to renew leadership on lease {}",
+                    self.config.name
+                ),
+                "InternalError",
+                500,
+            ))));
         }
         Ok(())
     }

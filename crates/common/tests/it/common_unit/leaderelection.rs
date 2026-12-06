@@ -89,6 +89,7 @@ mod tests {
             release_on_cancel: false,
             name: "test".into(),
             callbacks: callbacks(),
+            watch_dog: None,
         }
     }
 
@@ -434,7 +435,7 @@ mod tests {
     fn healthz_adaptor_check() {
         let current = Utc::now();
         // (description, expect error, holder, clock offset from observedTime)
-        let cases: [(&str, bool, &str, chrono::Duration); 4] = [
+        let cases: [(&str, bool, &str, chrono::Duration); 6] = [
             (
                 "lease far expired",
                 true,
@@ -459,6 +460,19 @@ mod tests {
                 "healthTest",
                 chrono::Duration::seconds(61),
             ),
+            // Strict `>`: since == LeaseDuration + timeout is still healthy.
+            (
+                "exactly at the boundary",
+                false,
+                "healthTest",
+                chrono::Duration::seconds(80),
+            ),
+            (
+                "just past the boundary",
+                true,
+                "healthTest",
+                chrono::Duration::seconds(81),
+            ),
         ];
 
         // "call check before leader elector initialized"
@@ -481,9 +495,9 @@ mod tests {
             let got = adaptor.check();
             if want_err {
                 let msg = got.expect_err(desc).to_string();
-                assert!(
-                    msg.contains("failed election to renew leadership on lease foo"),
-                    "{desc}: {msg}"
+                assert_eq!(
+                    msg, "failed election to renew leadership on lease foo",
+                    "{desc}"
                 );
             } else {
                 assert!(got.is_ok(), "{desc}: {got:?}");
@@ -493,5 +507,37 @@ mod tests {
             HealthzAdaptor::new(Duration::from_secs(1)).name(),
             "leaderElection"
         );
+    }
+
+    /// `RunOrDie` registers `WatchDog.SetLeaderElection(le)` (leaderelection.go:224-235).
+    #[tokio::test]
+    async fn run_or_die_registers_watchdog() {
+        let current = Utc::now();
+        let lock = FakeLock::new("healthTest", None);
+        let adaptor = Arc::new(HealthzAdaptor::new(Duration::from_secs(20)));
+        let mut cfg = config(lock);
+        cfg.watch_dog = Some(adaptor.clone());
+        let e = Arc::new(LeaderElector::new(cfg).unwrap());
+        assert!(adaptor.check().is_ok(), "healthy before registration");
+        let ctx = ShutdownContext::new();
+        let run = tokio::spawn(e.clone().run_or_die(ctx.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !e.is_leader() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("became leader");
+        assert!(adaptor.check().is_ok(), "healthy while lease is fresh");
+        // Age far beyond LeaseDuration + timeout: the registered elector reports it.
+        // (retry period is 1s, so a renewal cannot restamp between these lines)
+        e.observed.lock().unwrap().time = current - chrono::Duration::hours(1);
+        let msg = adaptor
+            .check()
+            .expect_err("unhealthy once expired")
+            .to_string();
+        assert_eq!(msg, "failed election to renew leadership on lease test");
+        ctx.cancel();
+        let _ = run.await;
     }
 }

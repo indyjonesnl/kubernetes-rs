@@ -276,12 +276,23 @@ pub const DEFAULT_KEY_PREFIX: &str = "/registry";
 /// `etcd3/store.go` `prepareKey` (`storagebackend.Config.Prefix`,
 /// `--etcd-prefix`). Callers here address keys under [`DEFAULT_KEY_PREFIX`];
 /// that leading segment is swapped for the configured prefix.
-/// `path.Join("/", prefix)` (etcd3/store.go `New`: `pathPrefix`): a leading
-/// `/`, empty and repeated separators collapsed, no trailing `/` (`"/"` for an
-/// empty prefix). `--etcd-prefix=tenant` becomes `/tenant`.
+/// `path.Join("/", prefix)` (etcd3/store.go `New`: `pathPrefix`), i.e.
+/// Go's `path.Clean("/" + prefix)`: a leading `/`, empty and `.` elements
+/// dropped, `..` resolved lexically (it cannot rise above the root), no
+/// trailing `/` (`"/"` for an empty prefix). `--etcd-prefix=tenant` becomes
+/// `/tenant`, `/a/../b` becomes `/b`.
 pub fn clean_prefix(prefix: &str) -> String {
-    let parts: Vec<&str> = prefix.split('/').filter(|p| !p.is_empty()).collect();
-    format!("/{}", parts.join("/"))
+    let mut out: Vec<&str> = Vec::new();
+    for elem in prefix.split('/') {
+        match elem {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            e => out.push(e),
+        }
+    }
+    format!("/{}", out.join("/"))
 }
 
 pub fn to_etcd_key<'a>(prefix: &str, key: &'a str) -> std::borrow::Cow<'a, str> {
@@ -1396,6 +1407,8 @@ mod key_prefix_tests {
         assert_eq!(clean_prefix("/tenant/"), "/tenant");
         assert_eq!(clean_prefix("//a//b/"), "/a/b");
         assert_eq!(clean_prefix(""), "/");
+        assert_eq!(clean_prefix("/tenant/../other"), "/other");
+        assert_eq!(clean_prefix(".."), "/");
         assert_eq!(clean_prefix("registry"), DEFAULT_KEY_PREFIX);
         // Root prefix: keys keep a single leading slash.
         assert_eq!(to_etcd_key("/", "/registry/pods/a"), "/pods/a");

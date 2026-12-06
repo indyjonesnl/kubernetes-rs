@@ -39,11 +39,11 @@ async fn etcd_prefix_is_path_joined_and_applied_to_keys_lists_and_watches() {
         c.get_host().await.unwrap(),
         c.get_host_port_ipv4(2379).await.unwrap()
     );
-    // "tenant//" (no leading slash) is `/tenant`, as `path.Join("/", prefix)`.
+    // "/other/../tenant//" is `/tenant`, as `path.Join("/", prefix)`.
     let storage = EtcdStorage::new(vec![ep.clone()])
         .await
         .unwrap()
-        .with_key_prefix("tenant//");
+        .with_key_prefix("/other/../tenant//");
 
     let mut watch = storage.watch("/registry/pods/").await.unwrap();
     storage

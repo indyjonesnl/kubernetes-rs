@@ -428,8 +428,6 @@ pub async fn execute_enhanced(
     // Tracks whether any kind under `get all` produced output (drives the
     // blank-line separators between non-empty kinds).
     let mut printed_any = false;
-    // Whether a non-`all` kind has run to completion (drives the blank-line separator).
-    let mut executed_any = false;
 
     for (i, rtype) in resource_types.iter().enumerate() {
         // Support type/name syntax: "pod/nginx"
@@ -509,12 +507,13 @@ pub async fn execute_enhanced(
         } else {
             // Legacy comma-list behavior: a blank line before every kind after
             // the first, printed unconditionally here (not inside the callee).
-            // Only separate from a kind that actually ran (a NotFound-skipped kind
-            // leaves nothing to separate from).
-            if i > 0 && executed_any {
+            // With --ignore-not-found a kind may be skipped, so the separator is
+            // instead requested from the callee, which emits it only when the kind
+            // actually prints (get.go separates only after written output).
+            if i > 0 && !ignore_not_found {
                 println!();
             }
-            if let Err(e) = execute_with_mapping(
+            match execute_with_mapping(
                 client,
                 mapping,
                 effective_name,
@@ -526,19 +525,21 @@ pub async fn execute_enhanced(
                 show_labels,
                 sort_by,
                 false,
-                false,
+                ignore_not_found && printed_any,
                 resource_types.len() > 1,
                 ignore_not_found,
             )
             .await
             {
+                Ok(printed) => printed_any = printed_any || printed,
                 // get.go:477-478 IgnoreErrors(IsNotFound) + ContinueOnError (:471).
-                if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) {
-                    continue;
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
+                {
+                    continue
                 }
-                return Err(e);
+                Err(e) => return Err(e),
             }
-            executed_any = true;
         }
     }
 

@@ -118,3 +118,23 @@ fn not_found_for_one_resource_does_not_abort_the_others() {
     let (ok, out, err) = run(&url, &["pod/forbidden,nodes", "--ignore-not-found"]);
     assert!(!ok, "{out}{err}");
 }
+
+#[test]
+fn no_stray_separator_for_a_skipped_resource() {
+    // get.go separates kinds only after written output: a NotFound-skipped kind
+    // in the middle or at the end must not leave blank lines behind.
+    let url = spawn_server();
+    for args in [
+        ["nodes,pod/missing,nodes", "--ignore-not-found"],
+        ["nodes,pod/missing", "--ignore-not-found"],
+        ["pod/missing,nodes", "--ignore-not-found"],
+    ] {
+        let (ok, out, err) = run(&url, &args);
+        assert!(ok, "{out}{err}");
+        assert!(!out.contains("\n\n\n"), "{args:?}: {out:?}");
+        assert!(
+            !out.starts_with('\n') && !out.ends_with("\n\n"),
+            "{args:?}: {out:?}"
+        );
+    }
+}

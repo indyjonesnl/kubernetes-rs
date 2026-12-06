@@ -94,6 +94,17 @@ fn websocket_subprotocols(headers: &HeaderMap) -> Vec<String> {
         .collect()
 }
 
+/// `strings.Split(strings.TrimSpace(req.Header.Get(WebSocketProtocolHeader)), ",")`
+/// (conn.go:101, :116): `Header.Get` returns only the FIRST field value, so a
+/// protocol offered in a second `Sec-WebSocket-Protocol` field is ignored.
+pub(crate) fn first_header_protocols(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get(WEBSOCKET_PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().split(',').map(|p| p.trim().to_string()).collect())
+        .unwrap_or_default()
+}
+
 /// `protocolSupportsWebsocketTunneling` (conn.go:324).
 fn protocol_supports_websocket_tunneling(protocol: &str) -> bool {
     protocol.starts_with(WEBSOCKETS_SPDY_TUNNELING_PREFIX) && protocol.ends_with(KUBERNETES_SUFFIX)
@@ -102,7 +113,7 @@ fn protocol_supports_websocket_tunneling(protocol: &str) -> bool {
 /// `wsstream.IsWebSocketRequestWithTunnelingProtocol` (conn.go:113).
 pub fn is_websocket_request_with_tunneling_protocol(headers: &HeaderMap) -> bool {
     is_websocket_request(headers)
-        && websocket_subprotocols(headers)
+        && first_header_protocols(headers)
             .iter()
             .any(|p| protocol_supports_websocket_tunneling(p))
 }
@@ -306,7 +317,18 @@ where
                 )
                 .await;
                 let backend = hyper_util::rt::TokioIo::new(backend);
-                if let Err(e) = tunnel(ws, backend).await {
+                // Upstream wraps the backend conn in the upgrade-aware
+                // handler the tunneling handler delegates to, which applies
+                // `flowrate.NewWriter/NewReader(backendConn, MaxBytesPerSec)`
+                // (upgradeaware.go:418-440; subresources.go:281-285 via
+                // `newThrottledUpgradeAwareProxyHandler`).
+                let res = match super::max_bytes_per_sec() {
+                    limit if limit <= 0 => tunnel(ws, backend).await,
+                    limit => {
+                        tunnel(ws, super::throttle::Throttled::new(backend, limit as u64)).await
+                    }
+                };
+                if let Err(e) = res {
                     debug!("stream tunnel ended: {e}");
                 }
             }
@@ -359,5 +381,36 @@ where
                 Err(e) => return Err(e.to_string()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A throttled backend (as `tunneling_handler_with` builds when
+    /// `--max-connection-bytes-per-sec` is set) slows websocket -> backend.
+    #[tokio::test(start_paused = true)]
+    async fn throttled_backend_limits_tunnel_throughput() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (backend_io, mut backend_peer) = tokio::io::duplex(64 * 1024);
+        let server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let task = tokio::spawn(tunnel(
+            server_ws,
+            crate::throttle::Throttled::new(backend_io, 1000),
+        ));
+
+        let start = tokio::time::Instant::now();
+        client_ws
+            .send(Message::Binary(vec![9u8; 2000]))
+            .await
+            .unwrap();
+        let mut got = vec![0u8; 2000];
+        backend_peer.read_exact(&mut got).await.unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(1800));
+        client_ws.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
     }
 }

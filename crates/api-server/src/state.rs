@@ -17,6 +17,13 @@ use std::sync::Arc;
 /// Shared state for the API server
 pub struct ApiServerState {
     pub storage: Arc<StorageBackend>,
+    /// The `etcd` check of `/healthz` and `/livez` (`CreateHealthCheck`,
+    /// `--etcd-healthcheck-timeout`) and the `etcd-readiness` check of
+    /// `/readyz` (`CreateReadyCheck`, `--etcd-readycheck-timeout`): each owns
+    /// its timeout and rate limiter (factory/etcd3.go:153-223), so they live
+    /// as long as the server, not as long as a request.
+    pub storage_health_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
+    pub storage_ready_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
     pub token_manager: Arc<TokenManager>,
     pub bootstrap_token_manager: Arc<BootstrapTokenManager>,
     pub authorizer: Arc<dyn Authorizer>,
@@ -28,10 +35,27 @@ pub struct ApiServerState {
     pub unfiltered_authorizer: Arc<dyn Authorizer>,
     pub metrics: Arc<MetricsRegistry>,
     pub skip_auth: bool,
+    /// The API Priority and Fairness controller behind
+    /// `/debug/api_priority_and_fairness/*` (`cfgCtlr.Install`); `None` when
+    /// flow control is off.
+    pub apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
     /// `--anonymous-auth` (authentication.go:359, :600): when false,
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
     pub anonymous_enabled: bool,
+    /// `--profiling`: whether the `/debug/pprof` and `/debug/flags` routes
+    /// are installed (`--profiling=false` leaves them absent). Defaults to
+    /// upstream's default (`EnableProfiling: true`, config.go:440).
+    pub profiling_enabled: bool,
+    /// `--contention-profiling` (config.go:440 has no default; `false`).
+    pub contention_profiling_enabled: bool,
+    /// `--cors-allowed-origins` (`WithCORS`, server/config.go:1056): `None`
+    /// when no origin pattern is configured ("no CORS support is installed").
+    pub cors: Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+    /// `--strict-transport-security-directives` (`WithHSTS`,
+    /// server/config.go:1076): the `Strict-Transport-Security` value, `None`
+    /// when no directive is configured.
+    pub hsts: Option<Arc<axum::http::HeaderValue>>,
     /// The ClusterIP allocator of the primary (IPv4) family: IPAddress
     /// objects out of the ServiceCIDRs.
     pub cluster_ip_allocators: Arc<ClusterIpAllocators<StorageBackend>>,
@@ -119,6 +143,14 @@ impl ApiServerState {
 
         Self {
             storage,
+            storage_health_check: Arc::new(kubernetes_rs_storage::readiness::ReadinessCheck::new(
+                Default::default(),
+                kubernetes_rs_storage::readiness::DEFAULT_HEALTHCHECK_TIMEOUT,
+            )),
+            storage_ready_check: Arc::new(kubernetes_rs_storage::readiness::ReadinessCheck::new(
+                Default::default(),
+                kubernetes_rs_storage::readiness::DEFAULT_READINESS_TIMEOUT,
+            )),
             token_manager,
             bootstrap_token_manager: Arc::new(BootstrapTokenManager::new()),
             // The `WithAuthorization` filter records the metrics, once per
@@ -130,7 +162,12 @@ impl ApiServerState {
             unfiltered_authorizer: authorizer,
             metrics,
             skip_auth,
+            apf_debug: None,
             anonymous_enabled: true,
+            profiling_enabled: true,
+            contention_profiling_enabled: false,
+            cors: None,
+            hsts: None,
             cluster_ip_allocators,
             node_port_allocator,
             node_port_registry,
@@ -149,8 +186,30 @@ impl ApiServerState {
     /// requests are admitted as `system:anonymous` (authentication.go:359,
     /// :600). `true` (the default, upstream's default) admits anonymous;
     /// `false` rejects them with 401.
+    /// Serve the APF debug dumps from `apf_debug` (flow control on).
+    pub fn with_apf_debug(
+        mut self,
+        apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
+    ) -> Self {
+        self.apf_debug = apf_debug;
+        self
+    }
+
     pub fn with_anonymous_enabled(mut self, enabled: bool) -> Self {
         self.anonymous_enabled = enabled;
+        self
+    }
+
+    /// Install `WithCORS` for `--cors-allowed-origins` (`None`: no filter).
+    pub fn with_cors(mut self, cors: Option<kubernetes_rs_middleware::cors::Cors>) -> Self {
+        self.cors = cors.map(Arc::new);
+        self
+    }
+
+    /// Install `WithHSTS` for `--strict-transport-security-directives`
+    /// (`None`: no filter).
+    pub fn with_hsts(mut self, hsts: Option<axum::http::HeaderValue>) -> Self {
+        self.hsts = hsts.map(Arc::new);
         self
     }
 
@@ -192,8 +251,39 @@ impl ApiServerState {
     }
 
     /// Set `--event-ttl`, in seconds; `0` keeps events forever.
+    /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
+    /// (server/options/etcd.go:202-206); zero keeps the 2s default
+    /// (factory/etcd3.go:112-126).
+    pub fn with_etcd_check_timeouts(
+        mut self,
+        healthcheck: std::time::Duration,
+        readycheck: std::time::Duration,
+    ) -> Self {
+        use kubernetes_rs_storage::readiness::*;
+        self.storage_health_check = Arc::new(ReadinessCheck::new(
+            healthcheck,
+            DEFAULT_HEALTHCHECK_TIMEOUT,
+        ));
+        self.storage_ready_check =
+            Arc::new(ReadinessCheck::new(readycheck, DEFAULT_READINESS_TIMEOUT));
+        self
+    }
+
     pub fn with_event_ttl(mut self, seconds: u64) -> Self {
         self.event_ttl = seconds;
+        self
+    }
+
+    /// Set `--profiling` (`--profiling=false` disables the
+    /// `/debug/pprof` and `/debug/flags` routes).
+    pub fn with_profiling_enabled(mut self, enabled: bool) -> Self {
+        self.profiling_enabled = enabled;
+        self
+    }
+
+    /// Set `--contention-profiling` (`EnableContentionProfiling`).
+    pub fn with_contention_profiling_enabled(mut self, enabled: bool) -> Self {
+        self.contention_profiling_enabled = enabled;
         self
     }
 

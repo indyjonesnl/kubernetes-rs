@@ -18,9 +18,15 @@ use kubernetes_rs_common::validation::field;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::Storage;
 
-/// `admission.NewForbidden(a, err)` (apiserver/pkg/admission/errors.go:53-63):
-/// `<resource> "<name>" is forbidden: <err>`.
+/// `apierrors.NewForbidden` (apimachinery/pkg/api/errors/errors.go:209-217),
+/// which `admission.NewForbidden(a, err)` (apiserver/pkg/admission/errors.go:
+/// 53-63) calls: `<resource> "<name>" is forbidden: <err>`, and with no name
+/// (a pod known only by `generateName` through `LimitPodHardAntiAffinityTopology`,
+/// which passes `pod.Name`) `<resource> is forbidden: <err>`.
 pub fn new_forbidden(resource: &str, name: &str, err: impl std::fmt::Display) -> Error {
+    if name.is_empty() {
+        return Error::Forbidden(format!("{resource} is forbidden: {err}"));
+    }
     Error::Forbidden(format!("{resource} \"{name}\" is forbidden: {err}"))
 }
 
@@ -131,6 +137,7 @@ pub fn node_taint_admit(node: &mut Node) {
         provider_id: None,
         unschedulable: None,
         taints: None,
+        ..Default::default()
     });
     let taints = spec.taints.get_or_insert_with(Vec::new);
     if !taints

@@ -409,6 +409,7 @@ fn test_node_condition_updates_memory_pressure() {
         features: None,
         runtime_handlers: None,
         declared_features: None,
+        ..Default::default()
     });
 
     // Update conditions with memory pressure
@@ -453,6 +454,7 @@ fn test_node_condition_updates_disk_pressure() {
         features: None,
         runtime_handlers: None,
         declared_features: None,
+        ..Default::default()
     });
 
     // Update conditions with disk pressure
@@ -494,6 +496,7 @@ fn test_node_condition_clears_when_pressure_resolved() {
         features: None,
         runtime_handlers: None,
         declared_features: None,
+        ..Default::default()
     });
 
     // Set memory pressure

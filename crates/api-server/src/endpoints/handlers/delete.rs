@@ -10,7 +10,7 @@ use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::validation::metav1::validate_delete_options;
 use kubernetes_rs_common::{Error, List, Result, Status};
 
-use super::admission::{Admission, DeleteValidation};
+use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
 use crate::handlers::list_options::validate_list_options;
 use crate::registry::generic::Deleted;
@@ -110,6 +110,7 @@ pub async fn delete_resource<T: Object>(
         user,
         dry_run: is_dry_run(options.dry_run.as_deref()),
         forbid_create: false,
+        options: OperationOptions::delete(&options),
     };
     let validation = DeleteValidation {
         admission: &admission,
@@ -174,6 +175,7 @@ pub async fn delete_collection<T: Object>(
         user,
         dry_run: is_dry_run(options.dry_run.as_deref()),
         forbid_create: false,
+        options: OperationOptions::delete(&options),
     };
     let validation = DeleteValidation {
         admission: &admission,

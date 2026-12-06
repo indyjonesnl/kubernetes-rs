@@ -1210,7 +1210,6 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 },
             )),
         )
-        .route("/swagger.json", get(handlers::openapi::get_swagger_spec))
         .layer(axum_middleware::map_response(
             |mut response: Response| async move {
                 // `WithCacheControl` (filters/cachecontrol.go:25-35): only a
@@ -2995,6 +2994,39 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
+    // `cfgCtlr.Install(c)` (apf_controller_debug.go:41): the APF dump routes,
+    // present only when flow control is enabled.
+    protected_routes =
+        crate::flow_control_debug::install(protected_routes, state.apf_debug.clone());
+
+    // `--runtime-config`: a disabled group/version/resource has no route
+    // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage
+    // provider), so it is a 404 after authn/authz. Innermost layer.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
+    // Disabled resources are also absent from the per-version resource lists.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(
+        runtime_config_filter_resource_list,
+    ));
+    // `/debug/pprof` and `/debug/flags` (apiserver/pkg/server/config.go:
+    // 1103-1112, `installAPI`): in protected_routes so they are authenticated
+    // and authorized; no routes at all when --profiling=false.
+    protected_routes = crate::server_debug::install_profiling_handler(
+        protected_routes,
+        state.profiling_enabled,
+        state.contention_profiling_enabled,
+        std::sync::Arc::new(crate::server_debug::glog_setter),
+    );
+
+    // `installAPI` (config.go:1114-1123): with --profiling the metrics handler is
+    // `MetricsWithReset` (adds DELETE, which resets the metrics); otherwise
+    // `DefaultMetrics` (GET only). DELETE sits in protected_routes so it is
+    // authenticated and authorized; GET /metrics stays on its existing route.
+    if state.profiling_enabled {
+        protected_routes = protected_routes.route(
+            "/metrics",
+            axum::routing::delete(handlers::health::metrics_reset),
+        );
+    }
 
     // Conditionally apply authentication middleware
     if skip_auth {
@@ -3223,8 +3255,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         |mut req: axum::extract::Request| async move {
             let path = req.uri().path();
             // Strip trailing slash for non-root paths (but not /console/ paths,
-            // which are handled by ServeDir and need trailing slashes intact)
-            if path.len() > 1 && path.ends_with('/') && !path.starts_with("/console") {
+            // which are handled by ServeDir and need trailing slashes intact,
+            // and not /debug/pprof or /debug/flags: the upstream debug routes
+            // distinguish the bare path (302 to the trailing-slash form) from
+            // the trailing-slash form (the index), so the slash carries meaning)
+            if path.len() > 1
+                && path.ends_with('/')
+                && !path.starts_with("/console")
+                && !path.starts_with("/debug/pprof")
+                && !path.starts_with("/debug/flags")
+            {
                 let new_path = path.trim_end_matches('/');
                 if let Ok(new_uri) = axum::http::Uri::builder()
                     .path_and_query(if let Some(q) = req.uri().query() {
@@ -3241,7 +3281,25 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         },
     ))
     .layer(TraceLayer::new_for_http())
-    .with_state(state)
+    .with_state(state.clone())
+    // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
+    // outside authentication; absent when `--cors-allowed-origins` is empty.
+    .layer(axum::middleware::from_fn_with_state(
+        state.cors.clone(),
+        |axum::extract::State(cors): axum::extract::State<
+            Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+        >,
+         req: axum::extract::Request,
+         next: axum::middleware::Next| async move {
+            match cors {
+                Some(cors) => {
+                    kubernetes_rs_middleware::cors::with_cors(axum::extract::State(cors), req, next)
+                        .await
+                }
+                None => next.run(req).await,
+            }
+        },
+    ))
     // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
     // shared by the route's AddWarningsHandler and every `AddWarning`; inside
     // the timeout filter, outside authentication.
@@ -3255,6 +3313,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     ))
     .layer(axum::middleware::from_fn(
         crate::middleware::capture_payload,
+    ))
+    // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent
+    // when `--strict-transport-security-directives` is empty.
+    .layer(axum::middleware::from_fn_with_state(
+        state.hsts.clone(),
+        |axum::extract::State(hsts): axum::extract::State<Option<Arc<axum::http::HeaderValue>>>,
+         req: axum::extract::Request,
+         next: axum::middleware::Next| async move {
+            kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
+        },
     ))
     // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
     // (#3159).
@@ -3294,4 +3362,63 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 .into_response()
         },
     ))
+}
+
+/// 404 for requests naming a version or resource disabled by `--runtime-config`.
+async fn runtime_config_gate(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if crate::request_scope::runtime_config_serves_request(
+        req.method(),
+        req.uri().path(),
+        req.uri().query(),
+    ) {
+        next.run(req).await
+    } else {
+        kubernetes_rs_common::Error::NotFound(
+            "the server could not find the requested resource".to_string(),
+        )
+        .into_response()
+    }
+}
+
+/// Remove `--runtime-config`-disabled resources from the JSON `APIResourceList`
+/// of `/api/<v>` and `/apis/<g>/<v>` (upstream never installs, so never lists,
+/// them: `APIGroupVersion.InstallREST` after `NewRESTStorage`'s `ResourceEnabled`).
+async fn runtime_config_filter_resource_list(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_string();
+    let gv = kubernetes_rs_discovery::resource_list_path_gv(&path)
+        .map(|(g, v)| (g.to_string(), v.to_string()));
+    let resp = next.run(req).await;
+    let Some((group, version)) = gv else {
+        return resp;
+    };
+    let is_json = resp.status().is_success()
+        && resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"));
+    if !is_json {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut out = bytes.to_vec();
+    if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if kubernetes_rs_discovery::filter_resource_list(&group, &version, &mut doc) {
+            if let Ok(v) = serde_json::to_vec(&doc) {
+                out = v;
+            }
+        }
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    axum::response::Response::from_parts(parts, axum::body::Body::from(out))
 }

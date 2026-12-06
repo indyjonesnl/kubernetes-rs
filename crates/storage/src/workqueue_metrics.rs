@@ -112,13 +112,13 @@ static VECS: LazyLock<Vecs> =
         .expect("valid opts"),
     };
         let r = prometheus::default_registry();
-        let _ = r.register(Box::new(v.depth.clone()));
-        let _ = r.register(Box::new(v.adds.clone()));
-        let _ = r.register(Box::new(v.latency.clone()));
-        let _ = r.register(Box::new(v.work_duration.clone()));
-        let _ = r.register(Box::new(v.unfinished.clone()));
-        let _ = r.register(Box::new(v.longest_running_processor.clone()));
-        let _ = r.register(Box::new(v.retries.clone()));
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.depth);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.adds);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.latency);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.work_duration);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.unfinished);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.longest_running_processor);
+        let _ = kubernetes_rs_common::observability::register_vec(r, &v.retries);
         v
     });
 

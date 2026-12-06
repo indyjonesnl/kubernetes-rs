@@ -32,6 +32,7 @@ fn create_test_node(name: &str) -> Node {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: None,
     }

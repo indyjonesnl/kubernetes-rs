@@ -33,6 +33,7 @@ fn node(name: &str, provider_id: Option<&str>, ready: Option<&str>, taints: Vec<
         } else {
             Some(taints)
         },
+        ..Default::default()
     });
     if let Some(status) = ready {
         let t = Utc.with_ymd_and_hms(2015, 1, 1, 12, 0, 0).unwrap();

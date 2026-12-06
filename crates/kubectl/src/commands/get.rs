@@ -509,6 +509,7 @@ pub async fn execute_enhanced(
         }
     }
     let with_kind = gvks.len() > 1;
+    let all_namespaced = fetched.iter().all(|(m, _)| m.namespaced);
 
     // Tracks whether any kind produced output (drives the blank-line separators
     // between non-empty kinds).
@@ -525,18 +526,29 @@ pub async fn execute_enhanced(
         let printed = render_kind(
             mapping,
             f,
-            namespace,
             all_namespaces,
             output,
             no_headers,
             show_labels,
             sort_by,
-            is_all,
             leading_separator,
             with_kind,
             ignore_not_found,
         )?;
         printed_any = printed_any || printed;
+    }
+
+    // get.go:566-573: if no output was written, no error occurred and
+    // NotFound is not being ignored, say so once for the whole command.
+    if !printed_any && !ignore_not_found && stop.is_none() {
+        if !all_namespaces && all_namespaced {
+            eprintln!(
+                "No resources found in {} namespace.",
+                namespace.unwrap_or("default")
+            );
+        } else {
+            eprintln!("No resources found");
+        }
     }
 
     match stop {
@@ -655,22 +667,18 @@ async fn fetch_kind(
 
 /// Print one fetched resource kind.
 ///
-/// When `is_all` is true (invoked via `get all`), empty collections are
-/// silently skipped (no "No resources found" message). `leading_separator`
-/// requests a blank line before this kind's output; it is honored only when
-/// the kind actually prints, so an empty kind never leaves a stray blank line.
-/// Returns whether any output was produced.
+/// `leading_separator` requests a blank line before this kind's output; it is
+/// honored only when the kind actually prints, so an empty kind never leaves a
+/// stray blank line. Returns whether any output was produced.
 #[allow(clippy::too_many_arguments)]
 fn render_kind(
     mapping: &crate::discovery::ResourceMapping,
     fetched: Fetched,
-    namespace: Option<&str>,
     all_namespaces: bool,
     output: Option<&str>,
     no_headers: bool,
     show_labels: bool,
     sort_by: Option<&str>,
-    is_all: bool,
     leading_separator: bool,
     with_kind: bool,
     ignore_not_found: bool,
@@ -723,18 +731,8 @@ fn render_kind(
         }
         Fetched::Table(table) => {
             if table.rows.is_empty() {
-                // get.go:566 `trackingWriter.Written == 0 && !o.IgnoreNotFound`.
-                if is_all || ignore_not_found {
-                    return Ok(false);
-                }
-                if all_namespaces {
-                    eprintln!("No resources found.");
-                } else {
-                    eprintln!(
-                        "No resources found in {} namespace.",
-                        namespace.unwrap_or("default")
-                    );
-                }
+                // The empty-collection message is printed once by the caller,
+                // after every kind was handled (get.go:566).
                 return Ok(false);
             }
             if leading_separator {
@@ -754,19 +752,8 @@ fn render_kind(
             // get.go:729 `len(infos) == 0 && o.IgnoreNotFound` returns before
             // printGeneric, so custom-columns prints no header under the flag.
             if items.is_empty() && (!custom_columns || ignore_not_found) {
-                // Under `get all` an empty kind is skipped silently.
-                // get.go:566 `trackingWriter.Written == 0 && !o.IgnoreNotFound`.
-                if is_all || ignore_not_found {
-                    return Ok(false);
-                }
-                if all_namespaces {
-                    eprintln!("No resources found.");
-                } else {
-                    eprintln!(
-                        "No resources found in {} namespace.",
-                        namespace.unwrap_or("default")
-                    );
-                }
+                // Nothing to print; the caller prints "No resources found" once if
+                // no kind printed anything (get.go:566).
                 return Ok(false);
             }
 

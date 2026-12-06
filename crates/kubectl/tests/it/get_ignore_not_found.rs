@@ -162,4 +162,7 @@ fn empty_server_side_table_still_counts_as_a_returned_gvk() {
     let (ok, out, err) = run(&url, &["pods,nodes"]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("node/node-a"), "{out}{err}");
+    // get.go:566: the empty-collection message is only for a command that wrote
+    // nothing at all, so the empty pods Table must not announce it.
+    assert!(!err.contains("No resources found"), "{out}{err}");
 }

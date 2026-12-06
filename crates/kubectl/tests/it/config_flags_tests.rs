@@ -571,4 +571,114 @@ contexts:
             .unwrap()
             .starts_with("open /nonexistent/ca.crt"));
     }
+
+    /// Answers every request with `{}` and reports its `Authorization` header.
+    async fn auth_echo_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<Option<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap();
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let auth = head.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("authorization")
+                            .then(|| v.trim().to_string())
+                    });
+                    let _ = tx.send(auth);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        (url, rx)
+    }
+
+    /// NewBearerAuthWithRefreshRoundTripper (transport/round_trippers.go:
+    /// 290-330): `token` AND `tokenFile` both set still installs the refreshing
+    /// file source, the static token is only the fallback bearer. Goes through
+    /// `build_api_client` (the construction site), not `with_token_source`.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_and_token_file_keeps_refreshing() {
+        use kubernetes_rs_client::token_source::{CachingTokenSource, FileTokenSource};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let tf = write(dir.path(), "token", "old\n");
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token = "fixed".into();
+        r.auth_info.token_file = tf.clone();
+        let c = build_api_client(&r).unwrap();
+        // The file token wins over the static one from the first request on.
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer old"));
+        // The built-in cache period is a minute; swap in a zero-period source
+        // over the same file to observe the rotation.
+        let zero = CachingTokenSource::with_parts(
+            Arc::new(FileTokenSource::new(&tf, Duration::ZERO)),
+            Duration::ZERO,
+            Box::new(std::time::Instant::now),
+        );
+        let c = c.with_token_source(Arc::new(zero));
+        std::fs::write(&tf, "new\n").unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer new"));
+        // A file that becomes unreadable keeps the last token read
+        // (cachingTokenSource.Token, token_source.go:178-190 "Unable to rotate
+        // token"); the fixed token is only used while the source never read.
+        std::fs::remove_file(&tf).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer new"));
+    }
+
+    /// Both set and the file missing at construction: no initial read since a
+    /// bearer exists (round_trippers.go:303), so construction succeeds and the
+    /// static token is sent.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_with_missing_token_file_falls_back() {
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token = "fixed".into();
+        r.auth_info.token_file = "/nonexistent/token".into();
+        let c = build_api_client(&r).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer fixed"));
+    }
+
+    /// round_trippers.go:303-312: with no static token the construction-time
+    /// read seeds the bearer AND the cache, so a request within the cache
+    /// period reuses it instead of reading the file again.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_file_read_populates_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let tf = write(dir.path(), "token", "A\n");
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token_file = tf.clone();
+        let c = build_api_client(&r).unwrap();
+        std::fs::write(&tf, "B\n").unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer A"));
+    }
 }

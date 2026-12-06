@@ -69,6 +69,18 @@ async fn test_openapi_v2_shape() {
     );
 }
 
+/// Upstream registers only `/openapi/v2`
+/// (`staging/src/k8s.io/apiserver/pkg/server/routes/openapi.go`); the
+/// kube-aggregator downloader requests only `/openapi/v2`
+/// (`kube-aggregator/.../aggregator/downloader.go` `Download`), so
+/// `/swagger.json` is not served and must stay a 404.
+#[tokio::test]
+async fn test_swagger_json_alias_is_not_served() {
+    let router = spawn_router();
+    let (status, _) = get_json(&router, "/swagger.json").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "GET /swagger.json must 404");
+}
+
 /// Pins the upstream contract that the published OpenAPI v2 spec includes a
 /// schema definition for `io.k8s.api.core.v1.Pod`. Upstream kube-apiserver
 /// publishes one definition per built-in GVK via kube-openapi's

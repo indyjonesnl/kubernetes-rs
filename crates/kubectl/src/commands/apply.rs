@@ -50,10 +50,25 @@ impl Default for ApplyOptions {
     }
 }
 
+/// `cmdutil.GetDryRunStrategy` (helpers.go:712): "client" and any
+/// `strconv.ParseBool` true spelling (deprecated boolean form) mean client.
+fn dry_run_is_client(v: Option<&str>) -> bool {
+    matches!(
+        v,
+        Some("client" | "1" | "t" | "T" | "TRUE" | "true" | "True")
+    )
+}
+
 /// `ApplyOptions.Validate` flag conflicts (apply.go:391-424).
 pub fn validate_options(o: &ApplyOptions) -> Result<(), String> {
     if o.force_conflicts && !o.server_side {
         return Err("--force-conflicts only works with --server-side".into());
+    }
+    if o.server_side && dry_run_is_client(o.dry_run.as_deref()) {
+        return Err(
+            "--dry-run=client doesn't work with --server-side (did you mean --dry-run=server instead?)"
+                .into(),
+        );
     }
     if o.server_side && o.force {
         return Err("--force cannot be used with --server-side".into());

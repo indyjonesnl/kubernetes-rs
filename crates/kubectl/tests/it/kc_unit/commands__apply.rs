@@ -970,4 +970,25 @@ mod apply_validate {
             "--dry-run=server cannot be used with --force"
         );
     }
+
+    #[test]
+    fn client_dry_run_is_rejected_with_server_side() {
+        for v in ["client", "true"] {
+            let o = ApplyOptions {
+                server_side: true,
+                dry_run: Some(v.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_options(&o).unwrap_err(),
+                "--dry-run=client doesn't work with --server-side (did you mean --dry-run=server instead?)"
+            );
+        }
+        let ok = ApplyOptions {
+            server_side: true,
+            dry_run: Some("server".into()),
+            ..Default::default()
+        };
+        assert!(validate_options(&ok).is_ok());
+    }
 }

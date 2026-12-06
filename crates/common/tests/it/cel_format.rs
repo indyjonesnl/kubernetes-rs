@@ -318,3 +318,53 @@ fn trailing_newline_is_invalid() {
         assert!(validate(src).is_some(), "{src}");
     }
 }
+
+/// `CostEstimator.CallCost` `validate` (library/cost.go:211-234):
+/// `ceil((1+len)*0.1) * ceil(MaxRegexSize*0.25)`.
+#[test]
+fn validate_cost_uses_max_regex_size() {
+    use kubernetes_rs_common::cel_cost::call_cost;
+    let long = "a".repeat(100);
+    let cases: &[(&str, u64)] = &[
+        ("format.dns1123Label()", 30),
+        ("format.dns1123SubdomainPrefix()", 60),
+        ("format.qualifiedName()", 60),
+        ("format.labelValue()", 40),
+        ("format.uri()", 1103),
+        ("format.byte()", 84),
+        ("format.uuid()", 69),
+        ("format.date()", 71),
+        ("format.datetime()", 71),
+    ];
+    for (src, regex_size) in cases {
+        let Value::Opaque(_) = eval(src).unwrap() else {
+            panic!("{src}");
+        };
+        let fmt = eval(src).unwrap();
+        let want = 11 * ((*regex_size as f64) * 0.25).ceil() as u64;
+        let got = call_cost("validate", &[fmt, Value::String(long.clone().into())], None);
+        assert_eq!(got, want, "{src}");
+    }
+    // The empty string still pays for the regex (the `1 +`).
+    let fmt = eval("format.dns1123Label()").unwrap();
+    assert_eq!(
+        call_cost(
+            "validate",
+            &[fmt, Value::String(String::new().into())],
+            None
+        ),
+        8
+    );
+}
+
+/// The runtime cost tracker charges `validate` (not the default 1).
+#[test]
+fn validate_is_charged_by_the_cost_tracker() {
+    use kubernetes_rs_common::cel_cost::{eval_with_cost, CostOptions};
+    let src = format!(r#"format.dns1123Label().validate("{}")"#, "a".repeat(100));
+    let expr = compile(&src).unwrap();
+    let ctx = new_context_for(&expr);
+    let (res, cost) = eval_with_cost(expr.expression(), &ctx, CostOptions::default());
+    res.unwrap();
+    assert!(cost >= 88, "cost {cost}");
+}

@@ -41,12 +41,40 @@ const FORMAT_TYPE: &str = "kubernetes.NamedFormat";
 /// `Format.ValidateFunc`.
 type ValidateFn = fn(&str) -> Vec<String>;
 
-/// `apiservercel.Format`: `Name` and `ValidateFunc`.
+/// `apiservercel.Format`: `Name`, `ValidateFunc` and `MaxRegexSize`.
 #[derive(Clone, Copy)]
 struct FormatVal {
     name: &'static str,
     validate: ValidateFn,
+    /// `Format.MaxRegexSize`: the regex size the cost estimator assumes.
+    max_regex_size: u64,
 }
+
+/// The `MaxRegexSize` of a `kubernetes.NamedFormat` value, for the runtime
+/// cost of `validate` (`library/cost.go:211-234`).
+pub(crate) fn max_regex_size(v: &Value) -> Option<u64> {
+    match v {
+        Value::Opaque(o) => o.downcast_ref::<FormatVal>().map(|f| f.max_regex_size),
+        _ => None,
+    }
+}
+
+/// Whether `format.<name>` is a function of the library (`format.named` or a
+/// constant format).
+pub(crate) fn is_format_function(name: &str) -> bool {
+    name == "named" || CONSTANT_FORMATS.iter().any(|(k, ..)| *k == name)
+}
+
+/// `strfmt.UUIDPattern` (kube-openapi `pkg/validation/strfmt/default.go`); only
+/// its length is used (`MaxRegexSize: len(strfmt.UUIDPattern)`).
+const GO_UUID_PATTERN: &str =
+    "(?i)^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$";
+/// `strfmt.DateTimePattern` (`pkg/validation/strfmt/time.go:56`).
+const GO_DATE_TIME_PATTERN: &str =
+    "^([0-9]{2}):([0-9]{2}):([0-9]{2})(.[0-9]+)?(z|([+-][0-9]{2}:[0-9]{2}))$";
+/// `base64Length` and `urlLength` (`library/format.go:36-38`).
+const BASE64_LENGTH: u64 = 84;
+const URL_LENGTH: u64 = 1103;
 
 impl PartialEq for FormatVal {
     fn eq(&self, other: &Self) -> bool {
@@ -187,37 +215,64 @@ fn datetime(s: &str) -> Vec<String> {
     }
 }
 
-/// `ConstantFormats` (key, `Name`, `ValidateFunc`).
-const CONSTANT_FORMATS: &[(&str, &str, ValidateFn)] = &[
-    ("dns1123Label", "DNS1123Label", |s| {
-        name_is_dns_label(s, false)
-    }),
-    ("dns1123Subdomain", "DNS1123Subdomain", |s| {
-        name_is_dns_subdomain(s, false)
-    }),
-    ("dns1035Label", "DNS1035Label", |s| {
-        name_is_dns1035_label(s, false)
-    }),
-    ("qualifiedName", "QualifiedName", is_qualified_name),
-    ("dns1123LabelPrefix", "DNS1123LabelPrefix", |s| {
-        name_is_dns_label(s, true)
-    }),
-    ("dns1123SubdomainPrefix", "DNS1123SubdomainPrefix", |s| {
-        name_is_dns_subdomain(s, true)
-    }),
-    ("dns1035LabelPrefix", "DNS1035LabelPrefix", |s| {
-        name_is_dns1035_label(s, true)
-    }),
-    ("labelValue", "LabelValue", is_valid_label_value),
-    ("uri", "URI", uri),
-    ("uuid", "uuid", uuid),
-    ("byte", "byte", byte),
-    ("date", "date", date),
-    ("datetime", "datetime", datetime),
+/// `ConstantFormats` (key, `Name`, `ValidateFunc`, `MaxRegexSize`).
+const CONSTANT_FORMATS: &[(&str, &str, ValidateFn, u64)] = &[
+    (
+        "dns1123Label",
+        "DNS1123Label",
+        |s| name_is_dns_label(s, false),
+        30,
+    ),
+    (
+        "dns1123Subdomain",
+        "DNS1123Subdomain",
+        |s| name_is_dns_subdomain(s, false),
+        60,
+    ),
+    (
+        "dns1035Label",
+        "DNS1035Label",
+        |s| name_is_dns1035_label(s, false),
+        30,
+    ),
+    ("qualifiedName", "QualifiedName", is_qualified_name, 60),
+    (
+        "dns1123LabelPrefix",
+        "DNS1123LabelPrefix",
+        |s| name_is_dns_label(s, true),
+        30,
+    ),
+    (
+        "dns1123SubdomainPrefix",
+        "DNS1123SubdomainPrefix",
+        |s| name_is_dns_subdomain(s, true),
+        60,
+    ),
+    (
+        "dns1035LabelPrefix",
+        "DNS1035LabelPrefix",
+        |s| name_is_dns1035_label(s, true),
+        30,
+    ),
+    ("labelValue", "LabelValue", is_valid_label_value, 40),
+    ("uri", "URI", uri, URL_LENGTH),
+    ("uuid", "uuid", uuid, GO_UUID_PATTERN.len() as u64),
+    ("byte", "byte", byte, BASE64_LENGTH),
+    ("date", "date", date, GO_DATE_TIME_PATTERN.len() as u64),
+    (
+        "datetime",
+        "datetime",
+        datetime,
+        GO_DATE_TIME_PATTERN.len() as u64,
+    ),
 ];
 
-fn format_value(name: &'static str, validate: ValidateFn) -> Value {
-    Value::Opaque(Arc::new(FormatVal { name, validate }))
+fn format_value(name: &'static str, validate: ValidateFn, max_regex_size: u64) -> Value {
+    Value::Opaque(Arc::new(FormatVal {
+        name,
+        validate,
+        max_regex_size,
+    }))
 }
 
 /// Register the library; the checker declares it in
@@ -229,17 +284,17 @@ pub fn register(ctx: &mut Context<'_, '_>) {
     add_function(ctx, "format.named", |name: Arc<String>| -> R {
         let found = CONSTANT_FORMATS
             .iter()
-            .find(|(key, _, _)| *key == name.as_str());
+            .find(|(key, _, _, _)| *key == name.as_str());
         Ok(Value::Opaque(Arc::new(match found {
-            Some((_, n, v)) => OptionalValue::of(format_value(n, *v)),
+            Some((_, n, v, m)) => OptionalValue::of(format_value(n, *v, *m)),
             None => OptionalValue::none(),
         })))
     });
     // `format.<name>()`
-    for (key, name, validate) in CONSTANT_FORMATS {
-        let (name, validate) = (*name, *validate);
+    for (key, name, validate, max) in CONSTANT_FORMATS {
+        let (name, validate, max) = (*name, *validate, *max);
         add_function(ctx, &format!("format.{key}"), move || -> R {
-            Ok(format_value(name, validate))
+            Ok(format_value(name, validate, max))
         });
     }
     // `formatValidate`

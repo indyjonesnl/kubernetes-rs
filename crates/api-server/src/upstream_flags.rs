@@ -305,11 +305,14 @@ impl UpstreamCompatArgs {
 
     /// Notes for flags that were accepted but only partly honoured.
     pub fn partial_flags(&self) -> Vec<String> {
-        let mut notes = vec![
-            "--runtime-config is applied over upstream's default resource config only when the \
-              flag is given; without it nothing is gated"
-                .into(),
-        ];
+        let mut notes = vec![];
+        if !self.runtime_config.is_empty() {
+            notes.push(
+                "--runtime-config is applied over upstream's default resource config only when \
+                  the flag is given; without it nothing is gated"
+                    .into(),
+            );
+        }
         // Only the disabling forms are unsupported; a non-zero size is dropped
         // upstream too (etcd.go:447).
         let zero_size = parse_watch_cache_sizes(&self.watch_cache_sizes)

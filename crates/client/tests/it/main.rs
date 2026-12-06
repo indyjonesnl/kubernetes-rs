@@ -18,6 +18,7 @@ mod http_retry;
 mod index_test;
 mod kubeconfig_loading;
 mod list_envelope_test;
+mod metadata_test;
 mod oracle_watch;
 mod pager_test;
 mod reflector_live_test;

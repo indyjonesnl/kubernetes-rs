@@ -650,19 +650,12 @@ fn data_or_file(data: &str, file: &str, what: &str) -> Result<Option<Vec<u8>>, S
     Ok(None)
 }
 
-/// The bearer token: `BearerToken`, else the trimmed content of
-/// `BearerTokenFile` (`NewBearerAuthWithRefreshRoundTripper`, which reads and
-/// `TrimSpace`s the file).
-fn bearer_token(a: &AuthInfo) -> Result<Option<String>, String> {
-    if !a.token.is_empty() {
-        return Ok(Some(a.token.clone()));
-    }
-    if a.token_file.is_empty() {
-        return Ok(None);
-    }
-    std::fs::read_to_string(&a.token_file)
-        .map(|t| Some(t.trim().to_string()))
-        .map_err(|e| format!("open {}: {e}", a.token_file))
+/// The static bearer token (`BearerToken`). A `BearerTokenFile` is not read
+/// here: `ApiClient::with_bearer_token_file` creates the cached file source
+/// and, with no bearer yet, seeds the bearer from its first `Token()` call so
+/// the read populates the cache (round_trippers.go:295-312).
+fn bearer_token(a: &AuthInfo) -> Option<String> {
+    (!a.token.is_empty()).then(|| a.token.clone())
 }
 
 /// Build the HTTP client from a resolved kubeconfig: CA, client certificate
@@ -700,8 +693,8 @@ pub fn build_api_client(
     )?;
     let key = data_or_file(&a.client_key_data, &a.client_key, "client-key-data")?;
     validate_exec(a)?;
-    let token = bearer_token(a)?;
-    if token.is_some() && !a.username.is_empty() {
+    let token = bearer_token(a);
+    if (token.is_some() || !a.token_file.is_empty()) && !a.username.is_empty() {
         return Err("username/password or bearer token may be set, but not both".to_string());
     }
     let mut client = kubernetes_rs_client::http::ApiClient::with_tls(
@@ -722,9 +715,8 @@ pub fn build_api_client(
     // `NewBearerAuthWithRefreshRoundTripper` (transport/round_trippers.go:
     // 290-330): whenever a `tokenFile` is set a cached file token source is
     // installed (transport/token_source.go), even next to a static `token`,
-    // which then only serves as the fallback bearer. The file is read at once
-    // only when there is no bearer yet (`bearer_token` above), keeping the
-    // file-missing error.
+    // which then only serves as the fallback bearer. With no bearer yet the
+    // file is read once, by the source itself, to seed the bearer and cache.
     if !a.token_file.is_empty() {
         client = client
             .with_bearer_token_file(&a.token_file)

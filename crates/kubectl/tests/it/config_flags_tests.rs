@@ -661,4 +661,24 @@ contexts:
         let _: serde_json::Value = c.get("/x").await.unwrap();
         assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer fixed"));
     }
+
+    /// round_trippers.go:303-312: with no static token the construction-time
+    /// read seeds the bearer AND the cache, so a request within the cache
+    /// period reuses it instead of reading the file again.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_file_read_populates_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let tf = write(dir.path(), "token", "A\n");
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token_file = tf.clone();
+        let c = build_api_client(&r).unwrap();
+        std::fs::write(&tf, "B\n").unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer A"));
+    }
 }

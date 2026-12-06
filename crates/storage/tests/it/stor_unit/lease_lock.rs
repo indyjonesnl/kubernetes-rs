@@ -143,6 +143,7 @@ mod tests {
                     on_stopped_leading: Arc::new(|| {}),
                     on_new_leader: None,
                 },
+                watch_dog: None,
             };
             Arc::new(LeaderElector::new(cfg).unwrap())
         };

@@ -8,6 +8,81 @@ use kubernetes_rs_common::{authz::AuthzStorage, Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use tracing::{debug, error, info};
 
+/// TLS client configuration for the etcd backend, mirroring upstream
+/// `storagebackend.TransportConfig` (`--etcd-certfile` / `--etcd-keyfile` /
+/// `--etcd-cafile`, staging/src/k8s.io/apiserver/pkg/server/options/etcd.go:177-183).
+///
+/// `cert_pem` and `key_pem` are a pair: both present (a client identity) or
+/// both absent (no client identity, only CA verification). Upstream fails
+/// construction with a half-set pair (`baseConfig()`: "KeyFile and CertFile
+/// must both be present", vendor/go.etcd.io/etcd/client/pkg/v3/transport/
+/// listener.go:370). `ca_pem` is optional both ways.
+#[derive(Clone)]
+pub struct EtcdTlsConfig {
+    pub cert_pem: Option<Vec<u8>>,
+    pub key_pem: Option<Vec<u8>>,
+    pub ca_pem: Option<Vec<u8>>,
+}
+
+impl EtcdTlsConfig {
+    /// Build from the three flag values. Returns `None` only when no flag is
+    /// set at all; a half-set cert/key pair is an error, mirroring upstream.
+    pub fn from_parts(
+        cert_pem: Option<Vec<u8>>,
+        key_pem: Option<Vec<u8>>,
+        ca_pem: Option<Vec<u8>>,
+    ) -> Result<Option<Self>> {
+        if cert_pem.is_some() != key_pem.is_some() {
+            return Err(Error::Storage(
+                "KeyFile and CertFile must both be present".to_string(),
+            ));
+        }
+        if cert_pem.is_none() && key_pem.is_none() && ca_pem.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            cert_pem,
+            key_pem,
+            ca_pem,
+        }))
+    }
+
+    /// Build the tonic client TLS config this backend connects with.
+    ///
+    /// Mirrors upstream `TLSInfo.ClientConfig()`: a present pair becomes the
+    /// client identity (`baseConfig()`); a missing pair is no identity at all
+    /// (upstream then uses a `tls.Config{ServerName}` only); the CA file is
+    /// applied via RootCAs either way. Parsing errors surface at connect
+    /// time; the PEM contents are validated at startup by the caller
+    /// (`UpstreamCompatArgs::etcd_tls`), like upstream's fail-fast
+    /// `tlsutil.NewCert`/`NewCertPool`. `server_name` overrides the verified
+    /// certificate name (unix-socket endpoints).
+    pub fn build(&self, server_name: Option<&str>) -> Option<tonic::transport::ClientTlsConfig> {
+        let mut config = tonic::transport::ClientTlsConfig::new();
+        let mut any = false;
+        if let Some(ca) = &self.ca_pem {
+            config = config.ca_certificate(tonic::transport::Certificate::from_pem(ca.clone()));
+            any = true;
+        }
+        if let (Some(cert), Some(key)) = (&self.cert_pem, &self.key_pem) {
+            config = config.identity(tonic::transport::Identity::from_pem(
+                cert.clone(),
+                key.clone(),
+            ));
+            any = true;
+        }
+        if any {
+            // `translateEndpoint`'s `serverName` for unix sockets.
+            if let Some(name) = server_name {
+                config = config.domain_name(name);
+            }
+            Some(config)
+        } else {
+            None
+        }
+    }
+}
+
 /// EtcdStorage implements the Storage trait using etcd as the backend.
 ///
 /// The etcd `Client` is `Clone` and internally uses gRPC/tonic which
@@ -111,6 +186,37 @@ impl LeaseManager {
     }
 }
 
+/// `interpretWatchError` for `etcdrpc.ErrCompacted`
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go:31-35): a watch
+/// response carrying `CompactRevision != 0` (`WatchResponse.Err()`,
+/// client/v3/watch.go) is a ResourceExpired 410 whose message is below, which
+/// the watch handler turns into an ERROR event.
+pub(crate) fn compacted_watch_error() -> Error {
+    Error::Status(Box::new(kubernetes_rs_common::types::Status::failure(
+        "The resourceVersion for the provided watch is too old.",
+        "Expired",
+        410,
+    )))
+}
+
+/// End the stream right after the compaction error, as upstream's
+/// `startWatching` does (`etcd3/watcher.go:389-400`): on `wres.Err()` it calls
+/// `wc.sendError(err)` and `return`s, so no event with a higher
+/// resourceVersion than the error is ever delivered.
+pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
+    Box::pin(futures::stream::unfold(
+        (stream, false),
+        |(mut stream, done)| async move {
+            if done {
+                return None;
+            }
+            let item = stream.next().await?;
+            let done = matches!(&item, Err(e) if e.reason() == "Expired");
+            Some((item, (stream, done)))
+        },
+    ))
+}
+
 /// Whether a cached compaction floor alone settles "is `revision` compacted?".
 ///
 /// `Some(true)` means answer from memory; `None` means the floor cannot tell
@@ -127,6 +233,18 @@ pub fn floor_settles_compaction(floor: i64, revision: i64) -> Option<bool> {
         None
     }
 }
+
+/// etcd client dial/keepalive settings from `storagebackend/factory/etcd3.go`
+/// (:63-71, applied in `newETCD3Client` :346-348).
+///
+/// "The short keepalive timeout and interval have been chosen to aggressively
+/// detect a failed etcd server without introducing much overhead."
+pub const KEEPALIVE_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+/// See [`KEEPALIVE_TIME`].
+pub const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// `dialTimeout`: 20s, because shorter times make TLS connections fail on
+/// heavily loaded arm64 CPUs (upstream issue #64649) -- relevant to a Pi.
+pub const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Keys fetched per `RangeRequest` when listing a prefix, chosen to stay well
 /// under the default 4MB gRPC message limit.
@@ -195,25 +313,51 @@ impl EtcdStorage {
         Self::new_with_compaction_interval(
             endpoints,
             crate::etcd_compactor::DEFAULT_COMPACT_INTERVAL,
+            None,
         )
         .await
     }
 
     /// [`EtcdStorage::new`] with an explicit `CompactionInterval`
     /// (`storagebackend.Config.CompactionInterval`); zero disables compaction.
+    /// `tls` is the client TLS configuration from `--etcd-certfile` /
+    /// `--etcd-keyfile` / `--etcd-cafile`; `None` connects without TLS.
     pub async fn new_with_compaction_interval(
         endpoints: Vec<String>,
         compaction_interval: std::time::Duration,
+        tls: Option<EtcdTlsConfig>,
     ) -> Result<Self> {
-        let (endpoints, bridges) = crate::etcd_endpoint::resolve_endpoints(endpoints).await?;
-        let options = Some(
-            etcd_client::ConnectOptions::new()
-                .with_keep_alive(
-                    std::time::Duration::from_secs(10),
-                    std::time::Duration::from_secs(3),
-                )
-                .with_keep_alive_while_idle(true),
-        );
+        // `credentialsForEndpoint` (etcd client.go): `http://` drops the
+        // credentials, `https://`/`unixs:` require them, `unix:` and bare
+        // `host:port` use them if supplied.
+        let tls_config = match tls
+            .as_ref()
+            .map(|_| crate::etcd_endpoint::plan_tls(&endpoints))
+        {
+            None => None,
+            Some(Err(e)) => return Err(e),
+            Some(Ok(crate::etcd_endpoint::TlsPlan::Drop)) => {
+                tracing::warn!(
+                    "etcd TLS credentials ignored: every endpoint is http:// (upstream CredsDrop)"
+                );
+                None
+            }
+            Some(Ok(crate::etcd_endpoint::TlsPlan::Use { server_name })) => {
+                tls.as_ref().and_then(|t| t.build(server_name.as_deref()))
+            }
+        };
+        let (endpoints, bridges) =
+            crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
+        let mut options = etcd_client::ConnectOptions::new()
+            .with_connect_timeout(DIAL_TIMEOUT)
+            .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
+            // factory/etcd3.go:342-349 never sets `PermitWithoutStream`, so the
+            // Go client does not probe when no RPC stream is active.
+            .with_keep_alive_while_idle(false);
+        if let Some(tls_config) = tls_config {
+            options = options.with_tls(tls_config);
+        }
+        let options = Some(options);
         let client = Client::connect(endpoints.clone(), options)
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;
@@ -476,6 +620,94 @@ impl EtcdStorage {
             json.to_string()
         }
     }
+}
+
+/// The key prefix with the trailing "/" `prepareKey` guarantees for a
+/// recursive list; continue-token start keys are relative to it.
+fn token_base(prefix: &str) -> String {
+    if prefix.ends_with('/') {
+        prefix.to_string()
+    } else {
+        format!("{prefix}/")
+    }
+}
+
+/// One key/value from a ranged read, detached from the etcd response so the
+/// page assembly in [`build_list_page`] is testable without an etcd.
+#[doc(hidden)]
+pub struct RawKv {
+    pub key: String,
+    pub value: String,
+    pub mod_revision: i64,
+}
+
+/// Assembles one `list_paginated` page from a ranged read. Ports the
+/// per-response part of `etcd3/store.go` `GetList`:
+///
+/// * `len(getResp.Kvs) == 0 && hasMore` is an error (store.go:805-807);
+/// * a value that fails to decode aborts the LIST with that error
+///   (`defaultListErrorAggregatorFactory` -> `abortOnFirstError`,
+///   store.go:131-146, 835-839); the decode error is still recorded first
+///   (`recordDecodeError`, store.go:847). The
+///   `AllowUnsafeMalformedObjectDeletion` aggregator (`corruptObjErrAggregator`)
+///   is not ported in this repo, so only the default applies;
+/// * the continue token is issued only when `hasMore` (`PrepareContinueToken`).
+#[doc(hidden)]
+pub fn build_list_page<T>(
+    prefix: &str,
+    raw: Vec<RawKv>,
+    more: bool,
+    page_rv: i64,
+) -> Result<(Vec<T>, Option<String>)>
+where
+    T: DeserializeOwned,
+{
+    if raw.is_empty() && more {
+        return Err(Error::Storage(
+            "no results were found, but etcd indicated there were more values remaining"
+                .to_string(),
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut num_evald = 0usize;
+    let mut result = Ok(());
+    for kv in &raw {
+        let decoded = crate::latency::tracked_decode(|| {
+            serde_json::from_str::<T>(&EtcdStorage::inject_resource_version(
+                &kv.value,
+                kv.mod_revision,
+            ))
+        });
+        match decoded {
+            Ok(v) => {
+                out.push(v);
+                num_evald += 1;
+            }
+            Err(e) => {
+                crate::metrics::record_decode_error_for_key(&kv.key);
+                error!("Failed to deserialize value at {}: {}", kv.key, e);
+                result = Err(Error::Serialization(e));
+                break;
+            }
+        }
+    }
+    // Metrics are recorded even in error cases (store.go:782-786).
+    crate::metrics::record_list_for_key(prefix, raw.len(), num_evald, out.len());
+    result?;
+    let next = match (more, raw.last()) {
+        (true, Some(last)) => {
+            // `EncodeContinue(lastKey+"\x00", keyPrefix, rv)` (continue.go:84).
+            let base = token_base(prefix);
+            let rel = last.key.strip_prefix(&base).ok_or_else(|| {
+                Error::Storage(
+                    "unable to encode next field: the key and key prefix do not match".to_string(),
+                )
+            })?;
+            Some(crate::encode_default_token(&format!("{rel}\0"), page_rv))
+        }
+        _ => None,
+    };
+    Ok((out, next))
 }
 
 #[async_trait]
@@ -787,6 +1019,102 @@ impl Storage for EtcdStorage {
         .await
     }
 
+    /// Native paginated list: one ranged read with `limit`, not a full-prefix
+    /// read sliced in memory. Ports `etcd3/store.go` `GetList` for the
+    /// limit/continue case:
+    ///
+    /// * the continue token carries the last key returned and the revision of
+    ///   the first page (`withRev`, taken from the read's own response header
+    ///   `getResp.Header.Revision`); the next page starts at
+    ///   `keyPrefix + start` (`continueKey`; `start` already ends in "\x00") and reads at that revision;
+    /// * `hasMore` is `getResp.More`: only then is a continue token issued;
+    /// * a pinned read below the compaction point is the resumable 410
+    ///   (`handleCompactedErrorForPaging`, etcd3/errors.go);
+    /// * the token's start key is relative to the prefix and path-cleaned by
+    ///   `decode_default_token` (`DecodeContinue`), so it cannot leave the range.
+    async fn list_paginated<T>(
+        &self,
+        prefix: &str,
+        limit: usize,
+        continue_token: Option<&str>,
+    ) -> Result<(Vec<T>, Option<String>)>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        if limit == 0 {
+            return Ok((Storage::list(self, prefix).await?, None));
+        }
+        crate::metrics::timed("list", prefix, async {
+            let decoded = match continue_token {
+                Some(t) => Some(crate::decode_default_token(t)?),
+                None => None,
+            };
+            let mut start: Vec<u8> = prefix.as_bytes().to_vec();
+            let mut pinned: Option<i64> = None;
+            if let Some(d) = &decoded {
+                // `DecodeContinue` (continue.go:51) returns `keyPrefix +
+                // cleaned[1:]`: the token's start key is relative to the key
+                // prefix and path-cleaned, so it cannot range outside it. The
+                // start key already carries the trailing "\x00" that
+                // `PrepareContinueToken` appended (`lastKey + "\x00"`).
+                start = token_base(prefix).into_bytes();
+                start.extend_from_slice(d.start_key.as_bytes());
+                pinned = d.compacted_at.filter(|rv| *rv > 0);
+                if let Some(rv) = pinned {
+                    if self.is_revision_compacted(rv).await.unwrap_or(false) {
+                        return Err(crate::compacted_continue_error(&d.start_key, rv));
+                    }
+                }
+            }
+
+            let mut options = GetOptions::new()
+                .with_range(prefix_range_end(prefix.as_bytes()))
+                .with_limit(limit as i64);
+            if let Some(rv) = pinned {
+                options = options.with_revision(rv);
+            }
+            let mut client = kv_client(&self.client);
+            let resp = match crate::latency::tracked(client.get(start, Some(options))).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = Error::Storage(format!("Failed to list resources: {}", e));
+                    if let (Some(rv), Some(d)) = (pinned, &decoded) {
+                        if crate::is_compaction_error(&err) {
+                            return Err(crate::compacted_continue_error(&d.start_key, rv));
+                        }
+                    }
+                    return Err(err);
+                }
+            };
+            // The first page establishes the pin from its own response header.
+            let page_rv = pinned
+                .or_else(|| resp.header().map(|h| h.revision()))
+                .unwrap_or(0);
+
+            let kvs = resp.kvs();
+            let mut raw = Vec::with_capacity(kvs.len());
+            for kv in kvs {
+                let key = kv
+                    .key_str()
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?
+                    .to_string();
+                let value = kv
+                    .value_str()
+                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?
+                    .to_string();
+                let mod_revision = kv.mod_revision();
+                self.sizes.update_key(&key, value.len(), mod_revision);
+                raw.push(RawKv {
+                    key,
+                    value,
+                    mod_revision,
+                });
+            }
+            build_list_page::<T>(prefix, raw, resp.more(), page_rv)
+        })
+        .await
+    }
+
     /// `storage/etcd3/stats.go` `resourceSizeEstimator.Stats`: a keys-only
     /// read of the prefix for the count, the average size from the per-key
     /// cache. Walks the range in pages like `list_inner`.
@@ -854,6 +1182,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => {
                     resp.events().iter().map(|event| {
                         let key = event
@@ -929,7 +1260,7 @@ impl Storage for EtcdStorage {
             };
             futures::stream::iter(events)
         });
-        Ok(Box::pin(watch_stream))
+        Ok(end_after_compaction(Box::pin(watch_stream)))
     }
 
     async fn watch(&self, prefix: &str) -> Result<WatchStream> {
@@ -952,6 +1283,9 @@ impl Storage for EtcdStorage {
         let watch_stream = stream.flat_map(move |watch_resp| {
             let _ = &watcher;
             let events: Vec<Result<WatchEvent>> = match watch_resp {
+                Ok(resp) if resp.compact_revision() != 0 => {
+                    vec![Err(compacted_watch_error())]
+                }
                 Ok(resp) => resp
                     .events()
                     .iter()
@@ -1018,7 +1352,7 @@ impl Storage for EtcdStorage {
             futures::stream::iter(events)
         });
 
-        Ok(Box::pin(watch_stream))
+        Ok(end_after_compaction(Box::pin(watch_stream)))
     }
 
     async fn current_revision(&self) -> Result<i64> {
@@ -1187,5 +1521,69 @@ impl AuthzStorage for EtcdStorage {
         };
 
         Storage::list(self, &prefix).await
+    }
+}
+
+#[cfg(test)]
+mod watch_compaction_tests {
+    use super::*;
+
+    /// `interpretWatchError(etcdrpc.ErrCompacted)` is a ResourceExpired 410
+    /// (etcd3/errors.go:31-35): code 410, reason `Expired`.
+    #[test]
+    fn compacted_watch_error_is_410_expired() {
+        let e = compacted_watch_error();
+        assert_eq!(e.status_code(), 410);
+        assert_eq!(e.reason(), "Expired");
+        assert_eq!(
+            e.to_string(),
+            "The resourceVersion for the provided watch is too old."
+        );
+    }
+
+    fn ev(k: &str) -> Result<WatchEvent> {
+        Ok(WatchEvent::Deleted(k.to_string(), "{}".to_string()))
+    }
+
+    /// startWatching returns after sendError: nothing follows the error.
+    #[tokio::test]
+    async fn stream_ends_after_compaction_error() {
+        let items = vec![
+            ev("a"),
+            Err(compacted_watch_error()),
+            ev("after"),
+            ev("after2"),
+        ];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
+        let err = out[1].as_ref().unwrap_err();
+        assert_eq!((err.status_code(), err.reason()), (410, "Expired"));
+    }
+
+    /// Without a compaction error every event passes, including other errors.
+    #[tokio::test]
+    async fn normal_events_pass_through() {
+        let items = vec![ev("a"), Err(Error::Storage("x".into())), ev("b")];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod dial_options_tests {
+    use super::*;
+
+    /// Pins the values of `factory/etcd3.go` `keepaliveTime`,
+    /// `keepaliveTimeout` and `dialTimeout`.
+    #[test]
+    fn dial_options_match_upstream_constants() {
+        assert_eq!(KEEPALIVE_TIME.as_secs(), 30);
+        assert_eq!(KEEPALIVE_TIMEOUT.as_secs(), 10);
+        assert_eq!(DIAL_TIMEOUT.as_secs(), 20);
     }
 }

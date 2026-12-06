@@ -754,6 +754,10 @@ struct KubeSchedulerConfiguration {
     /// v1/defaults.go:162-164 defaults a nil value to 10.
     #[serde(default)]
     pod_max_backoff_seconds: Option<i64>,
+    /// `delayCacheUntilActive` (pkg/scheduler/apis/config/types.go:92-96,
+    /// v1 types.go); defaults to false.
+    #[serde(default)]
+    delay_cache_until_active: Option<bool>,
     /// `extenders` (kube-scheduler/config/v1/types.go:317 `Extender`). v1
     /// defaults.go sets nothing for extenders.
     #[serde(default)]
@@ -846,12 +850,16 @@ pub fn profiles_from_config_with_registry(
     storage_capacity_scoring: bool,
     registry: &crate::framework_runtime::Registry,
 ) -> Result<crate::profile::Map, String> {
-    let (resolved, global_percentage) = resolve_profiles(doc, storage_capacity_scoring, registry)?;
+    let (resolved, global) = resolve_profiles(doc, storage_capacity_scoring, registry)?;
     let mut m = crate::profile::Map::new_map_with_registry(
         resolved.into_iter().map(|(p, _)| p).collect(),
         registry,
     )?;
-    m.percentage_of_nodes_to_score = global_percentage;
+    m.percentage_of_nodes_to_score = global.percentage_of_nodes_to_score;
+    m.parallelism = global.parallelism;
+    m.pod_initial_backoff_seconds = global.pod_initial_backoff_seconds;
+    m.pod_max_backoff_seconds = global.pod_max_backoff_seconds;
+    m.delay_cache_until_active = global.delay_cache_until_active;
     Ok(m)
 }
 
@@ -864,7 +872,13 @@ fn resolve_profiles(
     doc: &str,
     storage_capacity_scoring: bool,
     registry: &crate::framework_runtime::Registry,
-) -> Result<(Vec<(crate::profile::Profile, VolumeBindingArgs)>, i32), String> {
+) -> Result<
+    (
+        Vec<(crate::profile::Profile, VolumeBindingArgs)>,
+        crate::profile::GlobalOptions,
+    ),
+    String,
+> {
     let mut cfg: KubeSchedulerConfiguration =
         serde_yaml::from_str(doc).map_err(|e| format!("invalid scheduler config: {e}"))?;
     let (mut errs, init_errs) = validate_profiles(&cfg)?;
@@ -1007,7 +1021,15 @@ fn resolve_profiles(
         errs = init_errs;
     }
     if errs.is_empty() {
-        Ok((resolved, cfg.percentage_of_nodes_to_score.unwrap_or(0)))
+        let global = crate::profile::GlobalOptions {
+            percentage_of_nodes_to_score: cfg.percentage_of_nodes_to_score.unwrap_or(0),
+            // v1/defaults.go:108-110, :158-164.
+            parallelism: cfg.parallelism.unwrap_or(16),
+            pod_initial_backoff_seconds: cfg.pod_initial_backoff_seconds.unwrap_or(1),
+            pod_max_backoff_seconds: cfg.pod_max_backoff_seconds.unwrap_or(10),
+            delay_cache_until_active: cfg.delay_cache_until_active.unwrap_or(false),
+        };
+        Ok((resolved, global))
     } else {
         Err(errs
             .iter()

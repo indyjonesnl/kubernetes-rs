@@ -89,7 +89,8 @@ impl FieldManager {
     /// or the conflicts when `force` is false.
     ///
     /// Layered as `NewDefaultFieldManager` does (fieldmanager.go:46-61): the
-    /// last-applied manager (lastappliedmanager.go) wraps the rest, see
+    /// last-applied updater (lastappliedupdater.go) wraps the last-applied
+    /// manager (lastappliedmanager.go) wraps the rest, see
     /// [`super::lastapplied`].
     pub fn apply_value(
         &self,
@@ -98,7 +99,10 @@ impl FieldManager {
         manager: &str,
         force: bool,
     ) -> Result<Value, UpdateFailure> {
-        self.apply_value_last_applied(live, config, manager, force)
+        let result = self.apply_value_last_applied(live, config, manager, force)?;
+        Ok(super::lastapplied::last_applied_updater_apply(
+            result, config, manager,
+        ))
     }
 
     /// `FieldManager.Apply` below the last-applied manager.
@@ -195,7 +199,7 @@ impl FieldManager {
             .fields
             .get(&id)
             .map(|vs| (vs.set.clone(), vs.api_version.clone()));
-        let mut set = self.fields_of(config).set;
+        let mut set = self.fields_of(config).to_field_set();
         if let Some(reset) = self.reset_filter() {
             set = reset.filter(&set);
         }
@@ -392,6 +396,14 @@ pub fn merge_values(live: &Value, config: &Value, name: &str) -> Value {
     }
 }
 
+fn is_empty_container(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    }
+}
+
 /// `RemoveItems` for one path element chain: drop the field, list item or
 /// set value the path names.
 pub fn remove_path(value: &mut Value, path: &[String]) {
@@ -405,7 +417,14 @@ pub fn remove_path(value: &mut Value, path: &[String]) {
         if rest.is_empty() {
             map.remove(name);
         } else if let Some(child) = map.get_mut(name) {
+            let was_empty = is_empty_container(child);
             remove_path(child, rest);
+            // `removingWalker.doMap` / `doList` (typed/remove.go:112-176) keep
+            // `w.out` only `if len(newMap) > 0`: a container the removal emptied
+            // is gone, not left as `{}` / `[]`.
+            if !was_empty && is_empty_container(child) {
+                map.remove(name);
+            }
         }
     } else if let Some(key) = first.strip_prefix("k:") {
         let Some(want) = serde_json::from_str::<Map<String, Value>>(key).ok() else {

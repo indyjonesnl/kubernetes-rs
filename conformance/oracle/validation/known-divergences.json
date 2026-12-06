@@ -2180,53 +2180,6 @@
  "Deployment/update/template-restart#outcome": {
   "rust": "ok"
  },
- "EndpointSlice/create/address-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses[0]",
-      "message": "Invalid value: \"bad\": must be an IPv4 address",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"bad\": must be an IPv4 address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/create/address-loopback#outcome": {
-  "rust": "ok"
- },
- "EndpointSlice/create/address-v6-in-v4#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses[0]",
-      "message": "Invalid value: \"fd00::1\": must be an IPv4 address",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"fd00::1\": must be an IPv4 address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "EndpointSlice/create/addresstype-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -2276,50 +2229,6 @@
    "status": "Failure"
   }
  },
- "EndpointSlice/create/combo-10:zone-long+address-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses[0]",
-      "message": "Invalid value: \"bad\": must be an IPv4 address",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"bad\": must be an IPv4 address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/create/combo-11:address-bad+hints-zone-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses[0]",
-      "message": "Invalid value: \"bad\": must be an IPv4 address",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"bad\": must be an IPv4 address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "EndpointSlice/create/combo-1:address-bad+port-name-dup+address-dup#status": {
   "rust": {
    "apiVersion": "v1",
@@ -2346,9 +2255,6 @@
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "EndpointSlice/create/combo-4:address-loopback+port-zero#outcome": {
-  "rust": "ok"
  },
  "EndpointSlice/create/combo-6:addresstype-bad+address-v6-in-v4+address-empty#status": {
   "rust": {
@@ -2525,28 +2431,6 @@
    },
    "kind": "Status",
    "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"TCP\", \"UDP\", \"SCTP\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "EndpointSlice/update/combo-0:address-bad+hints-zone-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "endpoints[0].addresses[0]",
-      "message": "Invalid value: \"bad\": must be an IPv4 address",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: endpoints[0].addresses[0]: Invalid value: \"bad\": must be an IPv4 address",
    "reason": "Invalid",
    "status": "Failure"
   }

@@ -251,3 +251,63 @@ async fn valid_timestamps_null_and_managed_fields_round_trip() {
     want.as_object_mut().unwrap().remove("deletionTimestamp");
     assert_eq!(got, json!({"metadata": want}));
 }
+
+#[tokio::test]
+async fn missing_or_empty_api_version_is_rejected_on_get_and_list() {
+    for av in [None, Some(""), Some("meta.k8s.io/")] {
+        let mut b = json!({"kind": "Pod", "metadata": {"name": "p"}});
+        if let Some(av) = av {
+            b["apiVersion"] = json!(av);
+        }
+        let err = get(b.clone()).await.unwrap_err();
+        assert!(
+            err.starts_with("Object 'apiVersion' is missing in '"),
+            "{av:?}: {err}"
+        );
+        let err = list(b).await.unwrap_err();
+        assert!(
+            err.contains("Object 'apiVersion' is missing"),
+            "{av:?}: {err}"
+        );
+    }
+    let err = get(json!({"apiVersion": "v1", "metadata": {"name": "p"}}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("Object 'Kind' is missing"), "{err}");
+}
+
+#[tokio::test]
+async fn zero_creation_timestamp_does_not_count_as_likely_metadata() {
+    for m in [
+        json!({"creationTimestamp": "0001-01-01T00:00:00Z"}),
+        json!({"creationTimestamp": "0001-01-01T01:00:00+01:00"}),
+        json!({"creationTimestamp": null, "name": "", "uid": ""}),
+    ] {
+        let err = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": m.clone()}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("does not appear to match"), "{m}: {err}");
+    }
+    assert!(get(json!({"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"creationTimestamp": "2026-01-01T00:00:00Z"}}))
+    .await
+    .is_ok());
+    assert!(get(json!({"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"creationTimestamp": "0001-01-01T00:00:00Z", "name": "p"}}))
+    .await
+    .is_ok());
+}
+
+#[tokio::test]
+async fn unknown_metadata_fields_are_dropped_on_the_fallback() {
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "p", "bogusField": 1, "clusterName": "x"}}))
+    .await
+    .unwrap();
+    assert_eq!(got, json!({"metadata": {"name": "p"}}));
+    let got = list(json!({"apiVersion": "v1", "kind": "PodList",
+        "items": [{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "a", "bogus": true}}]}))
+    .await
+    .unwrap();
+    assert_eq!(got["items"][0]["metadata"], json!({"name": "a"}));
+}

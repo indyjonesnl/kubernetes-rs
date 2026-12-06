@@ -23,6 +23,9 @@ pub const ACCEPT_PARTIAL_OBJECT_METADATA: &str =
 pub const ACCEPT_PARTIAL_OBJECT_METADATA_LIST: &str =
     "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1,application/json";
 
+/// Unix seconds of Go's zero `time.Time` (0001-01-01T00:00:00Z).
+const GO_ZERO_TIME_UNIX: i64 = -62_135_596_800;
+
 const META_GROUP_VERSION: &str = "meta.k8s.io/v1";
 
 /// metav1.OwnerReference (typed fields only; the rest is kept verbatim).
@@ -79,7 +82,8 @@ fn meta_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D
 
 /// metav1.ObjectMeta, typed on the fields client-go's `json.Unmarshal` would
 /// type-check; wrongly-typed values are decode errors, `null` is the zero
-/// value. Unknown fields are preserved.
+/// value. Unknown fields are dropped, as `json.Unmarshal` into the concrete
+/// struct does.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ObjectMeta {
@@ -121,8 +125,6 @@ struct ObjectMeta {
     self_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     managed_fields: Option<Vec<ManagedFieldsEntry>>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
 }
 
 /// metav1.PartialObjectMetadata: `TypeMeta` inline plus `metadata`.
@@ -177,10 +179,13 @@ pub fn is_likely_object_metadata(obj: &Value) -> bool {
 fn is_likely(p: &PartialObjectMetadata) -> bool {
     let non_empty = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
     let m = &p.metadata;
-    non_empty(&m.uid)
-        || non_empty(&m.creation_timestamp)
-        || non_empty(&m.name)
-        || non_empty(&m.generate_name)
+    // `!CreationTimestamp.IsZero()`: metav1.Time.IsZero (time.go:61) is true for
+    // null and for the Go zero instant 0001-01-01T00:00:00Z.
+    let non_zero_time = m.creation_timestamp.as_deref().is_some_and(|t| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .is_ok_and(|t| !(t.timestamp() == GO_ZERO_TIME_UNIX && t.timestamp_subsec_nanos() == 0))
+    });
+    non_empty(&m.uid) || non_zero_time || non_empty(&m.name) || non_empty(&m.generate_name)
 }
 
 /// What the Go scheme decode (`result.Get()`) does with the body's
@@ -239,6 +244,15 @@ fn classify(body: &Value, expected_kind: &str) -> Result<Decoded, GetError> {
     if kind.is_empty() {
         return Err(GetError::Other(anyhow::anyhow!(
             "Object 'Kind' is missing in '{body}'"
+        )));
+    }
+    // serializer/json/json.go:194-200: missing kind, then missing version, are
+    // rejected before any decode. The version is the part after the last '/'
+    // (schema.ParseGroupVersion).
+    let version = api_version.rsplit('/').next().unwrap_or("");
+    if version.is_empty() {
+        return Err(GetError::Other(anyhow::anyhow!(
+            "Object 'apiVersion' is missing in '{body}'"
         )));
     }
     let registered = match api_version {

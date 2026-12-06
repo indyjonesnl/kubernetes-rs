@@ -536,7 +536,7 @@ pub(crate) use kubernetes_rs_common::podutil::update_pod_condition;
 
 /// `podutil.CalculatePodConditionObservedGeneration`
 /// (pkg/api/v1/pod/util.go:533-546).
-fn calculate_pod_condition_observed_generation(
+pub(crate) fn calculate_pod_condition_observed_generation(
     status: &PodStatus,
     generation: i64,
     condition_type: &str,

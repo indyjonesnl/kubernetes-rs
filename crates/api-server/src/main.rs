@@ -867,6 +867,11 @@ async fn main() -> Result<()> {
             }
         }
     };
+    // `--etcd-servers-overrides` is validated like `EtcdOptions.Validate`
+    // (etcd.go:111); routing a resource to its own etcd is not implemented.
+    if !args.upstream.etcd_servers_overrides()?.is_empty() {
+        warn!("--etcd-servers-overrides is validated but not applied: all resources use --etcd-servers");
+    }
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
     let transformers = match &args.upstream.encryption_provider_config {
@@ -886,7 +891,8 @@ async fn main() -> Result<()> {
             args.etcd_compaction_interval,
             transformers,
         )
-        .await?,
+        .await?
+        .with_etcd_key_prefix(&args.upstream.etcd_prefix),
     );
 
     // Initialize TokenManager — prefer RSA keys for RS256 (K8s OIDC compatible),

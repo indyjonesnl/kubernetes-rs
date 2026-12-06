@@ -90,6 +90,14 @@ fn string_value(s: String) -> Value {
     Value::String(Arc::new(s))
 }
 
+/// `quantity.isGreaterThan/isLessThan/compareTo` (`Cmp`): `None` unless both
+/// operands are `kubernetes.Quantity`.
+pub(crate) fn compare(this: &Value, other: &Value) -> Option<i64> {
+    let a = downcast::<QuantityVal>(this)?;
+    let b = downcast::<QuantityVal>(other)?;
+    Some(a.0.cmp_value(&b.0) as i64)
+}
+
 /// Register both libraries' functions (`quantityLibraryDecls`,
 /// `urlLibraryDecls`).
 pub fn register(ctx: &mut Context<'_, '_>) {
@@ -114,35 +122,9 @@ pub fn register(ctx: &mut Context<'_, '_>) {
             _ => 0,
         }))
     });
-    add_function(
-        ctx,
-        "isGreaterThan",
-        |This(this): This<Value>, other: Value| -> R {
-            let a = quantity_arg(&this, "isGreaterThan")?;
-            let b = quantity_arg(&other, "isGreaterThan")?;
-            Ok(Value::Bool(
-                a.0.cmp_value(&b.0) == std::cmp::Ordering::Greater,
-            ))
-        },
-    );
-    add_function(
-        ctx,
-        "isLessThan",
-        |This(this): This<Value>, other: Value| -> R {
-            let a = quantity_arg(&this, "isLessThan")?;
-            let b = quantity_arg(&other, "isLessThan")?;
-            Ok(Value::Bool(a.0.cmp_value(&b.0) == std::cmp::Ordering::Less))
-        },
-    );
-    add_function(
-        ctx,
-        "compareTo",
-        |This(this): This<Value>, other: Value| -> R {
-            let a = quantity_arg(&this, "compareTo")?;
-            let b = quantity_arg(&other, "compareTo")?;
-            Ok(Value::Int(a.0.cmp_value(&b.0) as i64))
-        },
-    );
+    // `isGreaterThan`/`isLessThan`/`compareTo` are registered by
+    // `cel_semver::register`, which dispatches to [`compare`] for quantities
+    // (cel keeps one function per name; upstream overloads by receiver type).
     add_function(ctx, "asApproximateFloat", |This(this): This<Value>| -> R {
         let q = quantity_arg(&this, "asApproximateFloat")?;
         Ok(Value::Float(as_approximate_float(&q.0)))

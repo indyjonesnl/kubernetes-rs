@@ -1221,35 +1221,6 @@ pub fn runtime_config_serves_resource(group: &str, version: &str, resource: &str
     runtime_config().is_none_or(|c| !c.resource_disabled(group, version, resource))
 }
 
-/// Gate for a request path: `/api/v1[/...]` or `/apis/<g>/<v>[/...]`, with the
-/// optional `watch/` and `namespaces/<ns>/` prefixes. Other paths, and
-/// versions this config does not track (CRDs, aggregated APIs), are served.
-pub fn runtime_config_serves_path(path: &str) -> bool {
-    runtime_config().is_none_or(|c| config_serves_path(&c, path))
-}
-
-fn config_serves_path(config: &resource_config::ResourceConfig, path: &str) -> bool {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let (group, version, rest) = match segs.as_slice() {
-        ["api", v, rest @ ..] => ("", *v, rest),
-        ["apis", g, v, rest @ ..] => (*g, *v, rest),
-        _ => return true,
-    };
-    if config.version_disabled(group, version) {
-        return false;
-    }
-    let rest = match rest {
-        ["watch", r @ ..] => r,
-        r => r,
-    };
-    let resource = match rest {
-        [] => return true,
-        ["namespaces", _, res, ..] => *res,
-        [res, ..] => *res,
-    };
-    !config.resource_disabled(group, version, resource)
-}
-
 /// `(group, version)` of a per-version discovery path: `/api/<v>` or
 /// `/apis/<group>/<v>` (trailing slash allowed), the paths served by the
 /// `APIResourceList` handlers.
@@ -1296,39 +1267,20 @@ fn filter_resource_list_with(
 /// Drop the `paths` of an OpenAPI document (v2 or a v3 group-version document)
 /// that `--runtime-config` disables: upstream builds the spec from the
 /// installed web services only, so a disabled version or resource has no path.
-pub fn filter_openapi_paths(doc: &mut serde_json::Value) {
-    let Some(config) = runtime_config() else {
+/// `serves` decides per path; the api-server passes its `NewRequestInfo`
+/// based gate, since resource extraction lives with `RequestInfo`.
+pub fn filter_openapi_paths(doc: &mut serde_json::Value, serves: impl Fn(&str) -> bool) {
+    if runtime_config().is_none() {
         return;
-    };
+    }
     if let Some(paths) = doc.get_mut("paths").and_then(|p| p.as_object_mut()) {
-        paths.retain(|path, _| config_serves_path(&config, path));
+        paths.retain(|path, _| serves(path));
     }
 }
 
 #[cfg(test)]
 mod runtime_config_gate_tests {
     use super::*;
-
-    #[test]
-    fn path_gate() {
-        let mut c = resource_config::ResourceConfig::new();
-        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
-        c.enable_versions(&[gv("", "v1"), gv("apps", "v1"), gv("batch", "v1")]);
-        c.disable_versions(&[gv("batch", "v1")]);
-        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
-        assert!(config_serves_path(&c, "/api/v1/namespaces/a/pods"));
-        assert!(config_serves_path(&c, "/api/v1/namespaces"));
-        assert!(config_serves_path(&c, "/apis/apps/v1/deployments"));
-        assert!(!config_serves_path(
-            &c,
-            "/apis/apps/v1/namespaces/a/daemonsets/x/status"
-        ));
-        assert!(!config_serves_path(&c, "/apis/apps/v1/watch/daemonsets"));
-        assert!(!config_serves_path(&c, "/apis/batch/v1"));
-        assert!(!config_serves_path(&c, "/apis/batch/v1/jobs"));
-        assert!(config_serves_path(&c, "/apis/example.com/v1/things"));
-        assert!(config_serves_path(&c, "/healthz"));
-    }
 
     #[test]
     fn list_filter_drops_disabled_resources_and_their_subresources() {

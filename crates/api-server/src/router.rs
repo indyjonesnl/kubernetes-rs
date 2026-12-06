@@ -3311,7 +3311,11 @@ async fn runtime_config_gate(
     next: axum_middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if kubernetes_rs_discovery::runtime_config_serves_path(req.uri().path()) {
+    if crate::request_scope::runtime_config_serves_request(
+        req.method(),
+        req.uri().path(),
+        req.uri().query(),
+    ) {
         next.run(req).await
     } else {
         kubernetes_rs_common::Error::NotFound(

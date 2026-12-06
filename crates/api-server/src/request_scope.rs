@@ -41,6 +41,40 @@ pub async fn request_info_middleware(
     with_request_info(info, next.run(req)).await
 }
 
+/// `--runtime-config` gate for a request. The group, version and resource come
+/// from `NewRequestInfo` ([`request_info`]), as upstream's handlers are
+/// installed per `APIGroupVersion` resource: `/api/v1/proxy/nodes/n1` is
+/// resource `nodes`, `/api/v1/namespaces/example` is `namespaces`,
+/// `/api/v1/namespaces/example/pods` is `pods`. A per-version discovery path
+/// (`/api/v1`, `/apis/<g>/<v>`; non-resource for `RequestInfo`) is gated on its
+/// version. Anything else, and versions the config does not track (CRDs,
+/// aggregated APIs), is served.
+pub fn runtime_config_serves_request(
+    method: &axum::http::Method,
+    path: &str,
+    query: Option<&str>,
+) -> bool {
+    use kubernetes_rs_discovery::{
+        resource_list_path_gv, runtime_config_serves_resource, runtime_config_serves_version,
+    };
+    if let Some((group, version)) = resource_list_path_gv(path) {
+        return runtime_config_serves_version(group, version);
+    }
+    let info = request_info(method, path, query);
+    if !info.is_resource_request {
+        return true;
+    }
+    runtime_config_serves_version(&info.api_group, &info.api_version)
+        && (info.resource.is_empty()
+            || runtime_config_serves_resource(&info.api_group, &info.api_version, &info.resource))
+}
+
+/// [`runtime_config_serves_request`] for a document path (OpenAPI `paths`, which
+/// are `GET` URL templates like `/api/v1/namespaces/{name}/finalize`).
+pub fn runtime_config_serves_path(path: &str) -> bool {
+    runtime_config_serves_request(&axum::http::Method::GET, path, None)
+}
+
 /// The query parameters that decide what a request is authorized as: `watch`
 /// (list vs watch), `fieldSelector` (the name, and the selectors) and
 /// `labelSelector` (requestinfo.go:225-275).
@@ -248,5 +282,69 @@ impl kubernetes_rs_common::authz::Authorizer for RequestInfoAuthorizer {
         namespace: &str,
     ) -> kubernetes_rs_common::Result<kubernetes_rs_common::authz::UserRulesOutcome> {
         self.inner.get_user_rules_outcome(user, namespace).await
+    }
+}
+
+#[cfg(test)]
+mod runtime_config_gate_tests {
+    use super::*;
+    use axum::http::Method;
+    use kubernetes_rs_discovery::{resource_config::ResourceConfig, set_runtime_config};
+
+    fn gv(g: &str, v: &str) -> (String, String) {
+        (g.to_string(), v.to_string())
+    }
+
+    /// The runtime config is process-global; one test installs and clears it.
+    #[test]
+    #[serial_test::serial]
+    fn gate_uses_request_info_resource() {
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("", "v1"), gv("apps", "v1"), gv("batch", "v1")]);
+        c.disable_versions(&[gv("batch", "v1")]);
+        c.disable_resources(&[
+            ("".into(), "v1".into(), "nodes".into()),
+            ("".into(), "v1".into(), "namespaces".into()),
+            ("apps".into(), "v1".into(), "daemonsets".into()),
+        ]);
+        set_runtime_config(Some(c));
+        let served = |m: Method, p: &str| runtime_config_serves_request(&m, p, None);
+        // proxy forms (requestinfo.go specialVerbs, NoSubresources)
+        assert!(!served(Method::GET, "/api/v1/proxy/nodes/n1"));
+        assert!(!served(Method::GET, "/api/v1/proxy/nodes/n1/stats"));
+        assert!(served(Method::GET, "/api/v1/proxy/namespaces/ns/pods/p1"));
+        assert!(!served(Method::GET, "/api/v1/proxy/namespaces/ns/nodes/n1"));
+        // namespaces as a resource, and its subresources
+        assert!(!served(Method::GET, "/api/v1/namespaces"));
+        assert!(!served(Method::GET, "/api/v1/namespaces/example"));
+        assert!(!served(Method::PUT, "/api/v1/namespaces/example/finalize"));
+        assert!(!served(Method::PUT, "/api/v1/namespaces/example/status"));
+        assert!(!served(Method::GET, "/api/v1/watch/namespaces/example"));
+        // `namespaces/<ns>/pods` is governed by `pods`, not `namespaces`
+        assert!(served(Method::GET, "/api/v1/namespaces/example/pods"));
+        assert!(served(Method::GET, "/api/v1/namespaces/example/pods/p/log"));
+        // a namespace literally named like a disabled resource is not that resource
+        assert!(served(Method::GET, "/api/v1/namespaces/nodes/pods"));
+        assert!(!served(Method::GET, "/api/v1/nodes"));
+        // watch prefix, subresources, versions
+        assert!(!served(Method::GET, "/apis/apps/v1/watch/daemonsets"));
+        assert!(!served(
+            Method::GET,
+            "/apis/apps/v1/namespaces/a/daemonsets/x/status"
+        ));
+        assert!(served(Method::GET, "/apis/apps/v1/deployments"));
+        assert!(!served(Method::GET, "/apis/batch/v1"));
+        assert!(!served(Method::GET, "/apis/batch/v1/jobs"));
+        assert!(served(Method::GET, "/apis/example.com/v1/things"));
+        assert!(served(Method::GET, "/healthz"));
+        // OpenAPI path templates
+        assert!(!runtime_config_serves_path("/api/v1/namespaces/{name}"));
+        assert!(!runtime_config_serves_path(
+            "/api/v1/namespaces/{name}/finalize"
+        ));
+        assert!(runtime_config_serves_path(
+            "/api/v1/namespaces/{namespace}/pods"
+        ));
+        set_runtime_config(None);
     }
 }

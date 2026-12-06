@@ -130,7 +130,10 @@ async fn local_document(
         }
     }
     let mut doc = build_local_document(gv, &crds)?;
-    kubernetes_rs_discovery::filter_openapi_paths(&mut doc);
+    kubernetes_rs_discovery::filter_openapi_paths(
+        &mut doc,
+        crate::request_scope::runtime_config_serves_path,
+    );
     let json = serde_json::to_vec(&doc).unwrap_or_default();
     let etag = crate::openapiv3_aggregator::compute_etag(&json);
     let entry = Arc::new((doc, etag));
@@ -881,7 +884,7 @@ fn openapi_path_served(path: &str) -> bool {
         );
     }
     // `--runtime-config`: no document for a disabled group version.
-    kubernetes_rs_discovery::runtime_config_serves_path(&format!("/{}", path.trim_matches('/')))
+    crate::request_scope::runtime_config_serves_path(&format!("/{}", path.trim_matches('/')))
 }
 
 /// Parse the group and version from an OpenAPI v3 path.
@@ -1004,7 +1007,10 @@ pub async fn get_swagger_spec(
 
     let mut spec = spec;
     // `--runtime-config`: a disabled version/resource is not in the spec.
-    kubernetes_rs_discovery::filter_openapi_paths(&mut spec);
+    kubernetes_rs_discovery::filter_openapi_paths(
+        &mut spec,
+        crate::request_scope::runtime_config_serves_path,
+    );
     let json_bytes = serde_json::to_vec(&spec).unwrap_or_default();
 
     let accept = headers

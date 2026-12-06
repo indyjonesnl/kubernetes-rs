@@ -1428,7 +1428,7 @@ async fn main() -> Result<()> {
             } else {
                 Some(namespace.as_deref().unwrap_or(&default_namespace))
             };
-            let result = commands::get::execute_enhanced(
+            commands::get::execute_enhanced(
                 &client,
                 &resource_type,
                 name.as_deref(),
@@ -1443,13 +1443,9 @@ async fn main() -> Result<()> {
                 sort_by.as_deref(),
                 ignore_not_found,
             )
-            .await;
-            // get.go `r.IgnoreErrors(apierrors.IsNotFound)` for --ignore-not-found.
-            match result {
-                Err(e)
-                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {}
-                other => other?,
-            }
+            .await?;
+            // --ignore-not-found is applied per resource inside execute_enhanced
+            // (get.go `r.IgnoreErrors(apierrors.IsNotFound)`), not here.
         }
         Commands::Create {
             file,

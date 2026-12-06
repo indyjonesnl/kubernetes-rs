@@ -428,6 +428,8 @@ pub async fn execute_enhanced(
     // Tracks whether any kind under `get all` produced output (drives the
     // blank-line separators between non-empty kinds).
     let mut printed_any = false;
+    // Whether a non-`all` kind has run to completion (drives the blank-line separator).
+    let mut executed_any = false;
 
     for (i, rtype) in resource_types.iter().enumerate() {
         // Support type/name syntax: "pod/nginx"
@@ -456,7 +458,12 @@ pub async fn execute_enhanced(
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
             let base_path = crate::ops::list_path(mapping, namespace, all_namespaces);
-            watch_resources(client, &base_path, &query_string).await?;
+            // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
+            match watch_resources(client, &base_path, &query_string).await {
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {}
+                other => other?,
+            }
             return Ok(());
         }
 
@@ -470,7 +477,7 @@ pub async fn execute_enhanced(
         if is_all {
             // Ask the callee to lead with a blank line only if a prior kind
             // already printed; it will only honor this when it actually prints.
-            let printed = execute_with_mapping(
+            let printed = match execute_with_mapping(
                 client,
                 mapping,
                 effective_name,
@@ -486,15 +493,28 @@ pub async fn execute_enhanced(
                 true,
                 ignore_not_found,
             )
-            .await?;
+            .await
+            {
+                Ok(p) => p,
+                // get.go:477-478 IgnoreErrors(IsNotFound): drop this kind's NotFound and
+                // keep going (ContinueOnError, :471).
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
+            };
             printed_any = printed_any || printed;
         } else {
             // Legacy comma-list behavior: a blank line before every kind after
             // the first, printed unconditionally here (not inside the callee).
-            if i > 0 {
+            // Only separate from a kind that actually ran (a NotFound-skipped kind
+            // leaves nothing to separate from).
+            if i > 0 && executed_any {
                 println!();
             }
-            execute_with_mapping(
+            if let Err(e) = execute_with_mapping(
                 client,
                 mapping,
                 effective_name,
@@ -510,7 +530,15 @@ pub async fn execute_enhanced(
                 resource_types.len() > 1,
                 ignore_not_found,
             )
-            .await?;
+            .await
+            {
+                // get.go:477-478 IgnoreErrors(IsNotFound) + ContinueOnError (:471).
+                if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) {
+                    continue;
+                }
+                return Err(e);
+            }
+            executed_any = true;
         }
     }
 

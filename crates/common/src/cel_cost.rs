@@ -574,6 +574,27 @@ impl Tracker<'_> {
             return self.walk_index(e, c, ctx);
         }
 
+        // A call on the qualified name `format` (`format.named(..)`,
+        // `format.dns1123Label()`) is a call of the global function
+        // `format.<name>` (cel-go `resolveFunction`): the namespace is not an
+        // operand, and the cost is that of the dotted function.
+        if matches!(c.target.as_deref().map(|t| &t.expr), Some(Expr::Ident(n)) if n == "format")
+            && crate::cel_format::is_format_function(f)
+        {
+            let mut global = c.clone();
+            global.target = None;
+            global.func_name = format!("format.{f}");
+            let mut out = e.clone();
+            out.expr = Expr::Call(global);
+            return self.walk_call(
+                &out,
+                match &out.expr {
+                    Expr::Call(g) => g,
+                    _ => unreachable!(),
+                },
+                ctx,
+            );
+        }
         let mut operands: Vec<&IdedExpr> = Vec::new();
         if let Some(t) = &c.target {
             operands.push(t);
@@ -912,6 +933,10 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
             actual_size(&args[0]),
             STRING_TRAVERSAL_COST_FACTOR,
         )),
+        // `validate` (cost.go:211-234): the string traversal times the format's
+        // `MaxRegexSize`, as `matches` charges a regex.
+        "validate" if args.len() >= 2 => crate::cel_format::max_regex_size(&args[0])
+            .map(|max| regex_cost(actual_size(&args[1]), max)),
         "format.named" => Some(1),
         "sign" | "asInteger" | "isInteger" | "asApproximateFloat" | "isGreaterThan"
         | "isLessThan" | "compareTo" | "add" | "sub" | "major" | "minor" | "patch" => Some(1),

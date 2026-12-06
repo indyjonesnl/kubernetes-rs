@@ -19,6 +19,7 @@ pub mod cel_dra;
 pub mod cel_dra_decls;
 pub mod cel_env;
 pub mod cel_ext_sets;
+pub mod cel_format;
 pub mod cel_k8s_libs;
 pub mod cel_list_types;
 pub mod cel_lists;

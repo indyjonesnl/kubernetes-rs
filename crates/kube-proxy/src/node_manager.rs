@@ -162,11 +162,8 @@ mod tests {
     fn node(cidrs: &[&str]) -> Node {
         let mut n = Node::new("n1");
         n.spec = Some(NodeSpec {
-            pod_cidr: None,
             pod_cidrs: Some(cidrs.iter().map(|s| s.to_string()).collect()),
-            provider_id: None,
-            unschedulable: None,
-            taints: None,
+            ..Default::default()
         });
         n
     }

@@ -15,8 +15,8 @@
 //! Simplifications against upstream `GetNodeAllocatableReservation`
 //! (pkg/kubelet/cm/node_container_manager_linux.go:278-297):
 //!
-//! - `--system-reserved` / `--kube-reserved` are not implemented yet (PR #4733
-//!   covers that config), so only the eviction reservation is computed here.
+//! - [`node_allocatable_reservation`] adds `--system-reserved` and
+//!   `--kube-reserved` to the eviction reservation, as upstream does.
 //! - The operator filter (`OpLessThan`) is implicit: this kubelet only
 //!   carries hard thresholds, which upstream expresses as LessThan-style
 //!   thresholds with an empty grace period.
@@ -94,4 +94,75 @@ pub fn hard_eviction_reservation(
     // (node_container_manager_linux.go:292), AFTER the assignment loop.
     out.retain(|_, value| !value.is_zero());
     out
+}
+
+/// Port of `containerManagerImpl.GetNodeAllocatableReservation`
+/// (`pkg/kubelet/cm/node_container_manager_linux.go:278-297`): for every
+/// resource in `capacity`, `systemReserved + kubeReserved + eviction
+/// reservation`, keeping only non-zero totals. A reserved key absent from
+/// capacity is ignored (upstream ranges over `cm.capacity`).
+pub fn node_allocatable_reservation(
+    thresholds: &[EvictionThreshold],
+    capacity: &HashMap<String, String>,
+    system_reserved: Option<&HashMap<String, String>>,
+    kube_reserved: Option<&HashMap<String, String>>,
+) -> HashMap<String, Quantity> {
+    let eviction = hard_eviction_reservation(thresholds, capacity);
+    let parse = |m: Option<&HashMap<String, String>>, k: &str| {
+        m.and_then(|m| m.get(k))
+            .and_then(|s| Quantity::parse(s).ok())
+    };
+    let mut result = HashMap::new();
+    for k in capacity.keys() {
+        let mut value = Quantity::from_value(0, Format::DecimalSI);
+        for add in [
+            parse(system_reserved, k),
+            parse(kube_reserved, k),
+            eviction.get(k).cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            value = value.add(&add).unwrap_or(value);
+        }
+        if !value.is_zero() {
+            result.insert(k.clone(), value);
+        }
+    }
+    result
+}
+
+/// Port of `parseResourceList` (`cmd/kubelet/app/server.go:1326-1348`), which
+/// the kubelet runs over `systemReserved` / `kubeReserved` at startup: only
+/// cpu, memory, ephemeral-storage and pid may be reserved, and each value must
+/// be a non-negative quantity. An error aborts startup upstream; it never
+/// shrinks the reservation silently.
+pub fn parse_resource_list(
+    m: Option<&HashMap<String, String>>,
+) -> Result<HashMap<String, Quantity>, String> {
+    let mut rl = HashMap::new();
+    let Some(m) = m else {
+        return Ok(rl);
+    };
+    // Go iterates the map in random order; sort so the reported error is stable.
+    let mut keys: Vec<&String> = m.keys().collect();
+    keys.sort();
+    for k in keys {
+        let v = &m[k];
+        match k.as_str() {
+            "cpu" | "memory" | "ephemeral-storage" | "pid" => {
+                let q = Quantity::parse(v).map_err(|e| {
+                    format!("failed to parse quantity {v:?} for {k:?} resource: {e}")
+                })?;
+                if q.is_negative() {
+                    return Err(format!(
+                        "resource quantity for {k:?} cannot be negative: {v}"
+                    ));
+                }
+                rl.insert(k.clone(), q);
+            }
+            _ => return Err(format!("cannot reserve {k:?} resource")),
+        }
+    }
+    Ok(rl)
 }

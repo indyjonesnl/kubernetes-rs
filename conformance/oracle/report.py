@@ -17,7 +17,8 @@ for name in sorted(os.listdir(root)):
     if not os.path.isfile(exp):
         continue
     data = json.load(open(exp))
-    cases = len(data)
+    # An oracle may split cases into named lists ({"labels": [...], ...}).
+    cases = sum(len(v) for v in data.values()) if isinstance(data, dict) else len(data)
     kd = os.path.join(d, "known-divergences.json")
     div = len(json.load(open(kd))) if os.path.isfile(kd) else 0
     sha = "?"

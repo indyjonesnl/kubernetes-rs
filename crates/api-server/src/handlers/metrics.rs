@@ -158,7 +158,15 @@ pub async fn list_node_metrics(
     }
     metrics.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(&mut metrics, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut metrics,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "metrics.k8s.io",
+            "v1beta1",
+            "NodeMetrics",
+        ),
+    )?;
     let mut list = List::new("NodeMetricsList", "metrics.k8s.io/v1beta1", metrics);
     list.metadata.resource_version =
         Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);
@@ -233,7 +241,15 @@ pub async fn list_pod_metrics(
     sort_pod_metrics(&mut metrics_list);
 
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(&mut metrics_list, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut metrics_list,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "metrics.k8s.io",
+            "v1beta1",
+            "PodMetrics",
+        ),
+    )?;
     let mut list = List::new("PodMetricsList", "metrics.k8s.io/v1beta1", metrics_list);
     list.metadata.resource_version =
         Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);
@@ -283,7 +299,15 @@ pub async fn list_all_pod_metrics(
     sort_pod_metrics(&mut metrics_list);
 
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(&mut metrics_list, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut metrics_list,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "metrics.k8s.io",
+            "v1beta1",
+            "PodMetrics",
+        ),
+    )?;
     let mut list = List::new("PodMetricsList", "metrics.k8s.io/v1beta1", metrics_list);
     list.metadata.resource_version =
         Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);

@@ -140,23 +140,50 @@ fn resolve_sibling(iptables: &str, name: &str) -> Option<String> {
 /// (`resolve_binary`), not hardcoded `/usr/sbin/...`: on an Alpine node
 /// (k0s differential harness, #1581) iptables lives in `/sbin` and the old
 /// hardcoded paths all failed with ENOENT, crash-looping the pod.
-fn detect_iptables() -> (String, String) {
-    let probe = |name: &str| resolve_binary(name).map(|p| (p.clone(), backend_signal(&p)));
+///
+/// Detection runs per IP family (`utiliptables.NewBestEffort` builds one
+/// runner per protocol, pkg/util/iptables/iptables.go:268-270 and
+/// `newDualStackInternal`): the `ip6tables*` binaries are probed on their own
+/// tables, not inferred from the IPv4 result, since the two families can
+/// resolve to different backends.
+///
+/// The result is computed once per family and cached for the process, so every
+/// writer in this process (the proxier, `--cleanup`, and `node_net`'s
+/// masquerade chain) programs and tears down through the same backend.
+pub(crate) fn detect_iptables(family: IpFamily) -> (String, String) {
+    static V4: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    static V6: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    match family {
+        IpFamily::V4 => &V4,
+        IpFamily::V6 => &V6,
+    }
+    .get_or_init(|| detect_iptables_uncached(family))
+    .clone()
+}
+
+fn detect_iptables_uncached(family: IpFamily) -> (String, String) {
+    let probe =
+        |name: &str| resolve_binary(&family.binary(name)).map(|p| (p.clone(), backend_signal(&p)));
     let nft = probe("iptables-nft");
     let legacy = probe("iptables-legacy");
-    let default = resolve_binary("iptables");
-    debug!(?nft, ?legacy, ?default, "iptables backend signals");
+    let default = resolve_binary(&family.binary("iptables"));
+    debug!(?family, ?nft, ?legacy, ?default, "iptables backend signals");
 
     let Some((iptables, restore_name)) = select_backend(nft, legacy, default) else {
-        warn!("no iptables binary found on $PATH or in sbin dirs; using bare `iptables`");
-        return ("iptables".to_string(), "iptables-restore".to_string());
+        warn!(
+            "no {} binary found on $PATH or in sbin dirs; using bare name",
+            family.binary("iptables")
+        );
+        return (family.binary("iptables"), family.binary("iptables-restore"));
     };
+    // `select_backend` speaks IPv4 binary names; map the restore name to the family.
+    let restore_name = family.binary(restore_name);
     // Prefer the restore binary next to the chosen iptables (same family),
     // then any resolvable one, then the family-less `iptables-restore`.
-    let restore = resolve_sibling(&iptables, restore_name)
-        .or_else(|| resolve_binary(restore_name))
-        .or_else(|| resolve_binary("iptables-restore"))
-        .unwrap_or_else(|| restore_name.to_string());
+    let restore = resolve_sibling(&iptables, &restore_name)
+        .or_else(|| resolve_binary(&restore_name))
+        .or_else(|| resolve_binary(&family.binary("iptables-restore")))
+        .unwrap_or(restore_name);
     info!("Using {iptables} / {restore} (iptables-wrapper heuristic)");
     (iptables, restore)
 }
@@ -583,11 +610,7 @@ impl IptablesManager {
         cluster_cidr: String,
         nodeport_range: String,
     ) -> Self {
-        let (iptables_cmd, restore_cmd) = detect_iptables();
-        let (iptables_cmd, restore_cmd) = (
-            ip_family.binary(&iptables_cmd),
-            ip_family.binary(&restore_cmd),
-        );
+        let (iptables_cmd, restore_cmd) = detect_iptables(ip_family);
         let bridge_network = detect_bridge_network();
         // Probe whether the xt_recent module is available by trying a dummy check rule.
         // If the module is missing, stderr contains "Couldn't load" or "No such file".
@@ -757,7 +780,7 @@ impl IptablesManager {
         // address (proxier.go:1389-1427): `--dst-type LOCAL` when
         // --nodeport-addresses matches all, else one `-d <ip>` rule per node IP.
         for from in ["PREROUTING", "OUTPUT"] {
-            self.remove_all_jump_rules("nat", from, &self.nodeports_chain);
+            self.remove_all_jump_rules("nat", from, &self.nodeports_chain)?;
             for dst in self.nodeport_jump_destinations() {
                 self.ensure_jump_rule_with_match(
                     "nat",
@@ -1454,7 +1477,7 @@ impl IptablesManager {
         self.flush_chain("nat", &self.nodeports_chain)?;
         self.flush_chain("nat", &self.hostports_chain)?;
         // KUBE-FORWARD must be flushed too — without this, cleanup()'s
-        // delete_chain("filter", "KUBE-FORWARD") fails because the chain
+        // the chain deletion in cleanup() fails because the chain
         // still has rules.
         self.flush_chain("filter", "KUBE-FORWARD")?;
         self.flush_chain("filter", &self.services_chain)?;
@@ -1971,34 +1994,137 @@ impl IptablesManager {
         Ok(())
     }
 
-    /// Clean up all kube-proxy iptables rules
+    /// `iptables.CleanupLeftovers` (pkg/proxy/iptables/proxier.go:406-412): tear
+    /// down the rules of every IP family the host supports
+    /// (`utiliptables.NewBestEffort`, pkg/util/iptables/iptables.go:268 skips a
+    /// family whose iptables is not `Present()`, `:756-761`) and report whether
+    /// any family hit an error (`encounteredError`). Backs
+    /// `kube-proxy --cleanup` (`platformCleanup`,
+    /// cmd/kube-proxy/app/server_linux.go:427-445).
+    pub fn cleanup_leftovers(cluster_cidr: &str, nodeport_range: &str) -> bool {
+        let mut encountered_error = false;
+        for family in [IpFamily::V4, IpFamily::V6] {
+            let mgr =
+                Self::new_for_family(family, cluster_cidr.to_string(), nodeport_range.to_string());
+            // `Present()`: `ChainExists(nat, POSTROUTING)`; failure means the
+            // family is unsupported here, which is not an error.
+            let present = Command::new(&mgr.iptables_cmd)
+                .args(["-w", "5", "-t", "nat", "-S", "POSTROUTING"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !present {
+                info!("{family:?} iptables not present, skipping cleanup");
+                continue;
+            }
+            if let Err(e) = mgr.cleanup() {
+                error!("Error cleaning up {family:?} iptables rules: {e}");
+                encountered_error = true;
+            }
+        }
+        encountered_error
+    }
+
+    /// `iptables-save -t <table>` next to the detected restore binary
+    /// (`runner.SaveInto`, pkg/util/iptables/iptables.go:369).
+    fn save_table(&self, table: &str) -> Result<String> {
+        let save = sibling_binary_name(&self.restore_cmd, "restore", "save");
+        let out = Command::new(&save)
+            .args(["-t", table])
+            .output()
+            .with_context(|| format!("failed to run {save}"))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "{save} -t {table}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// `runner.Restore(table, data, NoFlushTables, RestoreCounters)`
+    /// (pkg/util/iptables/iptables.go:394-398, `restoreInternal` `--noflush`
+    /// `--counters`).
+    fn restore_table(&self, table: &str, data: &str) -> Result<()> {
+        use std::io::Write;
+        let mut child = Command::new(&self.restore_cmd)
+            .args(["-w", "5", "-T", table, "--noflush", "--counters"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("failed to spawn iptables-restore")?;
+        if let Some(ref mut stdin) = child.stdin {
+            stdin
+                .write_all(data.as_bytes())
+                .context("failed to write to iptables-restore stdin")?;
+        }
+        drop(child.stdin.take());
+        let out = child
+            .wait_with_output()
+            .context("failed to wait for iptables-restore")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "iptables-restore -T {table}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
+    /// `cleanupLeftoversForFamily` (pkg/proxy/iptables/proxier.go:414-498):
+    /// unlink our chains, flush+delete the `nat` and `filter` chains found by
+    /// `iptables-save` (known names plus every service/endpoint chain), then
+    /// drop the `mangle` canary chain. Like upstream every step runs even when
+    /// an earlier one failed; the errors are collected and returned together
+    /// (`encounteredError`).
     pub fn cleanup(&self) -> Result<()> {
         info!("Cleaning up kube-proxy iptables rules");
+        let mut errors: Vec<String> = Vec::new();
 
-        // Flush our chains (also cleans up SEP chains)
-        self.flush_rules()?;
-
-        // Remove jump rules
-        self.remove_jump_rule("nat", "PREROUTING", &self.services_chain)?;
-        self.remove_jump_rule("nat", "OUTPUT", &self.services_chain)?;
-        self.remove_all_jump_rules("nat", "PREROUTING", &self.nodeports_chain);
-        self.remove_all_jump_rules("nat", "OUTPUT", &self.nodeports_chain);
-        // KUBE-FORWARD lives in the filter table — initialize() jumps to it
-        // from FORWARD and OUTPUT (see ensure_jump_rule call sites). Without
-        // these two removals a force-killed kube-proxy leaves the jumps on
-        // the host's filter table and the next run stacks duplicates.
-        self.remove_jump_rule("filter", "FORWARD", "KUBE-FORWARD")?;
-        self.remove_jump_rule("filter", "OUTPUT", "KUBE-FORWARD")?;
+        // "Unlink our chains": `iptablesJumpChains` + `iptablesCleanupOnlyChains`
+        // (proxier.go:379-387, :401), plus the jumps this proxier installs.
+        // Each is removed by listing the source chain (`-S`) and deleting the
+        // printed rule, so the original match arguments and comment are used
+        // (`ipt.DeleteRule(table, src, args...)`, proxier.go:417-428).
         let external_chain = self.external_services_chain();
-        self.remove_all_jump_rules("filter", "INPUT", &external_chain);
-        self.remove_all_jump_rules("filter", "FORWARD", &external_chain);
-        self.remove_all_jump_rules("filter", "FORWARD", &self.services_chain);
-        self.remove_all_jump_rules("filter", "OUTPUT", &self.services_chain);
+        let jumps: Vec<(&str, &str, String)> = vec![
+            ("filter", "INPUT", external_chain.clone()),
+            ("filter", "FORWARD", external_chain.clone()),
+            ("filter", "INPUT", self.nodeports_chain.clone()),
+            ("filter", "FORWARD", self.services_chain.clone()),
+            ("filter", "OUTPUT", self.services_chain.clone()),
+            ("filter", "FORWARD", "KUBE-FORWARD".into()),
+            ("filter", "OUTPUT", "KUBE-FORWARD".into()),
+            ("nat", "OUTPUT", self.services_chain.clone()),
+            ("nat", "PREROUTING", self.services_chain.clone()),
+            ("nat", "OUTPUT", self.nodeports_chain.clone()),
+            ("nat", "PREROUTING", self.nodeports_chain.clone()),
+            ("nat", "OUTPUT", self.hostports_chain.clone()),
+            ("nat", "PREROUTING", self.hostports_chain.clone()),
+            ("nat", "POSTROUTING", POSTROUTING_CHAIN.into()),
+            // kubernetes-rs only, not an upstream parity item: node_net.rs
+            // `sync_masq_chain` hooks `KUBERNETES_RS-MASQ` from POSTROUTING.
+            ("nat", "POSTROUTING", crate::node_net::MASQ_CHAIN.into()),
+        ]
+        .into_iter()
+        .chain(
+            UPSTREAM_JUMP_CHAINS
+                .iter()
+                .map(|(t, s, d)| (*t, *s, d.to_string())),
+        )
+        .collect();
+        for (table, from, to) in &jumps {
+            if let Err(e) = self.remove_all_jump_rules(table, from, to) {
+                error!("Error removing pure-iptables proxy rule: {e}");
+                errors.push(e.to_string());
+            }
+        }
 
-        // Remove the POSTROUTING MASQUERADE rules that initialize() added
-        // directly (they aren't in our own chains, so flush_rules above
-        // doesn't touch them). Looped to remove any duplicates left from
-        // an older version that stacked them on each restart.
+        // The POSTROUTING MASQUERADE rules that initialize() added directly
+        // (they are not in our own chains, so the chain flush below does not
+        // touch them). Looped to remove duplicates left by an older version
+        // that stacked them on each restart.
         //
         // Six rule shapes can exist on POSTROUTING from current + previous
         // versions of kube-proxy:
@@ -2008,11 +2134,31 @@ impl IptablesManager {
         //   4. NodePort udp MASQUERADE (current, scoped to port range)
         //   5. NodePort MASQUERADE (legacy, over-broad — `--src-type LOCAL`)
         //   6. Hairpin MASQUERADE (`-s bridge_cidr -d bridge_cidr`)
-        let remove_loop = |args: Vec<&str>| {
+        // `utiliptables.IsNotFoundError` (proxier.go:422-427): "no such rule"
+        // ends the loop quietly, anything else is an error.
+        let mut remove_loop = |args: Vec<&str>| {
             for _ in 0..16 {
-                let r = Command::new(&self.iptables_cmd).args(&args).output();
-                if r.map_or(true, |o| !o.status.success()) {
-                    break;
+                // `-w 5`: runner.run() always prepends the wait flag
+                // (iptables.go:484-487, `getIPTablesWaitFlag`).
+                match Command::new(&self.iptables_cmd)
+                    .args(["-w", "5"])
+                    .args(&args)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr);
+                        if !is_not_found_error(&stderr) {
+                            error!("Error removing POSTROUTING rule: {}", stderr.trim());
+                            errors.push(stderr.trim().to_string());
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        error!("Error running {}: {e}", self.iptables_cmd);
+                        errors.push(e.to_string());
+                        break;
+                    }
                 }
             }
         };
@@ -2111,19 +2257,68 @@ impl IptablesManager {
                 "MASQUERADE",
             ]);
         }
-        self.remove_jump_rule("nat", "PREROUTING", &self.hostports_chain)?;
-        self.remove_jump_rule("nat", "OUTPUT", &self.hostports_chain)?;
 
-        // Delete our chains
-        self.delete_chain("nat", &self.services_chain)?;
-        self.delete_chain("nat", &self.nodeports_chain)?;
-        self.delete_chain("nat", &self.hostports_chain)?;
-        self.delete_chain("filter", "KUBE-FORWARD")?;
-        self.delete_chain("filter", &self.services_chain)?;
-        self.delete_chain("filter", &self.external_services_chain())?;
+        // Flush and remove all of our "-t nat" / "-t filter" chains
+        // (proxier.go:430-492): save the table, find the chains, flush and
+        // delete them in one restore.
+        let nat_known: Vec<&str> = vec![
+            &self.services_chain,
+            &self.nodeports_chain,
+            &self.hostports_chain,
+            POSTROUTING_CHAIN,
+            MARK_MASQ_CHAIN,
+            KUBE_PROXY_CANARY_CHAIN,
+            "KUBE-SERVICES",
+            "KUBE-NODEPORTS",
+            // kubernetes-rs only (node_net.rs `sync_masq_chain`); upstream has
+            // no such chain, so this is not a parity item.
+            crate::node_net::MASQ_CHAIN,
+        ];
+        let filter_known: Vec<&str> = vec![
+            &self.services_chain,
+            &external_chain,
+            "KUBE-FORWARD",
+            &self.nodeports_chain,
+            "KUBE-PROXY-FIREWALL",
+            KUBE_PROXY_CANARY_CHAIN,
+            "KUBE-SERVICES",
+            "KUBE-EXTERNAL-SERVICES",
+            "KUBE-NODEPORTS",
+        ];
+        for (table, known, sweep_service_chains) in
+            [("nat", &nat_known, true), ("filter", &filter_known, false)]
+        {
+            match self.save_table(table) {
+                Err(e) => {
+                    error!("Failed to execute iptables-save for table {table}: {e}");
+                    errors.push(e.to_string());
+                }
+                Ok(save) => {
+                    let existing = get_chains_from_table(&save);
+                    if let Some(data) =
+                        teardown_restore_data(table, &existing, known, sweep_service_chains)
+                    {
+                        if let Err(e) = self.restore_table(table, &data) {
+                            error!("Failed to execute iptables-restore for table {table}: {e}");
+                            errors.push(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
 
-        info!("Kube-proxy iptables cleanup complete");
-        Ok(())
+        // Remove our "-t mangle" canary chain; ignore errors since it may not
+        // exist (proxier.go:494-495).
+        let _ = Command::new(&self.iptables_cmd)
+            .args(["-w", "5", "-t", "mangle", "-X", KUBE_PROXY_CANARY_CHAIN])
+            .output();
+
+        if errors.is_empty() {
+            info!("Kube-proxy iptables cleanup complete");
+            Ok(())
+        } else {
+            anyhow::bail!("{}", errors.join("; "))
+        }
     }
 
     /// `ensure_jump_rule` with extra match arguments (a destination match).
@@ -2164,60 +2359,33 @@ impl IptablesManager {
 
     /// Delete every `-j to_chain` rule in `from_chain`, whatever its match
     /// arguments (`iptables -S` then `-D` by the printed spec).
-    fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) {
-        let Ok(out) = Command::new(&self.iptables_cmd)
-            .args(["-t", table, "-S", from_chain])
+    fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
+        let out = Command::new(&self.iptables_cmd)
+            .args(["-w", "5", "-t", table, "-S", from_chain])
             .output()
-        else {
-            return;
-        };
-        let needle = format!("-j {to_chain}");
+            .context("failed to run iptables")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if is_not_found_error(&stderr) {
+                return Ok(());
+            }
+            anyhow::bail!("listing {from_chain} in {table}: {}", stderr.trim());
+        }
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if !line.starts_with("-A ") || !line.contains(&needle) {
+            if !line.starts_with("-A ") || !jumps_to(line, to_chain) {
                 continue;
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
-            let _ = Command::new(&self.iptables_cmd)
-                .args(["-t", table])
+            let del = Command::new(&self.iptables_cmd)
+                .args(["-w", "5", "-t", table])
                 .args(&spec)
-                .output();
-        }
-    }
-
-    fn remove_jump_rule(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
-        let output = Command::new(&self.iptables_cmd)
-            .args(["-t", table, "-D", from_chain, "-j", to_chain])
-            .output();
-
-        match output {
-            Ok(out) if out.status.success() => {
-                debug!("Removed jump rule from {} to {}", from_chain, to_chain);
-            }
-            _ => {
-                debug!(
-                    "Jump rule from {} to {} may not exist",
-                    from_chain, to_chain
-                );
+                .output()
+                .context("failed to run iptables")?;
+            let stderr = String::from_utf8_lossy(&del.stderr);
+            if !del.status.success() && !is_not_found_error(&stderr) {
+                anyhow::bail!("deleting rule `{line}`: {}", stderr.trim());
             }
         }
-
-        Ok(())
-    }
-
-    fn delete_chain(&self, table: &str, chain: &str) -> Result<()> {
-        let output = Command::new(&self.iptables_cmd)
-            .args(["-t", table, "-X", chain])
-            .output();
-
-        match output {
-            Ok(out) if out.status.success() => {
-                debug!("Deleted chain {}", chain);
-            }
-            _ => {
-                debug!("Chain {} may not exist", chain);
-            }
-        }
-
         Ok(())
     }
 
@@ -2916,9 +3084,296 @@ pub fn get_local_detectors(
     }
 }
 
+/// `utiliptables.IsNotFoundError` (pkg/util/iptables/iptables.go:763-798,
+/// `iptablesNotFoundStrings`): the "rule/chain does not exist" messages
+/// iptables prints for a missing target.
+fn is_not_found_error(stderr: &str) -> bool {
+    [
+        "No chain/target/match by that name",
+        "No such file or directory",
+        "does a matching rule exist",
+        "does not exist",
+    ]
+    .iter()
+    .any(|m| stderr.contains(m))
+}
+
+/// `kubeProxyCanaryChain` (pkg/proxy/iptables/proxier.go).
+const KUBE_PROXY_CANARY_CHAIN: &str = "KUBE-PROXY-CANARY";
+
+/// Jumps upstream's `iptablesJumpChains` installs (proxier.go:379-387), as
+/// `(table, source chain, destination chain)`.
+const UPSTREAM_JUMP_CHAINS: &[(&str, &str, &str)] = &[
+    ("filter", "INPUT", "KUBE-EXTERNAL-SERVICES"),
+    ("filter", "FORWARD", "KUBE-EXTERNAL-SERVICES"),
+    ("filter", "INPUT", "KUBE-NODEPORTS"),
+    ("filter", "FORWARD", "KUBE-SERVICES"),
+    ("filter", "OUTPUT", "KUBE-SERVICES"),
+    ("filter", "FORWARD", "KUBE-FORWARD"),
+    ("filter", "INPUT", "KUBE-PROXY-FIREWALL"),
+    ("filter", "OUTPUT", "KUBE-PROXY-FIREWALL"),
+    ("filter", "FORWARD", "KUBE-PROXY-FIREWALL"),
+    ("nat", "OUTPUT", "KUBE-SERVICES"),
+    ("nat", "PREROUTING", "KUBE-SERVICES"),
+    ("nat", "POSTROUTING", "KUBE-POSTROUTING"),
+];
+
+/// `isServiceChainName` (proxier.go:693-705): the per-service and
+/// per-endpoint chains (`KUBE-SVC-`, `KUBE-SVL-`, `KUBE-SEP-`, `KUBE-FW-`,
+/// `KUBE-EXT-`). `KUBE-NP-SEP-` is this proxier's older endpoint-chain name.
+fn is_service_chain_name(chain: &str) -> bool {
+    [
+        "KUBE-SVC-",
+        "KUBE-SVL-",
+        "KUBE-SEP-",
+        "KUBE-FW-",
+        "KUBE-EXT-",
+        "KUBE-NP-SEP-",
+    ]
+    .iter()
+    .any(|p| chain.starts_with(p))
+}
+
+/// `utiliptables.GetChainsFromTable` (pkg/util/iptables/save_restore.go:37-57):
+/// the chains declared (`:CHAIN POLICY [pkts:bytes]`) in one table's
+/// `iptables-save` output.
+fn get_chains_from_table(save: &str) -> std::collections::BTreeSet<String> {
+    save.lines()
+        .filter_map(|l| l.strip_prefix(':'))
+        .filter_map(|l| l.split(' ').next())
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `iptables-restore` input `cleanupLeftoversForFamily` builds for one
+/// table (proxier.go:437-457, :474-486): a `:CHAIN - [0:0]` line (flush) for
+/// every known chain that exists (and, for `nat`, every service chain), then a
+/// `-X CHAIN` line (delete) for each, then `COMMIT`. `None` when nothing
+/// needs removing.
+fn teardown_restore_data(
+    table: &str,
+    existing: &std::collections::BTreeSet<String>,
+    known: &[&str],
+    sweep_service_chains: bool,
+) -> Option<String> {
+    let mut doomed: Vec<&str> = known
+        .iter()
+        .copied()
+        .filter(|c| existing.contains(*c))
+        .collect();
+    if sweep_service_chains {
+        doomed.extend(
+            existing
+                .iter()
+                .map(String::as_str)
+                .filter(|c| is_service_chain_name(c)),
+        );
+    }
+    doomed.sort_unstable();
+    doomed.dedup();
+    if doomed.is_empty() {
+        return None;
+    }
+    let mut out = format!("*{table}\n");
+    for c in &doomed {
+        out.push_str(&format!(":{c} - [0:0]\n"));
+    }
+    for c in &doomed {
+        out.push_str(&format!("-X {c}\n"));
+    }
+    out.push_str("COMMIT\n");
+    Some(out)
+}
+
+/// Does an `iptables -S` rule line have `-j <chain>` as its target? Quote
+/// aware, so a comment containing "-j" is not mistaken for the target.
+fn jumps_to(rule_line: &str, chain: &str) -> bool {
+    let toks = crate::node_net::split_rule(rule_line);
+    toks.iter()
+        .rposition(|t| t == "-j")
+        .and_then(|i| toks.get(i + 1))
+        .is_some_and(|t| t == chain)
+}
+
+/// `iptables-nft-restore` -> `iptables-nft-save`: swap `from` for `to` in the
+/// file name only, keeping the directory.
+fn sibling_binary_name(path: &str, from: &str, to: &str) -> String {
+    let p = std::path::Path::new(path);
+    let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+        return path.to_string();
+    };
+    let swapped = name.replacen(from, to, 1);
+    match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => dir.join(swapped).to_string_lossy().into_owned(),
+        None => swapped,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NAT_SAVE: &str = "# Generated by iptables-save\n*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [1:2]\n:KUBE-MARK-MASQ - [0:0]\n:KUBE-POSTROUTING - [0:0]\n:KUBE-SERVICES - [0:0]\n:KUBE-SVC-AAAA - [0:0]\n:KUBE-SVL-BBBB - [0:0]\n:KUBE-SEP-CCCC - [0:0]\n:KUBE-FW-DDDD - [0:0]\n:KUBE-EXT-EEEE - [0:0]\n:KUBE-IPTABLES-HINT - [0:0]\n:DOCKER - [0:0]\n-A PREROUTING -j KUBE-SERVICES\nCOMMIT\n";
+
+    #[test]
+    fn chains_from_table_reads_declarations_only() {
+        let c = get_chains_from_table(NAT_SAVE);
+        assert!(c.contains("PREROUTING") && c.contains("KUBE-SVC-AAAA") && c.contains("DOCKER"));
+        assert_eq!(c.len(), 12);
+        assert!(!c.contains("-A"));
+    }
+
+    #[test]
+    fn service_chain_names_follow_is_service_chain_name() {
+        for c in [
+            "KUBE-SVC-X",
+            "KUBE-SVL-X",
+            "KUBE-SEP-X",
+            "KUBE-FW-X",
+            "KUBE-EXT-X",
+        ] {
+            assert!(is_service_chain_name(c), "{c}");
+        }
+        for c in [
+            "KUBE-SERVICES",
+            "KUBE-MARK-MASQ",
+            "KUBE-IPTABLES-HINT",
+            "DOCKER",
+        ] {
+            assert!(!is_service_chain_name(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn nat_teardown_sweeps_known_and_service_chains_only() {
+        let existing = get_chains_from_table(NAT_SAVE);
+        let known = [
+            "KUBE-SERVICES",
+            "KUBE-POSTROUTING",
+            "KUBE-MARK-MASQ",
+            "KUBE-PROXY-CANARY",
+        ];
+        let data = teardown_restore_data("nat", &existing, &known, true).unwrap();
+        assert!(data.starts_with("*nat\n") && data.ends_with("COMMIT\n"));
+        for c in [
+            "KUBE-SERVICES",
+            "KUBE-POSTROUTING",
+            "KUBE-MARK-MASQ",
+            "KUBE-SVC-AAAA",
+            "KUBE-SVL-BBBB",
+            "KUBE-SEP-CCCC",
+            "KUBE-FW-DDDD",
+            "KUBE-EXT-EEEE",
+        ] {
+            assert!(data.contains(&format!(":{c} - [0:0]\n")), "flush {c}");
+            assert!(data.contains(&format!("-X {c}\n")), "delete {c}");
+        }
+        // absent known chain, foreign chains: untouched
+        for c in [
+            "KUBE-PROXY-CANARY",
+            "KUBE-IPTABLES-HINT",
+            "DOCKER",
+            "PREROUTING",
+        ] {
+            assert!(!data.contains(c), "{c}");
+        }
+        // every flush line precedes every delete line (one transaction)
+        assert!(data.rfind(" - [0:0]").unwrap() < data.find("-X ").unwrap());
+    }
+
+    // node_net's masq chain and --cleanup must use one backend (nft vs legacy).
+    #[test]
+    fn node_net_uses_the_proxier_backend_detection() {
+        let (cmd, _) = detect_iptables(IpFamily::V4);
+        assert_eq!(crate::node_net::iptables_binary(), cmd);
+        assert_eq!(detect_iptables(IpFamily::V4).0, cmd, "cached, stable");
+        assert_eq!(
+            IptablesManager::new_for_family(IpFamily::V4, String::new(), String::new())
+                .iptables_cmd,
+            cmd
+        );
+    }
+
+    #[test]
+    fn nat_teardown_includes_node_net_masq_chain() {
+        let existing = get_chains_from_table(
+            "*nat\n:POSTROUTING ACCEPT [0:0]\n:KUBERNETES_RS-MASQ - [0:0]\nCOMMIT\n",
+        );
+        let known = [crate::node_net::MASQ_CHAIN];
+        let data = teardown_restore_data("nat", &existing, &known, true).unwrap();
+        assert_eq!(
+            data,
+            "*nat\n:KUBERNETES_RS-MASQ - [0:0]\n-X KUBERNETES_RS-MASQ\nCOMMIT\n"
+        );
+        // its POSTROUTING hook is matched by target
+        let hook = format!(
+            "-A POSTROUTING -m addrtype ! --dst-type LOCAL -j {}",
+            crate::node_net::MASQ_CHAIN
+        );
+        assert!(jumps_to(&hook, crate::node_net::MASQ_CHAIN));
+    }
+
+    #[test]
+    fn filter_teardown_does_not_sweep_service_chains() {
+        let existing = get_chains_from_table(
+            "*filter\n:INPUT ACCEPT [0:0]\n:KUBE-FORWARD - [0:0]\n:KUBE-SVC-AAAA - [0:0]\n:KUBE-FIREWALL - [0:0]\nCOMMIT\n",
+        );
+        let data = teardown_restore_data("filter", &existing, &["KUBE-FORWARD"], false).unwrap();
+        assert_eq!(
+            data,
+            "*filter\n:KUBE-FORWARD - [0:0]\n-X KUBE-FORWARD\nCOMMIT\n"
+        );
+        assert_eq!(
+            teardown_restore_data("filter", &existing, &["KUBE-SERVICES"], false),
+            None
+        );
+    }
+
+    #[test]
+    fn not_found_classification_matches_upstream_strings() {
+        for e in [
+            "iptables: No chain/target/match by that name.",
+            "iptables: Bad rule (does a matching rule exist in that chain?).",
+            "Warning: Extension does not exist",
+            "Couldn't load target `X':No such file or directory",
+        ] {
+            assert!(is_not_found_error(e), "{e}");
+        }
+        for e in [
+            "Another app is currently holding the xtables lock",
+            "Permission denied (you must be root)",
+        ] {
+            assert!(!is_not_found_error(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn jumps_to_matches_target_token_exactly() {
+        let l = "-A PREROUTING -m comment --comment \"x -j Y\" -j KUBE-SERVICES";
+        assert!(jumps_to(l, "KUBE-SERVICES"));
+        assert!(!jumps_to(
+            "-A PREROUTING -j KUBE-SERVICES-OLD",
+            "KUBE-SERVICES"
+        ));
+        assert!(!jumps_to("-A PREROUTING -j ACCEPT", "KUBE-SERVICES"));
+    }
+
+    #[test]
+    fn sibling_binary_name_swaps_file_name_only() {
+        assert_eq!(
+            sibling_binary_name("/usr/sbin/ip6tables-nft-restore", "restore", "save"),
+            "/usr/sbin/ip6tables-nft-save"
+        );
+        assert_eq!(
+            sibling_binary_name("iptables-restore", "restore", "save"),
+            "iptables-save"
+        );
+        assert_eq!(
+            sibling_binary_name("/restore/iptables-restore", "restore", "save"),
+            "/restore/iptables-save"
+        );
+    }
 
     fn probe(path: &str, kube: bool, rules: usize) -> Option<Probe> {
         Some((path.to_string(), (kube, rules)))

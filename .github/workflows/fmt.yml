@@ -19,7 +19,10 @@ jobs:
     name: Verify formatting with cargo fmt
     # Runs on the local ephemeral runner (ci/local-runner), which ships
     # rustup + rustfmt + jq preinstalled; fmt peaks well under 100 MiB.
-    runs-on: [self-hosted, kubernetes-rs]
+    # ci-ram-4gb: cheap jobs carry the 4 GiB tier label; runners may only
+    # be picked to take workloads whose RAM requirement its tier label
+    # covers (see docs/CI.md).
+    runs-on: [self-hosted, kubernetes-rs, ci-ram-4gb]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 so the change-detection diff below can reach the PR

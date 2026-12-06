@@ -28,140 +28,272 @@ const GO_ZERO_TIME_UNIX: i64 = -62_135_596_800;
 
 const META_GROUP_VERSION: &str = "meta.k8s.io/v1";
 
-/// metav1.OwnerReference (typed fields only; the rest is kept verbatim).
+/// `null` decodes to the zero value, as `encoding/json` does for any field.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// metav1.Time. Decoding follows `Time.UnmarshalJSON` (time.go:100): an
+/// RFC3339 string. Encoding follows `Time.MarshalJSON` (time.go:162): the
+/// zero instant is `null`, anything else is UTC RFC3339 without fractions.
+#[derive(Debug, Clone)]
+struct MetaTime(chrono::DateTime<chrono::Utc>);
+
+impl MetaTime {
+    /// `Time.IsZero`: the Go zero instant 0001-01-01T00:00:00Z.
+    fn is_zero(&self) -> bool {
+        self.0.timestamp() == GO_ZERO_TIME_UNIX && self.0.timestamp_subsec_nanos() == 0
+    }
+}
+
+impl<'de> Deserialize<'de> for MetaTime {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        chrono::DateTime::parse_from_rfc3339(&s)
+            .map(|t| MetaTime(t.with_timezone(&chrono::Utc)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for MetaTime {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.is_zero() {
+            s.serialize_none()
+        } else {
+            s.serialize_str(&self.0.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        }
+    }
+}
+
+/// `omitzero` on the non-pointer `CreationTimestamp` (types.go:188).
+fn time_is_unset_or_zero(t: &Option<MetaTime>) -> bool {
+    t.as_ref().is_none_or(MetaTime::is_zero)
+}
+
+/// metav1.OwnerReference (types.go:295-320): `apiVersion`, `kind`, `name`
+/// and `uid` have no `omitempty`; the two pointers omit only when nil.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnerReference {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "null_default")]
+    api_version: String,
+    #[serde(default, deserialize_with = "null_default")]
+    kind: String,
+    #[serde(default, deserialize_with = "null_default")]
+    name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    uid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     controller: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     block_owner_deletion: Option<bool>,
 }
 
-/// metav1.ManagedFieldsEntry (types.go:1340); `fieldsV1` is a raw JSON value.
+/// metav1.ManagedFieldsEntry (types.go:1340); every field is `omitempty`,
+/// `time` and `fieldsV1` are pointers (nil-only omission). `fieldsV1` is a
+/// raw JSON value.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ManagedFieldsEntry {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    manager: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    operation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_version: Option<String>,
     #[serde(
         default,
-        deserialize_with = "meta_time",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
     )]
-    time: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fields_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    manager: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    operation: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time: Option<MetaTime>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    fields_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     fields_v1: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    subresource: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    subresource: String,
 }
 
-/// `metav1.Time.UnmarshalJSON` (time.go:100): `null` is the zero time, else
-/// a JSON string that must parse as RFC3339.
-fn meta_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let v: Option<String> = Option::deserialize(d)?;
-    if let Some(s) = &v {
-        chrono::DateTime::parse_from_rfc3339(s).map_err(serde::de::Error::custom)?;
-    }
-    Ok(v)
-}
-
-/// metav1.ObjectMeta, typed on the fields client-go's `json.Unmarshal` would
-/// type-check; wrongly-typed values are decode errors, `null` is the zero
-/// value. Unknown fields are dropped, as `json.Unmarshal` into the concrete
-/// struct does.
+/// metav1.ObjectMeta (types.go:119-275), typed on the fields client-go's
+/// `json.Unmarshal` would type-check and serialized with the Go `omitempty`
+/// rules: empty strings, `0`, empty maps and empty slices are omitted;
+/// pointers (`deletionTimestamp`, `deletionGracePeriodSeconds`) only when
+/// nil; `creationTimestamp` is `omitzero`. Wrongly-typed values are decode
+/// errors, `null` is the zero value, unknown fields are dropped.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ObjectMeta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generate_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    namespace: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    resource_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    generation: Option<i64>,
     #[serde(
         default,
-        deserialize_with = "meta_time",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
     )]
-    creation_timestamp: Option<String>,
+    name: String,
     #[serde(
         default,
-        deserialize_with = "meta_time",
-        skip_serializing_if = "Option::is_none"
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
     )]
-    deletion_timestamp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    generate_name: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    namespace: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    self_link: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    uid: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    resource_version: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero_i64"
+    )]
+    generation: i64,
+    #[serde(default, skip_serializing_if = "time_is_unset_or_zero")]
+    creation_timestamp: Option<MetaTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deletion_timestamp: Option<MetaTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     deletion_grace_period_seconds: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    labels: Option<BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    annotations: Option<BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner_references: Option<Vec<OwnerReference>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    finalizers: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    self_link: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    managed_fields: Option<Vec<ManagedFieldsEntry>>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    labels: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    annotations: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    owner_references: Vec<OwnerReference>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    finalizers: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    managed_fields: Vec<ManagedFieldsEntry>,
 }
 
-/// metav1.PartialObjectMetadata: `TypeMeta` inline plus `metadata`.
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+/// metav1.PartialObjectMetadata: `TypeMeta` inline (`omitempty` strings)
+/// plus `metadata` (a struct, always emitted).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PartialObjectMetadata {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    api_version: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    kind: String,
+    #[serde(default, deserialize_with = "null_default")]
     metadata: ObjectMeta,
 }
 
-/// metav1.ListMeta.
+/// metav1.ListMeta (types.go:55-95).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListMeta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    self_link: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    resource_version: Option<String>,
-    #[serde(rename = "continue", skip_serializing_if = "Option::is_none")]
-    continue_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    self_link: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    resource_version: String,
+    #[serde(
+        rename = "continue",
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    continue_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     remaining_item_count: Option<i64>,
 }
 
-/// metav1.PartialObjectMetadataList. `items: null` / missing is the nil slice.
+/// metav1.PartialObjectMetadataList. `items` has no `omitempty` (types.go:1571):
+/// the nil slice (missing/null) serializes as `null`, `[]` as `[]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PartialObjectMetadataList {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    api_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    api_version: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    kind: String,
+    #[serde(default, deserialize_with = "null_default")]
     metadata: ListMeta,
     #[serde(default)]
     items: Option<Vec<PartialObjectMetadata>>,
@@ -177,15 +309,12 @@ pub fn is_likely_object_metadata(obj: &Value) -> bool {
 }
 
 fn is_likely(p: &PartialObjectMetadata) -> bool {
-    let non_empty = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
     let m = &p.metadata;
-    // `!CreationTimestamp.IsZero()`: metav1.Time.IsZero (time.go:61) is true for
-    // null and for the Go zero instant 0001-01-01T00:00:00Z.
-    let non_zero_time = m.creation_timestamp.as_deref().is_some_and(|t| {
-        chrono::DateTime::parse_from_rfc3339(t)
-            .is_ok_and(|t| !(t.timestamp() == GO_ZERO_TIME_UNIX && t.timestamp_subsec_nanos() == 0))
-    });
-    non_empty(&m.uid) || non_zero_time || non_empty(&m.name) || non_empty(&m.generate_name)
+    // `!CreationTimestamp.IsZero()`: metav1.Time.IsZero (time.go:61).
+    !m.uid.is_empty()
+        || !time_is_unset_or_zero(&m.creation_timestamp)
+        || !m.name.is_empty()
+        || !m.generate_name.is_empty()
 }
 
 /// What the Go scheme decode (`result.Get()`) does with the body's
@@ -228,6 +357,22 @@ const REGISTERED_META_V1BETA1: &[&str] = &[
     "PartialObjectMetadataList",
 ];
 
+/// `meta.k8s.io/__internal` (internalversion/register.go:46-67): the options
+/// types, Table/TableOptions, the v1beta1 partial-metadata types, and the
+/// `InternalEvent` registered as `WatchEvent` (v1/register.go:67-71).
+const REGISTERED_META_INTERNAL: &[&str] = &[
+    "ListOptions",
+    "GetOptions",
+    "DeleteOptions",
+    "CreateOptions",
+    "UpdateOptions",
+    "Table",
+    "TableOptions",
+    "PartialObjectMetadata",
+    "PartialObjectMetadataList",
+    "WatchEvent",
+];
+
 /// Unversioned types, registered under `v1` with an empty group
 /// (v1/register.go:40, :75-81).
 const REGISTERED_UNVERSIONED: &[&str] = &[
@@ -258,6 +403,7 @@ fn classify(body: &Value, expected_kind: &str) -> Result<Decoded, GetError> {
     let registered = match api_version {
         META_GROUP_VERSION => REGISTERED_META_V1.contains(&kind),
         "meta.k8s.io/v1beta1" => REGISTERED_META_V1BETA1.contains(&kind),
+        "meta.k8s.io/__internal" => REGISTERED_META_INTERNAL.contains(&kind),
         "v1" => REGISTERED_UNVERSIONED.contains(&kind),
         _ => false,
     };
@@ -312,8 +458,8 @@ pub async fn get(client: &ApiClient, path: &str) -> Result<Value, GetError> {
                     "object does not appear to match the ObjectMeta schema: {partial:?}"
                 )));
             }
-            partial.api_version = None;
-            partial.kind = None;
+            partial.api_version.clear();
+            partial.kind.clear();
             to_value(&partial)
         }
     }
@@ -345,8 +491,8 @@ pub async fn list(client: &ApiClient, path: &str) -> Result<Value, GetError> {
         ))),
         Decoded::NotRegistered => {
             let mut partial = decode(body)?;
-            partial.api_version = None;
-            partial.kind = None;
+            partial.api_version.clear();
+            partial.kind.clear();
             to_value(&partial)
         }
     }

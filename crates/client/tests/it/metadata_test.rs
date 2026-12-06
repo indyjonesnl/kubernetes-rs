@@ -311,3 +311,106 @@ async fn unknown_metadata_fields_are_dropped_on_the_fallback() {
     .unwrap();
     assert_eq!(got["items"][0]["metadata"], json!({"name": "a"}));
 }
+
+#[tokio::test]
+async fn internal_version_registered_kinds_error_and_unregistered_fall_back() {
+    for kind in ["Table", "TableOptions", "ListOptions", "WatchEvent"] {
+        let body = json!({"apiVersion": "meta.k8s.io/__internal", "kind": kind});
+        let err = get(body.clone()).await.unwrap_err();
+        assert!(err.contains("unexpected object"), "{kind}: {err}");
+        let err = list(body).await.unwrap_err();
+        assert!(err.contains("unexpected object"), "{kind}: {err}");
+    }
+    // PatchOptions is registered in v1 only, not in the internal version.
+    let got = get(
+        json!({"apiVersion": "meta.k8s.io/__internal", "kind": "PatchOptions",
+        "metadata": {"name": "p"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(got, json!({"metadata": {"name": "p"}}));
+}
+
+#[tokio::test]
+async fn go_omitempty_rules_apply_to_object_meta_on_get_fallback() {
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": "p", "generateName": "", "namespace": "", "selfLink": "", "uid": "",
+        "resourceVersion": "", "generation": 0,
+        "creationTimestamp": "0001-01-01T00:00:00Z", "deletionTimestamp": null,
+        "labels": {}, "annotations": {}, "finalizers": [], "ownerReferences": [],
+        "managedFields": []
+    }}))
+    .await
+    .unwrap();
+    assert_eq!(got, json!({"metadata": {"name": "p"}}));
+
+    // Pointer fields omit only nil: a present 0 is kept; a non-nil zero
+    // Time marshals as null.
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": "p", "deletionGracePeriodSeconds": 0,
+        "deletionTimestamp": "0001-01-01T00:00:00Z"
+    }}))
+    .await
+    .unwrap();
+    assert_eq!(
+        got,
+        json!({"metadata": {"name": "p", "deletionGracePeriodSeconds": 0, "deletionTimestamp": null}})
+    );
+}
+
+#[tokio::test]
+async fn go_omitempty_rules_apply_to_nested_entries() {
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": "p",
+        // OwnerReference's string fields have no omitempty; its pointers do.
+        "ownerReferences": [{}, {"controller": false, "blockOwnerDeletion": false, "name": "o"}],
+        "managedFields": [{"manager": "", "operation": "", "apiVersion": "",
+            "fieldsType": "", "subresource": "", "time": null, "fieldsV1": null}]
+    }}))
+    .await
+    .unwrap();
+    let empty_ref = json!({"apiVersion": "", "kind": "", "name": "", "uid": ""});
+    assert_eq!(
+        got["metadata"]["ownerReferences"],
+        json!([empty_ref, {"apiVersion": "", "kind": "", "name": "o", "uid": "",
+            "controller": false, "blockOwnerDeletion": false}])
+    );
+    assert_eq!(got["metadata"]["managedFields"], json!([{}]));
+}
+
+#[tokio::test]
+async fn timestamps_serialize_like_metav1_time() {
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": "p", "creationTimestamp": "2026-01-01T01:00:00.123+01:00"
+    }}))
+    .await
+    .unwrap();
+    assert_eq!(
+        got["metadata"]["creationTimestamp"],
+        json!("2026-01-01T00:00:00Z")
+    );
+}
+
+#[tokio::test]
+async fn go_omitempty_rules_apply_to_list_meta_and_items() {
+    let got = list(json!({"apiVersion": "v1", "kind": "PodList",
+        "metadata": {"selfLink": "", "resourceVersion": "", "continue": "", "remainingItemCount": 0},
+        "items": []}))
+    .await
+    .unwrap();
+    assert_eq!(
+        got,
+        json!({"metadata": {"remainingItemCount": 0}, "items": []})
+    );
+    // `items` has no omitempty: a nil slice is `null`.
+    let got = list(json!({"apiVersion": "v1", "kind": "PodList"}))
+        .await
+        .unwrap();
+    assert_eq!(got, json!({"metadata": {}, "items": null}));
+    // Items: metadata is a struct (always emitted), empty TypeMeta omitted.
+    let got = list(json!({"apiVersion": "v1", "kind": "PodList",
+        "items": [{"apiVersion": "", "kind": "", "metadata": {"name": "", "generation": 0}}]}))
+    .await
+    .unwrap();
+    assert_eq!(got["items"], json!([{"metadata": {}}]));
+}

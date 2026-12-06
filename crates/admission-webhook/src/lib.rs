@@ -6,6 +6,7 @@
 pub mod admission_metrics;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
+pub mod operation_options;
 pub mod rules_matcher;
 pub mod service_resolver;
 pub mod side_effects;
@@ -1357,7 +1358,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         object: object.clone(),
                         old_object: old_object.clone(),
                         dry_run: if dry_run { Some(true) } else { None },
-                        options: None,
+                        options: operation_options::current(),
                     };
 
                     info!(
@@ -1948,7 +1949,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         object: object.clone(),
                         old_object: old_object.clone(),
                         dry_run: if dry_run { Some(true) } else { None },
-                        options: None,
+                        options: operation_options::current(),
                     };
 
                     // Resolve webhook URL — K8s service names need endpoint IP lookup

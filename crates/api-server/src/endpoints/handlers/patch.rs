@@ -18,7 +18,9 @@ use kubernetes_rs_common::validation::metav1::{
 };
 use kubernetes_rs_common::{Error, Result};
 
-use super::admission::{Admission, CreateValidation, MutatingAdmission, UpdateValidation};
+use super::admission::{
+    Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,
+};
 use super::rest::{
     check_name, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, ApplyFn, RequestScope,
@@ -122,6 +124,11 @@ pub async fn patch_resource<T: Object>(
         user,
         dry_run,
         forbid_create: scope.forbid_create,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
 
     let create_validation = CreateValidation {

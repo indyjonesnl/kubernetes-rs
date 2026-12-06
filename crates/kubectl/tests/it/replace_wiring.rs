@@ -1,0 +1,478 @@
+//! HTTP-level tests for `kubectl replace --dry-run|--force|--timeout`
+//! (`crates/kubectl/src/commands/replace.rs`), driven against an in-process
+//! API server. Cases follow upstream's
+//! `staging/src/k8s.io/kubectl/pkg/cmd/replace/replace.go` (`Run`,
+//! `forceReplace`) and `replace_test.go`.
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_kubectl::commands::replace::{execute_str, ReplaceOptions};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+
+/// (method, path-and-query, body)
+type Seen = (String, String, String);
+type Handler = Arc<dyn Fn(&str, &str, &str) -> (u16, Value) + Send + Sync>;
+
+struct Mock {
+    url: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Mock {
+    fn client(&self) -> ApiClient {
+        ApiClient::new(&self.url, false, None).unwrap()
+    }
+    /// Non-discovery requests, as "METHOD path".
+    fn calls(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p, _)| p != "/api" && p != "/apis")
+            .map(|(m, p, _)| format!("{m} {p}"))
+            .collect()
+    }
+    fn bodies(&self, method: &str) -> Vec<Value> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m == method)
+            .map(|(_, _, b)| serde_json::from_str(b).unwrap())
+            .collect()
+    }
+}
+
+async fn start(handler: Handler) -> Mock {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let handler = handler.clone();
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let handler = handler.clone();
+                    let seen = seen.clone();
+                    async move {
+                        let method = req.method().to_string();
+                        let pq = req
+                            .uri()
+                            .path_and_query()
+                            .map(|p| p.to_string())
+                            .unwrap_or_default();
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        let body = String::from_utf8_lossy(&body).to_string();
+                        seen.lock()
+                            .unwrap()
+                            .push((method.clone(), pq.clone(), body.clone()));
+                        let (code, v) = match pq.as_str() {
+                            "/api" => (200, discovery()),
+                            "/apis" => (
+                                200,
+                                json!({"apiVersion": "apidiscovery.k8s.io/v2",
+                                  "kind": "APIGroupDiscoveryList", "items": []}),
+                            ),
+                            _ => handler(&method, &pq, &body),
+                        };
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(code)
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(v.to_string())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    Mock { url, seen }
+}
+
+fn discovery() -> Value {
+    json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList",
+      "items": [{"metadata": {"name": ""}, "versions": [{"version": "v1", "freshness": "Current",
+        "resources": [
+          {"resource": "pods", "scope": "Namespaced",
+           "responseKind": {"group": "", "version": "v1", "kind": "Pod"},
+           "singularResource": "pod", "verbs": ["get", "list"]},
+          {"resource": "configmaps", "scope": "Namespaced",
+           "responseKind": {"group": "", "version": "v1", "kind": "ConfigMap"},
+           "singularResource": "configmap", "verbs": ["get", "list"]},
+          {"resource": "namespaces", "scope": "Cluster",
+           "responseKind": {"group": "", "version": "v1", "kind": "Namespace"},
+           "singularResource": "namespace", "verbs": ["get", "list"]}]}]}]})
+}
+
+fn status(code: u16, reason: &str, message: &str) -> Value {
+    json!({"kind":"Status","apiVersion":"v1","status":"Failure","message":message,
+           "reason":reason,"code":code})
+}
+
+fn ok_obj() -> Value {
+    json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p", "namespace": "default"}})
+}
+
+const POD: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  namespace: default\n";
+const POD_Q: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: q\n";
+
+fn opts() -> ReplaceOptions {
+    ReplaceOptions {
+        dry_run: "none".into(),
+        namespace: "default".into(),
+        ..Default::default()
+    }
+}
+
+async fn run(m: &Mock, yaml: &str, o: &ReplaceOptions) -> (anyhow::Result<()>, Vec<String>) {
+    let mut lines = Vec::new();
+    let r = execute_str(&m.client(), yaml, "pod.yaml", o, &mut |l| lines.push(l)).await;
+    (r, lines)
+}
+
+/// A server where the named paths exist until deleted. `gets_before_gone`
+/// GETs after the DELETE still return the object (graceful termination).
+fn stateful(existing: &[&str], gets_before_gone: usize) -> Handler {
+    let state: Arc<Mutex<std::collections::HashMap<String, Option<usize>>>> = Arc::new(Mutex::new(
+        existing.iter().map(|p| (p.to_string(), None)).collect(),
+    ));
+    Arc::new(move |method, pq, body| {
+        let path = pq.split('?').next().unwrap().to_string();
+        let mut st = state.lock().unwrap();
+        match method {
+            "DELETE" => match st.get_mut(&path) {
+                Some(slot) => {
+                    *slot = Some(0);
+                    (200, ok_obj())
+                }
+                None => (404, status(404, "NotFound", "not found")),
+            },
+            "GET" => match st.get_mut(&path) {
+                Some(None) => (200, ok_obj()),
+                Some(Some(n)) if *n < gets_before_gone => {
+                    *n += 1;
+                    (200, ok_obj())
+                }
+                Some(Some(_)) => {
+                    st.remove(&path);
+                    (404, status(404, "NotFound", "not found"))
+                }
+                None => (404, status(404, "NotFound", "not found")),
+            },
+            "POST" => (201, serde_json::from_str(body).unwrap()),
+            _ => (200, ok_obj()),
+        }
+    })
+}
+
+#[tokio::test]
+async fn plain_replace_puts_each_object() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let (r, out) = run(&m, &format!("{POD}---\n{POD_Q}"), &opts()).await;
+    r.unwrap();
+    assert_eq!(
+        m.calls(),
+        [
+            "PUT /api/v1/namespaces/default/pods/p",
+            "PUT /api/v1/namespaces/default/pods/q"
+        ]
+    );
+    assert_eq!(out, ["pod/p replaced", "pod/q replaced"]);
+}
+
+#[tokio::test]
+async fn client_dry_run_makes_no_mutating_request() {
+    let m = start(Arc::new(|_, _, _| (500, json!({})))).await;
+    let o = ReplaceOptions {
+        dry_run: "client".into(),
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert!(m.calls().is_empty(), "{:?}", m.calls());
+    assert_eq!(out, ["pod/p replaced (dry run)"]);
+}
+
+#[tokio::test]
+async fn client_dry_run_surfaces_validation_errors_and_prints_only_valid() {
+    let m = start(Arc::new(|_, _, _| (500, json!({})))).await;
+    let o = ReplaceOptions {
+        dry_run: "client".into(),
+        ..opts()
+    };
+    // No kind, unknown kind, no name, then a valid object (ContinueOnError).
+    let yaml = format!(
+        "apiVersion: v1\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: Nope\nmetadata:\n  name: b\n---\napiVersion: v1\nkind: Pod\nmetadata: {{}}\n---\n{POD}"
+    );
+    let (r, out) = run(&m, &yaml, &o).await;
+    let err = r.unwrap_err().to_string();
+    assert!(err.contains("Object 'Kind' is missing"), "{err}");
+    assert!(err.contains("no matches for kind \"Nope\""), "{err}");
+    assert!(err.contains("resource name may not be empty"), "{err}");
+    assert_eq!(out, ["pod/p replaced (dry run)"]);
+    assert!(m.calls().is_empty());
+}
+
+#[tokio::test]
+async fn server_dry_run_puts_with_dry_run_all() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let o = ReplaceOptions {
+        dry_run: "server".into(),
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/default/pods/p?dryRun=All"]
+    );
+    assert_eq!(out, ["pod/p replaced (server dry run)"]);
+}
+
+#[tokio::test]
+async fn server_dry_run_failure_is_reported_and_not_printed() {
+    let m = start(Arc::new(|_, _, _| {
+        (422, status(422, "Invalid", "Pod \"p\" is invalid"))
+    }))
+    .await;
+    let o = ReplaceOptions {
+        dry_run: "server".into(),
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    let err = r.unwrap_err().to_string();
+    assert!(err.contains("error when replacing \"pod.yaml\""), "{err}");
+    assert!(err.contains("is invalid"), "{err}");
+    assert!(out.is_empty());
+}
+
+#[tokio::test]
+async fn namespace_mismatch_with_enforced_namespace_is_rejected() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let o = ReplaceOptions {
+        namespace: "other".into(),
+        enforce_namespace: true,
+        ..opts()
+    };
+    let (r, _) = run(&m, POD, &o).await;
+    let err = r.unwrap_err().to_string();
+    assert!(
+        err.contains("does not match the namespace \"other\""),
+        "{err}"
+    );
+    assert!(m.calls().is_empty());
+}
+
+#[tokio::test]
+async fn default_namespace_applies_when_object_has_none() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let o = ReplaceOptions {
+        namespace: "team".into(),
+        ..opts()
+    };
+    let (r, _) = run(&m, POD_Q, &o).await;
+    r.unwrap();
+    assert_eq!(m.calls(), ["PUT /api/v1/namespaces/team/pods/q"]);
+}
+
+#[tokio::test]
+async fn force_existing_deletes_waits_then_creates() {
+    let p = "/api/v1/namespaces/default/pods/p";
+    let m = start(stateful(&[p], 2)).await;
+    let o = ReplaceOptions {
+        force: true,
+        timeout: Duration::from_secs(20),
+        ..opts()
+    };
+    let started = Instant::now();
+    let (r, out) = run(&m, POD, &o).await;
+    r.unwrap();
+    let calls = m.calls();
+    assert_eq!(calls[0], format!("DELETE {p}?gracePeriodSeconds=1"));
+    assert!(calls[1..calls.len() - 1]
+        .iter()
+        .all(|c| c == &format!("GET {p}")));
+    assert_eq!(
+        calls.last().unwrap(),
+        "POST /api/v1/namespaces/default/pods"
+    );
+    // Three GETs reach NotFound in the wait phase (2 alive, then gone) and
+    // one more in the poll phase.
+    assert!(calls.iter().filter(|c| c.starts_with("GET")).count() >= 3);
+    assert_eq!(out, ["pod/p deleted", "pod/p replaced"]);
+    assert!(started.elapsed() >= Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn force_nonexistent_continues_to_create() {
+    let m = start(stateful(&[], 0)).await;
+    let o = ReplaceOptions {
+        force: true,
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert_eq!(
+        m.calls(),
+        [
+            "DELETE /api/v1/namespaces/default/pods/p?gracePeriodSeconds=1",
+            "GET /api/v1/namespaces/default/pods/p",
+            "POST /api/v1/namespaces/default/pods"
+        ]
+    );
+    assert_eq!(out, ["No resources found", "pod/p replaced"]);
+}
+
+#[tokio::test]
+async fn force_with_finalizer_waits_until_timeout_and_never_creates() {
+    // The object never goes away (a finalizer holds it).
+    let m = start(Arc::new(move |method, _, _| match method {
+        "DELETE" | "GET" => (200, ok_obj()),
+        _ => (500, json!({})),
+    }))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        timeout: Duration::from_millis(1500),
+        ..opts()
+    };
+    let started = Instant::now();
+    let (r, out) = run(&m, POD, &o).await;
+    let err = r.unwrap_err().to_string();
+    assert!(
+        err.contains("timed out waiting for the condition on pod/p"),
+        "{err}"
+    );
+    // The deadline bounds the poll: no overshoot by a full extra period.
+    assert!(
+        started.elapsed() < Duration::from_millis(2400),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(m.calls().iter().all(|c| !c.starts_with("POST")));
+    assert_eq!(out, ["pod/p deleted"]);
+}
+
+#[tokio::test]
+async fn force_multiple_documents_deletes_all_before_creating() {
+    let m = start(stateful(
+        &[
+            "/api/v1/namespaces/default/pods/p",
+            "/api/v1/namespaces/default/pods/q",
+        ],
+        0,
+    ))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        timeout: Duration::from_secs(10),
+        ..opts()
+    };
+    let (r, out) = run(&m, &format!("{POD}---\n{POD_Q}"), &o).await;
+    r.unwrap();
+    let calls = m.calls();
+    let first_post = calls.iter().position(|c| c.starts_with("POST")).unwrap();
+    let last_delete = calls.iter().rposition(|c| c.starts_with("DELETE")).unwrap();
+    assert!(last_delete < first_post, "{calls:?}");
+    assert_eq!(calls.iter().filter(|c| c.starts_with("POST")).count(), 2);
+    assert_eq!(
+        out,
+        [
+            "pod/p deleted",
+            "pod/q deleted",
+            "pod/p replaced",
+            "pod/q replaced"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn force_flattens_kind_list() {
+    let m = start(stateful(&[], 0)).await;
+    let o = ReplaceOptions {
+        force: true,
+        ..opts()
+    };
+    let yaml = "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n  metadata: {name: a, namespace: default}\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: b, namespace: default}\n";
+    let (r, out) = run(&m, yaml, &o).await;
+    r.unwrap();
+    let posts: Vec<_> = m
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("POST"))
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            "POST /api/v1/namespaces/default/pods",
+            "POST /api/v1/namespaces/default/configmaps"
+        ]
+    );
+    assert!(out.contains(&"pod/a replaced".to_string()), "{out:?}");
+    assert!(out.contains(&"configmap/b replaced".to_string()), "{out:?}");
+    assert_eq!(m.bodies("POST").len(), 2);
+}
+
+#[tokio::test]
+async fn plain_replace_flattens_kind_list() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let yaml = "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n  metadata: {name: a}\n- apiVersion: v1\n  kind: Pod\n  metadata: {name: b}\n";
+    let (r, out) = run(&m, yaml, &opts()).await;
+    r.unwrap();
+    assert_eq!(
+        m.calls(),
+        [
+            "PUT /api/v1/namespaces/default/pods/a",
+            "PUT /api/v1/namespaces/default/pods/b"
+        ]
+    );
+    assert_eq!(out.len(), 2);
+}
+
+#[tokio::test]
+async fn force_create_failure_is_reported() {
+    let m = start(Arc::new(|method, _, _| match method {
+        "POST" => (
+            409,
+            status(409, "AlreadyExists", "pods \"p\" already exists"),
+        ),
+        _ => (404, status(404, "NotFound", "not found")),
+    }))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    let err = r.unwrap_err().to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(out, ["No resources found"]);
+}
+
+#[tokio::test]
+async fn force_with_no_objects_errors() {
+    let m = start(stateful(&[], 0)).await;
+    let o = ReplaceOptions {
+        force: true,
+        ..opts()
+    };
+    let (r, _) = run(&m, "---\n", &o).await;
+    assert_eq!(r.unwrap_err().to_string(), "no objects passed to replace");
+}

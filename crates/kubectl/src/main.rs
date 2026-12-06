@@ -1330,9 +1330,11 @@ async fn main() -> Result<()> {
                         .map_err(anyhow::Error::msg)?,
                     None => std::time::Duration::ZERO,
                 },
+                // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
+                namespace: default_namespace.clone(),
+                enforce_namespace: cli.config_flags.namespace.is_some(),
             };
-            commands::replace::validate_options(&opts, timeout.is_some())
-                .map_err(anyhow::Error::msg)?;
+            commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
             commands::replace::execute_with(&client, &file, &opts).await?;
         }
         Commands::Run {

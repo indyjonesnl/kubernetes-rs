@@ -509,7 +509,12 @@ pub async fn execute_enhanced(
         }
     }
     let with_kind = gvks.len() > 1;
-    let all_namespaced = fetched.iter().all(|(m, _)| m.namespaced);
+    // get.go:518 `allResourcesNamespaced && info.Namespaced()` runs per returned
+    // Info, so an empty collection (no Infos) does not influence it.
+    let all_namespaced = fetched
+        .iter()
+        .filter(|(_, f)| f.object_count() > 0)
+        .all(|(m, _)| m.namespaced);
 
     // Tracks whether any kind produced output (drives the blank-line separators
     // between non-empty kinds).

@@ -966,6 +966,19 @@ impl<T: Object, S: Storage> Store<T, S> {
         let key = self.key_func(ctx, &name)?;
         let ttl = self.calculate_ttl(&obj, 0, false)?;
 
+        // `store.Create` (etcd3/store.go:287-289): an object carrying a
+        // resourceVersion is refused with `storage.ErrResourceVersionSetOnCreate`
+        // (storage/errors.go:29), a plain error — a 500 with no reason. A
+        // dry-run create never reaches the storage's `Create` (dryrun.go:39-47).
+        if !options.dry_run {
+            let rv = obj.metadata().resource_version.as_deref().unwrap_or("");
+            if parse_resource_version_str(rv).is_ok_and(|v| v != 0) {
+                return Err(Error::unknown_error(
+                    "resourceVersion should not be set on objects to be created",
+                ));
+            }
+        }
+
         let result = if options.dry_run {
             // `DryRunnableStorage.Create` (dryrun.go:39-47).
             match self.read(&key).await {
@@ -1866,7 +1879,14 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::registry::rest::RestS
             .into_iter()
             .map(|obj| self.decoded(obj))
             .collect();
-        crate::handlers::filtering::apply_selectors(&mut items, list_options)?;
+        crate::handlers::filtering::apply_selectors(
+            &mut items,
+            list_options,
+            kubernetes_rs_common::field_label::resource_type_for(
+                &self.qualified_resource.group,
+                &self.qualified_resource.resource,
+            ),
+        )?;
         let page = page_for_delete_collection(items, list_options, revision)?;
         let items =
             Store::delete_collection(self, ctx, page.items, delete_validation, options).await?;

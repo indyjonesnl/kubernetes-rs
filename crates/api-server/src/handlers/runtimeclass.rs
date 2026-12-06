@@ -207,7 +207,11 @@ pub async fn list_runtimeclasses(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut runtime_classes, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut runtime_classes,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("node.k8s.io", "v1", "RuntimeClass"),
+    )?;
 
     let mut list = List::new("RuntimeClassList", "node.k8s.io/v1", runtime_classes);
     list.metadata.resource_version = Some(

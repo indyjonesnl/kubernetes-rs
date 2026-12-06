@@ -388,7 +388,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut deployments, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut deployments,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "Deployment"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
@@ -480,7 +484,11 @@ pub async fn list_all_deployments(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut deployments, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut deployments,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "Deployment"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store

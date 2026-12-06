@@ -1,8 +1,10 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod allocation_actuation;
 mod allocation_manager;
 mod allocation_resize;
 mod allocation_state;
+mod allocation_wiring;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;

@@ -85,29 +85,7 @@ fn foreach_pod_resource_claim(
     };
     for resource in pod_claims {
         // `resourceclaim.Name`
-        let (claim_name, must_check_owner) = if let Some(n) = &resource.resource_claim_name {
-            (Some(n.clone()), false)
-        } else if resource.resource_claim_template_name.is_some() {
-            let status = pod
-                .status
-                .as_ref()
-                .and_then(|s| s.resource_claim_statuses.as_ref())
-                .and_then(|l| l.iter().find(|s| s.name == resource.name));
-            match status {
-                Some(s) => (s.resource_claim_name.clone(), true),
-                None => {
-                    return Err(format!(
-                        "pod \"{}/{}\": ResourceClaim not found",
-                        ns, pod.metadata.name
-                    ))
-                }
-            }
-        } else {
-            return Err(format!(
-                "pod \"{}/{}\", spec.resourceClaim \"{}\": this Kubernetes version does not support the API",
-                ns, pod.metadata.name, resource.name
-            ));
-        };
+        let (claim_name, must_check_owner) = crate::dra_claim::name(pod, resource)?;
         // The claim name might be nil if no underlying resource claim was
         // generated for the referenced claim; skip it (upstream :374-378).
         let Some(claim_name) = claim_name else {
@@ -123,20 +101,7 @@ fn foreach_pod_resource_claim(
             ));
         }
         if must_check_owner {
-            // `resourceclaim.IsForPod`: `metav1.IsControlledBy(claim, pod)`.
-            let controlled = claim.metadata.namespace.as_deref().unwrap_or("") == ns
-                && claim
-                    .metadata
-                    .owner_references
-                    .iter()
-                    .flatten()
-                    .any(|r| r.controller == Some(true) && r.uid == pod.metadata.uid);
-            if !controlled {
-                return Err(format!(
-                    "ResourceClaim {}/{} was not created for pod {}/{} (pod is not owner)",
-                    ns, claim.metadata.name, ns, pod.metadata.name
-                ));
-            }
+            crate::dra_claim::is_for_pod(pod, &claim)?;
         }
         cb(&claim);
     }

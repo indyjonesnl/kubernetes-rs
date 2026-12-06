@@ -119,7 +119,15 @@ pub async fn list_mutating_admission_policies(
         &params,
     )
     .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1beta1",
+            "MutatingAdmissionPolicy",
+        ),
+    )?;
 
     let mut list = List::new(
         "MutatingAdmissionPolicyList",
@@ -203,7 +211,15 @@ pub async fn list_mutating_admission_policy_bindings(
         &params,
     )
     .await?;
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1beta1",
+            "MutatingAdmissionPolicyBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "MutatingAdmissionPolicyBindingList",

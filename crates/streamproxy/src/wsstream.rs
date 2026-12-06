@@ -89,6 +89,22 @@ pub enum FrameError {
     BadBase64,
 }
 
+/// Go `base64.StdEncoding` decoder: standard alphabet, canonical padding
+/// required, and (unlike `Encoding.Strict()`) unused trailing bits ignored,
+/// so `"Zh=="` decodes to `"f"`.
+fn go_std_decoder() -> &'static base64::engine::GeneralPurpose {
+    use base64::engine::{general_purpose, DecodePaddingMode, GeneralPurpose};
+    static ENGINE: std::sync::OnceLock<GeneralPurpose> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| {
+        GeneralPurpose::new(
+            &base64::alphabet::STANDARD,
+            general_purpose::GeneralPurposeConfig::new()
+                .with_decode_allow_trailing_bits(true)
+                .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+        )
+    })
+}
+
 /// `Conn.handle` message parsing (conn.go:330-372). `num_channels` is
 /// `len(conn.channels)`; the close channel is range-checked by the caller
 /// (conn.go:351 breaks the connection on an invalid one), data for an unknown
@@ -122,7 +138,7 @@ pub fn decode_frame(
                 .copied()
                 .filter(|b| !matches!(b, b'\r' | b'\n'))
                 .collect();
-            base64::engine::general_purpose::STANDARD
+            go_std_decoder()
                 .decode(stripped)
                 .map_err(|_| FrameError::BadBase64)?
         }
@@ -273,6 +289,10 @@ mod tests {
         assert_eq!(ok(b"1Zm9 vCg=="), None);
         assert_eq!(ok(b"1Zm9v!g=="), None);
         assert_eq!(ok(b"1Zm9vCg"), None);
+        // Go StdEncoding is not Strict(): non-zero trailing bits are ignored.
+        assert_eq!(ok(b"1Zh=="), Some(b"f".to_vec()));
+        assert_eq!(ok(b"1Zg=="), Some(b"f".to_vec()));
+        assert_eq!(ok(b"1Zg"), None);
         assert_eq!(ok(b"1Zm9vCg="), None);
         assert_eq!(ok(b"1Zm9\tvCg=="), None);
     }

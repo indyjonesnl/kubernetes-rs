@@ -241,9 +241,10 @@ impl UpstreamCompatArgs {
     /// resource config and hand the result to the discovery evaluator
     /// (`c.MergedResourceConfig`). Does nothing when the flag is unset.
     ///
-    /// The merged config feeds the resource-expiration evaluator only: serving
-    /// is not yet gated by it (see the tracking issue), so the flag is
-    /// validated but does not enable or disable groups.
+    /// The merged config feeds the resource-expiration evaluator, the group
+    /// list / aggregated discovery and a 404 gate on disabled
+    /// group/version/resource request paths (`router::runtime_config_gate`).
+    /// Per-version legacy `APIResourceList` documents are not yet filtered.
     pub fn apply_runtime_config(&self) -> Result<()> {
         use kubernetes_rs_common::resource_encoding::Scheme;
         use kubernetes_rs_discovery::resource_config as rc;
@@ -259,19 +260,11 @@ impl UpstreamCompatArgs {
         if !errs.is_empty() {
             bail!("invalid --runtime-config: {}", errs.join("; "));
         }
-        // Default: every GA version the scheme registers is on
-        // (DefaultAPIResourceConfigSource, pkg/controlplane/instance.go, is not
-        // ported; it only matters once serving is gated).
-        let mut default = rc::ResourceConfig::new();
-        default.enable_versions(
-            &rc::GroupVersionRegistry::prioritized_versions_all_groups(&registry)
-                .into_iter()
-                .filter(|(_, v)| {
-                    v.strip_prefix('v')
-                        .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
-                })
-                .collect::<Vec<_>>(),
-        );
+        // DefaultAPIResourceConfigSource (pkg/controlplane/instance.go): stable
+        // versions on, beta and alpha off. Applied only when --runtime-config is
+        // given: with the flag unset nothing is gated (a deliberate deviation, so
+        // beta APIs served today stay served).
+        let default = rc::default_api_resource_config_source();
         let merged = rc::merge_api_resource_configs(default, &overrides, &registry)
             .map_err(|e| anyhow::anyhow!(e))?;
         kubernetes_rs_discovery::set_runtime_config(Some(merged));
@@ -329,8 +322,8 @@ impl UpstreamCompatArgs {
         let mut notes = vec![];
         if !self.runtime_config.is_empty() {
             notes.push(
-                "--runtime-config is parsed and validated but does not yet enable or disable \
-                  API groups, versions or resources at serving time"
+                "--runtime-config is applied over upstream's default resource config only when \
+                  the flag is given; without it nothing is gated"
                     .into(),
             );
         }

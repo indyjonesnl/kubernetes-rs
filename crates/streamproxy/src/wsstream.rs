@@ -12,7 +12,7 @@
 //! The codec is transport-free (`&[u8]` in, [`Frame`] out) so the websocket
 //! server and the SPDY client that complete the translator can share it.
 
-use http::{header, HeaderMap};
+use http::HeaderMap;
 
 /// `remotecommand.StreamProtocolV1Name` / `wsstream.ChannelWebSocketProtocol`.
 pub const CHANNEL_PROTOCOL: &str = "channel.k8s.io";
@@ -43,12 +43,9 @@ pub fn is_websocket_request_with_stream_close_protocol(headers: &HeaderMap) -> b
     if !crate::tunnel::is_websocket_request(headers) {
         return false;
     }
-    headers
-        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+    crate::tunnel::first_header_protocols(headers)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|p| protocol_supports_stream_close(p.trim()))
+        .any(|p| protocol_supports_stream_close(p))
 }
 
 /// How message payloads carry the channel byte (`codecType`, conn.go).
@@ -117,9 +114,18 @@ pub fn decode_frame(
     };
     let data = match codec {
         Codec::Raw => rest.to_vec(),
-        Codec::Base64 => base64::engine::general_purpose::STANDARD
-            .decode(rest)
-            .map_err(|_| FrameError::BadBase64)?,
+        Codec::Base64 => {
+            // Go's base64.StdEncoding.Decode (conn.go:434) skips '\r' and
+            // '\n' anywhere in the input; everything else stays strict padded.
+            let stripped: Vec<u8> = rest
+                .iter()
+                .copied()
+                .filter(|b| !matches!(b, b'\r' | b'\n'))
+                .collect();
+            base64::engine::general_purpose::STANDARD
+                .decode(stripped)
+                .map_err(|_| FrameError::BadBase64)?
+        }
     };
     Ok(Frame::Data { channel, data })
 }
@@ -250,6 +256,42 @@ mod tests {
             decode_frame(Codec::Base64, false, b"1!!"),
             Err(FrameError::BadBase64)
         );
+    }
+
+    // conn.go:434 base64.StdEncoding.Decode ignores \r and \n only.
+    #[test]
+    fn base64_decode_matches_go_newline_skipping() {
+        let ok = |m: &[u8]| match decode_frame(Codec::Base64, false, m) {
+            Ok(Frame::Data { data, .. }) => Some(data),
+            _ => None,
+        };
+        assert_eq!(ok(b"1Zm9vCg=="), Some(b"foo\n".to_vec()));
+        assert_eq!(ok(b"1Zm9v\nCg=="), Some(b"foo\n".to_vec()));
+        assert_eq!(ok(b"1Zm9v\r\nCg=="), Some(b"foo\n".to_vec()));
+        assert_eq!(ok(b"1Zm9vCg==\n"), Some(b"foo\n".to_vec()));
+        assert_eq!(ok(b"1Zm9vCg=\n="), Some(b"foo\n".to_vec()));
+        assert_eq!(ok(b"1Zm9 vCg=="), None);
+        assert_eq!(ok(b"1Zm9v!g=="), None);
+        assert_eq!(ok(b"1Zm9vCg"), None);
+        assert_eq!(ok(b"1Zm9vCg="), None);
+        assert_eq!(ok(b"1Zm9\tvCg=="), None);
+    }
+
+    // conn.go:101: Header.Get reads only the first Sec-WebSocket-Protocol field.
+    #[test]
+    fn only_first_protocol_header_field_counts() {
+        let mut h = ws_headers("v4.channel.k8s.io");
+        h.append(
+            "sec-websocket-protocol",
+            "v5.channel.k8s.io".parse().unwrap(),
+        );
+        assert!(!is_websocket_request_with_stream_close_protocol(&h));
+        let mut h = ws_headers("v5.channel.k8s.io");
+        h.append(
+            "sec-websocket-protocol",
+            "v4.channel.k8s.io".parse().unwrap(),
+        );
+        assert!(is_websocket_request_with_stream_close_protocol(&h));
     }
 
     #[test]

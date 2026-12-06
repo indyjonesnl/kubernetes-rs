@@ -1,3 +1,4 @@
+pub mod canary;
 pub mod config;
 pub mod conntrack;
 pub mod conntrack_sysctl;
@@ -235,6 +236,27 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         .with_local_detector(local_detector_v4),
     ));
 
+    // The proxier's syncRunner equivalent: one queue the watch loop and the
+    // canary monitor both feed, drained by the sync worker in `run_loop`.
+    let queue = WorkQueue::new();
+
+    let _canary_guard = {
+        let force = kube_proxy.lock().await.force_sync_handle();
+        let ops = Arc::new(iptables::IptablesManager::new(
+            config.cluster_cidr.clone(),
+            config.nodeport_range.clone(),
+        ));
+        // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
+        // forceSyncProxyRules, syncPeriod).
+        let reload =
+            canary::force_sync_reload(force, queue.clone(), tokio::runtime::Handle::current());
+        canary::spawn_monitor(
+            ops,
+            reload,
+            std::time::Duration::from_secs(config.sync_interval.max(1)),
+        )
+    };
+
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the
     // native Rust config, including the separate diagnostic listener options.
@@ -292,7 +314,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // independently of informer/sync work. Failed watch establishment must
     // not postpone BindAddressHardFail.
     tokio::select! {
-        result = run_loop(storage, config, kube_proxy, health) => result,
+        result = run_loop(storage, config, kube_proxy, health, queue) => result,
         Some(error) = diagnostic_errors.recv() => Err(error),
     }
 }
@@ -302,6 +324,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     config: KubeProxyConfig,
     kube_proxy: Arc<tokio::sync::Mutex<KubeProxy<S>>>,
     health: serve_metrics::ProxyHealthServer,
+    queue: WorkQueue,
 ) -> anyhow::Result<()> {
     info!("Kube-proxy initialized successfully");
     info!("Syncing services every {} seconds", config.sync_interval);
@@ -341,8 +364,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     }
 
     let sync_interval = tokio::time::Duration::from_secs(config.sync_interval);
-
-    let queue = WorkQueue::new();
 
     let worker_queue = queue.clone();
     let worker_proxy = Arc::clone(&kube_proxy);

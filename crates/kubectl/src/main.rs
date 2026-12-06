@@ -185,9 +185,13 @@ enum Commands {
         #[arg(long)]
         server_side: bool,
 
-        /// Force apply (for conflicts)
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them (client-side apply)
         #[arg(long)]
         force: bool,
+
+        /// If true, server-side apply will force the changes against conflicts
+        #[arg(long = "force-conflicts")]
+        force_conflicts: bool,
 
         /// Process the directory used in -f recursively
         #[arg(short = 'R', long)]
@@ -219,6 +223,18 @@ enum Commands {
         /// Namespace for the resource
         #[arg(skip)]
         namespace: Option<String>,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none")]
+        dry_run: String,
+
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them
+        #[arg(long)]
+        force: bool,
+
+        /// The length of time to wait before giving up on a delete with --force (0 = 5 minutes)
+        #[arg(long)]
+        timeout: Option<String>,
     },
 
     /// Run a particular image on the cluster
@@ -436,6 +452,10 @@ enum Commands {
         /// Container name
         #[arg(short = 'c', long)]
         container: Option<String>,
+
+        /// The copied file/directory's ownership and permissions will not be preserved in the container
+        #[arg(long = "no-preserve")]
+        no_preserve: bool,
 
         /// Namespace
         #[arg(skip)]
@@ -1487,6 +1507,7 @@ async fn main() -> Result<()> {
             dry_run,
             server_side,
             force,
+            force_conflicts,
             recursive,
             field_manager,
             output,
@@ -1507,6 +1528,7 @@ async fn main() -> Result<()> {
                     dry_run: dry_run.clone(),
                     server_side,
                     force,
+                    force_conflicts,
                     recursive,
                     field_manager: field_manager.clone(),
                     output: output.clone(),
@@ -1520,8 +1542,24 @@ async fn main() -> Result<()> {
         Commands::Replace {
             file,
             namespace: _namespace,
+            dry_run,
+            force,
+            timeout,
         } => {
-            commands::replace::execute(&client, &file).await?;
+            let opts = commands::replace::ReplaceOptions {
+                dry_run,
+                force,
+                timeout: match timeout.as_deref() {
+                    Some(t) => kubernetes_rs_kubectl::config_flags::parse_timeout(t)
+                        .map_err(anyhow::Error::msg)?,
+                    None => std::time::Duration::ZERO,
+                },
+                // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
+                namespace: default_namespace.clone(),
+                enforce_namespace: cli.config_flags.namespace.is_some(),
+            };
+            commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
+            commands::replace::execute_with(&client, &file, &opts).await?;
         }
         Commands::Run {
             name,
@@ -1670,14 +1708,16 @@ async fn main() -> Result<()> {
             source,
             destination,
             container,
+            no_preserve,
             namespace,
         } => {
-            commands::cp::execute(
+            commands::cp::execute_with(
                 &client,
                 &source,
                 &destination,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 container.as_deref(),
+                no_preserve,
             )
             .await?;
         }

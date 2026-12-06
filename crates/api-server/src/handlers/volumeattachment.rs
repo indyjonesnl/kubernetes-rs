@@ -144,7 +144,15 @@ pub async fn list_volumeattachments(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut vas, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut vas,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storage.k8s.io",
+            "v1",
+            "VolumeAttachment",
+        ),
+    )?;
 
     let mut list = List::new("VolumeAttachmentList", "storage.k8s.io/v1", vas);
     list.metadata.resource_version = Some(

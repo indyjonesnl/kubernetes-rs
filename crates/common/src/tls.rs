@@ -40,6 +40,26 @@ pub fn set_serving_tls_policy(policy: TlsPolicy) -> bool {
     SERVING_POLICY.set(policy).is_ok()
 }
 
+static DISABLE_HTTP2_SERVING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `--disable-http2-serving` (options/serving.go:168, `SecureServingInfo.DisableHTTP2`):
+/// stop advertising `h2` via ALPN. Process scoped like [`set_serving_tls_policy`];
+/// call once at startup, before any listener config is built.
+pub fn set_disable_http2_serving(disable: bool) {
+    DISABLE_HTTP2_SERVING.store(disable, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The ALPN list of the serving listeners (secure_serving.go:51-58: `h2` is
+/// dropped from `NextProtos` when `DisableHTTP2`).
+fn serving_alpn() -> Vec<Vec<u8>> {
+    if DISABLE_HTTP2_SERVING.load(std::sync::atomic::Ordering::SeqCst) {
+        vec![b"http/1.1".to_vec()]
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    }
+}
+
 /// `rustls::ServerConfig::builder()` honouring [`TlsPolicy`]; mirrors
 /// `middleware::secure_serving::serve::build_server_config`.
 fn server_builder(
@@ -171,7 +191,7 @@ impl TlsConfig {
         // Without ALPN, client-go falls back to HTTP/1.1 which has
         // connection pooling issues that cause "context canceled" watch errors.
         // K8s ref: staging/src/k8s.io/apiserver/pkg/server/options/serving.go
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.alpn_protocols = serving_alpn();
 
         Ok(Arc::new(config))
     }
@@ -187,7 +207,7 @@ impl TlsConfig {
             .with_no_client_auth()
             .with_single_cert(self.cert, self.key)
             .context("Failed to create server config")?;
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.alpn_protocols = serving_alpn();
         Ok(Arc::new(config))
     }
 
@@ -260,7 +280,7 @@ impl TlsConfig {
 
         // Match into_server_config: advertise h2 + http/1.1 so client-go uses
         // HTTP/2 for watch multiplexing (see the note there).
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.alpn_protocols = serving_alpn();
 
         Ok(Arc::new(config))
     }

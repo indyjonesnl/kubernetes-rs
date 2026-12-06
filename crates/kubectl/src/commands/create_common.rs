@@ -153,6 +153,12 @@ pub fn operation_text(dry_run: DryRunStrategy) -> String {
 /// (managed fields omitted), name (short), or the default name printer with
 /// the operation text. Returns the text to write to stdout.
 pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<String> {
+    print_obj_with_operation(obj, output, &operation_text(dry_run))
+}
+
+/// `print_obj` with an explicit default-printer operation text
+/// (`NewPrintFlags("condition met")` in `kubectl wait`).
+pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> Result<String> {
     match output.to_lowercase().as_str() {
         "json" => {
             let mut o = obj.clone();
@@ -165,7 +171,7 @@ pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<S
             Ok(serde_yaml::to_string(&o)?)
         }
         "name" => print_name(obj, ""),
-        "" => print_name(obj, &operation_text(dry_run)),
+        "" => print_name(obj, operation),
         other => anyhow::bail!(
             "unable to match a printer suitable for the output format \"{other}\", allowed formats are: json,yaml,name"
         ),

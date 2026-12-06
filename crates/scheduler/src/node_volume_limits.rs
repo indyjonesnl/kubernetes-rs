@@ -2,7 +2,8 @@
 //!
 //! Ported from upstream Kubernetes release-1.35
 //! `pkg/scheduler/framework/plugins/nodevolumelimits/{csi.go,utils.go}`.
-//! Not yet ported: the `EventsToRegister` queueing hints (`csi.go:86-215`).
+//! The `EventsToRegister` queueing hints (`csi.go:86-215`) live in
+//! `queue/csi_hints.rs` and are registered in `queue/hints.rs`.
 
 use crate::volume_binding::{
     claim_class, ephemeral_volume_is_for_pod, pod_volumes, volume_pvc_name,

@@ -14,7 +14,7 @@
 //! (`minFilterLatencyToLog`, logged at klog V(3)).
 
 use axum::{extract::Request, middleware::Next, response::Response};
-use prometheus::{register, HistogramOpts, HistogramVec};
+use prometheus::{HistogramOpts, HistogramVec};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,8 @@ static REQUEST_FILTER_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["filter"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

@@ -8244,17 +8244,22 @@ impl ProtoRegistry {
                     }
                     let bits = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
                     pos += 8;
-                    {
-                        let json_val = match field_type {
-                            FieldType::Double => {
-                                match serde_json::Number::from_f64(f64::from_bits(bits)) {
-                                    Some(n) => Value::Number(n),
-                                    None => Value::Null,
-                                }
-                            }
-                            _ => json!(bits),
-                        };
-                        obj.insert(name.clone(), json_val);
+                    let scalar_type = match field_type {
+                        FieldType::Repeated(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    let json_val = match scalar_type {
+                        FieldType::Double => double_json(bits),
+                        _ => json!(bits),
+                    };
+                    match field_type {
+                        FieldType::Repeated(_) => repeated_fields
+                            .entry(name.clone())
+                            .or_default()
+                            .push(json_val),
+                        _ => {
+                            obj.insert(name.clone(), json_val);
+                        }
                     }
                 }
                 WIRE_LENGTH_DELIMITED => {
@@ -8277,6 +8282,23 @@ impl ProtoRegistry {
                                         obj.insert(k, v);
                                     }
                                 }
+                            }
+                            FieldType::Repeated(inner)
+                                if matches!(
+                                    inner.as_ref(),
+                                    FieldType::Int | FieldType::Bool | FieldType::Double
+                                ) =>
+                            {
+                                // Packed repeated scalar: the `wireType == 2`
+                                // branch of the generated Unmarshal (e.g.
+                                // PodSecurityContext.SupplementalGroups,
+                                // k8s.io/api/core/v1/generated.pb.go) decodes
+                                // every element of the payload.
+                                let vals = decode_packed(inner, field_data)?;
+                                repeated_fields
+                                    .entry(name.clone())
+                                    .or_default()
+                                    .extend(vals);
                             }
                             FieldType::Repeated(_) => {
                                 let json_val = self.decode_field_value(field_type, field_data)?;
@@ -9057,6 +9079,43 @@ fn read_varint(data: &[u8], mut pos: usize) -> Option<(u64, usize)> {
             return None;
         }
     }
+}
+
+/// JSON form of a `double` (NaN/inf have none: null, as before).
+fn double_json(bits: u64) -> Value {
+    match serde_json::Number::from_f64(f64::from_bits(bits)) {
+        Some(n) => Value::Number(n),
+        None => Value::Null,
+    }
+}
+
+/// Decode a packed repeated scalar payload (wire type 2) of Int/Bool
+/// (varints) or Double (fixed64), element by element as the generated
+/// Unmarshal's packed branch does. An element may not run past the buffer
+/// (`io.ErrUnexpectedEOF`); an empty payload yields no elements.
+fn decode_packed(inner: &FieldType, payload: &[u8]) -> Result<Vec<Value>, DecodeError> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < payload.len() {
+        if matches!(inner, FieldType::Double) {
+            let end = pos + 8;
+            if end > payload.len() {
+                return Err(DecodeError::unexpected_eof());
+            }
+            out.push(double_json(u64::from_le_bytes(
+                payload[pos..end].try_into().unwrap(),
+            )));
+            pos = end;
+        } else {
+            let (v, new_pos) = read_varint_checked(payload, pos)?;
+            pos = new_pos;
+            out.push(match inner {
+                FieldType::Bool => Value::Bool(v != 0),
+                _ => json!(v as i64),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Wire type 3 (start group) / 4 (end group): proto2 groups, only ever skipped.
@@ -16375,5 +16434,69 @@ mod tests {
         let b = reg.encode_message("ExtraValue", &v).unwrap();
         assert_eq!(b, vec![0x0a, 0x01, b'a', 0x0a, 0x01, b'b']);
         assert_eq!(reg.decode_message("ExtraValue", &b).unwrap(), v);
+    }
+
+    /// Repeated numeric scalars decode in both forms the generated Unmarshal
+    /// accepts (core/v1 generated.pb.go, PodSecurityContext.SupplementalGroups:
+    /// `wireType == 0` appends one, `wireType == 2` loops over the packed
+    /// payload), and every element is kept.
+    #[test]
+    fn repeated_scalars_unpacked_and_packed() {
+        let mut reg = ProtoRegistry::new();
+        let mut fields = HashMap::new();
+        for (n, name, t) in [
+            (1u32, "ints", FieldType::Int),
+            (2, "bools", FieldType::Bool),
+            (3, "doubles", FieldType::Double),
+        ] {
+            fields.insert(n, (name.to_string(), FieldType::Repeated(Box::new(t))));
+        }
+        reg.schemas
+            .insert("RepScalars".into(), MessageSchema { fields });
+        let d = |data: &[u8]| reg.decode_message_checked("RepScalars", data);
+        let one = 1.5f64.to_le_bytes();
+        let two = 2.5f64.to_le_bytes();
+
+        // Unpacked: one tag per element.
+        let mut v = vec![0x08, 1, 0x08, 2, 0x10, 1, 0x10, 0, 0x10, 1, 0x19];
+        v.extend_from_slice(&one);
+        v.push(0x19);
+        v.extend_from_slice(&two);
+        let got = d(&v).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2]));
+        assert_eq!(got["bools"], json!([true, false, true]));
+        assert_eq!(got["doubles"], json!([1.5, 2.5]));
+
+        // Packed.
+        let mut v = vec![0x0a, 2, 1, 2, 0x12, 3, 1, 0, 1, 0x1a, 16];
+        v.extend_from_slice(&one);
+        v.extend_from_slice(&two);
+        let got = d(&v).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2]));
+        assert_eq!(got["bools"], json!([true, false, true]));
+        assert_eq!(got["doubles"], json!([1.5, 2.5]));
+
+        // Mixed packed + unpacked accumulate, in order.
+        let got = d(&[0x08, 1, 0x0a, 2, 2, 3, 0x08, 4]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2, 3, 4]));
+
+        // Empty packed payload: no elements, not an error.
+        let got = d(&[0x0a, 0]).unwrap().unwrap();
+        assert!(got.get("ints").is_none_or(|v| v == &json!([])));
+
+        // Packed element truncated by the payload bound / fixed64 short.
+        assert_eq!(
+            d(&[0x0a, 1, 0x80]).unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+        assert_eq!(
+            d(&[0x1a, 4, 1, 2, 3, 4]).unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+        // Fixed32 is not a valid form for a repeated int.
+        assert_eq!(
+            d(&[0x0d, 1, 2, 3, 4]).unwrap_err().to_string(),
+            "proto: wrong wireType = 5 for field Ints"
+        );
     }
 }

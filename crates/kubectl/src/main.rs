@@ -873,7 +873,7 @@ enum Commands {
         #[arg(long = "arguments-only")]
         arguments_only: bool,
 
-        /// Environment variables to set in the container (KEY=VALUE)
+        /// Environment variables to set in the container (comma-separated KEY=VALUE pairs, repeatable)
         #[arg(long = "env", action = clap::ArgAction::Append)]
         env: Vec<String>,
 

@@ -14,10 +14,72 @@ pub struct DebugContainerOptions {
     pub target_container: Option<String>,
     /// `--arguments-only`: the trailing args become `args` instead of `command`.
     pub args_only: bool,
-    /// `--env KEY=VALUE`.
+    /// Raw `--env` flag values, a cobra StringToString flag (debug.go:201):
+    /// each occurrence is a comma-separated list of `key=value` pairs.
     pub env: Vec<String>,
     /// `--image-pull-policy`.
     pub pull_policy: String,
+}
+
+/// pflag `stringToString` value parsing (`flag.Set`/`readAsCSV`): each
+/// occurrence is one CSV record of `key=value` fields split on the first `=`;
+/// repeated occurrences merge and the last value of a key wins. Go map order
+/// is random, so the result is key-sorted for determinism.
+pub fn parse_string_to_string(
+    values: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    for v in values {
+        for field in read_as_csv(v)? {
+            let Some((k, val)) = field.split_once('=') else {
+                anyhow::bail!("{} must be formatted as key=value", field);
+            };
+            out.insert(k.to_string(), val.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// `readAsCSV` (pflag/string_to_string.go): one CSV record, `"` quoting with
+/// `""` as an escaped quote. An empty string is no fields.
+fn read_as_csv(v: &str) -> Result<Vec<String>> {
+    if v.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = v.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, in_quotes) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                chars.next();
+                cur.push('"');
+            }
+            ('"', true) => in_quotes = false,
+            ('"', false) if cur.is_empty() => in_quotes = true,
+            ('"', false) => anyhow::bail!("parse error: bare \" in non-quoted field"),
+            (',', false) => fields.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    if in_quotes {
+        anyhow::bail!("parse error: extraneous or missing \" in quoted field");
+    }
+    fields.push(cur);
+    Ok(fields)
+}
+
+impl DebugContainerOptions {
+    /// Option validation shared by pod and node debugging, run before any API
+    /// call (debug.go `Validate`: TTY check at :387-390; `Complete` reads env).
+    pub fn validate(&self) -> Result<()> {
+        if self.tty && !self.interactive {
+            anyhow::bail!("-i/--stdin is required for containers with -t/--tty=true");
+        }
+        parse_string_to_string(&self.env)?;
+        Ok(())
+    }
 }
 
 /// The `EphemeralContainer` of `generateDebugContainer` (debug.go:670-690):
@@ -46,7 +108,10 @@ pub fn build_ephemeral_container(
             .map_err(|_| anyhow::anyhow!("invalid image pull policy: {}", o.pull_policy))?;
         ec["imagePullPolicy"] = json!(o.pull_policy);
     }
-    let env = crate::commands::run::parse_envs(&o.env)?;
+    let env: Vec<Value> = parse_string_to_string(&o.env)?
+        .into_iter()
+        .map(|(k, v)| json!({"name": k, "value": v}))
+        .collect();
     if !env.is_empty() {
         ec["env"] = json!(env);
     }
@@ -104,6 +169,7 @@ pub async fn execute_with(
     command: &[String],
     opts: &DebugContainerOptions,
 ) -> Result<()> {
+    opts.validate()?;
     // Parse target: could be "pod/name" or just "name" (defaults to pod)
     let (resource_type, pod_name) = parse_target(target)?;
 
@@ -323,4 +389,64 @@ pub fn generate_suffix() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("{}", ts % 100000)
+}
+
+#[cfg(test)]
+mod env_tty_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn env_comma_list_repeated_last_wins() {
+        let m = parse_string_to_string(&s(&["A=1,B=2", "B=3", "C="])).unwrap();
+        let got: Vec<_> = m.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(got, vec![("A", "1"), ("B", "3"), ("C", "")]);
+    }
+
+    #[test]
+    fn env_value_keeps_later_equals_and_quotes() {
+        let m = parse_string_to_string(&s(&["A=x=y,\"B=1,2\""])).unwrap();
+        assert_eq!(m["A"], "x=y");
+        assert_eq!(m["B"], "1,2");
+    }
+
+    #[test]
+    fn env_malformed_is_error() {
+        let e = parse_string_to_string(&s(&["A=1,B"])).unwrap_err();
+        assert_eq!(e.to_string(), "B must be formatted as key=value");
+    }
+
+    #[test]
+    fn env_builds_sorted_env_vars() {
+        let o = DebugContainerOptions {
+            env: s(&["B=2,A=1"]),
+            ..Default::default()
+        };
+        let ec = build_ephemeral_container("d", "img", &[], &o).unwrap();
+        assert_eq!(
+            ec["env"],
+            json!([{"name":"A","value":"1"},{"name":"B","value":"2"}])
+        );
+    }
+
+    #[test]
+    fn tty_requires_stdin() {
+        let o = DebugContainerOptions {
+            tty: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            o.validate().unwrap_err().to_string(),
+            "-i/--stdin is required for containers with -t/--tty=true"
+        );
+        let ok = DebugContainerOptions {
+            tty: true,
+            interactive: true,
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+    }
 }

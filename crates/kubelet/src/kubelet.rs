@@ -7463,13 +7463,81 @@ impl Kubelet {
             Ok(n) => n,
             Err(_) => self.initial_node(),
         });
-        crate::lifecycle_predicate::admit(
+        // The `admissionFailureHandler` is the critical-pod preemption handler
+        // (predicate.go:97); the pods it selects are killed below. Its
+        // `getPodsFunc` is `Kubelet.GetActivePods` (`shutdown_callbacks`),
+        // called when preemption runs, not the `OtherPods` snapshot above.
+        let handle = Handle::current();
+        let recorder = Arc::new(StorageEventRecorder {
+            recorder: self.node_event_recorder.clone(),
+            node_name: self.node_name.clone(),
+            handle: handle.clone(),
+        });
+        let mut callbacks: Option<ShutdownCallbacks> = None;
+        let mut to_preempt: Vec<Pod> = Vec::new();
+        let mut first_resource = String::new();
+        let result = crate::lifecycle_predicate::admit_with_failure_handler(
             &crate::lifecycle_predicate::PodAdmitAttributes {
                 pod,
                 other_pods: &other,
             },
             |_use_cache| node.clone(),
-        )
+            |admit_pod, reasons| {
+                let o = crate::preemption::handle_admission_failure(
+                    admit_pod,
+                    || {
+                        let cb = callbacks
+                            .insert(self.shutdown_callbacks(handle.clone(), recorder.clone()));
+                        (cb.get_pods_func)()
+                            .into_iter()
+                            .map(|p| (*p).clone())
+                            .collect()
+                    },
+                    reasons,
+                );
+                to_preempt = o.to_preempt;
+                first_resource = o.first_resource;
+                (o.reasons, o.error)
+            },
+        );
+        // `evictPodsToFreeRequests` (preemption.go:96-134): event, blocking
+        // kill; a kill failure is logged and the next pod is tried.
+        if let Some(cb) = callbacks.filter(|_| !to_preempt.is_empty()) {
+            let kill_pod_func = cb.kill_pod_func;
+            crate::preemption::evict_pods_to_free_requests(
+                &to_preempt,
+                &first_resource,
+                |victim| {
+                    let victim = victim.clone();
+                    async move {
+                        crate::volume_plugins::util::node_expander::record_event(
+                            &self.node_event_recorder,
+                            &crate::events::pod_object_reference(&victim),
+                            Some(&self.node_name),
+                            kubernetes_rs_common::resources::EventType::Warning,
+                            crate::preemption::PREEMPT_CONTAINER,
+                            crate::preemption::MESSAGE,
+                        )
+                        .await
+                    }
+                },
+                |victim| {
+                    let v = victim.clone();
+                    let kill = kill_pod_func.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut mutate = crate::preemption::preempted_status_mutator(&v);
+                            kill(&v, true, None, &mut mutate)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())
+                    }
+                },
+            )
+            .await;
+        }
+        result
     }
 
     /// `rejectPod` (pkg/kubelet/kubelet.go:2475-2482): a Warning event with the

@@ -39,6 +39,8 @@ const DEPRECATED_ANNOTATIONS: &[(&str, &str)] = &[
 
 /// `SetDefaults_PersistentVolume` (pkg/apis/core/v1/defaults.go:282-293).
 pub fn convert_to_internal(pv: &mut PersistentVolume) {
+    // `Status.Phase == ""` -> `Pending`; status is a struct upstream.
+    pv.status.get_or_insert_with(Default::default);
     if pv.spec.persistent_volume_reclaim_policy.is_none() {
         pv.spec.persistent_volume_reclaim_policy = Some(PersistentVolumeReclaimPolicy::Retain);
     }
@@ -52,6 +54,8 @@ pub fn convert_to_internal(pv: &mut PersistentVolume) {
 
     // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:137-181)
     pv.spec.more_sources.apply_defaults();
+    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:136).
+    crate::handlers::defaults::default_resource_map(&mut pv.spec.capacity);
 }
 
 /// `GetWarningsForPersistentVolume` (pkg/api/persistentvolume/util.go:40-110).

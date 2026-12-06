@@ -60,7 +60,9 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, ErrorType, Path};
 use kubernetes_rs_common::validation::metav1::is_qualified_name;
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_common::validation::objectmeta::{
+    name_is_dns_subdomain, validate_object_meta_generic,
+};
 use kubernetes_rs_common::validation::structural::listtype::validate_list_sets_and_maps;
 use kubernetes_rs_common::validation::structural::objectmeta::{
     coerce_with_options, CoerceOptions,
@@ -140,6 +142,26 @@ fn generate_warnings(obj: &CustomResource, old: Option<&CustomResource>) -> Vec<
 /// strategy's. The rendered text round-trips exactly: the field is the part
 /// before the first `": "`, the error type the label that follows it.
 pub fn legacy_errors(err: Error) -> ErrorList {
+    // The kube-openapi port reports the whole `field.ErrorList` as an
+    // `errors.NewInvalid` Status (`Error::new_invalid`): one cause per error,
+    // the message being `ErrorBody()` and the field its path. Re-parsing the
+    // rendered aggregate would fold them into a single field-less error.
+    if let Error::Status(st) = &err {
+        if let Some(causes) = st.details.as_ref().and_then(|d| d.causes.as_ref()) {
+            if !causes.is_empty() {
+                return causes
+                    .iter()
+                    .map(|c| {
+                        let body = c.message.clone().unwrap_or_default();
+                        match c.field.as_deref().filter(|f| !f.is_empty()) {
+                            Some(f) => parse_rendered(&format!("{f}: {body}")),
+                            None => parse_rendered(&body),
+                        }
+                    })
+                    .collect();
+            }
+        }
+    }
     let msg = match err {
         Error::InvalidResource(msg) | Error::BadRequest(msg) => msg,
         other => other.to_string(),
@@ -693,7 +715,7 @@ impl RestCreateStrategy<CustomResource> for Strategy {
         if !errs.is_empty() {
             return errs;
         }
-        errs.extend(validate_object_meta(
+        errs.extend(validate_object_meta_generic(
             &obj.metadata,
             self.namespace_scoped(),
             name_is_dns_subdomain,

@@ -74,6 +74,7 @@ mod tests {
             user: &user,
             dry_run: false,
             forbid_create: false,
+            options: Default::default(),
         };
         let op = if old.is_some() {
             Operation::Update

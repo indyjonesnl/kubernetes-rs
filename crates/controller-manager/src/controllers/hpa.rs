@@ -29,6 +29,10 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     /// Per-HPA recommendation history feeding `spec.behavior`
     /// stabilizationWindowSeconds.
     recommendations: crate::controllers::hpa_behavior::RecommendationStore,
+    /// `--horizontal-pod-autoscaler-tolerance` (options/hpacontroller.go:41;
+    /// default 0.1): the controller-wide tolerance, overridden per direction
+    /// by `spec.behavior.{scaleUp,scaleDown}.tolerance` (`tolerancesForHpa`).
+    tolerance: f64,
 }
 
 impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
@@ -52,7 +56,14 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             metrics_client,
             scale_events: Default::default(),
             recommendations: Default::default(),
+            tolerance: calc::TOLERANCE,
         }
+    }
+
+    /// Set the controller-wide `--horizontal-pod-autoscaler-tolerance`.
+    pub fn with_tolerance(mut self, tolerance: f64) -> Self {
+        self.tolerance = tolerance;
+        self
     }
 
     /// Test/explicit constructor — inject any MetricsClient.
@@ -62,6 +73,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             metrics_client,
             scale_events: Default::default(),
             recommendations: Default::default(),
+            tolerance: calc::TOLERANCE,
         }
     }
 
@@ -556,7 +568,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             .await;
         // horizontal.go tolerancesForHpa (--horizontal-pod-autoscaler-tolerance
         // default 0.1, overridden by spec.behavior.{scaleUp,scaleDown}.tolerance).
-        let tolerances = calc::tolerances_for_hpa(hpa.spec.behavior.as_ref(), calc::TOLERANCE);
+        let tolerances = calc::tolerances_for_hpa(hpa.spec.behavior.as_ref(), self.tolerance);
         match metric.metric_type.as_str() {
             "Resource" => {
                 let r = metric

@@ -2,9 +2,10 @@
 //! compatibility (#3908 / #1882).
 //!
 //! Policy for flags whose feature is not implemented:
-//! - security-relevant and would change what the operator thinks is enforced
-//!   (`--encryption-provider-config`): refuse to start, never silently store
-//!   plaintext;
+//! - security-relevant and would change what the operator thinks is enforced:
+//!   refuse to start rather than run without it (`--encryption-provider-config`
+//!   is enforced by the storage layer; the etcd backend refuses it, never
+//!   silently storing plaintext);
 //! - everything else: accept and log a WARN naming the flag.
 //!   `--tls-min-version`, `--tls-cipher-suites` and `--anonymous-auth` are
 //!   enforced.
@@ -31,8 +32,9 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub secure_port: Option<u16>,
 
-    /// `--encryption-provider-config` (etcd.go:186). Encryption at rest is
-    /// not implemented, so a value is a startup error.
+    /// `--encryption-provider-config` (etcd.go:186). Loaded by
+    /// `encryption_config` and applied by the SQLite/Redis storage backends;
+    /// the etcd backend refuses it at startup.
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
 
@@ -55,6 +57,28 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--goaway-chance` (server_run_options.go:367-371).
+    #[arg(
+        long,
+        help = "To prevent HTTP/2 clients from getting stuck on a single apiserver, randomly close a connection (GOAWAY). The client's other in-flight requests won't be affected, and the client will reconnect, likely landing on a different apiserver after going through the load balancer again. This argument sets the fraction of requests that will be sent a GOAWAY. Clusters with single apiservers, or which don't use a load balancer, should NOT enable this. Min is 0 (off), Max is .02 (1/50 requests); .001 (1/1000) is a recommended starting point."
+    )]
+    pub goaway_chance: Option<f64>,
+
+    /// `--disable-http2-serving` (options/serving.go:168): no `h2` in ALPN.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "If true, HTTP2 serving will be disabled [default=false]"
+    )]
+    pub disable_http2_serving: Option<bool>,
+
+    /// `--token-auth-file` (authentication.go): CSV of `token,user,uid[,groups]`
+    /// static bearer tokens (`tokenfile.NewCSV`).
+    #[arg(long)]
+    pub token_auth_file: Option<String>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -70,6 +94,13 @@ pub struct UpstreamCompatArgs {
     /// `--kubelet-client-key` (options.go:146). Enforced, see above.
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
+
+    /// `--max-connection-bytes-per-sec` (pkg/controlplane/apiserver/options/options.go:170):
+    /// when non-zero, throttle each exec/attach/port-forward connection to this
+    /// many bytes/sec (`capabilities.PerConnectionBandwidthLimitBytesPerSec`;
+    /// `kubernetes_rs_streamproxy::set_max_bytes_per_sec`).
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub max_connection_bytes_per_sec: i64,
 
     /// `--kubelet-certificate-authority` (cmd/kube-apiserver/app/options/options.go:149):
     /// the CA the kubelet serving certificate is verified against
@@ -104,19 +135,70 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub etcd_keyfile: Option<String>,
 
-    /// `--profiling` (feature.go:54). No pprof handlers are served.
+    /// `--etcd-prefix` (options/etcd.go:174, default
+    /// `kubeoptions.DefaultEtcdPathPrefix` = `/registry`): "The prefix to
+    /// prepend to all resource paths in etcd." Applied to the etcd backend by
+    /// `EtcdStorage::with_key_prefix`; other backends ignore it.
+    #[arg(long, default_value = "/registry")]
+    pub etcd_prefix: String,
+
+    /// `--etcd-servers-overrides` (options/etcd.go:132): per-resource etcd
+    /// servers, `group/resource#servers` with `;`-separated servers. Parsed and
+    /// validated by [`Self::etcd_servers_overrides`]; not yet applied to the
+    /// storage layer (single etcd cluster only).
+    #[arg(long, value_delimiter = ',')]
+    pub etcd_servers_overrides: Vec<String>,
+
+    /// `--cors-allowed-origins` (server_run_options.go:178): comma separated
+    /// regular expressions; a request whose `Origin` matches one gets the
+    /// CORS headers (`WithCORS`). Empty: no CORS support.
+    #[arg(long, value_delimiter = ',')]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// `--strict-transport-security-directives` (serving.go:178): the
+    /// `Strict-Transport-Security` directives, joined with `; ` (`WithHSTS`).
+    #[arg(long, value_delimiter = ',')]
+    pub strict_transport_security_directives: Vec<String>,
+
+    /// `--profiling` (feature.go:54). Default upstream is
+    /// `EnableProfiling: true` (config.go:440). Installs `/debug/pprof` and
+    /// `/debug/flags`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
-    /// `--contention-profiling` (feature.go). Accepted, ignored.
+    /// `--contention-profiling` (feature.go:57). Default upstream is
+    /// `false` (no `EnableContentionProfiling` default in NewConfig). Logged
+    /// and otherwise inert (no block profile in Rust).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
+
+    /// `--debug-socket-path` (feature.go:58, `DebugSocketPath`): the path of an
+    /// unprotected unix-domain socket (no authn/authz) serving `/debug/pprof`
+    /// and `/debug/flags`. Unset: no socket is served.
+    #[arg(long)]
+    pub debug_socket_path: Option<String>,
 
     /// `--runtime-config` (api_enablement.go:49), a `cliflag.ConfigurationMap`
     /// (comma separated `key=value`, repeatable). Parsed, validated and merged
     /// by [`UpstreamCompatArgs::apply_runtime_config`].
     #[arg(long)]
     pub runtime_config: Vec<String>,
+
+    /// `--watch-cache` (etcd.go:149, default true). Validated with the sizes;
+    /// see [`UpstreamCompatArgs::apply_watch_cache`].
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub watch_cache: Option<bool>,
+
+    /// `--default-watch-cache-size` (etcd.go:152, default 100, deprecated:
+    /// "watch caches are sized automatically"). Accepted, ignored.
+    #[arg(long)]
+    pub default_watch_cache_size: Option<i64>,
+
+    /// `--watch-cache-sizes` (etcd.go:158): `resource[.group]#size`, comma
+    /// separated. Parsed with `ParseWatchCacheSizes`; only a size of zero is
+    /// meaningful (disables the cache for that resource).
+    #[arg(long, value_delimiter = ',')]
+    pub watch_cache_sizes: Vec<String>,
 
     /// `--cloud-provider` (options.go). Accepted, ignored.
     #[arg(long)]
@@ -145,11 +227,11 @@ impl UpstreamCompatArgs {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
         }
-        if let Some(p) = &self.encryption_provider_config {
-            bail!(
-                "--encryption-provider-config={p} is not supported: encryption at rest is not \
-                 implemented, and starting would store Secrets unencrypted"
-            );
+        // server_run_options.go:208 `Validate`.
+        if let Some(c) = self.goaway_chance {
+            if !(0.0..=0.02).contains(&c) {
+                bail!("--goaway-chance can not be less than 0 or greater than 0.02");
+            }
         }
         Ok(())
     }
@@ -198,6 +280,26 @@ impl UpstreamCompatArgs {
         Ok(())
     }
 
+    /// `--watch-cache-sizes` validation at startup (`StorageFactoryRestOptionsFactory.
+    /// GetRESTOptions`, etcd.go:440-458): `ParseWatchCacheSizes` runs only when
+    /// `--watch-cache` is enabled, and a non-zero size is dropped with a warning
+    /// because the cache is sized dynamically.
+    pub fn apply_watch_cache(&self) -> Result<()> {
+        if !self.watch_cache.unwrap_or(true) {
+            return Ok(());
+        }
+        let sizes =
+            parse_watch_cache_sizes(&self.watch_cache_sizes).map_err(|e| anyhow::anyhow!(e))?;
+        for (resource, size) in sizes {
+            if size > 0 {
+                tracing::warn!(
+                    "Dropping watch-cache-size for {resource} - watchCache size is now dynamic"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     /// Applies the flag value (default `false`, upstream default) to the
     /// process-wide capabilities registry so validators can enforce the
@@ -207,16 +309,45 @@ impl UpstreamCompatArgs {
         kubernetes_rs_common::capabilities::setup(self.allow_privileged.unwrap_or(false));
     }
 
+    /// pflag `MarkDeprecated` output for flags that were explicitly set:
+    /// `Flag --x has been deprecated, <msg>` (spf13/pflag `flag.go` parseArgs).
+    /// Upstream: etcd.go:155 `fs.MarkDeprecated("default-watch-cache-size", ...)`.
+    pub fn deprecation_notices(&self) -> Vec<String> {
+        let mut notes = vec![];
+        if self.default_watch_cache_size.is_some() {
+            notes.push(
+                "Flag --default-watch-cache-size has been deprecated, watch caches are sized \
+                 automatically and this flag will be removed in a future version"
+                    .into(),
+            );
+        }
+        notes
+    }
+
     /// Notes for flags that were accepted but only partly honoured.
     pub fn partial_flags(&self) -> Vec<String> {
-        if self.runtime_config.is_empty() {
-            return vec![];
+        let mut notes = vec![];
+        if !self.runtime_config.is_empty() {
+            notes.push(
+                "--runtime-config is parsed and validated but does not yet enable or disable \
+                  API groups, versions or resources at serving time"
+                    .into(),
+            );
         }
-        vec![
-            "--runtime-config is parsed and validated but does not yet enable or disable \
-              API groups, versions or resources at serving time"
-                .into(),
-        ]
+        // Only the disabling forms are unsupported; a non-zero size is dropped
+        // upstream too (etcd.go:447).
+        let zero_size = parse_watch_cache_sizes(&self.watch_cache_sizes)
+            .map(|m| m.values().any(|s| *s == 0))
+            .unwrap_or(false);
+        if self.watch_cache == Some(false) || zero_size {
+            notes.push(
+                "--watch-cache=false (global disable) and --watch-cache-sizes=<resource>#0 \
+                  (per-resource disable) are parsed and validated but not effective: the watch \
+                  cache is not yet disabled (tracked in #3826)"
+                    .into(),
+            );
+        }
+        notes
     }
 
     /// `--anonymous-auth` (authentication.go:359, :600): whether
@@ -286,6 +417,32 @@ impl UpstreamCompatArgs {
         }
     }
 
+    /// `WithCORS`'s set-up (`None` when `--cors-allowed-origins` is empty).
+    /// An invalid pattern is upstream's fatal "Invalid CORS allowed origin".
+    pub fn cors(&self) -> Result<Option<kubernetes_rs_middleware::cors::Cors>, String> {
+        // server_run_options.go Validate -> validateCorsAllowedOriginList.
+        kubernetes_rs_middleware::cors::validate_cors_allowed_origin_list(
+            &self.cors_allowed_origins,
+        )?;
+        kubernetes_rs_middleware::cors::Cors::new(
+            &self.cors_allowed_origins,
+            None,
+            None,
+            None,
+            "true",
+        )
+    }
+
+    /// `WithHSTS`'s header value (`None` when no directive is configured).
+    pub fn hsts(&self) -> Result<Option<axum::http::HeaderValue>, String> {
+        kubernetes_rs_middleware::hsts::validate_hsts_directives(
+            &self.strict_transport_security_directives,
+        )?;
+        Ok(kubernetes_rs_middleware::hsts::hsts_header_value(
+            &self.strict_transport_security_directives,
+        ))
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is
@@ -304,16 +461,20 @@ impl UpstreamCompatArgs {
         }))
     }
 
+    /// `--profiling` (feature.go:54). Default upstream is `true`
+    /// (config.go:440).
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling.unwrap_or(true)
+    }
+
+    /// `--contention-profiling` (feature.go:57). Default upstream is `false`.
+    pub fn contention_profiling_enabled(&self) -> bool {
+        self.contention_profiling.unwrap_or(false)
+    }
+
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
-        let given = [
-            (self.profiling == Some(true), "--profiling"),
-            (
-                self.contention_profiling == Some(true),
-                "--contention-profiling",
-            ),
-            (self.cloud_provider.is_some(), "--cloud-provider"),
-        ];
+        let given = [(self.cloud_provider.is_some(), "--cloud-provider")];
         let out: Vec<String> = given
             .into_iter()
             .filter(|(g, _)| *g)
@@ -345,6 +506,13 @@ impl UpstreamCompatArgs {
     /// storage layer, which owns the connection.
     ///
     /// Returns `None` when no flag is given at all (plain connection).
+    /// `ParseEtcdServersOverrides` (options/etcd.go:563): `group/resource#servers`
+    /// entries, each server non-empty, split on `;`. Returns
+    /// `(group, resource, servers)` triples.
+    pub fn etcd_servers_overrides(&self) -> Result<Vec<(String, String, Vec<String>)>> {
+        parse_etcd_servers_overrides(&self.etcd_servers_overrides)
+    }
+
     pub fn etcd_tls(&self) -> Result<Option<EtcdTlsConfig>> {
         if self.etcd_cafile.is_none() && self.etcd_certfile.is_none() && self.etcd_keyfile.is_none()
         {
@@ -437,6 +605,56 @@ fn validate_etcd_pems(tls: &EtcdTlsConfig) -> Result<()> {
     Ok(())
 }
 
+/// `errOverridesInvalid` (options/etcd.go:561).
+const ERR_OVERRIDES_INVALID: &str = "--etcd-servers-overrides invalid, must be of format: group/resource#servers, where servers are URLs, semicolon separated";
+
+/// `ParseEtcdServersOverrides` (options/etcd.go:563-585).
+pub fn parse_etcd_servers_overrides(
+    overrides: &[String],
+) -> Result<Vec<(String, String, Vec<String>)>> {
+    let mut out = Vec::new();
+    for o in overrides {
+        let tokens: Vec<&str> = o.split('#').collect();
+        if tokens.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let gr: Vec<&str> = tokens[0].split('/').collect();
+        if gr.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let servers: Vec<String> = tokens[1].split(';').map(str::to_string).collect();
+        if servers.iter().any(|s| s.is_empty()) {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        out.push((gr[0].to_string(), gr[1].to_string(), servers));
+    }
+    Ok(out)
+}
+
+/// `ParseWatchCacheSizes` (staging/src/k8s.io/apiserver/pkg/server/options/
+/// etcd.go:463): `resource[.group]#size` entries to `resource[.group] -> size`.
+/// Keys are normalised like `schema.ParseGroupResource` (`resource.group`, the
+/// group being everything after the first dot). Error strings match upstream.
+pub fn parse_watch_cache_sizes(
+    cache_sizes: &[String],
+) -> Result<std::collections::BTreeMap<String, i64>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for c in cache_sizes {
+        let tokens: Vec<&str> = c.split('#').collect();
+        if tokens.len() != 2 {
+            return Err(format!("invalid value of watch cache size: {c}"));
+        }
+        let size: i64 = tokens[1]
+            .parse()
+            .map_err(|_| format!("invalid size of watch cache size: {c}"))?;
+        if size < 0 {
+            return Err(format!("watch cache size cannot be negative: {c}"));
+        }
+        out.insert(tokens[0].to_string(), size);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +667,116 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect()
+    }
+
+    /// `TestParseWatchCacheSizes` (etcd_test.go:212).
+    #[test]
+    fn parse_watch_cache_sizes_matches_upstream() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let e = parse_watch_cache_sizes(&v(&["deployments.apps#65536", "replicasets.extensions"]));
+        assert!(e.unwrap_err().contains("invalid value of watch cache size"));
+        let e = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#655d1",
+        ]));
+        assert!(e.unwrap_err().contains("invalid size of watch cache size"));
+        let e = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#-65536",
+        ]));
+        assert!(e
+            .unwrap_err()
+            .contains("watch cache size cannot be negative"));
+        let ok = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#65536",
+        ]))
+        .unwrap();
+        assert_eq!(ok["deployments.apps"], 65536);
+        assert_eq!(ok["replicasets.extensions"], 65536);
+    }
+
+    #[test]
+    fn watch_cache_flags_parse_and_validate() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        assert!(parse(&[]).apply_watch_cache().is_ok());
+        let a = parse(&[
+            "--watch-cache-sizes=pods#0,nodes#10",
+            "--default-watch-cache-size=5",
+        ]);
+        assert_eq!(a.watch_cache_sizes.len(), 2);
+        assert!(a.apply_watch_cache().is_ok());
+        assert!(parse(&["--watch-cache-sizes=pods"])
+            .apply_watch_cache()
+            .is_err());
+        // Duplicate entries: last wins (map assignment, etcd.go:478).
+        let d = parse_watch_cache_sizes(&["pods#5".to_string(), "pods#7".to_string()]).unwrap();
+        assert_eq!(d["pods"], 7);
+        // Explicit --default-watch-cache-size prints the pflag deprecation.
+        assert!(parse(&[]).deprecation_notices().is_empty());
+        assert_eq!(
+            a.deprecation_notices(),
+            vec!["Flag --default-watch-cache-size has been deprecated, watch caches are sized automatically and this flag will be removed in a future version".to_string()]
+        );
+        // Global and per-resource disable are reported unsupported; a plain size is not.
+        let n = parse(&["--watch-cache=false"]).partial_flags();
+        assert!(n.len() == 1 && n[0].contains("--watch-cache=false") && n[0].contains("#0"));
+        assert_eq!(
+            parse(&["--watch-cache-sizes=pods#0"]).partial_flags().len(),
+            1
+        );
+        assert!(parse(&["--watch-cache-sizes=pods#10"])
+            .partial_flags()
+            .is_empty());
+        // Not consulted when the cache is disabled (etcd.go:440).
+        assert!(parse(&["--watch-cache=false", "--watch-cache-sizes=pods"])
+            .apply_watch_cache()
+            .is_ok());
+    }
+
+    /// `fs.Int64Var(..., "max-connection-bytes-per-sec")` (options.go:170):
+    /// signed; zero or negative means unlimited (`MaxBytesPerSec > 0`).
+    #[test]
+    fn max_connection_bytes_per_sec_is_signed() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv)
+                .unwrap()
+                .upstream
+                .max_connection_bytes_per_sec
+        };
+        assert_eq!(parse(&[]), 0);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=4096"]), 4096);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=-1"]), -1);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec", "-5"]), -5);
+    }
+
+    #[test]
+    fn cors_and_hsts_flags_parse() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        let a = parse(&[
+            "--cors-allowed-origins=^https://a\\.io$,^b\\.io$",
+            "--strict-transport-security-directives=max-age=1,includeSubDomains",
+        ]);
+        assert_eq!(a.cors_allowed_origins.len(), 2);
+        assert!(a.cors().unwrap().is_some());
+        assert_eq!(a.hsts().unwrap().unwrap(), "max-age=1; includeSubDomains");
+        assert!(parse(&[]).cors().unwrap().is_none());
+        assert!(parse(&[]).hsts().unwrap().is_none());
+        assert!(parse(&["--strict-transport-security-directives=bogus"])
+            .hsts()
+            .is_err());
+        assert!(parse(&["--cors-allowed-origins=(unclosed"]).cors().is_err());
+        assert!(parse(&["--cors-allowed-origins=a\\.io"]).cors().is_err());
     }
 
     #[test]
@@ -663,14 +991,62 @@ mod tests {
     }
 
     #[test]
-    fn encryption_provider_config_is_a_startup_error() {
+    fn debug_socket_path_is_parsed_and_honoured() {
+        // Unset: no socket is served.
+        let a = Args::try_parse_from(["api-server"]).unwrap();
+        assert!(a.upstream.debug_socket_path.is_none());
+        // Set: passed through verbatim; honored, so not listed as ignored.
+        let a = Args::try_parse_from(["api-server", "--debug-socket-path=/tmp/apiserver.sock"])
+            .unwrap();
+        assert_eq!(
+            a.upstream.debug_socket_path.as_deref(),
+            Some("/tmp/apiserver.sock")
+        );
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .iter()
+            .any(|f| f.contains("--debug-socket-path")));
+    }
+
+    #[test]
+    fn encryption_provider_config_is_accepted() {
         let a = Args::try_parse_from([
             "kube-apiserver",
             "--encryption-provider-config=/etc/kubernetes/enc.yaml",
         ])
         .unwrap();
-        let e = a.upstream.validate().unwrap_err().to_string();
-        assert!(e.contains("encryption at rest is not implemented"), "{e}");
+        a.upstream.validate().unwrap();
+        assert_eq!(
+            a.upstream.encryption_provider_config.as_deref(),
+            Some("/etc/kubernetes/enc.yaml")
+        );
+    }
+
+    #[test]
+    fn disable_http2_serving_flag_parses() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, None);
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(true));
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving=false"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(false));
+    }
+
+    #[test]
+    fn goaway_chance_range_validated() {
+        // server_run_options.go:208: [0, 0.02].
+        for (v, ok) in [
+            ("0", true),
+            ("0.02", true),
+            ("0.001", true),
+            ("0.03", false),
+            ("-0.1", false),
+        ] {
+            let a =
+                Args::try_parse_from(["kube-apiserver", &format!("--goaway-chance={v}")]).unwrap();
+            assert_eq!(a.upstream.validate().is_ok(), ok, "{v}");
+        }
     }
 
     #[test]
@@ -864,5 +1240,43 @@ mod tests {
             .unwrap();
         let e = expect_err(a.upstream.etcd_tls());
         assert!(e.contains("reading --etcd-cafile"), "{e}");
+    }
+
+    fn parse_args(extra: &[&str]) -> Args {
+        let mut v = vec!["api-server"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn etcd_prefix_defaults_to_registry() {
+        assert_eq!(parse_args(&[]).upstream.etcd_prefix, "/registry");
+        assert_eq!(
+            parse_args(&["--etcd-prefix=/tenant"]).upstream.etcd_prefix,
+            "/tenant"
+        );
+    }
+
+    /// Cases of upstream `ParseEtcdServersOverrides` (options/etcd.go:563).
+    #[test]
+    fn etcd_servers_overrides_parse_and_reject() {
+        let a = parse_args(&["--etcd-servers-overrides=/pods#http://a:2379;http://b:2379,apps/deployments#http://c:2379"]);
+        let got = a.upstream.etcd_servers_overrides().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, "pods");
+        assert_eq!(got[0].2.len(), 2);
+        assert_eq!(got[1].1, "deployments");
+        for bad in [
+            "pods#http://a",
+            "/pods",
+            "/pods#",
+            "/pods#a;;b",
+            "a/b/c#x",
+            "/pods#x#y",
+        ] {
+            let a = parse_args(&[&format!("--etcd-servers-overrides={bad}")]);
+            let e = a.upstream.etcd_servers_overrides().unwrap_err().to_string();
+            assert!(e.contains("--etcd-servers-overrides invalid"), "{bad}: {e}");
+        }
     }
 }

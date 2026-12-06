@@ -7,8 +7,10 @@ pub mod endpointslice_cache;
 pub mod iptables;
 pub mod linebuffer;
 pub mod localdetector;
+pub mod node_manager;
 pub mod node_net;
 pub mod nodeport_addresses;
+pub mod platform;
 pub mod proxy;
 pub mod runner;
 pub mod serve_metrics;
@@ -197,6 +199,23 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     } else {
         Vec::new()
     };
+    // `NodeManager.OnNodeChange` (node.go:175-186): with `watchPodCIDRs`
+    // (DetectLocalModeNodeCIDR) a PodCIDR change exits the process.
+    if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {
+        node_manager::watch_pod_cidrs(
+            Arc::clone(&storage),
+            config.node_name.clone(),
+            node_pod_cidrs.clone(),
+            Arc::new(|code| {
+                // Flush buffered log output so the "PodCIDRs changed" line
+                // is not lost when the process exits.
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }),
+        );
+    }
     let (local_detector_v4, _local_detector_v6) = iptables::get_local_detectors(
         &config.detect_local_mode,
         &config.detect_local_cluster_cidrs,

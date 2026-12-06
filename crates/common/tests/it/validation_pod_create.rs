@@ -1895,3 +1895,33 @@ fn volume_fc_malformed_is_rejected_at_decode() {
         .is_err()
     );
 }
+
+/// `ValidatePodSpec` (validation.go:4655-4700) rejects these at the API: they
+/// were previously accepted and only failed later in the kubelet/scheduler.
+#[test]
+fn test_validate_pod_spec_rejects_bad_names_and_selectors() {
+    let c = || vec![minimal_container("c", "busybox")];
+    let mut bad_hostname = minimal_spec(c());
+    bad_hostname.hostname = Some("Bad_Host".to_string());
+    check(&pod_with_spec(bad_hostname), false, "bad hostname");
+
+    let mut bad_sa = minimal_spec(c());
+    bad_sa.service_account_name = Some("Bad_SA".to_string());
+    check(&pod_with_spec(bad_sa), false, "bad serviceAccountName");
+
+    let mut bad_pc = minimal_spec(c());
+    bad_pc.priority_class_name = Some("Bad_PC".to_string());
+    check(&pod_with_spec(bad_pc), false, "bad priorityClassName");
+
+    let mut bad_ns = minimal_spec(c());
+    bad_ns.node_selector = Some(std::collections::HashMap::from([(
+        "bad key!".to_string(),
+        "v".to_string(),
+    )]));
+    check(&pod_with_spec(bad_ns), false, "bad nodeSelector label");
+
+    let mut ok = minimal_spec(c());
+    ok.hostname = Some("good-host".to_string());
+    ok.service_account_name = Some("good-sa".to_string());
+    check(&pod_with_spec(ok), true, "valid names");
+}

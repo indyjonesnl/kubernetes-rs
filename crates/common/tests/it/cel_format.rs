@@ -220,6 +220,35 @@ fn uri_matches_go_parse_request_uri() {
             Some("parse \"1http://x\": invalid URI for request"),
         ),
         ("http://[fe80::1%25en0]/", None),
+        ("http://[fe80::1%25en0]:8080/", None),
+        ("http://[::1]/", None),
+        // Go 1.26 parseHost: a '[' anywhere but position 0 (CVE-2025-47912).
+        (
+            "http://foo[bar]/",
+            Some("parse \"http://foo[bar]/\": invalid IP-literal"),
+        ),
+        (
+            "http://example[1]/",
+            Some("parse \"http://example[1]/\": invalid IP-literal"),
+        ),
+        (
+            "http://[[::1]]/",
+            Some("parse \"http://[[::1]]/\": invalid IP-literal"),
+        ),
+        (
+            "http://[1.2.3.4]/",
+            Some("parse \"http://[1.2.3.4]/\": invalid IP-literal"),
+        ),
+        (
+            "http://[foo]/",
+            Some("parse \"http://[foo]/\": invalid host: ParseAddr(\"foo\"): unable to parse IP"),
+        ),
+        // Strict colons: http/https only.
+        (
+            "http://a:b:80/",
+            Some("parse \"http://a:b:80/\": invalid port \":b:80\" after host"),
+        ),
+        ("ftp://a:b:80/", None),
         (
             "http://[fe80::1%25en0%0a]/",
             Some("parse \"http://[fe80::1%25en0%0a]/\": invalid URL escape \"%0a\""),

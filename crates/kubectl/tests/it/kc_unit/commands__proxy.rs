@@ -252,6 +252,15 @@ mod proxy_filter {
                 "GET",
                 false,
             ),
+            // TestFilterServer test25 (proxy_server_test.go).
+            (
+                d,
+                m,
+                "/api/v1/nodes/somenode/proxy/run/somenamespace/somepod/somecontainer?cmd=id",
+                "localhost",
+                "POST",
+                false,
+            ),
             (d, m, "/api/v1/pods", "evil.com", "GET", false),
             (d, m, "/api/v1/pods", "localhost.evil.com", "GET", false),
             (d, m, "/api/v1/pods", "127a0b0c1", "GET", false),
@@ -326,5 +335,46 @@ mod proxy_filter {
         s.read_to_string(&mut out).await.unwrap();
         assert!(out.starts_with("HTTP/1.1 403"), "{out}");
         assert!(out.contains("Forbidden"));
+    }
+}
+
+/// `--reject-methods='POST,PUT,PATCH'` / `--accept-paths` style flag values
+/// (proxy.go:128-134 and `MakeRegexpArrayOrDie`) build the filter that
+/// `kubectl proxy` now installs.
+mod proxy_flag_filters {
+    use kubernetes_rs_kubectl::commands::proxy::*;
+
+    #[test]
+    fn reject_methods_flag_value_is_a_comma_separated_regexp_list() {
+        let f = FilterServer::new(
+            DEFAULT_PATH_ACCEPT_RE,
+            DEFAULT_PATH_REJECT_RE,
+            DEFAULT_HOST_ACCEPT_RE,
+            "^POST$,^PUT$,^PATCH$",
+        )
+        .unwrap();
+        assert!(f.accept("GET", "/api/v1/pods", "localhost"));
+        for m in ["POST", "PUT", "PATCH"] {
+            assert!(!f.accept(m, "/api/v1/pods", "localhost"), "{m}");
+        }
+    }
+
+    #[test]
+    fn accept_paths_and_hosts_flag_values_narrow_the_filter() {
+        let f = FilterServer::new(
+            "^/api/v1/namespaces/.*",
+            DEFAULT_PATH_REJECT_RE,
+            "^example\\.com$",
+            DEFAULT_METHOD_REJECT_RE,
+        )
+        .unwrap();
+        assert!(f.accept("GET", "/api/v1/namespaces/a", "example.com"));
+        assert!(!f.accept("GET", "/apis/apps/v1", "example.com"));
+        assert!(!f.accept("GET", "/api/v1/namespaces/a", "localhost"));
+    }
+
+    #[test]
+    fn invalid_regexp_is_an_error() {
+        assert!(FilterServer::new("(", "", "", "").is_err());
     }
 }

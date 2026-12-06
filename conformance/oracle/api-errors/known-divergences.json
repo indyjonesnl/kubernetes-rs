@@ -1,0 +1,3747 @@
+{
+ "live/NewConflict/apps|deployments|has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments|x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|deployments||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on deployments.apps \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps||x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/apps|||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on .apps \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets|x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/example.com|widgets||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on widgets.example.com \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles|x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/rbac.authorization.k8s.io|clusterroles||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on clusterroles.rbac.authorization.k8s.io \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps|x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|configmaps||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on configmaps \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods|x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods||": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|pods||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on pods \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||has\"quote|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"has\"quote\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||has\"quote|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"has\"quote\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||has\"quote|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"has\"quote\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||kube-root-ca.crt|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"kube-root-ca.crt\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||kube-root-ca.crt|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"kube-root-ca.crt\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||kube-root-ca.crt|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"kube-root-ca.crt\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||my-pod|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"my-pod\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||my-pod|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"my-pod\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||my-pod|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"my-pod\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||x|": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"x\": ",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||x|boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"x\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/||x|quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"x\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|||boom": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "boom"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"\": boom",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewConflict/|||quote \" inside": {
+  "reason": "registry::rest::conflict returns Error::Conflict(message); details are scraped from the message (no group/kind split, name not %q-quoted).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 409,
+    "details": {
+     "name": "quote \" inside"
+    },
+    "kind": "Status",
+    "message": "Operation cannot be fulfilled on  \"\": quote \" inside",
+    "reason": "Conflict",
+    "status": "Failure"
+   },
+   "code": 409
+  }
+ },
+ "live/NewForbidden/apps|deployments|has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments|x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|deployments||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "deployments.apps is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps||x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/apps|||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": ".apps is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets|x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/example.com|widgets||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "widgets.example.com is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles|x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/rbac.authorization.k8s.io|clusterroles||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps|x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|configmaps||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "configmaps is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods|x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|pods||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": "pods is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||has\"quote|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"has\"quote\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||has\"quote|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"has\"quote\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||has\"quote|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"has\"quote\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||kube-root-ca.crt|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"kube-root-ca.crt\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||kube-root-ca.crt|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"kube-root-ca.crt\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||kube-root-ca.crt|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"kube-root-ca.crt\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||my-pod|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"my-pod\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||my-pod|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"my-pod\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||my-pod|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"my-pod\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||x|": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"x\" is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||x|boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"x\" is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/||x|quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " \"x\" is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|||": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " is forbidden: ",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|||boom": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " is forbidden: boom",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewForbidden/|||quote \" inside": {
+  "reason": "rbac policybased::new_forbidden returns Error::Forbidden(message) with no details (upstream carries group/kind/name) and no %q quoting.",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 403,
+    "kind": "Status",
+    "message": " is forbidden: quote \" inside",
+    "reason": "Forbidden",
+    "status": "Failure"
+   },
+   "code": 403
+  }
+ },
+ "live/NewInternalError/''": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: ",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'100%'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: 100%",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'boom'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: boom",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'line1\\nline2'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: line1\nline2",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'multi word message'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: multi word message",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'quote \" inside'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: quote \" inside",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewInternalError/'\u00fcber'": {
+  "reason": "registry::rest::internal_error returns Error::Internal(message) with no details.causes (upstream carries the cause message).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 500,
+    "kind": "Status",
+    "message": "Internal error occurred: \u00fcber",
+    "reason": "InternalError",
+    "status": "Failure"
+   },
+   "code": 500
+  }
+ },
+ "live/NewNotFound/apps|deployments|has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "deployments.apps",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": "deployments.apps \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps|deployments|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "deployments.apps",
+     "name": "kube-root-ca.crt"
+    },
+    "kind": "Status",
+    "message": "deployments.apps \"kube-root-ca.crt\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps|deployments|my-pod|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "deployments.apps",
+     "name": "my-pod"
+    },
+    "kind": "Status",
+    "message": "deployments.apps \"my-pod\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps|deployments|x|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "deployments.apps",
+     "name": "x"
+    },
+    "kind": "Status",
+    "message": "deployments.apps \"x\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps|deployments||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": "deployments.apps \"\" not found"
+    },
+    "kind": "Status",
+    "message": "deployments.apps \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps||has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": ".apps",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": ".apps \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps||kube-root-ca.crt|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": ".apps",
+     "name": "kube-root-ca.crt"
+    },
+    "kind": "Status",
+    "message": ".apps \"kube-root-ca.crt\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps||my-pod|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": ".apps",
+     "name": "my-pod"
+    },
+    "kind": "Status",
+    "message": ".apps \"my-pod\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps||x|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": ".apps",
+     "name": "x"
+    },
+    "kind": "Status",
+    "message": ".apps \"x\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/apps|||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": ".apps \"\" not found"
+    },
+    "kind": "Status",
+    "message": ".apps \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/example.com|widgets|has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "widgets.example.com",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": "widgets.example.com \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/example.com|widgets|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "widgets.example.com",
+     "name": "kube-root-ca.crt"
+    },
+    "kind": "Status",
+    "message": "widgets.example.com \"kube-root-ca.crt\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/example.com|widgets|my-pod|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "widgets.example.com",
+     "name": "my-pod"
+    },
+    "kind": "Status",
+    "message": "widgets.example.com \"my-pod\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/example.com|widgets|x|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "widgets.example.com",
+     "name": "x"
+    },
+    "kind": "Status",
+    "message": "widgets.example.com \"x\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/example.com|widgets||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": "widgets.example.com \"\" not found"
+    },
+    "kind": "Status",
+    "message": "widgets.example.com \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/rbac.authorization.k8s.io|clusterroles|has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "clusterroles.rbac.authorization.k8s.io",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/rbac.authorization.k8s.io|clusterroles|kube-root-ca.crt|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "clusterroles.rbac.authorization.k8s.io",
+     "name": "kube-root-ca.crt"
+    },
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"kube-root-ca.crt\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/rbac.authorization.k8s.io|clusterroles|my-pod|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "clusterroles.rbac.authorization.k8s.io",
+     "name": "my-pod"
+    },
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"my-pod\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/rbac.authorization.k8s.io|clusterroles|x|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "clusterroles.rbac.authorization.k8s.io",
+     "name": "x"
+    },
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"x\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/rbac.authorization.k8s.io|clusterroles||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": "clusterroles.rbac.authorization.k8s.io \"\" not found"
+    },
+    "kind": "Status",
+    "message": "clusterroles.rbac.authorization.k8s.io \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/|configmaps|has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "configmaps",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": "configmaps \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/|configmaps||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": "configmaps \"\" not found"
+    },
+    "kind": "Status",
+    "message": "configmaps \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/|pods|has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "kind": "pods",
+     "name": "has"
+    },
+    "kind": "Status",
+    "message": "pods \"has\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/|pods||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": "pods \"\" not found"
+    },
+    "kind": "Status",
+    "message": "pods \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/||has\"quote|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": " \"has\"quote\" not found"
+    },
+    "kind": "Status",
+    "message": " \"has\"quote\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/||kube-root-ca.crt|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": " \"kube-root-ca.crt\" not found"
+    },
+    "kind": "Status",
+    "message": " \"kube-root-ca.crt\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/||my-pod|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": " \"my-pod\" not found"
+    },
+    "kind": "Status",
+    "message": " \"my-pod\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/||x|boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": " \"x\" not found"
+    },
+    "kind": "Status",
+    "message": " \"x\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ },
+ "live/NewNotFound/|||boom": {
+  "reason": "registry::rest::not_found flattens (group, resource) into a message; IntoResponse re-parses it, so a non-core group lands in details.kind, details.group is empty and the name is not %q-quoted. Fix: route live paths through common::api_errors (issue: migrate live error paths).",
+  "rust": {
+   "body": {
+    "apiVersion": "v1",
+    "code": 404,
+    "details": {
+     "name": " \"\" not found"
+    },
+    "kind": "Status",
+    "message": " \"\" not found",
+    "reason": "NotFound",
+    "status": "Failure"
+   },
+   "code": 404
+  }
+ }
+}

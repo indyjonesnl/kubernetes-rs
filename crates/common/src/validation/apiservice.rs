@@ -9,7 +9,7 @@ use crate::resources::{APIService, APIServiceStatus};
 use crate::validation::field::{Error, ErrorList, Path};
 use crate::validation::metav1::{is_dns1035_label, is_dns1123_subdomain};
 use crate::validation::objectmeta::{
-    name_is_path_segment, validate_object_meta, validate_object_meta_update,
+    name_is_path_segment, validate_object_meta_generic, validate_object_meta_update_generic,
 };
 
 /// The decoded length of `spec.caBundle` (`len(apiService.Spec.CABundle)`).
@@ -31,11 +31,11 @@ pub fn validate_api_service(api_service: &APIService) -> ErrorList {
     let meta_path = Path::new("metadata");
 
     // The name func (validation.go:36-47): `path.IsValidPathSegmentName`, then
-    // the name must be `version.group`. `validate_object_meta` takes a plain
+    // the name must be `version.group`. `validate_object_meta_generic` takes a plain
     // function, so the second half is applied here, for `name` and for
     // `generateName` (which the func is also called with, `prefix=true`).
     let mismatch = format!("must be `spec.version+\".\"+spec.group`: \"{required_name}\"");
-    let mut errs = validate_object_meta(
+    let mut errs = validate_object_meta_generic(
         &api_service.metadata,
         false,
         name_is_path_segment,
@@ -157,7 +157,7 @@ pub fn validate_api_service(api_service: &APIService) -> ErrorList {
 /// `ValidateAPIServiceUpdate` (validation.go:94-100).
 pub fn validate_api_service_update(new: &APIService, old: &APIService) -> ErrorList {
     let mut errs =
-        validate_object_meta_update(&new.metadata, &old.metadata, &Path::new("metadata"));
+        validate_object_meta_update_generic(&new.metadata, &old.metadata, &Path::new("metadata"));
     errs.extend(validate_api_service(new));
     errs
 }
@@ -181,7 +181,7 @@ pub fn validate_api_service_status(status: &APIServiceStatus, fld_path: &Path) -
 /// `ValidateAPIServiceStatusUpdate` (validation.go:118-124).
 pub fn validate_api_service_status_update(new: &APIService, old: &APIService) -> ErrorList {
     let mut errs =
-        validate_object_meta_update(&new.metadata, &old.metadata, &Path::new("metadata"));
+        validate_object_meta_update_generic(&new.metadata, &old.metadata, &Path::new("metadata"));
     errs.extend(validate_api_service_status(
         &new.status,
         &Path::new("status"),

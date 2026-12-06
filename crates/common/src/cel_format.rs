@@ -419,21 +419,95 @@ fn find(s: &[u8], c: u8) -> Option<usize> {
     s.iter().position(|b| *b == c)
 }
 
-/// `parseHost`.
-fn parse_host(host: &[u8]) -> Result<(), String> {
-    if host.first() == Some(&b'[') {
-        let i = rfind(host, b']').ok_or_else(|| "missing ']' in host".to_string())?;
-        let colon_port = &host[i + 1..];
-        if !valid_optional_port(colon_port) {
-            return Err(format!("invalid port {} after host", go_quote(colon_port)));
+/// Decodes the `%XX` escapes of an already-validated `unescape` input.
+fn unescape_bytes(s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'%' && i + 2 < s.len() {
+            out.push(unhex(s[i + 1]) << 4 | unhex(s[i + 2]));
+            i += 3;
+        } else {
+            out.push(s[i]);
+            i += 1;
         }
-        if let Some(zone) = host[..i].windows(3).position(|w| w == b"%25") {
-            unescape(&host[..zone], Encoding::Host)?;
-            unescape(&host[zone..i], Encoding::Zone)?;
-            unescape(&host[i..], Encoding::Host)?;
+    }
+    out
+}
+
+/// `netip.ParseAddr` as `parseHost` uses it on an IP-literal: `Ok(is4)`
+/// when the text is an address, `Err` with Go's `invalid host: ...` text.
+fn parse_addr_is4(addr: &[u8]) -> Result<bool, String> {
+    let quoted = go_quote(addr);
+    let fail = |why: &str| format!("invalid host: ParseAddr({quoted}): {why}");
+    let text = std::str::from_utf8(addr).map_err(|_| fail("unable to parse IP"))?;
+    for c in text.chars() {
+        if c == ':' {
+            // IPv6, with an optional non-empty `%zone`.
+            let (ip, zone) = match text.split_once('%') {
+                Some((ip, zone)) => (ip, Some(zone)),
+                None => (text, None),
+            };
+            if zone == Some("") {
+                return Err(fail("zone must be a non-empty string"));
+            }
+            return ip
+                .parse::<std::net::Ipv6Addr>()
+                .map(|_| false)
+                .map_err(|_| fail("unable to parse IP"));
+        }
+        if c == '.' {
+            if text.contains('%') {
+                return Err(fail("IPv4 address with zone"));
+            }
+            return text
+                .parse::<std::net::Ipv4Addr>()
+                .map(|_| true)
+                .map_err(|_| fail("unable to parse IP"));
+        }
+    }
+    Err(fail("unable to parse IP"))
+}
+
+/// `parseHost` (Go 1.26: the `LastIndex(host, "[") > 0` rejection from
+/// CVE-2025-47912, `netip.ParseAddr` validation of IP-literals, and the
+/// strict-colons rule for http/https, `GODEBUG` `urlstrictcolons` unset).
+fn parse_host(scheme: &[u8], host: &[u8]) -> Result<(), String> {
+    match rfind(host, b'[') {
+        Some(open) if open > 0 => return Err("invalid IP-literal".to_string()),
+        Some(open) => {
+            let close = rfind(host, b']').ok_or_else(|| "missing ']' in host".to_string())?;
+            let colon_port = &host[close + 1..];
+            if !valid_optional_port(colon_port) {
+                return Err(format!("invalid port {} after host", go_quote(colon_port)));
+            }
+            unescape(colon_port, Encoding::Host)?;
+            let hostname = &host[open + 1..close];
+            let unescaped = if let Some(zone) = hostname.windows(3).position(|w| w == b"%25") {
+                unescape(&hostname[..zone], Encoding::Host)?;
+                unescape(&hostname[zone..], Encoding::Zone)?;
+                let mut v = unescape_bytes(&hostname[..zone]);
+                v.extend(unescape_bytes(&hostname[zone..]));
+                v
+            } else {
+                unescape(hostname, Encoding::Host)?;
+                unescape_bytes(hostname)
+            };
+            if parse_addr_is4(&unescaped)? {
+                return Err("invalid IP-literal".to_string());
+            }
             return Ok(());
         }
-    } else if let Some(i) = rfind(host, b':') {
+        None => {}
+    }
+    if let Some(first) = find(host, b':') {
+        let mut i = first;
+        let last = rfind(host, b':').unwrap_or(first);
+        if last != first
+            && !(scheme.eq_ignore_ascii_case(b"http") || scheme.eq_ignore_ascii_case(b"https"))
+        {
+            i = last;
+        }
         let colon_port = &host[i..];
         if !valid_optional_port(colon_port) {
             return Err(format!("invalid port {} after host", go_quote(colon_port)));
@@ -470,12 +544,15 @@ fn valid_userinfo(s: &str) -> bool {
 }
 
 /// `parseAuthority`.
-fn parse_authority(authority: &[u8]) -> Result<(), String> {
+fn parse_authority(scheme: &[u8], authority: &[u8]) -> Result<(), String> {
     let at = rfind(authority, b'@');
-    parse_host(match at {
-        Some(i) => &authority[i + 1..],
-        None => authority,
-    })?;
+    parse_host(
+        scheme,
+        match at {
+            Some(i) => &authority[i + 1..],
+            None => authority,
+        },
+    )?;
     let Some(i) = at else {
         return Ok(());
     };
@@ -550,7 +627,7 @@ fn parse_request_uri(raw: &str) -> Result<(), String> {
             Some(i) => (&authority[..i], &authority[i..]),
             None => (authority, &authority[authority.len()..]),
         };
-        parse_authority(authority)?;
+        parse_authority(scheme, authority)?;
         rest = path;
     }
     unescape(rest, Encoding::Path)

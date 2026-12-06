@@ -745,7 +745,23 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
         rewrite_definition_refs_to_components(&mut spec_json);
     }
 
+    retain_group_version_paths(&mut spec_json, gv_path);
     Some(spec_json)
+}
+
+/// A kube-openapi v3 document lists only the operations of its own group
+/// version (handler3 serves one builder output per `<api|apis/group>/<version>`;
+/// api/openapi-spec/v3/apis__apps__v1_openapi.json holds `/apis/apps/v1/...`
+/// paths only). The hand-written document carries every resource's paths, so
+/// keep those under this group version's prefix.
+fn retain_group_version_paths(spec_json: &mut serde_json::Value, gv: &str) {
+    let prefix = format!("/{}/", gv.trim_matches('/'));
+    if let Some(paths) = spec_json
+        .pointer_mut("/paths")
+        .and_then(|v| v.as_object_mut())
+    {
+        paths.retain(|p, _| p.starts_with(&prefix));
+    }
 }
 
 /// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`
@@ -1858,5 +1874,28 @@ pub fn strip_false_extensions(value: &mut serde_json::Value) {
         for item in arr.iter_mut() {
             strip_false_extensions(item);
         }
+    }
+}
+
+#[cfg(test)]
+mod gv_path_tests {
+    use super::*;
+
+    /// kube-openapi handler3 documents hold only their own group version's
+    /// operations.
+    #[test]
+    fn v3_document_lists_only_its_group_version_paths() {
+        let mut doc = serde_json::json!({"paths": {
+            "/api/v1/pods": {},
+            "/apis/apps/v1/deployments": {},
+            "/apis/apps/v1beta1/deployments": {},
+        }});
+        retain_group_version_paths(&mut doc, "apis/apps/v1");
+        let keys: Vec<&String> = doc["paths"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["/apis/apps/v1/deployments"]);
+        let mut doc = serde_json::json!({"paths": {"/api/v1/pods": {}, "/apis/apps/v1/x": {}}});
+        retain_group_version_paths(&mut doc, "api/v1");
+        let keys: Vec<&String> = doc["paths"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["/api/v1/pods"]);
     }
 }

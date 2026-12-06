@@ -8,6 +8,7 @@ pub mod exec_auth;
 pub mod http;
 pub mod index;
 pub mod kubeconfig;
+pub mod metadata;
 pub mod pager;
 pub mod ratelimit;
 pub mod reflector;

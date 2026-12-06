@@ -9,17 +9,33 @@
 //! `validateHints` :219-265).
 
 use std::net::IpAddr;
-use std::str::FromStr;
 
 use crate::resources::endpointslice::{
     EndpointHints, EndpointPort, EndpointSlice, ForNode, ForZone,
 };
 use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::helpers_extra::is_fully_qualified_domain_name;
 use crate::validation::metav1::{
-    is_dns1123_label, is_dns1123_subdomain, is_qualified_name, is_valid_label_value,
-    validate_labels,
+    is_dns1123_label, is_qualified_name, is_valid_label_value, validate_labels,
 };
 use crate::validation::pod_spec_extra::validate_node_name;
+use crate::validation::service::{
+    is_valid_ip, is_valid_ip_for_legacy_field, parse_ip_sloppy, validate_endpoint_ip,
+};
+
+/// `netutils.IsIPv4String`: `net.IP.To4() != nil`, true for IPv4-mapped IPv6.
+fn is_ipv4_string(s: &str) -> bool {
+    match parse_ip_sloppy(s) {
+        Some(IpAddr::V4(_)) => true,
+        Some(IpAddr::V6(v6)) => v6.to_ipv4_mapped().is_some(),
+        None => false,
+    }
+}
+
+/// `netutils.IsIPv6String`: a 16-byte address with no IPv4 form.
+fn is_ipv6_string(s: &str) -> bool {
+    matches!(parse_ip_sloppy(s), Some(IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_none())
+}
 
 // Upstream `pkg/apis/discovery/validation` size limits.
 pub const MAX_ENDPOINTS: usize = 1000;
@@ -195,23 +211,45 @@ pub fn validate_endpoint_slice(slice: &EndpointSlice) -> ErrorList {
                 MAX_ADDRESSES,
             ));
         }
+        // validateEndpoints (validation.go:112-135): known address types are
+        // validated, unknown ones fall through. `StrictIPCIDRValidation` is
+        // alpha and off by default in 1.35, so the legacy IPv4 check is the
+        // sloppy one (`is_valid_ip_for_legacy_field`).
         for (j, addr) in ep.addresses.iter().enumerate() {
             let p = addr_path.index(j);
             match slice.address_type.as_str() {
-                "IPv4" => match IpAddr::from_str(addr) {
-                    Ok(IpAddr::V4(_)) => {}
-                    _ => errs.push(Error::invalid(&p, addr.clone(), "must be an IPv4 address")),
-                },
-                "IPv6" => match IpAddr::from_str(addr) {
-                    Ok(IpAddr::V6(_)) => {}
-                    _ => errs.push(Error::invalid(&p, addr.clone(), "must be an IPv6 address")),
-                },
-                "FQDN" => {
-                    for msg in is_dns1123_subdomain(addr) {
-                        errs.push(Error::invalid(&p, addr.clone(), msg));
+                "IPv4" => {
+                    let ip_errs = is_valid_ip_for_legacy_field(&p, addr, &[]);
+                    if !ip_errs.is_empty() {
+                        errs.extend(ip_errs);
+                    } else {
+                        if !is_ipv4_string(addr) {
+                            errs.push(Error::invalid(
+                                &addr_path,
+                                addr.clone(),
+                                "must be an IPv4 address",
+                            ));
+                        }
+                        errs.extend(validate_endpoint_ip(addr, &p));
                     }
                 }
-                _ => {} // unknown type: addresses not validated (matches upstream)
+                "IPv6" => {
+                    let ip_errs = is_valid_ip(&p, addr);
+                    if !ip_errs.is_empty() {
+                        errs.extend(ip_errs);
+                    } else {
+                        if !is_ipv6_string(addr) {
+                            errs.push(Error::invalid(
+                                &addr_path,
+                                addr.clone(),
+                                "must be an IPv6 address",
+                            ));
+                        }
+                        errs.extend(validate_endpoint_ip(addr, &p));
+                    }
+                }
+                "FQDN" => errs.extend(is_fully_qualified_domain_name(&p, addr)),
+                _ => {}
             }
         }
 

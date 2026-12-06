@@ -412,6 +412,13 @@ struct Args {
     #[arg(long, default_value = "/etc/kubernetes/pki")]
     pki_dir: String,
 
+    /// Upstream `--horizontal-pod-autoscaler-tolerance`
+    /// (`cmd/kube-controller-manager/app/options/hpacontroller.go:41`, default
+    /// 0.1): the minimum change (from 1.0) in the desired-to-actual metrics
+    /// ratio for the HPA to consider scaling.
+    #[arg(long, default_value_t = 0.1)]
+    horizontal_pod_autoscaler_tolerance: f64,
+
     /// Skip api-server cert verification for the HPA metrics client. Defaults to
     /// true because the cluster ships a self-signed api-server cert.
     #[arg(long, default_value_t = true)]
@@ -557,6 +564,18 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
+    /// Upstream `--enable-leader-migration`
+    /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
+    /// Accepted, ignored: leader migration only matters for the in-tree to
+    /// cloud-controller-manager split, and kubernetes-rs has no in-tree cloud
+    /// providers, so there is nothing to migrate between.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    enable_leader_migration: Option<bool>,
+
+    /// Upstream `--leader-migration-config` (`options.go:53`). Accepted, ignored.
+    #[arg(long)]
+    leader_migration_config: Option<String>,
+
     /// Upstream `--use-service-account-credentials`
     /// (`cloud-provider/options/kubecloudshared.go:57`). Accepted, ignored.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -649,6 +668,14 @@ impl Args {
                 "--contention-profiling",
             ),
             (!self.controllers.is_empty(), "--controllers"),
+            (
+                self.enable_leader_migration == Some(true),
+                "--enable-leader-migration",
+            ),
+            (
+                self.leader_migration_config.is_some(),
+                "--leader-migration-config",
+            ),
             (
                 self.use_service_account_credentials.is_some(),
                 "--use-service-account-credentials",
@@ -754,17 +781,23 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `GET /metrics`, `/statusz` and `/flagz` over the secure port behind
-/// the authentication and authorization filters, as
+/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
+/// port behind the authentication and authorization filters, as
 /// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
 /// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
 /// Like upstream there is no insecure port, and a failure to set up secure
 /// serving is fatal.
+///
+/// `healthz` is the leader-election watchdog (when leader election is on);
+/// it is installed before the statusz handler, whose listed paths include
+/// `/healthz`. The watchdog is served before the elector exists and reports
+/// healthy until it is wired in (healthzadaptor.go:45-56).
 async fn serve_secure(
     args: &Args,
     gather: fn() -> String,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: Option<Arc<kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog>>,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -775,6 +808,16 @@ async fn serve_secure(
         "/metrics",
         axum::routing::get(move || async move { gather() }),
     );
+    // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
+    // mux, before `/metrics`, `/flagz` and `/statusz` are added. When no
+    // watchdog is supplied (leader election disabled) the handler installs
+    // the ping fallback, as upstream does with no checks.
+    let mut checks: Vec<Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>> = Vec::new();
+    if let Some(w) = healthz {
+        let w: Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker> = w;
+        checks.push(w);
+    }
+    let app = kubernetes_rs_middleware::healthz::install_handler(app, checks);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -785,11 +828,20 @@ async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here only `/metrics`).
+    // and the listed paths of the mux (here `/healthz`, `/metrics` and, with `ComponentFlagz`, `/flagz`).
+    //
+    // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
+    // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
+    let mut listed_paths = vec!["/healthz".to_string(), "/metrics".to_string()];
+    if kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+    ) {
+        listed_paths.push("/flagz".to_string());
+    }
     let app =
         kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
             kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(vec!["/metrics".to_string()])
+                .with_listed_paths(listed_paths)
         });
     component
         .serve(app)
@@ -812,11 +864,13 @@ async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
+    // API mode has no leader election; the /healthz ping fallback is served.
     serve_secure(
         &args,
         kubernetes_rs_controller_manager::controllers::gather_metrics,
         effective_version,
         flags,
+        None,
     )
     .await?;
 
@@ -1016,7 +1070,24 @@ async fn main() -> Result<()> {
         return run_api_mode(args, effective_version, flags).await;
     }
 
-    serve_secure(&args, controllers::gather_metrics, effective_version, flags).await?;
+    // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
+    // The secure port is served before the elector exists; the watchdog
+    // reports healthy until it is wired in (healthzadaptor.go:45-56).
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(
+            kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog::with_default_timeout(
+            ),
+        )
+    });
+
+    serve_secure(
+        &args,
+        controllers::gather_metrics,
+        effective_version,
+        flags,
+        healthz_watchdog.clone(),
+    )
+    .await?;
 
     info!(
         "Starting kubernetes-rs Controller Manager {}",
@@ -1044,6 +1115,7 @@ async fn main() -> Result<()> {
             info!("Connecting to etcd: {:?}", etcd_endpoints);
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: None,
             }
         }
     };
@@ -1099,6 +1171,13 @@ async fn main() -> Result<()> {
                 },
             },
         )?);
+
+        // Wire the watchdog to the elector (healthzadaptor.go:62-67): the
+        // secure port is already serving, so the check reads the elector at
+        // request time.
+        if let Some(watchdog) = healthz_watchdog.as_ref() {
+            watchdog.set_elector(elector.clone());
+        }
 
         // Start leader election in background (`go leaderElectAndRun`).
         let elector_clone = elector.clone();
@@ -1485,7 +1564,9 @@ async fn main() -> Result<()> {
             let controller = provisioner.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // klog.Fatalf / FlushAndExit(1): the supervisor restarts the process.
                     tracing::error!("CSI provisioner error: {}", e);
+                    std::process::exit(1);
                 }
             }
         });
@@ -1500,7 +1581,11 @@ async fn main() -> Result<()> {
             controllers::csi_attacher::CsiAttacher::new(
                 storage.clone(),
                 driver,
-                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                    .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT)
+                    .with_driver_name_timeout(
+                        kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
+                    ),
             )
             .with_default_fs_type(args.csi_default_fstype.clone())
             .with_reconcile_sync(std::time::Duration::from_secs(
@@ -1512,7 +1597,9 @@ async fn main() -> Result<()> {
             let controller = attacher.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // csi-attacher main.go: `klog.FlushAndExit(.., 1)`.
                     tracing::error!("CSI attacher error: {e}");
+                    std::process::exit(1);
                 }
             }
         });
@@ -1692,10 +1779,10 @@ async fn main() -> Result<()> {
         token: None,
         insecure_skip_tls_verify: args.metrics_insecure_skip_tls_verify,
     };
-    let hpa_controller = Arc::new(HorizontalPodAutoscalerController::with_config(
-        storage.clone(),
-        hpa_metrics_cfg,
-    ));
+    let hpa_controller = Arc::new(
+        HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)
+            .with_tolerance(args.horizontal_pod_autoscaler_tolerance),
+    );
     spawn_controller!("HPA controller", leader_elector, {
         let controller = hpa_controller.clone();
         async move {
@@ -2188,6 +2275,48 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod hpa_tolerance_flag_tests {
+    use super::*;
+
+    #[test]
+    fn hpa_tolerance_flag_defaults_to_upstream_and_parses() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.1);
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-tolerance=0.25",
+        ])
+        .unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.25);
+    }
+}
+
+#[cfg(test)]
+mod leader_migration_flag_tests {
+    use super::*;
+
+    /// options_test.go (leadermigration): the flags parse; they are reported
+    /// as ignored rather than rejected or silently dropped.
+    #[test]
+    fn leader_migration_flags_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--enable-leader-migration",
+            "--leader-migration-config=/etc/leader-migration.yaml",
+        ])
+        .unwrap();
+        assert_eq!(args.enable_leader_migration, Some(true));
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--enable-leader-migration", "--leader-migration-config"]
+        );
+        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
+            .unwrap();
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
 }
 
 #[cfg(test)]

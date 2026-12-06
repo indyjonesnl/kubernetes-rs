@@ -353,13 +353,25 @@ impl LabelSelector {
                 _ => None,
             };
             if let Some(msg) = count_error {
-                errs.push(Error::invalid(&values_path, values.to_vec(), msg));
+                // `LabelSelectorAsSelector` hands `NewRequirement`
+                // `append([]string(nil), expr.Values...)` (helpers.go:76), a
+                // nil slice when there are no values, which `field.Invalid`
+                // prints as `null`, not `[]`.
+                let bad: crate::validation::field::BadValue = if values.is_empty() {
+                    crate::validation::field::BadValue::Json(serde_json::Value::Null)
+                } else {
+                    values.to_vec().into()
+                };
+                errs.push(Error::invalid(&values_path, bad, msg));
             }
-            for value in values {
+            // `validateLabelValue(key, vals[i], valuePath.Index(i))`
+            // (labels/selector.go:221-224, :936-941) keys the path by the
+            // label: `values[0][a]`.
+            for (i, value) in values.iter().enumerate() {
                 let value_errs = is_valid_label_value(value);
                 if !value_errs.is_empty() {
                     errs.push(Error::invalid(
-                        &values_path.key(key),
+                        &values_path.index(i).key(key),
                         value.as_str(),
                         value_errs.join("; "),
                     ));

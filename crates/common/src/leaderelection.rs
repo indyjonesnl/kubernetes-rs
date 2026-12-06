@@ -10,7 +10,7 @@
 //!
 //! Not ported: coordinated leader election (`tryCoordinatedRenew`,
 //! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields),
-//! the watchdog health check, and metrics.
+//! and metrics.
 
 use crate::signal::ShutdownContext;
 use crate::{Error, Result};
@@ -169,6 +169,29 @@ impl LeaderElector {
     /// `GetLeader`: the last observed holder, empty when none was observed.
     pub fn get_leader(&self) -> String {
         self.observed.lock().unwrap().record.holder_identity.clone()
+    }
+
+    /// `Check` (leaderelection.go:506-521): ok unless we hold the lease and
+    /// the observed time is more than `max_tolerable_expired_lease` beyond the
+    /// lease duration. Used by the `HealthzAdaptor` watchdog.
+    pub fn check(&self, max_tolerable_expired_lease: Duration) -> std::result::Result<(), String> {
+        if !self.is_leader() {
+            // Currently not concerned with the case that we are hot standby.
+            return Ok(());
+        }
+        let observed = self.observed.lock().unwrap();
+        let elapsed = (self.clock)() - observed.time;
+        let allowed = chrono::Duration::from_std(self.config.lease_duration)
+            .expect("lease duration is within chrono's range")
+            + chrono::Duration::from_std(max_tolerable_expired_lease)
+                .expect("max tolerable expired lease is within chrono's range");
+        if elapsed > allowed {
+            return Err(format!(
+                "failed election to renew leadership on lease {}",
+                self.config.name
+            ));
+        }
+        Ok(())
     }
 
     /// `JitterUntil(f, RetryPeriod, JitterFactor, sliding=true, ctx.Done())`

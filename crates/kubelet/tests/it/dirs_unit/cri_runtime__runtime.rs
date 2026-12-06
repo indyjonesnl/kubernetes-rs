@@ -98,6 +98,31 @@ mod tests {
     }
 
     #[test]
+    fn resize_target_is_the_newest_running_instance_not_an_exited_one() {
+        let mk = |id: &str, state: v1::ContainerState, created_at: i64| v1::Container {
+            id: id.to_string(),
+            state: state as i32,
+            created_at,
+            ..Default::default()
+        };
+        // Same pod UID and container name after two restarts: an exited
+        // instance listed first must not be picked (kuberuntime
+        // doPodResizeAction resizes the runtime status' container ID).
+        let picked = select_resize_target(vec![
+            mk("old", v1::ContainerState::ContainerExited, 1),
+            mk("live", v1::ContainerState::ContainerRunning, 3),
+            mk("older-live", v1::ContainerState::ContainerRunning, 2),
+        ])
+        .expect("a running instance exists");
+        assert_eq!(picked.id, "live");
+
+        assert!(
+            select_resize_target(vec![mk("old", v1::ContainerState::ContainerExited, 1)]).is_none(),
+            "only exited instances: nothing to resize"
+        );
+    }
+
+    #[test]
     fn reserved_sandbox_id_parses_containerd_reserved_error() {
         // The exact shape containerd emits on a sandbox-name reservation
         // conflict (observed live in #1050).

@@ -21,18 +21,25 @@ pub struct DebugContainerOptions {
     pub pull_policy: String,
 }
 
-/// pflag `stringToString` value parsing (`flag.Set`/`readAsCSV`): each
-/// occurrence is one CSV record of `key=value` fields split on the first `=`;
-/// repeated occurrences merge and the last value of a key wins. Go map order
-/// is random, so the result is key-sorted for determinism.
+/// pflag `stringToString` `Set` (vendor/github.com/spf13/pflag/string_to_string.go),
+/// applied per flag occurrence: no `=` is an error, exactly one `=` keeps the
+/// WHOLE value (commas included, surrounding `"` trimmed), two or more are
+/// read as one CSV record. Each pair splits on the first `=`; repeated
+/// occurrences merge and the last value of a key wins. Go map order is random,
+/// so the result is key-sorted for determinism.
 pub fn parse_string_to_string(
     values: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut out = std::collections::BTreeMap::new();
     for v in values {
-        for field in read_as_csv(v)? {
-            let Some((k, val)) = field.split_once('=') else {
-                anyhow::bail!("{} must be formatted as key=value", field);
+        let pairs = match v.matches('=').count() {
+            0 => anyhow::bail!("{} must be formatted as key=value", v),
+            1 => vec![v.trim_matches('"').to_string()],
+            _ => read_csv_record(v)?,
+        };
+        for pair in pairs {
+            let Some((k, val)) = pair.split_once('=') else {
+                anyhow::bail!("{} must be formatted as key=value", pair);
             };
             out.insert(k.to_string(), val.to_string());
         }
@@ -40,33 +47,54 @@ pub fn parse_string_to_string(
     Ok(out)
 }
 
-/// `readAsCSV` (pflag/string_to_string.go): one CSV record, `"` quoting with
-/// `""` as an escaped quote. An empty string is no fields.
-fn read_as_csv(v: &str) -> Result<Vec<String>> {
-    if v.is_empty() {
-        return Ok(Vec::new());
+/// Go `csv.NewReader(..).Read()` with default options: the first non-empty
+/// record only (later lines are ignored); `"` quoting with `""` as an escaped
+/// quote; a bare quote in an unquoted field, text after a closing quote, or an
+/// unterminated quote is a parse error.
+fn read_csv_record(v: &str) -> Result<Vec<String>> {
+    let mut chars = v.chars().peekable();
+    // Skip empty lines before the record.
+    while matches!(chars.peek(), Some('\n' | '\r')) {
+        chars.next();
     }
     let mut fields = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = v.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, in_quotes) {
-            ('"', true) if chars.peek() == Some(&'"') => {
-                chars.next();
-                cur.push('"');
+    loop {
+        let mut cur = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        chars.next();
+                        cur.push('"');
+                    }
+                    Some('"') => break,
+                    Some(c) => cur.push(c),
+                    None => anyhow::bail!("parse error: extraneous or missing \" in quoted-field"),
+                }
             }
-            ('"', true) => in_quotes = false,
-            ('"', false) if cur.is_empty() => in_quotes = true,
-            ('"', false) => anyhow::bail!("parse error: bare \" in non-quoted field"),
-            (',', false) => fields.push(std::mem::take(&mut cur)),
-            _ => cur.push(c),
+            match chars.peek() {
+                None | Some(',' | '\n' | '\r') => {}
+                Some(_) => anyhow::bail!("parse error: extraneous or missing \" in quoted-field"),
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if matches!(c, ',' | '\n' | '\r') {
+                    break;
+                }
+                if c == '"' {
+                    anyhow::bail!("parse error: bare \" in non-quoted field");
+                }
+                cur.push(c);
+                chars.next();
+            }
+        }
+        fields.push(cur);
+        match chars.next() {
+            Some(',') => continue,
+            _ => break,
         }
     }
-    if in_quotes {
-        anyhow::bail!("parse error: extraneous or missing \" in quoted field");
-    }
-    fields.push(cur);
     Ok(fields)
 }
 
@@ -407,16 +435,45 @@ mod env_tty_tests {
     }
 
     #[test]
-    fn env_value_keeps_later_equals_and_quotes() {
-        let m = parse_string_to_string(&s(&["A=x=y,\"B=1,2\""])).unwrap();
-        assert_eq!(m["A"], "x=y");
+    fn env_single_equals_keeps_whole_value_with_commas() {
+        let m = parse_string_to_string(&s(&["MY_VALUE=hello,world"])).unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m["MY_VALUE"], "hello,world");
+    }
+
+    #[test]
+    fn env_single_equals_trims_surrounding_quotes() {
+        let m = parse_string_to_string(&s(&["\"A=b c\""])).unwrap();
+        assert_eq!(m["A"], "b c");
+    }
+
+    #[test]
+    fn env_no_equals_is_error() {
+        let e = parse_string_to_string(&s(&["ABC"])).unwrap_err();
+        assert_eq!(e.to_string(), "ABC must be formatted as key=value");
+    }
+
+    #[test]
+    fn env_csv_path_and_quoted_field_with_comma() {
+        let m = parse_string_to_string(&s(&["A=x=y,B=2"])).unwrap();
+        assert_eq!((m["A"].as_str(), m["B"].as_str()), ("x=y", "2"));
+        let m = parse_string_to_string(&s(&["A=1,\"B=1,2\",C=3"])).unwrap();
         assert_eq!(m["B"], "1,2");
+        assert_eq!(m["C"], "3");
+    }
+
+    #[test]
+    fn env_csv_bare_quote_is_error() {
+        let e = parse_string_to_string(&s(&["A=1,B=x\"y"])).unwrap_err();
+        assert!(e.to_string().contains("bare"), "{e}");
+        assert!(parse_string_to_string(&s(&["A=1,\"B=2\"x"])).is_err());
+        assert!(parse_string_to_string(&s(&["A=1,\"B=2"])).is_err());
     }
 
     #[test]
     fn env_malformed_is_error() {
-        let e = parse_string_to_string(&s(&["A=1,B"])).unwrap_err();
-        assert_eq!(e.to_string(), "B must be formatted as key=value");
+        let e = parse_string_to_string(&s(&["A=1,B=2,C"])).unwrap_err();
+        assert_eq!(e.to_string(), "C must be formatted as key=value");
     }
 
     #[test]

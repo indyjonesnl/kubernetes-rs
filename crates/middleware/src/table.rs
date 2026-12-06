@@ -852,13 +852,12 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     Some(cells)
 }
 
-/// Check if the request wants table format
+/// Whether the request negotiates a `Table`: the first acceptable Accept
+/// clause carries `as=Table` with the `meta.k8s.io` `v1`/`v1beta1` group
+/// version (`NegotiateMediaTypeOptions`, negotiate.go:249-275, and
+/// `AllowsMediaTypeTransform`, rest.go:128-157), see [`crate::accept`].
 pub fn wants_table(accept_header: Option<&str>) -> bool {
-    if let Some(accept) = accept_header {
-        accept.contains("as=Table") || accept.contains("application/json;as=Table")
-    } else {
-        false
-    }
+    accept_header.is_some_and(crate::accept::wants_table)
 }
 
 // Trait implementations for common resource types

@@ -1009,12 +1009,24 @@ mod tests {
             resource_version: None,
             field_path: None,
         };
+        // The recorder's name is `object.reason.uid` plus the isomorphic-event
+        // identity suffix (action, reportingController, reportingInstance), so
+        // look it up by the stable prefix (`getKey`, event_broadcaster.go).
         let name = Event::generate_name(&involved, "Scheduled");
-        let key = format!("/registry/events/default/{}", name);
+        let prefix = format!("/registry/events/default/{}", name);
         let ev: Event = storage
-            .get(&key)
+            .list::<Event>(&prefix)
             .await
-            .expect("Scheduled event must be stored at the recorder's stable key");
+            .expect("list events")
+            .into_iter()
+            .next()
+            .expect("Scheduled event must be stored under the recorder's stable name");
+        assert_eq!(ev.action.as_deref(), Some("Binding"));
+        assert_eq!(ev.reporting_component.as_deref(), Some("default-scheduler"));
+        assert!(ev
+            .reporting_instance
+            .as_deref()
+            .is_some_and(|i| i.starts_with("default-scheduler-")));
 
         assert_eq!(ev.reason, "Scheduled");
         assert!(matches!(ev.event_type, EventType::Normal));
@@ -1082,11 +1094,17 @@ mod tests {
                 resource_version: None,
                 field_path: None,
             };
-            let key = format!(
+            let prefix = format!(
                 "/registry/events/default/{}",
                 Event::generate_name(&involved, "Scheduled")
             );
-            let ev: Event = storage.get(&key).await.unwrap();
+            let ev: Event = storage
+                .list::<Event>(&prefix)
+                .await
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("no Scheduled event for {name}"));
             assert_eq!(ev.source.component, comp, "{name}");
         }
     }

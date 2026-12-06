@@ -79,6 +79,42 @@ impl RhinoStorage<SqliteBackend> {
     }
 }
 
+#[cfg(feature = "sqlite")]
+impl RhinoStorage<crate::transform::TransformingBackend<SqliteBackend>> {
+    /// [`RhinoStorage::<SqliteBackend>::new`] with the value-transformer layer
+    /// (a pass-through until [`TransformerHandle::set`] installs transformers).
+    pub async fn new(db_path: &str) -> Result<Self> {
+        Self::with_transformers(db_path, crate::transform::TransformerHandle::default()).await
+    }
+
+    /// SQLite storage whose values pass through `handle`'s transformers
+    /// (encryption at rest).
+    pub async fn with_transformers(
+        db_path: &str,
+        handle: crate::transform::TransformerHandle,
+    ) -> Result<Self> {
+        let config = SqliteConfig {
+            dsn: db_path.to_string(),
+            compact_interval: Duration::from_secs(300),
+            ..Default::default()
+        };
+        let backend = SqliteBackend::new(config)
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to create SQLite backend: {}", e)))?;
+        let backend = crate::transform::TransformingBackend::new(backend, handle);
+        backend
+            .start()
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to start SQLite backend: {}", e)))?;
+        info!("RhinoStorage (SQLite) initialized at {}", db_path);
+        Ok(Self {
+            backend: Arc::new(backend),
+            bus: None,
+            sizes: Default::default(),
+        })
+    }
+}
+
 #[cfg(feature = "redis")]
 impl RhinoStorage<RedisBackend> {
     /// Create a new RhinoStorage backed by Redis.
@@ -100,6 +136,40 @@ impl RhinoStorage<RedisBackend> {
 
         info!("RhinoStorage (Redis) initialized at {}", redis_url);
 
+        Ok(Self {
+            backend: Arc::new(backend),
+            bus: None,
+            sizes: Default::default(),
+        })
+    }
+}
+
+#[cfg(feature = "redis")]
+impl RhinoStorage<crate::transform::TransformingBackend<RedisBackend>> {
+    /// Redis storage with the value-transformer layer (see the SQLite twin).
+    pub async fn new_redis(redis_url: &str) -> Result<Self> {
+        Self::new_redis_with_transformers(redis_url, crate::transform::TransformerHandle::default())
+            .await
+    }
+
+    pub async fn new_redis_with_transformers(
+        redis_url: &str,
+        handle: crate::transform::TransformerHandle,
+    ) -> Result<Self> {
+        let config = RedisConfig {
+            dsn: redis_url.to_string(),
+            compact_interval: Duration::from_secs(300),
+            ..Default::default()
+        };
+        let backend = RedisBackend::new(config)
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to create Redis backend: {}", e)))?;
+        let backend = crate::transform::TransformingBackend::new(backend, handle);
+        backend
+            .start()
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to start Redis backend: {}", e)))?;
+        info!("RhinoStorage (Redis) initialized at {}", redis_url);
         Ok(Self {
             backend: Arc::new(backend),
             bus: None,

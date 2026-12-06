@@ -6,8 +6,14 @@
 //! where `err` is the `*syntax.Error` from `regexp.Compile`. Its text is
 //! `"error parsing regexp: " + code + ": `" + expr + "`"`
 //! (`regexp/syntax/parse.go`, `func (e *Error) Error()`), so this module ports
-//! the parser's error paths, codes and `expr` slices from Go 1.25.9
-//! (`../kubernetes/.go-version`).
+//! the parser's error paths, codes and `expr` slices. Upstream 1.35 builds
+//! with Go 1.26.x (`../kubernetes/.go-version` reads 1.26.8, the version
+//! checked locally; a patch release does not change `unicode/tables.go`, its
+//! Unicode version being fixed per minor); the port was first written
+//! against Go 1.25.9 and re-checked against go1.26.8: `regexp/syntax/parse.go`,
+//! `perl_groups.go`, `doc.go` and `unicode/tables.go` (Unicode 15.0.0, the
+//! source of `UNICODE_NAMES`) are byte-identical between the two tags, so
+//! the parse errors and the accepted property/script names are the same.
 //!
 //! Ported: `parse`, `parseRepeat`, `parseInt`, `parsePerlFlags`,
 //! `parseClass`, `parseNamedClass`, `parseUnicodeClass` (with
@@ -332,7 +338,7 @@ const POSIX_CLASSES: [&str; 14] = [
 
 /// `canonicalName` (parse.go): a leading uppercase letter, then lowercase
 /// letters, with `_`, `-` and space removed.
-fn canonical_name(name: &str) -> Vec<u8> {
+pub(crate) fn canonical_name(name: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
     let mut first = true;
     for &c in name.as_bytes() {

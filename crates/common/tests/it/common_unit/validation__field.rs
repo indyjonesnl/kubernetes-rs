@@ -100,6 +100,37 @@ mod tests {
         );
     }
 
+    /// `field.TooLong` (apimachinery `field/errors.go:259-271`): "byte" for a
+    /// limit of exactly one.
+    #[test]
+    fn too_long_is_singular_for_a_limit_of_one() {
+        let p = Path::new("metadata").child("name");
+        assert_eq!(
+            Error::too_long(&p, 1).to_string(),
+            "metadata.name: Too long: may not be more than 1 byte"
+        );
+        assert_eq!(
+            Error::too_long(&p, 63).to_string(),
+            "metadata.name: Too long: may not be more than 63 bytes"
+        );
+        assert_eq!(
+            Error::too_long(&p, 0).to_string(),
+            "metadata.name: Too long: may not be more than 0 bytes"
+        );
+    }
+
+    /// `field.NotSupported` quotes each valid value with `strconv.Quote`
+    /// (`errors.go:240`), not with `"{}"`.
+    #[test]
+    fn not_supported_quotes_values_like_strconv_quote() {
+        let p = Path::new("spec").child("mode");
+        let e = Error::not_supported(&p, "x", &["a\"b", "tab\there", "back\\slash", "nl\n"]);
+        assert_eq!(
+            e.to_string(),
+            "spec.mode: Unsupported value: \"x\": supported values: \"a\\\"b\", \"tab\\there\", \"back\\\\slash\", \"nl\\n\""
+        );
+    }
+
     #[test]
     fn invalid_int_no_quotes() {
         let p = Path::new("status")

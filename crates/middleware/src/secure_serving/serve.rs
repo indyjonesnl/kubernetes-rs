@@ -795,6 +795,11 @@ async fn serve_connection(
         inner: handler,
         close: close.clone(),
     };
+    // `http.Request.RemoteAddr`: handlers read the peer as `ConnectInfo`.
+    let Ok(peer) = tcp.peer_addr() else {
+        return; // the peer is already gone
+    };
+    let service = Extension(axum::extract::ConnectInfo(peer)).layer(service);
     // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
     // destination IP for the certificate resolver during the handshake.
     let handshake = acceptor.accept(tcp, service);
@@ -866,7 +871,7 @@ fn is_temporary_accept_error(e: &io::Error) -> bool {
 /// them), so the error triggers a hard shutdown and a join, which keeps the
 /// server task bounded instead of leaving a broken listener's connections
 /// ownerless.
-async fn accept_loop(
+pub async fn accept_loop(
     listener: tokio::net::TcpListener,
     handler: Router,
     acceptor: PeerCertAcceptor,

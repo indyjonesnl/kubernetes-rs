@@ -94,6 +94,34 @@ struct Args {
     )]
     etcd_compaction_interval: std::time::Duration,
 
+    /// `--etcd-healthcheck-timeout` (server/options/etcd.go:202): the timeout
+    /// of the `etcd` check on `/healthz` and `/livez`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_healthcheck_timeout: std::time::Duration,
+
+    /// `--etcd-readycheck-timeout` (server/options/etcd.go:205): the timeout
+    /// of the `etcd-readiness` check on `/readyz`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_readycheck_timeout: std::time::Duration,
+
     /// Log level
     #[arg(long, default_value = "info")]
     log_level: String,
@@ -635,12 +663,20 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    // pflag prints `Flag --x has been deprecated, <msg>` to stderr at parse time.
+    for msg in args.upstream.deprecation_notices() {
+        eprintln!("{msg}");
+    }
     args.upstream.validate()?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.
     if let Some(policy) = args.upstream.tls_policy().map_err(|e| anyhow::anyhow!(e))? {
         kubernetes_rs_common::tls::set_serving_tls_policy(policy);
     }
+    // `--disable-http2-serving` (serving.go:168): `h2` leaves the ALPN list.
+    kubernetes_rs_common::tls::set_disable_http2_serving(
+        args.upstream.disable_http2_serving == Some(true),
+    );
     args.bind_address =
         upstream_flags::resolve_bind_address(&args.bind_address, args.upstream.secure_port)?;
     // Upstream serves TLS whenever a serving cert/key is configured.
@@ -655,6 +691,9 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    args.upstream.apply_watch_cache()?;
+    // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
+    args.upstream.apply_allow_privileged();
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,
@@ -680,6 +719,15 @@ async fn main() -> Result<()> {
         ));
     }
 
+    // `--token-auth-file` (authenticator/config.go:134
+    // `newAuthenticatorFromTokenFile`): a bad file stops startup.
+    if let Some(path) = &args.upstream.token_auth_file {
+        let a = kubernetes_rs_middleware::tokenfile::TokenFileAuthenticator::from_csv_path(path)
+            .map_err(|e| anyhow::anyhow!("--token-auth-file: {e}"))?;
+        info!("Loaded {} static tokens from {path}", a.len());
+        kubernetes_rs_middleware::set_token_file_authenticator(std::sync::Arc::new(a));
+    }
+
     for msg in args.upstream.ignored_flags() {
         warn!("{msg}");
     }
@@ -696,6 +744,25 @@ async fn main() -> Result<()> {
         kubernetes_rs_streamproxy::kubelet_ca_roots()
             .map_err(|e| anyhow::anyhow!("--kubelet-certificate-authority: {e}"))?;
     }
+
+    // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    // the kubelet client identity the proxy transport presents to the kubelet.
+    // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
+    // whether or not the flags are set, and fails on an unreadable or invalid
+    // CA or unreadable credential file (`transport.New` error), but not on a
+    // readable malformed pair, which fails per connection (the cert loader is
+    // deferred). So apply the flags, then run the startup half of the transport
+    // build (flags, env, default files; absent default files stay optional).
+    args.upstream
+        .apply_kubelet_client_paths()
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
+    kubernetes_rs_streamproxy::check_kubelet_transport_startup()
+        .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
+
+    // `--max-connection-bytes-per-sec` -> `capabilities.Initialize`
+    // (pkg/capabilities/capabilities.go:33), read by the throttled upgrade-aware
+    // proxy (pod exec/attach/portforward).
+    kubernetes_rs_streamproxy::set_max_bytes_per_sec(args.upstream.max_connection_bytes_per_sec);
 
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
@@ -771,6 +838,14 @@ async fn main() -> Result<()> {
         #[cfg(feature = "sqlite")]
         "sqlite" => {
             info!("Using SQLite storage backend at: {}", args.data_dir);
+            if args.upstream.etcd_cafile.is_some()
+                || args.upstream.etcd_certfile.is_some()
+                || args.upstream.etcd_keyfile.is_some()
+            {
+                warn!(
+                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are ignored with --storage-backend=sqlite"
+                );
+            }
             StorageConfig::Sqlite {
                 path: args.data_dir.clone(),
             }
@@ -782,15 +857,34 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd: {:?}", etcd_endpoints);
+            // `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile`
+            // (etcd.go:177-183): load and validate the client TLS config once
+            // at startup; a failure stops the server here, before serving.
+            let etcd_tls = args.upstream.etcd_tls()?;
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: etcd_tls,
             }
         }
     };
+    // `--encryption-provider-config` (LoadEncryptionConfig,
+    // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    let transformers = match &args.upstream.encryption_provider_config {
+        Some(path) => {
+            let set = kubernetes_rs_api_server::encryption_config::load_encryption_config(path)
+                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+            info!("Encryption at rest configured from {path}");
+            Some(kubernetes_rs_storage::transform::TransformerHandle::new(
+                Arc::new(set),
+            ))
+        }
+        None => None,
+    };
     let storage = Arc::new(
-        StorageBackend::new_with_etcd_compaction_interval(
+        StorageBackend::new_with_options(
             storage_config,
             args.etcd_compaction_interval,
+            transformers,
         )
         .await?,
     );
@@ -1012,8 +1106,13 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
+            .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
+            .with_profiling_enabled(args.upstream.profiling_enabled())
+            .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
             .with_prometheus_client(prometheus_client)
-            .with_anonymous_enabled(args.upstream.anonymous_enabled()),
+            .with_anonymous_enabled(args.upstream.anonymous_enabled())
+            .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
+            .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their
@@ -1024,6 +1123,41 @@ async fn main() -> Result<()> {
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     let app = router::build_router(state, console_path.as_deref());
+    // server/config.go:1075:
+    //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
+    // mounts WithProbabilisticGoaway. The filter marks the response; the
+    // connection is closed by `accept_loop`'s per-connection GOAWAY
+    // (`CloseOnResponse`), so the TLS listener below is served by it then.
+    let goaway_chance = args
+        .upstream
+        .goaway_chance
+        .filter(|c| *c > 0.0 && args.tls && args.upstream.disable_http2_serving != Some(true));
+    let app = match goaway_chance {
+        Some(chance) => {
+            kubernetes_rs_middleware::secure_serving::filters::with_probabilistic_goaway(
+                app, chance,
+            )
+        }
+        None => app,
+    };
+
+    // `--debug-socket-path`: serve the unprotected /debug/pprof and /debug/flags
+    // routes on an unauthenticated unix socket (installAPI, config.go:1111-1116;
+    // genericapiserver.go:534-537). Errors are logged and the socket simply stops
+    // serving -- the main server keeps running, as upstream does.
+    if let Some(socket_path) = args.upstream.debug_socket_path.clone() {
+        let app = kubernetes_rs_api_server::debug_socket::build_debug_socket_router(matches!(
+            args.upstream.contention_profiling,
+            Some(true)
+        ));
+        tokio::spawn(async move {
+            if let Err(e) =
+                kubernetes_rs_api_server::debug_socket::run_debug_socket(&socket_path, app).await
+            {
+                warn!("debug socket: {e:#}");
+            }
+        });
+    }
 
     // Start server (with or without TLS)
     if args.tls {
@@ -1070,38 +1204,42 @@ async fn main() -> Result<()> {
         info!("HTTPS server listening on {}", args.bind_address);
         let addr = args.bind_address.parse()?;
 
-        // Configure HTTP/2 settings to match K8s API server.
-        // K8s sets these in secure_serving.go:175-199:
-        //   MaxConcurrentStreams = 100
-        //   MaxUploadBufferPerStream = 256KB
-        //   IdleTimeout = 90s
-        //
-        // Hyper defaults (64KB window, 200 streams) cause watch stream
-        // stalls with many concurrent watches — the flow control windows
-        // fill up and events can't be delivered, causing client-go's
-        // "Watch failed: context canceled" errors.
-        //
+        // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
         // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
-        // serving-only) in sync — the Server type differs by acceptor, so the
-        // tuning can't be hoisted into a plain fn without naming both types.
+        // serving-only) in sync.
         macro_rules! apply_http2_tuning {
             ($server:expr) => {{
-                let builder = $server.http_builder();
-                // Set timer first — required for HTTP/2 keepalive to function
-                builder
-                    .http2()
-                    .timer(hyper_util::rt::TokioTimer::new())
-                    .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
-                    .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
-                    .max_concurrent_streams(1000) // High limit — watch timeout (2min) handles stream recycling
-                    // HTTP/2 PING keepalive: send PING frames to keep connections alive.
-                    // Without this, network intermediaries (Podman Machine virtio-net,
-                    // Docker Desktop proxy) may close idle TCP connections, killing
-                    // watch streams with "context canceled".
-                    // K8s Go server uses net.KeepAlive = 3 minutes on the TCP listener.
-                    .keep_alive_interval(std::time::Duration::from_secs(30))
-                    .keep_alive_timeout(std::time::Duration::from_secs(20));
+                tune_http2($server.http_builder());
             }};
+        }
+
+        if goaway_chance.is_some() {
+            // Per-connection GOAWAY needs the hyper connection, which
+            // `axum_server` does not expose: serve with the shared accept loop
+            // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
+            let acceptor = match mtls {
+                Some((acceptor, ca_reload)) => {
+                    // The CA/cert reload tasks must outlive the server.
+                    std::mem::forget(ca_reload);
+                    acceptor
+                }
+                None => kubernetes_rs_api_server::peer_cert_acceptor::PeerCertAcceptor::new(
+                    plain_config.expect("set when no client CA"),
+                ),
+            };
+            let mut builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            tune_http2(&mut builder);
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            kubernetes_rs_middleware::secure_serving::serve::accept_loop(
+                listener,
+                app,
+                acceptor,
+                builder,
+                kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new(),
+            )
+            .await?;
+            return Ok(());
         }
 
         if let Some((acceptor, _ca_reload)) = mtls {
@@ -1126,6 +1264,30 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// HTTP/2 settings matching K8s secure_serving.go:175-199: MaxConcurrentStreams
+/// 100 / MaxUploadBufferPerStream 256KB / IdleTimeout 90s upstream.
+///
+/// Hyper defaults (64KB window, 200 streams) cause watch stream stalls with many
+/// concurrent watches: the flow control windows fill up and events can't be
+/// delivered, causing client-go's "Watch failed: context canceled" errors.
+fn tune_http2(
+    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+) {
+    // Set timer first: required for HTTP/2 keepalive to function.
+    builder
+        .http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
+        .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
+        .max_concurrent_streams(1000) // watch timeout (2min) handles stream recycling
+        // HTTP/2 PING keepalive: network intermediaries (Podman Machine
+        // virtio-net, Docker Desktop proxy) may close idle TCP connections,
+        // killing watch streams with "context canceled". K8s Go server uses
+        // net.KeepAlive = 3 minutes on the TCP listener.
+        .keep_alive_interval(std::time::Duration::from_secs(30))
+        .keep_alive_timeout(std::time::Duration::from_secs(20));
 }
 
 #[cfg(test)]
@@ -1153,6 +1315,33 @@ mod tests {
         );
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=-1s"]).is_err());
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=abc"]).is_err());
+    }
+
+    /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
+    /// (server/options/etcd.go:202-206): Go durations defaulting to 2s.
+    #[test]
+    fn etcd_check_timeout_flags() {
+        let parse = |extra: &[&str]| {
+            let mut a = vec!["api-server"];
+            a.extend_from_slice(extra);
+            Args::try_parse_from(a).unwrap()
+        };
+        let a = parse(&[]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(2));
+        let a = parse(&[
+            "--etcd-healthcheck-timeout=500ms",
+            "--etcd-readycheck-timeout=5s",
+        ]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(5));
+        assert!(Args::try_parse_from(["api-server", "--etcd-readycheck-timeout=-1s"]).is_err());
     }
 
     /// `--feature-gates` must parse and be applicable (upstream

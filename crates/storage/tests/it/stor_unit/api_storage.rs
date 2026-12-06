@@ -928,6 +928,36 @@ mod tests {
         assert!(storage.current_revision().await.is_err());
     }
 
+    /// The default probe would resolve `/registry/health` as a resource type;
+    /// `ApiStorage` checks the api-server connection with the one-item list.
+    #[tokio::test]
+    async fn readiness_check_asks_the_api_server_not_a_health_resource() {
+        let (base, seen) = spawn_fixed_server(
+            "200 OK",
+            r#"{"apiVersion":"v1","kind":"NamespaceList","metadata":{"resourceVersion":"7"},"items":[]}"#,
+        )
+        .await;
+        let storage = ApiStorage::new(Arc::new(ApiClient::new(&base, true, None).unwrap()));
+        storage.readiness_check().await.unwrap();
+        let seen = seen.lock().await.clone();
+        assert!(
+            seen.iter().all(|l| !l.contains("health")),
+            "no health resource lookup: {seen:?}"
+        );
+        assert!(
+            seen[0].starts_with("GET /api/v1/namespaces?limit=1 "),
+            "{seen:?}"
+        );
+
+        let (base, _) = spawn_fixed_server("500 Internal Server Error", "{}").await;
+        let storage = ApiStorage::new(Arc::new(ApiClient::new(&base, true, None).unwrap()));
+        let err = storage.readiness_check().await.unwrap_err().to_string();
+        assert!(
+            err.contains("error getting data from the api-server"),
+            "{err}"
+        );
+    }
+
     /// `is_revision_compacted` was a constant false. An `Expired` 410 for the
     /// exact revision means compacted (`isExpiredError`, `reflector.go:1051`).
     #[tokio::test]

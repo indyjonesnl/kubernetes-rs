@@ -34,6 +34,23 @@ pub mod v1 {
     tonic::include_proto!("runtime.v1");
 }
 
+/// `AuthConfig` fields marked `[debug_redact = true]` upstream (api.proto:1624-1631).
+/// prost cannot honour that option, so `Debug` is written by hand (build.rs skips
+/// the derive): a `{:?}` or tracing field of a `PullImageRequest` must not leak
+/// registry credentials.
+impl std::fmt::Debug for v1::AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("auth", &"[REDACTED]")
+            .field("server_address", &self.server_address)
+            .field("identity_token", &"[REDACTED]")
+            .field("registry_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 use v1::image_service_client::ImageServiceClient;
 use v1::runtime_service_client::RuntimeServiceClient;
 
@@ -114,6 +131,17 @@ pub fn exec_sync_timeout(timeout: Duration, exec_secs: i64) -> Option<Duration> 
     }
 }
 
+/// gRPC max receive message size, 16 MiB. Port of `maxMsgSize` in
+/// staging/src/k8s.io/cri-client/pkg/utils.go:25-27, applied as
+/// `grpc.MaxCallRecvMsgSize(maxMsgSize)` in remote_runtime.go:98 and
+/// remote_image.go:66 (tonic's default decode limit is 4 MiB).
+pub const MAX_MSG_SIZE: usize = 1024 * 1024 * 16;
+
+/// `minConnectionTimeout` (cri-client remote_runtime.go:62). With cri-client's
+/// backoff (100ms..3s) below it, grpc-go's per-attempt dial deadline
+/// `max(MinConnectTimeout, backoffFor)` (clientconn.go:1257-1272) is always 5s.
+pub const MIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Attach the per-request deadline as a gRPC deadline (`grpc-timeout` header),
 /// the tonic equivalent of Go's `context.WithTimeout` on the call context; the
 /// tonic channel enforces it client-side and the runtime sees it too.
@@ -154,7 +182,21 @@ impl CriClient {
 
         // The URI is a placeholder required by Endpoint; the connector below
         // ignores its authority and always dials the fixed socket path.
-        let endpoint = Endpoint::try_from("http://[::]:50051").map_err(CriError::Endpoint)?;
+        // `minConnectionTimeout` (cri-client remote_runtime.go:59-62,108-118,
+        // `connParams.MinConnectTimeout`): a dial attempt is abandoned after 5s.
+        // grpc-go's `Backoff.BaseDelay`/`MaxDelay` (100ms/3s) also pace the
+        // redial schedule between failed attempts; tonic has no counterpart (a
+        // lazy channel redials when the next RPC drives it), so that part of
+        // the reconnect behaviour is a known parity gap, not an equivalent.
+        //
+        // Scope of the guarantee: tonic applies `connect_timeout` to the
+        // connector (the unix-socket dial), whereas grpc-go's deadline spans
+        // the whole transport attempt including the HTTP/2 handshake. A
+        // runtime that accepts the socket but never completes the handshake
+        // is therefore not bounded by this timeout (known parity gap).
+        let endpoint = Endpoint::try_from("http://[::]:50051")
+            .map_err(CriError::Endpoint)?
+            .connect_timeout(MIN_CONNECTION_TIMEOUT);
 
         // Lazy connection: like bollard's `Docker` handle, the socket is dialed
         // on the first RPC, not here — so the kubelet can construct the runtime
@@ -169,8 +211,9 @@ impl CriClient {
         }));
 
         Ok(Self {
-            runtime: RuntimeServiceClient::new(channel.clone()),
-            image: ImageServiceClient::new(channel),
+            runtime: RuntimeServiceClient::new(channel.clone())
+                .max_decoding_message_size(MAX_MSG_SIZE),
+            image: ImageServiceClient::new(channel).max_decoding_message_size(MAX_MSG_SIZE),
             socket,
             timeout: DEFAULT_RUNTIME_REQUEST_TIMEOUT,
         })
@@ -211,7 +254,51 @@ impl CriClient {
                 rpc: "Version",
                 source: Box::new(source),
             })?;
+        let response = response.into_inner();
+        verify_version(&response)?;
+        Ok(response)
+    }
+
+    /// `RuntimeConfig` (cri-client remote_runtime.go:921-935): the runtime's
+    /// global configuration, e.g. its cgroup driver.
+    pub async fn runtime_config(&mut self) -> Result<v1::RuntimeConfigResponse> {
+        let response = self
+            .runtime
+            .runtime_config(with_deadline(
+                v1::RuntimeConfigRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "RuntimeConfig",
+                source: Box::new(source),
+            })?;
         Ok(response.into_inner())
+    }
+
+    /// Port of `getCgroupDriverFromCRI` (cmd/kubelet/app/server.go:1371-1417):
+    /// ask the runtime for its cgroup driver, retrying 3 times with a 2s sleep
+    /// on transient errors. `Ok(None)` means the kubelet config's `cgroupDriver`
+    /// stays in force (runtime lacks `RuntimeConfig`, or reports no Linux
+    /// config); an unknown driver is an error.
+    pub async fn cgroup_driver_from_cri(&mut self) -> Result<Option<CgroupDriverName>> {
+        let mut last_err = None;
+        for _ in 0..3 {
+            match self.runtime_config().await {
+                Ok(cfg) => return cgroup_driver_from_config(&cfg),
+                Err(CriError::Rpc { source, .. })
+                    if source.code() == tonic::Code::Unimplemented =>
+                {
+                    // CRI implementation doesn't support RuntimeConfig: fall back.
+                    return Ok(None);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        Err(last_err.expect("loop ran"))
     }
 
     // ---- Image lifecycle (ImageService) ------------------------------------
@@ -256,6 +343,7 @@ impl CriClient {
         auth: Option<v1::AuthConfig>,
         sandbox_config: Option<v1::PodSandboxConfig>,
     ) -> Result<String> {
+        let image_name = spec.image.clone();
         let request = v1::PullImageRequest {
             image: Some(spec),
             auth,
@@ -269,7 +357,14 @@ impl CriClient {
                 rpc: "PullImage",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().image_ref)
+        let image_ref = resp.into_inner().image_ref;
+        if image_ref.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "imageRef of image {:?} is not set",
+                image_name
+            )));
+        }
+        Ok(image_ref)
     }
 
     /// Look up an image's status; `None` if the runtime does not have it.
@@ -294,6 +389,7 @@ impl CriClient {
         spec: v1::ImageSpec,
         verbose: bool,
     ) -> Result<Option<v1::Image>> {
+        let image_name = spec.image.clone();
         let request = v1::ImageStatusRequest {
             image: Some(spec),
             verbose,
@@ -306,7 +402,17 @@ impl CriClient {
                 rpc: "ImageStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().image)
+        let image = resp.into_inner().image;
+        // remote_image.go:174-181
+        if image
+            .as_ref()
+            .is_some_and(|i| i.id.is_empty() || i.size == 0)
+        {
+            return Err(CriError::Invalid(format!(
+                "Id or size of image {image_name:?} is not set"
+            )));
+        }
+        Ok(image)
     }
 
     /// List every image the runtime holds (`ListImages` with no filter, as
@@ -367,6 +473,7 @@ impl CriClient {
         config: v1::PodSandboxConfig,
         runtime_handler: &str,
     ) -> Result<String> {
+        let metadata = config.metadata.clone();
         let request = v1::RunPodSandboxRequest {
             config: Some(config),
             runtime_handler: runtime_handler.to_string(),
@@ -379,7 +486,14 @@ impl CriClient {
                 rpc: "RunPodSandbox",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().pod_sandbox_id)
+        let id = resp.into_inner().pod_sandbox_id;
+        if id.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "PodSandboxId is not set for sandbox {:?}",
+                metadata
+            )));
+        }
+        Ok(id)
     }
 
     /// Stop a running pod sandbox (idempotent on the runtime side).
@@ -430,7 +544,11 @@ impl CriClient {
                 rpc: "PodSandboxStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner())
+        let resp = resp.into_inner();
+        if let Some(status) = &resp.status {
+            verify_sandbox_status(status)?;
+        }
+        Ok(resp)
     }
 
     // ---- Container lifecycle (RuntimeService) ------------------------------
@@ -443,6 +561,7 @@ impl CriClient {
         config: v1::ContainerConfig,
         sandbox_config: v1::PodSandboxConfig,
     ) -> Result<String> {
+        let metadata = config.metadata.clone();
         let request = v1::CreateContainerRequest {
             pod_sandbox_id: pod_sandbox_id.to_string(),
             config: Some(config),
@@ -456,7 +575,14 @@ impl CriClient {
                 rpc: "CreateContainer",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().container_id)
+        let id = resp.into_inner().container_id;
+        if id.is_empty() {
+            return Err(CriError::Invalid(format!(
+                "ContainerId is not set for container {:?}",
+                metadata
+            )));
+        }
+        Ok(id)
     }
 
     /// Start a previously-created container.
@@ -549,7 +675,11 @@ impl CriClient {
                 rpc: "ContainerStatus",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner())
+        let resp = resp.into_inner();
+        if let Some(status) = &resp.status {
+            verify_container_status(status)?;
+        }
+        Ok(resp)
     }
 
     /// `ReopenContainerLog` (`remote_runtime.go`): ask the runtime to reopen
@@ -617,6 +747,22 @@ impl CriClient {
                 source: Box::new(source),
             })?;
         Ok(resp.into_inner())
+    }
+
+    /// `UpdateRuntimeConfig` (cri-client remote_runtime.go:650-667): the only
+    /// supported payload is the node's pod CIDR, proxied to the network plugin.
+    pub async fn update_runtime_config(&mut self, config: v1::RuntimeConfig) -> Result<()> {
+        let request = v1::UpdateRuntimeConfigRequest {
+            runtime_config: Some(config),
+        };
+        self.runtime
+            .update_runtime_config(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "UpdateRuntimeConfig",
+                source: Box::new(source),
+            })?;
+        Ok(())
     }
 
     // ---- Stats (eviction / metrics) ----------------------------------------
@@ -735,7 +881,7 @@ impl CriClient {
                 rpc: "Exec",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
     }
 
     /// Prepare a streaming `attach` session, returning its URL.
@@ -748,7 +894,91 @@ impl CriClient {
                 rpc: "Attach",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
+    }
+
+    /// `PodSandboxStats` (cri-client remote_runtime.go:749-775).
+    pub async fn pod_sandbox_stats(
+        &mut self,
+        pod_sandbox_id: &str,
+    ) -> Result<Option<v1::PodSandboxStats>> {
+        let request = v1::PodSandboxStatsRequest {
+            pod_sandbox_id: pod_sandbox_id.to_string(),
+        };
+        let resp = self
+            .runtime
+            .pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "PodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `ListPodSandboxStats` (remote_runtime.go:777-795).
+    pub async fn list_pod_sandbox_stats(
+        &mut self,
+        filter: Option<v1::PodSandboxStatsFilter>,
+    ) -> Result<Vec<v1::PodSandboxStats>> {
+        let request = v1::ListPodSandboxStatsRequest { filter };
+        let resp = self
+            .runtime
+            .list_pod_sandbox_stats(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxStats",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().stats)
+    }
+
+    /// `UpdatePodSandboxResources` (remote_runtime.go:625-648).
+    pub async fn update_pod_sandbox_resources(
+        &mut self,
+        request: v1::UpdatePodSandboxResourcesRequest,
+    ) -> Result<v1::UpdatePodSandboxResourcesResponse> {
+        let resp = self
+            .runtime
+            .update_pod_sandbox_resources(with_deadline(request, Some(self.timeout)))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "UpdatePodSandboxResources",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner())
+    }
+
+    /// `ListMetricDescriptors` (remote_runtime.go:~730), under `r.timeout`.
+    pub async fn list_metric_descriptors(&mut self) -> Result<Vec<v1::MetricDescriptor>> {
+        let resp = self
+            .runtime
+            .list_metric_descriptors(with_deadline(
+                v1::ListMetricDescriptorsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListMetricDescriptors",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().descriptors)
+    }
+
+    /// `ListPodSandboxMetrics` (remote_runtime.go:~905), under `r.timeout`.
+    pub async fn list_pod_sandbox_metrics(&mut self) -> Result<Vec<v1::PodSandboxMetrics>> {
+        let resp = self
+            .runtime
+            .list_pod_sandbox_metrics(with_deadline(
+                v1::ListPodSandboxMetricsRequest {},
+                Some(self.timeout),
+            ))
+            .await
+            .map_err(|source| CriError::Rpc {
+                rpc: "ListPodSandboxMetrics",
+                source: Box::new(source),
+            })?;
+        Ok(resp.into_inner().pod_metrics)
     }
 
     /// Prepare a `port-forward` session to a sandbox, returning its URL.
@@ -765,8 +995,120 @@ impl CriClient {
                 rpc: "PortForward",
                 source: Box::new(source),
             })?;
-        Ok(resp.into_inner().url)
+        verify_url(resp.into_inner().url)
     }
+}
+
+/// The kubelet `cgroupDriver` values a runtime can report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupDriverName {
+    Systemd,
+    Cgroupfs,
+}
+
+impl CgroupDriverName {
+    /// The `KubeletConfiguration.cgroupDriver` string.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Systemd => "systemd",
+            Self::Cgroupfs => "cgroupfs",
+        }
+    }
+}
+
+/// The mapping half of `getCgroupDriverFromCRI` (server.go:1396-1416).
+pub fn cgroup_driver_from_config(
+    cfg: &v1::RuntimeConfigResponse,
+) -> Result<Option<CgroupDriverName>> {
+    // A missing linux config must not default to systemd (server.go:1396-1399).
+    let Some(linux) = &cfg.linux else {
+        return Ok(None);
+    };
+    match v1::CgroupDriver::try_from(linux.cgroup_driver) {
+        Ok(v1::CgroupDriver::Systemd) => Ok(Some(CgroupDriverName::Systemd)),
+        Ok(v1::CgroupDriver::Cgroupfs) => Ok(Some(CgroupDriverName::Cgroupfs)),
+        Err(_) => Err(CriError::Invalid(format!(
+            "runtime returned an unknown cgroup driver {}",
+            linux.cgroup_driver
+        ))),
+    }
+}
+
+/// Port of `Version` field check, cri-client/pkg/remote_runtime.go:187-205.
+fn verify_version(v: &v1::VersionResponse) -> Result<()> {
+    let mut missing = Vec::new();
+    if v.version.is_empty() {
+        missing.push("Version");
+    }
+    if v.runtime_name.is_empty() {
+        missing.push("RuntimeName");
+    }
+    if v.runtime_api_version.is_empty() {
+        missing.push("RuntimeApiVersion");
+    }
+    if v.runtime_version.is_empty() {
+        missing.push("RuntimeVersion");
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(CriError::Invalid(format!(
+            "not all fields are set in VersionResponse (missing {})",
+            missing.join(", ")
+        )))
+    }
+}
+
+/// Port of `verifySandboxStatus`, cri-client/pkg/utils.go:29-48.
+pub fn verify_sandbox_status(status: &v1::PodSandboxStatus) -> Result<()> {
+    if status.id.is_empty() {
+        return Err(CriError::Invalid("status.Id is not set".into()));
+    }
+    let Some(m) = &status.metadata else {
+        return Err(CriError::Invalid("status.Metadata is not set".into()));
+    };
+    if m.name.is_empty() || m.namespace.is_empty() || m.uid.is_empty() {
+        return Err(CriError::Invalid(format!(
+            "metadata.Name, metadata.Namespace or metadata.Uid is not in metadata {m:?}"
+        )));
+    }
+    if status.created_at == 0 {
+        return Err(CriError::Invalid("status.CreatedAt is not set".into()));
+    }
+    Ok(())
+}
+
+/// Port of `verifyContainerStatus`, cri-client/pkg/utils.go:51-80.
+pub fn verify_container_status(status: &v1::ContainerStatus) -> Result<()> {
+    if status.id.is_empty() {
+        return Err(CriError::Invalid("status.Id is not set".into()));
+    }
+    let Some(m) = &status.metadata else {
+        return Err(CriError::Invalid("status.Metadata is not set".into()));
+    };
+    if m.name.is_empty() {
+        return Err(CriError::Invalid(format!(
+            "metadata.Name is not in metadata {m:?}"
+        )));
+    }
+    if status.created_at == 0 {
+        return Err(CriError::Invalid("status.CreatedAt is not set".into()));
+    }
+    if status.image.as_ref().is_none_or(|i| i.image.is_empty()) {
+        return Err(CriError::Invalid("status.Image is not set".into()));
+    }
+    if status.image_ref.is_empty() {
+        return Err(CriError::Invalid("status.ImageRef is not set".into()));
+    }
+    Ok(())
+}
+
+/// Exec/Attach/PortForward URL check (remote_runtime.go:571,598,624).
+fn verify_url(url: String) -> Result<String> {
+    if url.is_empty() {
+        return Err(CriError::Invalid("URL is not set".into()));
+    }
+    Ok(url)
 }
 
 /// Strip a `unix://` (or `unix:`) scheme from a socket path, leaving a bare
@@ -816,6 +1158,29 @@ mod tests {
         assert!(empty.annotations.is_empty());
     }
 
+    /// `debug_redact`: a `PullImageRequest` formatted with `{:?}` carries no
+    /// credential (api.proto:1624-1631).
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let req = v1::PullImageRequest {
+            auth: Some(v1::AuthConfig {
+                username: "alice".into(),
+                password: "hunter2".into(),
+                auth: "YWxpY2U6aHVudGVyMg==".into(),
+                server_address: "registry.example.com".into(),
+                identity_token: "idtok-secret".into(),
+                registry_token: "regtok-secret".into(),
+            }),
+            ..Default::default()
+        };
+        let s = format!("{req:?}");
+        for secret in ["hunter2", "YWxpY2U6", "idtok-secret", "regtok-secret"] {
+            assert!(!s.contains(secret), "{secret} leaked in {s}");
+        }
+        assert!(s.contains("alice") && s.contains("registry.example.com"));
+        assert!(s.contains("[REDACTED]"));
+    }
+
     #[test]
     fn strips_unix_scheme() {
         assert_eq!(
@@ -830,6 +1195,11 @@ mod tests {
             normalize_socket_path(Path::new("/run/bare.sock")),
             PathBuf::from("/run/bare.sock")
         );
+    }
+
+    #[test]
+    fn upstream_connection_timeout() {
+        assert_eq!(MIN_CONNECTION_TIMEOUT, Duration::from_secs(5));
     }
 
     #[test]
@@ -887,6 +1257,222 @@ mod tests {
             other => panic!("expected deadline exceeded, got {other}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `UpdateRuntimeConfig` carries the pod CIDR to the runtime
+    /// (kuberuntime_manager.go:2114-2127).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn update_runtime_config_delivers_pod_cidr() {
+        let dir = std::env::temp_dir().join(format!("cri-cidr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        client
+            .update_runtime_config(v1::RuntimeConfig {
+                network_config: Some(v1::NetworkConfig {
+                    pod_cidr: "10.244.0.0/24".into(),
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(fake.pod_cidrs(), vec!["10.244.0.0/24".to_string()]);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The thin wrappers go through `with_deadline` and map a runtime error to
+    /// `CriError::Rpc` naming the RPC (the fake leaves these `UNIMPLEMENTED`).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn thin_wrappers_map_errors() {
+        let dir = std::env::temp_dir().join(format!("cri-thin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut c = CriClient::connect(&sock).await.unwrap();
+        fn rpc<T>(r: Result<T>) -> &'static str {
+            match r {
+                Err(CriError::Rpc { rpc, source }) => {
+                    assert_eq!(source.code(), tonic::Code::Unimplemented);
+                    rpc
+                }
+                _ => panic!("expected an Rpc error"),
+            }
+        }
+        assert_eq!(rpc(c.pod_sandbox_stats("x").await), "PodSandboxStats");
+        assert_eq!(
+            rpc(c.list_pod_sandbox_stats(None).await),
+            "ListPodSandboxStats"
+        );
+        assert_eq!(
+            rpc(c.update_pod_sandbox_resources(Default::default()).await),
+            "UpdatePodSandboxResources"
+        );
+        assert_eq!(
+            rpc(c.list_metric_descriptors().await),
+            "ListMetricDescriptors"
+        );
+        assert_eq!(
+            rpc(c.list_pod_sandbox_metrics().await),
+            "ListPodSandboxMetrics"
+        );
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A >4 MiB ListImages response must decode (upstream raises the receive
+    /// limit to 16 MiB, cri-client/pkg/utils.go:25-27).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn accepts_response_larger_than_tonic_default() {
+        let dir = std::env::temp_dir().join(format!("cri-bigmsg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        for i in 0..6 {
+            fake.add_image(&format!("{i}-{}", "x".repeat(1024 * 1024)));
+        }
+        let server = fake.serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        let images = client.list_images().await.expect("large response decodes");
+        assert_eq!(images.len(), 6);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Port of the `getCgroupDriverFromCRI` mapping (server.go:1396-1416).
+    #[test]
+    fn cgroup_driver_mapping() {
+        let cfg = |d: i32| v1::RuntimeConfigResponse {
+            linux: Some(v1::LinuxRuntimeConfiguration { cgroup_driver: d }),
+        };
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Systemd as i32)).unwrap(),
+            Some(CgroupDriverName::Systemd)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&cfg(v1::CgroupDriver::Cgroupfs as i32)).unwrap(),
+            Some(CgroupDriverName::Cgroupfs)
+        );
+        assert_eq!(
+            cgroup_driver_from_config(&v1::RuntimeConfigResponse { linux: None }).unwrap(),
+            None
+        );
+        assert!(cgroup_driver_from_config(&cfg(42)).is_err());
+    }
+
+    /// A runtime without `RuntimeConfig` falls back to the kubelet config.
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn cgroup_driver_unimplemented_falls_back() {
+        let dir = std::env::temp_dir().join(format!("cri-cgdrv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let server = crate::fake::FakeCri::new().serve(&sock);
+        let mut client = CriClient::connect(&sock).await.unwrap();
+        assert_eq!(client.cgroup_driver_from_cri().await.unwrap(), None);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ports of cri-client/pkg/utils_test.go `TestVerifySandboxStatus` and
+    /// `TestVerifyContainerStatus`, plus `TestVersion` missing-field check.
+    #[test]
+    fn verify_statuses_like_cri_client() {
+        let md = v1::PodSandboxMetadata {
+            name: "n".into(),
+            namespace: "ns".into(),
+            uid: "u".into(),
+            attempt: 0,
+        };
+        let ok = v1::PodSandboxStatus {
+            id: "a".into(),
+            metadata: Some(md.clone()),
+            created_at: 1,
+            ..Default::default()
+        };
+        assert!(verify_sandbox_status(&ok).is_ok());
+        for bad in [
+            v1::PodSandboxStatus {
+                id: "".into(),
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                metadata: None,
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                metadata: Some(v1::PodSandboxMetadata {
+                    uid: "".into(),
+                    ..md
+                }),
+                ..ok.clone()
+            },
+            v1::PodSandboxStatus {
+                created_at: 0,
+                ..ok.clone()
+            },
+        ] {
+            assert!(verify_sandbox_status(&bad).is_err());
+        }
+
+        let cok = v1::ContainerStatus {
+            id: "c".into(),
+            metadata: Some(v1::ContainerMetadata {
+                name: "n".into(),
+                attempt: 0,
+            }),
+            created_at: 1,
+            image: Some(v1::ImageSpec {
+                image: "i".into(),
+                ..Default::default()
+            }),
+            image_ref: "r".into(),
+            ..Default::default()
+        };
+        assert!(verify_container_status(&cok).is_ok());
+        for bad in [
+            v1::ContainerStatus {
+                id: "".into(),
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                metadata: None,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                created_at: 0,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                image: None,
+                ..cok.clone()
+            },
+            v1::ContainerStatus {
+                image_ref: "".into(),
+                ..cok.clone()
+            },
+        ] {
+            assert!(verify_container_status(&bad).is_err());
+        }
+
+        let err = verify_version(&v1::VersionResponse {
+            version: "0.1.0".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "not all fields are set in VersionResponse (missing RuntimeName, RuntimeApiVersion, RuntimeVersion)"
+        );
+        assert!(verify_url(String::new()).is_err());
     }
 
     /// The generated client types exist and the version request is constructible.

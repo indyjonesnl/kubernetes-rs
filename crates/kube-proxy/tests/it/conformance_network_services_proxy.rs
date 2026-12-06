@@ -1075,10 +1075,11 @@ async fn service_endpoints_local_rule_build_is_bounded() {
         ));
     }
     let map = endpointslice_map(&slices);
+    // Built outside the timed region: `IptablesManager::drop` runs cleanup
+    // (iptables subprocesses), which is not rule building.
+    let ipt = test_iptables();
     let start = std::time::Instant::now();
-    let rules = test_iptables()
-        .build_nat_rules(&services, &map, &[], "test-node")
-        .await;
+    let rules = ipt.build_nat_rules(&services, &map, &[], "test-node").await;
     let elapsed = start.elapsed();
     assert!(elapsed.as_millis() < 500, "took {:?}", elapsed);
     // 50 services * 2 backends = 100 DNAT lines

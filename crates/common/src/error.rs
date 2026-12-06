@@ -236,7 +236,9 @@ impl Error {
         retry_after_seconds: i32,
         is_unexpected_response: bool,
     ) -> Error {
-        let mut reason = "Unknown";
+        // `StatusReasonUnknown` is the empty string (meta/v1 types.go), so an
+        // unrecognised code carries no reason on the wire.
+        let mut reason = "";
         let mut message = format!(
             "the server responded with the status code {code} but did not return more information"
         );
@@ -339,9 +341,11 @@ impl Error {
             causes,
             retry_after_seconds: Some(retry_after_seconds).filter(|s| *s != 0),
         };
-        Error::Status(Box::new(crate::types::Status::failure_with_details(
-            message, reason, code, details,
-        )))
+        let mut status = crate::types::Status::failure_with_details(message, reason, code, details);
+        if reason.is_empty() {
+            status.reason = None;
+        }
+        Error::Status(Box::new(status))
     }
 
     /// The HTTP status code this error carries, the counterpart of
@@ -400,6 +404,27 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The `statusError` arm of `responsewriters.ErrorToAPIStatus`
+/// (`apiserver/pkg/endpoints/handlers/responsewriters/status.go:36-60`): an
+/// empty `status` becomes `Failure`; a zero `code` becomes 200 for a
+/// `Success` and 500 otherwise; `kind` and `apiVersion` are set.
+pub fn error_to_api_status(status: &crate::types::Status) -> crate::types::Status {
+    let mut s = status.clone();
+    if s.status.as_deref().is_none_or(str::is_empty) {
+        s.status = Some("Failure".to_string());
+    }
+    if s.code.is_none_or(|c| c == 0) {
+        s.code = Some(if s.status.as_deref() == Some("Success") {
+            200
+        } else {
+            500
+        });
+    }
+    s.kind = "Status".to_string();
+    s.api_version = "v1".to_string();
+    s
+}
+
 #[cfg(feature = "axum-support")]
 /// Response extension carrying the `Status` an [`Error`] was rendered from.
 ///
@@ -426,6 +451,7 @@ impl axum::response::IntoResponse for Error {
         // A hand-built Status is written as it is, with `Retry-After` taken
         // from `details.retryAfterSeconds` (`responsewriters/writers.go:385`).
         if let Error::Status(status_obj) = self {
+            let status_obj = Box::new(error_to_api_status(&status_obj));
             let code = StatusCode::from_u16(status_obj.code.unwrap_or(500))
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let retry_after = status_obj

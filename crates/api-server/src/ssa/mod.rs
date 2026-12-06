@@ -214,9 +214,10 @@ pub fn apply_secret(
 /// engine above cannot describe yet (nested specs such as Deployment's).
 /// Ownership is tracked per field path in real `FieldsV1`, the same
 /// `Set`/`Managed` types the Update path decodes. Unlike the bespoke patch
-/// path it does not write `kubectl.kubernetes.io/last-applied-configuration`:
-/// that annotation belongs to kubectl's client-side apply, and upstream's
-/// `FieldManager.Apply` never sets it.
+/// path it does not create `kubectl.kubernetes.io/last-applied-configuration`:
+/// that annotation belongs to kubectl's client-side apply. As upstream's
+/// `lastAppliedUpdater` does, `FieldManager::apply_value` only refreshes an
+/// existing annotation, and only for the `kubectl` field manager.
 pub fn apply_legacy<T: Serialize + DeserializeOwned>(
     current: Option<&T>,
     desired: &Value,

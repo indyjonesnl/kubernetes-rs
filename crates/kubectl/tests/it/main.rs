@@ -29,6 +29,7 @@ mod label_wiring;
 mod mock_client_example;
 mod plugin_handler;
 mod printers;
+mod replace_wiring;
 mod rollout_status_flags;
 mod rollout_status_tests;
 mod scale_patch_label_tests;

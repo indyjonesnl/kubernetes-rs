@@ -11,7 +11,9 @@
 //! the JSON alternatives are sent.
 
 use crate::http::{ApiClient, GetError};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// `Accept` for a single object (metadata.go:186, JSON alternatives only).
 pub const ACCEPT_PARTIAL_OBJECT_METADATA: &str =
@@ -21,57 +23,228 @@ pub const ACCEPT_PARTIAL_OBJECT_METADATA: &str =
 pub const ACCEPT_PARTIAL_OBJECT_METADATA_LIST: &str =
     "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1,application/json";
 
+const META_GROUP_VERSION: &str = "meta.k8s.io/v1";
+
+/// metav1.OwnerReference (typed fields only; the rest is kept verbatim).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnerReference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    controller: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_owner_deletion: Option<bool>,
+}
+
+/// metav1.ObjectMeta, typed on the fields client-go's `json.Unmarshal` would
+/// type-check; wrongly-typed values are decode errors, `null` is the zero
+/// value. Unknown fields are preserved.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generate_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    creation_timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deletion_timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deletion_grace_period_seconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotations: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_references: Option<Vec<OwnerReference>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finalizers: Option<Vec<String>>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+/// metav1.PartialObjectMetadata: `TypeMeta` inline plus `metadata`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialObjectMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default)]
+    metadata: ObjectMeta,
+}
+
+/// metav1.ListMeta.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    self_link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_version: Option<String>,
+    #[serde(rename = "continue", skip_serializing_if = "Option::is_none")]
+    continue_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remaining_item_count: Option<i64>,
+}
+
+/// metav1.PartialObjectMetadataList. `items: null` / missing is the nil slice.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialObjectMetadataList {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default)]
+    metadata: ListMeta,
+    #[serde(default)]
+    items: Option<Vec<PartialObjectMetadata>>,
+}
+
 /// `isLikelyObjectMetadata` (metadata.go:329): uid, creationTimestamp, name
 /// or generateName present.
 pub fn is_likely_object_metadata(obj: &Value) -> bool {
-    let m = obj.get("metadata");
-    let non_empty = |k: &str| {
-        m.and_then(|m| m.get(k))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-    };
-    non_empty("uid")
-        || non_empty("creationTimestamp")
-        || non_empty("name")
-        || non_empty("generateName")
+    match serde_json::from_value::<PartialObjectMetadata>(obj.clone()) {
+        Ok(p) => is_likely(&p),
+        Err(_) => false,
+    }
 }
 
-/// `client.Get`: the object at `path` as `PartialObjectMetadata`. The server
-/// may ignore the `as=` hint and return the full object (client-go falls back
-/// to decoding just the metadata), so the result is reduced to
-/// `{metadata}` and rejected when it does not look like object metadata.
-pub async fn get(client: &ApiClient, path: &str) -> Result<Value, GetError> {
-    let obj: Value = client
-        .get_with_accept(path, ACCEPT_PARTIAL_OBJECT_METADATA)
-        .await?;
-    if !is_likely_object_metadata(&obj) {
+fn is_likely(p: &PartialObjectMetadata) -> bool {
+    let non_empty = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
+    let m = &p.metadata;
+    non_empty(&m.uid)
+        || non_empty(&m.creation_timestamp)
+        || non_empty(&m.name)
+        || non_empty(&m.generate_name)
+}
+
+/// What the Go scheme decode (`result.Get()`) does with the body's
+/// apiVersion/kind: the metadata client's scheme knows only the
+/// `meta.k8s.io/v1` types, so any other (registered-elsewhere) kind is a
+/// `NotRegisteredError` and takes the fallback; a missing kind is a decode
+/// error that `result.Get()` returns as-is.
+enum Decoded {
+    Native,
+    NotRegistered,
+    Unexpected(String),
+}
+
+fn classify(body: &Value, expected_kind: &str) -> Result<Decoded, GetError> {
+    let s = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
+    let (api_version, kind) = (s("apiVersion"), s("kind"));
+    if kind.is_empty() {
         return Err(GetError::Other(anyhow::anyhow!(
-            "object does not appear to match the ObjectMeta schema: {obj}"
+            "Object 'Kind' is missing in '{body}'"
         )));
     }
-    Ok(partial_object_metadata(&obj))
+    if api_version != META_GROUP_VERSION {
+        return Ok(Decoded::NotRegistered);
+    }
+    if kind == expected_kind {
+        Ok(Decoded::Native)
+    } else {
+        Ok(Decoded::Unexpected(kind.to_string()))
+    }
 }
 
-/// `client.List`: the collection at `path` as `PartialObjectMetadataList`
-/// (each item reduced to its metadata, `TypeMeta` cleared as at :243).
+fn to_value<T: Serialize>(v: &T) -> Result<Value, GetError> {
+    serde_json::to_value(v).map_err(|e| GetError::Other(e.into()))
+}
+
+/// `client.Get` (metadata.go:181-217): the object at `path` as
+/// `PartialObjectMetadata`.
+///
+/// A native `meta.k8s.io/v1 PartialObjectMetadata` body is returned as-is
+/// (`TypeMeta` kept, no `isLikelyObjectMetadata` check, :212-216). Any other
+/// body is the fallback (:193-208): decoded as `PartialObjectMetadata`,
+/// checked with `isLikelyObjectMetadata`, `TypeMeta` cleared.
+///
+/// Deviation: an unexpected registered `meta.k8s.io/v1` kind errors as Go's
+/// `%T` would, but with the kind name instead of the Go type name.
+pub async fn get(client: &ApiClient, path: &str) -> Result<Value, GetError> {
+    let body: Value = client
+        .get_with_accept(path, ACCEPT_PARTIAL_OBJECT_METADATA)
+        .await?;
+    match classify(&body, "PartialObjectMetadata")? {
+        Decoded::Native => {
+            let partial: PartialObjectMetadata = serde_json::from_value(body).map_err(|e| {
+                GetError::Other(anyhow::anyhow!(
+                    "unable to decode returned object as PartialObjectMetadata: {e}"
+                ))
+            })?;
+            to_value(&partial)
+        }
+        Decoded::Unexpected(kind) => Err(GetError::Other(anyhow::anyhow!(
+            "unexpected object, expected PartialObjectMetadata but got {kind}"
+        ))),
+        Decoded::NotRegistered => {
+            let mut partial: PartialObjectMetadata = serde_json::from_value(body).map_err(|e| {
+                GetError::Other(anyhow::anyhow!(
+                    "unable to decode returned object as PartialObjectMetadata: {e}"
+                ))
+            })?;
+            if !is_likely(&partial) {
+                return Err(GetError::Other(anyhow::anyhow!(
+                    "object does not appear to match the ObjectMeta schema: {partial:?}"
+                )));
+            }
+            partial.api_version = None;
+            partial.kind = None;
+            to_value(&partial)
+        }
+    }
+}
+
+/// `client.List` (metadata.go:220-249): the collection at `path` as
+/// `PartialObjectMetadataList`.
+///
+/// A native `meta.k8s.io/v1 PartialObjectMetadataList` is returned as-is.
+/// Otherwise (:229-241) the body is decoded as the list type and only the
+/// list's own `TypeMeta` is cleared; items keep their `apiVersion`/`kind`.
+/// The "expected PartialObjectMetadata" wording of the unexpected-object
+/// error is upstream's (:247).
 pub async fn list(client: &ApiClient, path: &str) -> Result<Value, GetError> {
-    let list: Value = client
+    let body: Value = client
         .get_with_accept(path, ACCEPT_PARTIAL_OBJECT_METADATA_LIST)
         .await?;
-    let items: Vec<Value> = list
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().map(partial_object_metadata).collect())
-        .unwrap_or_default();
-    let mut out = serde_json::json!({ "items": items });
-    if let Some(m) = list.get("metadata") {
-        out["metadata"] = m.clone();
+    let decode = |body: Value| {
+        serde_json::from_value::<PartialObjectMetadataList>(body).map_err(|e| {
+            GetError::Other(anyhow::anyhow!(
+                "unable to decode returned object as PartialObjectMetadataList: {e}"
+            ))
+        })
+    };
+    match classify(&body, "PartialObjectMetadataList")? {
+        Decoded::Native => to_value(&decode(body)?),
+        Decoded::Unexpected(kind) => Err(GetError::Other(anyhow::anyhow!(
+            "unexpected object, expected PartialObjectMetadata but got {kind}"
+        ))),
+        Decoded::NotRegistered => {
+            let mut partial = decode(body)?;
+            partial.api_version = None;
+            partial.kind = None;
+            to_value(&partial)
+        }
     }
-    Ok(out)
-}
-
-fn partial_object_metadata(obj: &Value) -> Value {
-    serde_json::json!({ "metadata": obj.get("metadata").cloned().unwrap_or(Value::Null) })
 }
 
 #[cfg(test)]
@@ -95,14 +268,5 @@ mod tests {
         ));
         assert!(!is_likely_object_metadata(&json!({"metadata": {}})));
         assert!(!is_likely_object_metadata(&json!({"spec": {}})));
-    }
-
-    #[test]
-    fn reduces_to_metadata_only() {
-        let full = json!({"kind": "Pod", "metadata": {"name": "p"}, "spec": {"x": 1}});
-        assert_eq!(
-            partial_object_metadata(&full),
-            json!({"metadata": {"name": "p"}})
-        );
     }
 }

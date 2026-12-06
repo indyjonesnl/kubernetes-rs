@@ -62,6 +62,10 @@ struct FakeState {
     log_paths: HashMap<String, String>,
     /// Upstream `FakeRuntimeService.InjectError("ReopenContainerLog", ..)`.
     reopen_log_error: Option<String>,
+    /// Pod CIDRs received through `UpdateRuntimeConfig`, in order.
+    pod_cidrs: Vec<String>,
+    /// Upstream `FakeRuntimeService.InjectError("UpdateRuntimeConfig", ..)`.
+    update_runtime_config_error: Option<String>,
     /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
     stop_timeouts: Vec<i64>,
     /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
@@ -159,6 +163,17 @@ impl FakeCri {
     /// (upstream `InjectError("ReopenContainerLog", err)`).
     pub fn fail_reopen_container_log(&self, message: &str) {
         self.state.lock().unwrap().reopen_log_error = Some(message.to_string());
+    }
+
+    /// Pod CIDRs the kubelet handed over with `UpdateRuntimeConfig`.
+    /// Make every `UpdateRuntimeConfig` fail with this status message
+    /// (`None` clears it).
+    pub fn fail_update_runtime_config(&self, message: Option<&str>) {
+        self.state.lock().unwrap().update_runtime_config_error = message.map(str::to_string);
+    }
+
+    pub fn pod_cidrs(&self) -> Vec<String> {
+        self.state.lock().unwrap().pod_cidrs.clone()
     }
 
     /// Seed an image the runtime already holds (`FakeImageService.Images`).
@@ -570,19 +585,33 @@ fake_runtime_service! {
             return Err(Status::internal(message.clone()));
         }
         let (started_at, finished_at) = st.container_times.get(&id).copied().unwrap_or_default();
-        let image_ref = c
-            .image
-            .as_ref()
-            .map(|i| i.image.clone())
-            .unwrap_or_default();
+        // Real runtimes always report an image (cri-client verifyContainerStatus
+        // rejects a status without one), so default it when a test created the
+        // container without one.
+        let image = c.image.clone().filter(|i| !i.image.is_empty()).unwrap_or(v1::ImageSpec {
+            image: "fake-image".to_string(),
+            ..Default::default()
+        });
+        let image_ref = image.image.clone();
         let status = v1::ContainerStatus {
             id: c.id.clone(),
-            metadata: c.metadata.clone(),
+            metadata: Some(c.metadata.clone().map_or_else(
+                || v1::ContainerMetadata {
+                    name: "fake".into(),
+                    attempt: 0,
+                },
+                |mut m| {
+                    if m.name.is_empty() {
+                        m.name = "fake".into();
+                    }
+                    m
+                },
+            )),
             state: c.state,
-            created_at: c.created_at,
+            created_at: if c.created_at == 0 { 1 } else { c.created_at },
             started_at,
             finished_at,
-            image: c.image.clone(),
+            image: Some(image),
             image_ref: if c.image_ref.is_empty() {
                 image_ref
             } else {
@@ -597,6 +626,27 @@ fake_runtime_service! {
             status: Some(status),
             info: HashMap::new(),
         }))
+    }
+
+    /// `UpdateRuntimeConfig`: records the pod CIDR (upstream
+    /// `FakeRuntimeService.UpdateRuntimeConfig` is a no-op).
+    async fn update_runtime_config(
+        &self,
+        request: Request<v1::UpdateRuntimeConfigRequest>,
+    ) -> Result<Response<v1::UpdateRuntimeConfigResponse>, Status> {
+        let cidr = request
+            .into_inner()
+            .runtime_config
+            .and_then(|c| c.network_config)
+            .map(|n| n.pod_cidr)
+            .unwrap_or_default();
+        let mut st = self.state.lock().unwrap();
+        st.record("UpdateRuntimeConfig");
+        if let Some(message) = st.update_runtime_config_error.clone() {
+            return Err(Status::unknown(message));
+        }
+        st.pod_cidrs.push(cidr);
+        Ok(Response::new(v1::UpdateRuntimeConfigResponse {}))
     }
 
     /// `ReopenContainerLog` (upstream `FakeRuntimeService.ReopenContainerLog`):
@@ -629,7 +679,25 @@ fake_runtime_service! {
         };
         let status = v1::PodSandboxStatus {
             id: sb.id.clone(),
-            metadata: sb.metadata.clone(),
+            // Real runtimes always report these (cri-client verifySandboxStatus
+            // rejects a status without them); default them for sloppy test configs.
+            metadata: Some(sb.metadata.clone().map_or_else(
+                || v1::PodSandboxMetadata {
+                    name: "fake".into(),
+                    namespace: "fake".into(),
+                    uid: "fake".into(),
+                    attempt: 0,
+                },
+                |mut m| {
+                    for f in [&mut m.name, &mut m.namespace, &mut m.uid] {
+                        if f.is_empty() {
+                            *f = "fake".into();
+                        }
+                    }
+                    m
+                },
+            )),
+            created_at: if sb.created_at == 0 { 1 } else { sb.created_at },
             state: sb.state,
             labels: sb.labels.clone(),
             annotations: sb.annotations.clone(),
@@ -665,7 +733,6 @@ fake_runtime_service! {
         list_container_stats: ListContainerStatsRequest => ListContainerStatsResponse,
         pod_sandbox_stats: PodSandboxStatsRequest => PodSandboxStatsResponse,
         list_pod_sandbox_stats: ListPodSandboxStatsRequest => ListPodSandboxStatsResponse,
-        update_runtime_config: UpdateRuntimeConfigRequest => UpdateRuntimeConfigResponse,
         status: StatusRequest => StatusResponse,
         checkpoint_container: CheckpointContainerRequest => CheckpointContainerResponse,
         list_metric_descriptors: ListMetricDescriptorsRequest => ListMetricDescriptorsResponse,
@@ -736,6 +803,8 @@ impl ImageService for FakeCri {
             id: id.clone(),
             repo_tags: vec![spec.image.clone()],
             spec: Some(spec),
+            // ImageStatus requires a non-zero size (remote_image.go:175).
+            size: 1,
             ..Default::default()
         });
         Ok(Response::new(v1::PullImageResponse { image_ref: id }))

@@ -125,6 +125,51 @@ pub fn match_webhook_conditions(
     }
 }
 
+/// Port of the message of `ToStatusErr`
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/errors/statuserror.go:28-56):
+/// `admission webhook "<name>" denied the request` followed by `: <message>`,
+/// else `: <reason>`, else ` without explanation`. (The status code and reason
+/// are not yet carried: #4885.)
+pub fn webhook_denial_message(
+    webhook_name: &str,
+    result: Option<&kubernetes_rs_common::admission::AdmissionStatus>,
+) -> String {
+    let denied_by = format!("admission webhook \"{webhook_name}\" denied the request");
+    if let Some(m) = result
+        .and_then(|r| r.message.as_deref())
+        .filter(|m| !m.is_empty())
+    {
+        return format!("{denied_by}: {m}");
+    }
+    if let Some(r) = result
+        .and_then(|r| r.reason.as_deref())
+        .filter(|r| !r.is_empty())
+    {
+        return format!("{denied_by}: {r}");
+    }
+    format!("{denied_by} without explanation")
+}
+
+/// Port of `IsExemptAdmissionConfigurationResource`
+/// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go:119):
+/// admission of the webhook/policy configuration kinds in group
+/// `admissionregistration.k8s.io` is never sent to webhooks. The match is on
+/// the request's group AND kind, not the resource name alone.
+pub fn is_exempt_admission_configuration_resource(
+    gvk: &kubernetes_rs_common::admission::GroupVersionKind,
+) -> bool {
+    gvk.group == "admissionregistration.k8s.io"
+        && matches!(
+            gvk.kind.as_str(),
+            "ValidatingWebhookConfiguration"
+                | "MutatingWebhookConfiguration"
+                | "ValidatingAdmissionPolicy"
+                | "ValidatingAdmissionPolicyBinding"
+                | "MutatingAdmissionPolicy"
+                | "MutatingAdmissionPolicyBinding"
+        )
+}
+
 /// `apierrors.NewForbidden(qualifiedResource, name, err)` message
 /// (staging/src/k8s.io/apimachinery/pkg/api/errors/errors.go:209-217), as
 /// `ShouldCallHook` builds it from `attr.GetResource().GroupResource()` and
@@ -431,5 +476,62 @@ mod tests {
             panic!("expected Forbidden")
         };
         assert!(!msg.starts_with('['), "got {msg}");
+    }
+
+    // errors/statuserror_test.go: message, else reason, else "without explanation".
+    #[test]
+    fn denial_message_follows_to_status_err() {
+        use kubernetes_rs_common::admission::AdmissionStatus;
+        let st = |m: Option<&str>, r: Option<&str>| AdmissionStatus {
+            status: "Failure".into(),
+            message: m.map(Into::into),
+            reason: r.map(Into::into),
+            code: None,
+            metadata: None,
+        };
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(Some("no"), Some("Why")))),
+            "admission webhook \"w\" denied the request: no"
+        );
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(None, Some("Why")))),
+            "admission webhook \"w\" denied the request: Why"
+        );
+        assert_eq!(
+            webhook_denial_message("w", Some(&st(Some(""), None))),
+            "admission webhook \"w\" denied the request without explanation"
+        );
+        assert_eq!(
+            webhook_denial_message("w", None),
+            "admission webhook \"w\" denied the request without explanation"
+        );
+    }
+
+    #[test]
+    fn exemption_is_group_and_kind_scoped() {
+        use kubernetes_rs_common::admission::GroupVersionKind;
+        let gvk = |g: &str, k: &str| GroupVersionKind {
+            group: g.into(),
+            version: "v1".into(),
+            kind: k.into(),
+        };
+        // rules_test.go TestIsExemptAdmissionConfigurationResource
+        assert!(is_exempt_admission_configuration_resource(&gvk(
+            "admissionregistration.k8s.io",
+            "ValidatingWebhookConfiguration"
+        )));
+        assert!(is_exempt_admission_configuration_resource(&gvk(
+            "admissionregistration.k8s.io",
+            "MutatingWebhookConfiguration"
+        )));
+        // Same kind in another group (e.g. a CRD) is not exempt.
+        assert!(!is_exempt_admission_configuration_resource(&gvk(
+            "example.com",
+            "ValidatingWebhookConfiguration"
+        )));
+        assert!(!is_exempt_admission_configuration_resource(&gvk(
+            "admissionregistration.k8s.io",
+            "Pod"
+        )));
     }
 }

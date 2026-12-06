@@ -123,8 +123,7 @@ pub fn register_selinux_metrics() {
             &SELINUX_VOLUME_CONTEXT_MISMATCH_WARNINGS,
             &SELINUX_VOLUMES_ADMITTED,
         ] {
-            registry
-                .register(Box::new(g.inner.clone()))
+            kubernetes_rs_common::observability::register_tracked(registry, &*g.inner)
                 .expect("selinux metric registered once");
         }
     });

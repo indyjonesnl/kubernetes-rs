@@ -220,14 +220,21 @@ fn apply_route(route: &Route) {
     }
 }
 
+/// The iptables binary for the masquerade chain: the same detection the proxier
+/// and `--cleanup` use (`iptables::detect_iptables`), so the chain lives in, and
+/// is torn down from, one backend (nft vs legacy).
+pub(crate) fn iptables_binary() -> String {
+    crate::iptables::detect_iptables(crate::iptables::IpFamily::V4).0
+}
+
 /// Rebuild the masquerade chain so cluster-internal traffic keeps its source IP.
 /// Flushed and refilled each sync so a changed CIDR list converges.
 fn sync_masq_chain(cfg: &NodeNetConfig) {
     let cidrs: Vec<&str> = cfg.no_masq_cidrs.iter().map(String::as_str).collect();
-    let _ = Command::new("iptables")
+    let _ = Command::new(iptables_binary())
         .args(["-t", "nat", "-N", MASQ_CHAIN])
         .output();
-    let _ = Command::new("iptables")
+    let _ = Command::new(iptables_binary())
         .args(["-t", "nat", "-F", MASQ_CHAIN])
         .output();
 
@@ -237,7 +244,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
         let args = split_rule(&rule);
         let mut argv: Vec<&str> = vec!["-t", "nat", "-A", MASQ_CHAIN];
         argv.extend(args.iter().map(String::as_str));
-        if let Ok(o) = Command::new("iptables").args(&argv).output() {
+        if let Ok(o) = Command::new(iptables_binary()).args(&argv).output() {
             if !o.status.success() {
                 warn!(
                     "failed to add masq rule {:?}: {}",
@@ -255,7 +262,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
     let hook_refs: Vec<&str> = hook.iter().map(String::as_str).collect();
     let mut check: Vec<&str> = vec!["-t", "nat", "-C", "POSTROUTING"];
     check.extend(hook_refs.iter().copied());
-    let present = Command::new("iptables")
+    let present = Command::new(iptables_binary())
         .args(&check)
         .output()
         .map(|o| o.status.success())
@@ -263,7 +270,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
     if !present {
         let mut add: Vec<&str> = vec!["-t", "nat", "-A", "POSTROUTING"];
         add.extend(hook_refs.iter().copied());
-        let _ = Command::new("iptables").args(&add).output();
+        let _ = Command::new(iptables_binary()).args(&add).output();
     }
 }
 

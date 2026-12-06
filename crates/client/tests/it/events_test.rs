@@ -59,3 +59,29 @@ fn build_event_carries_source_component_and_count() {
     assert_eq!(ev["type"], "Normal");
     assert_eq!(ev["involvedObject"]["uid"], "uid-xyz");
 }
+
+#[test]
+fn build_event_with_details_sets_action_and_reporting_identity() {
+    let ev = kubernetes_rs_client::events::build_event_with_details(
+        "default",
+        "Scheduled",
+        "Successfully assigned default/web-1 to n1",
+        "Normal",
+        ("Pod", "default", "web-1", "uid-123"),
+        "default-scheduler",
+        Some("Binding"),
+        Some("default-scheduler-host"),
+    );
+    assert_eq!(ev["action"], "Binding");
+    assert_eq!(ev["reportingComponent"], "default-scheduler");
+    assert_eq!(ev["reportingInstance"], "default-scheduler-host");
+    let plain = build_event(
+        "default",
+        "R",
+        "m",
+        "Normal",
+        ("Pod", "default", "p", "u"),
+        "c",
+    );
+    assert!(plain.get("action").is_none());
+}

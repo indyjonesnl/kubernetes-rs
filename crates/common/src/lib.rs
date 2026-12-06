@@ -28,6 +28,7 @@ pub mod cel_openapi_resolver;
 pub mod cel_policy_types;
 pub mod cel_regex;
 pub mod cel_schema_types;
+pub mod cel_semver;
 pub mod cel_struct;
 pub mod cel_versions;
 pub mod clusterauthenticationtrust;

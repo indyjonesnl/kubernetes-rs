@@ -684,7 +684,12 @@ async fn field_selector_filters_by_metadata_name_equality() {
         cm("gamma", "default", &[]),
     ];
     let params = qp(&[("fieldSelector", "metadata.name=beta")]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].metadata.name, "beta");
 }
@@ -698,7 +703,12 @@ async fn field_selector_filters_by_metadata_name_equality() {
 async fn field_selector_filters_by_metadata_name_inequality() {
     let mut items = vec![cm("alpha", "default", &[]), cm("beta", "default", &[])];
     let params = qp(&[("fieldSelector", "metadata.name!=alpha")]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].metadata.name, "beta");
 }
@@ -719,7 +729,12 @@ async fn field_selector_supports_comma_and_of_predicates() {
         "fieldSelector",
         "metadata.name=alpha,metadata.namespace=default",
     )]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].metadata.name, "alpha");
     assert_eq!(items[0].metadata.namespace.as_deref(), Some("default"));
@@ -738,7 +753,12 @@ async fn label_selector_filters_by_equality() {
         cm("c", "default", &[]),
     ];
     let params = qp(&[("labelSelector", "app=web")]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].metadata.name, "a");
 }
@@ -759,7 +779,12 @@ async fn label_selector_supports_set_in_notation() {
         cm("c", "default", &[("tier", "ops")]),
     ];
     let params = qp(&[("labelSelector", "tier in (frontend,backend)")]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 2);
     let mut names: Vec<&str> = items.iter().map(|c| c.metadata.name.as_str()).collect();
     names.sort();
@@ -783,7 +808,12 @@ async fn field_and_label_selectors_combine_with_logical_and() {
         ("fieldSelector", "metadata.namespace=default"),
         ("labelSelector", "app=web"),
     ]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].metadata.name, "a");
     assert_eq!(items[0].metadata.namespace.as_deref(), Some("default"));
@@ -797,7 +827,12 @@ async fn field_and_label_selectors_combine_with_logical_and() {
 async fn field_selector_empty_string_is_noop() {
     let mut items = vec![cm("a", "default", &[]), cm("b", "default", &[])];
     let params = qp(&[("fieldSelector", "")]);
-    apply_selectors(&mut items, &params).unwrap();
+    apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap();
     assert_eq!(items.len(), 2);
 }
 
@@ -814,7 +849,12 @@ async fn field_selector_invalid_returns_invalid_resource_error() {
     // `metadata.name~bogus` is not a recognised operator. FieldSelector::parse
     // must reject it, and apply_selectors maps that to InvalidResource.
     let params = qp(&[("fieldSelector", "metadata.name~bogus")]);
-    let err = apply_selectors(&mut items, &params).unwrap_err();
+    let err = apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+    )
+    .unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.to_lowercase().contains("invalid"),

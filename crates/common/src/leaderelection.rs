@@ -13,9 +13,8 @@
 //! [`LeaderElector::check`] and [`HealthzAdaptor`].
 //!
 //! Not ported: coordinated leader election (`tryCoordinatedRenew`,
-//! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields;
-//! it needs the CoordinatedLeaderElection feature gate and LeaseCandidate
-//! API, both alpha in 1.35) and metrics.
+//! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields),
+//! and metrics.
 
 use crate::signal::ShutdownContext;
 use crate::{Error, Result};
@@ -189,6 +188,29 @@ impl LeaderElector {
     /// `GetLeader`: the last observed holder, empty when none was observed.
     pub fn get_leader(&self) -> String {
         self.observed.lock().unwrap().record.holder_identity.clone()
+    }
+
+    /// `Check` (leaderelection.go:506-521): ok unless we hold the lease and
+    /// the observed time is more than `max_tolerable_expired_lease` beyond the
+    /// lease duration. Used by the `HealthzAdaptor` watchdog.
+    pub fn check(&self, max_tolerable_expired_lease: Duration) -> std::result::Result<(), String> {
+        if !self.is_leader() {
+            // Currently not concerned with the case that we are hot standby.
+            return Ok(());
+        }
+        let observed = self.observed.lock().unwrap();
+        let elapsed = (self.clock)() - observed.time;
+        let allowed = chrono::Duration::from_std(self.config.lease_duration)
+            .expect("lease duration is within chrono's range")
+            + chrono::Duration::from_std(max_tolerable_expired_lease)
+                .expect("max tolerable expired lease is within chrono's range");
+        if elapsed > allowed {
+            return Err(format!(
+                "failed election to renew leadership on lease {}",
+                self.config.name
+            ));
+        }
+        Ok(())
     }
 
     /// `JitterUntil(f, RetryPeriod, JitterFactor, sliding=true, ctx.Done())`
@@ -404,36 +426,6 @@ impl LeaderElector {
         }
     }
 
-    /// `Check` (leaderelection.go:507): fails when this elector holds the lease
-    /// but has not renewed it for more than `LeaseDuration +
-    /// maxTolerableExpiredLease`, i.e. the process should have died (#70819).
-    pub fn check(&self, max_tolerable_expired_lease: Duration) -> Result<()> {
-        if !self.is_leader() {
-            // Currently not concerned with the case that we are hot standby.
-            return Ok(());
-        }
-        let observed_time = self.observed.lock().unwrap().time;
-        // `clock.Since(observedTime)`; a negative span cannot exceed the limit.
-        let since = (self.clock)()
-            .signed_duration_since(observed_time)
-            .to_std()
-            .unwrap_or(Duration::ZERO);
-        if since > self.config.lease_duration + max_tolerable_expired_lease {
-            // Upstream returns a plain `fmt.Errorf`; `Error::Internal` would
-            // prefix "Internal error: ", so use the verbatim-Display Status
-            // variant (500) to keep the exact upstream text.
-            return Err(Error::Status(Box::new(crate::types::Status::failure(
-                format!(
-                    "failed election to renew leadership on lease {}",
-                    self.config.name
-                ),
-                "InternalError",
-                500,
-            ))));
-        }
-        Ok(())
-    }
-
     /// `isLeaseValid`.
     fn is_lease_valid(&self, now: DateTime<Utc>) -> bool {
         let o = self.observed.lock().unwrap();
@@ -480,7 +472,16 @@ impl HealthzAdaptor {
     pub fn check(&self) -> Result<()> {
         match self.le.lock().unwrap().as_ref() {
             None => Ok(()),
-            Some(le) => le.check(self.timeout),
+            // `LeaderElector::check` returns upstream's bare `fmt.Errorf` text;
+            // wrap it in the verbatim-Display Status variant (500) rather than
+            // `Error::Internal`, whose Display adds an "Internal error: " prefix.
+            Some(le) => le.check(self.timeout).map_err(|msg| {
+                Error::Status(Box::new(crate::types::Status::failure(
+                    msg,
+                    "InternalError",
+                    500,
+                )))
+            }),
         }
     }
 }

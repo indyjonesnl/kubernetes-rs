@@ -1,0 +1,248 @@
+//! A keyed store with secondary indexes.
+//!
+//! Port of client-go's `threadSafeMap` + `storeIndex`
+//! (`staging/src/k8s.io/client-go/tools/cache/thread_safe_store.go`: `Add`,
+//! `Update`, `Delete`, `Replace`, `ByIndex` :360, `IndexKeys` :378,
+//! `ListIndexFuncValues` :389, `AddIndexers` :405, `updateSingleIndex` :177,
+//! `deleteKeyFromIndex`) and `tools/cache/index.go`
+//! (`MetaNamespaceIndexFunc`, `NamespaceIndex`).
+//!
+//! Index values are kept as `index name -> value -> set of store keys`; an
+//! empty set is removed when its last key leaves, as upstream does
+//! (`TestThreadSafeStoreDeleteRemovesEmptySetsFromIndex`).
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, RwLock};
+
+/// `cache.IndexFunc`: the index values an object contributes.
+/// Fallible, as upstream (`func(obj interface{}) ([]string, error)`, index.go).
+pub type IndexFunc<T> = Arc<dyn Fn(&T) -> Result<Vec<String>, String> + Send + Sync>;
+
+/// `cache.NamespaceIndex`.
+pub const NAMESPACE_INDEX: &str = "namespace";
+
+/// `MetaNamespaceIndexFunc` (index.go:85) for a namespace accessor.
+/// `namespace_of` stands in for `meta.Accessor(obj)` + `GetNamespace()`:
+/// `Err` = the object has no metadata (upstream: `object has no meta: %v`);
+/// `Ok("")` = cluster-scoped, indexed under `""`.
+pub fn meta_namespace_index_func<T>(
+    namespace_of: impl Fn(&T) -> Result<String, String> + Send + Sync + 'static,
+) -> IndexFunc<T> {
+    Arc::new(move |obj| match namespace_of(obj) {
+        Ok(ns) => Ok(vec![ns]),
+        Err(e) => Err(format!("object has no meta: {e}")),
+    })
+}
+
+struct Inner<T> {
+    items: HashMap<String, T>,
+    indexers: HashMap<String, IndexFunc<T>>,
+    indices: HashMap<String, HashMap<String, BTreeSet<String>>>,
+}
+
+impl<T> Inner<T> {
+    /// `updateSingleIndex`: move `key` from the old object's values to the new
+    /// one's. `None` old = create; `None` new = delete.
+    ///
+    /// Like upstream `updateSingleIndex` (thread_safe_store.go:157-183), an
+    /// indexer error panics: "unable to calculate an index entry for key %q on
+    /// index %q: %v".
+    fn update_single_index(&mut self, name: &str, old: Option<&T>, new: Option<&T>, key: &str) {
+        let Some(func) = self.indexers.get(name).cloned() else {
+            return;
+        };
+        let calc = |o: &T| {
+            func(o).unwrap_or_else(|e| {
+                panic!("unable to calculate an index entry for key {key:?} on index {name:?}: {e}")
+            })
+        };
+        let old_values = old.map(calc).unwrap_or_default();
+        let new_values = new.map(calc).unwrap_or_default();
+        if old_values.len() == 1 && new_values.len() == 1 && old_values == new_values {
+            // Common case: single, unchanged value.
+            return;
+        }
+        let idx = self.indices.entry(name.to_string()).or_default();
+        for v in &old_values {
+            if let Some(set) = idx.get_mut(v) {
+                set.remove(key);
+                if set.is_empty() {
+                    idx.remove(v);
+                }
+            }
+        }
+        for v in new_values {
+            idx.entry(v).or_default().insert(key.to_string());
+        }
+    }
+
+    fn update_indices(&mut self, old: Option<&T>, new: Option<&T>, key: &str) {
+        let names: Vec<String> = self.indexers.keys().cloned().collect();
+        for name in names {
+            self.update_single_index(&name, old, new, key);
+        }
+    }
+}
+
+/// `threadSafeMap` with indexers.
+pub struct IndexedStore<T> {
+    inner: RwLock<Inner<T>>,
+}
+
+impl<T: Clone> IndexedStore<T> {
+    // A Go mutex is released by `defer` when updateSingleIndex panics; match
+    // that by ignoring poison rather than wedging the store.
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner<T>> {
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner<T>> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `NewThreadSafeStore(indexers, indices)`.
+    pub fn new(indexers: HashMap<String, IndexFunc<T>>) -> Self {
+        Self {
+            inner: RwLock::new(Inner {
+                items: HashMap::new(),
+                indexers,
+                indices: HashMap::new(),
+            }),
+        }
+    }
+
+    /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
+    pub fn insert(&self, key: &str, obj: T) {
+        let mut g = self.write();
+        let old = g.items.insert(key.to_string(), obj.clone());
+        g.update_indices(old.as_ref(), Some(&obj), key);
+    }
+
+    /// `Delete`.
+    pub fn remove(&self, key: &str) -> Option<T> {
+        let mut g = self.write();
+        let old = g.items.remove(key)?;
+        g.update_indices(Some(&old), None, key);
+        Some(old)
+    }
+
+    pub fn get(&self, key: &str) -> Option<T> {
+        self.read().items.get(key).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.read().items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `Replace`: swap the whole contents and rebuild every index.
+    pub fn replace(&self, items: HashMap<String, T>) {
+        let mut g = self.write();
+        g.items = items;
+        g.indices.clear();
+        let entries: Vec<(String, T)> = g
+            .items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, obj) in entries {
+            g.update_indices(None, Some(&obj), &key);
+        }
+    }
+
+    /// `AddIndexers`: a name clash is an error (`indexer conflict`); existing
+    /// items are indexed under the new indexers.
+    pub fn add_indexers(&self, new: HashMap<String, IndexFunc<T>>) -> Result<(), String> {
+        let mut g = self.write();
+        let mut clashes: Vec<&String> =
+            new.keys().filter(|k| g.indexers.contains_key(*k)).collect();
+        if !clashes.is_empty() {
+            clashes.sort();
+            return Err(format!("indexer conflict: {clashes:?}"));
+        }
+        let names: Vec<String> = new.keys().cloned().collect();
+        g.indexers.extend(new);
+        let entries: Vec<(String, T)> = g
+            .items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, obj) in entries {
+            for name in &names {
+                g.update_single_index(name, None, Some(&obj), &key);
+            }
+        }
+        Ok(())
+    }
+
+    fn keys_by_index(g: &Inner<T>, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        if !g.indexers.contains_key(index_name) {
+            return Err(format!("Index with name {index_name} does not exist"));
+        }
+        Ok(g.indices
+            .get(index_name)
+            .and_then(|i| i.get(value))
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+
+    /// `Index` (thread_safe_store.go:343, `getKeysFromIndex` :88): the objects
+    /// sharing any index value with `obj`, de-duplicated.
+    pub fn index(&self, index_name: &str, obj: &T) -> Result<Vec<T>, String> {
+        let g = self.read();
+        let func = g
+            .indexers
+            .get(index_name)
+            .ok_or_else(|| format!("Index with name {index_name} does not exist"))?;
+        let values = func(obj)?;
+        let mut keys = BTreeSet::new();
+        if let Some(idx) = g.indices.get(index_name) {
+            for v in &values {
+                if let Some(set) = idx.get(v) {
+                    keys.extend(set.iter().cloned());
+                }
+            }
+        }
+        Ok(keys
+            .iter()
+            .filter_map(|k| g.items.get(k).cloned())
+            .collect())
+    }
+
+    /// `GetIndexers` (:396).
+    pub fn get_indexers(&self) -> HashMap<String, IndexFunc<T>> {
+        self.read().indexers.clone()
+    }
+
+    /// `ByIndex`: the objects whose values in `index_name` include `value`.
+    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+        let g = self.read();
+        Ok(Self::keys_by_index(&g, index_name, value)?
+            .iter()
+            .filter_map(|k| g.items.get(k).cloned())
+            .collect())
+    }
+
+    /// `IndexKeys` (sorted, as `sets.List`).
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        let g = self.read();
+        Self::keys_by_index(&g, index_name, value)
+    }
+
+    /// `ListIndexFuncValues`.
+    pub fn list_index_func_values(&self, index_name: &str) -> Vec<String> {
+        let g = self.read();
+        g.indices
+            .get(index_name)
+            .map(|i| i.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// `ListAllByNamespace` over [`NAMESPACE_INDEX`] (listers.go).
+    pub fn list_by_namespace(&self, namespace: &str) -> Result<Vec<T>, String> {
+        self.by_index(NAMESPACE_INDEX, namespace)
+    }
+}

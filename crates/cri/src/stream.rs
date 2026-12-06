@@ -54,11 +54,6 @@ pub fn rewrite_stream_url(stream_url: &str, host: &str, port: u16) -> anyhow::Re
     Ok(u.into())
 }
 
-/// A WebSocket stream to the CRI runtime's streaming server, carrying the
-/// channel-framed `remotecommand` protocol (byte 0 = channel).
-pub type CriStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 /// Explicit opt-in override of the CRI stream target, from
 /// `CONTAINERD_STREAM_HOST` / `CONTAINERD_STREAM_PORT`. `None` when neither is
 /// set: the URL the runtime returned is then dialled as returned.
@@ -124,89 +119,6 @@ fn resolve_stream_url_with(
             .map_err(|e| anyhow::anyhow!("setting stream host {lo:?}: {e}"))?;
     }
     Ok(u.into())
-}
-
-/// Open a WebSocket to a runtime streaming URL (exec / attach / port-forward).
-/// Resolves the URL with [`resolve_stream_url`], converts the
-/// http(s) scheme to ws(s), and negotiates the channel-protocol subprotocol.
-async fn connect_stream(url: &str) -> anyhow::Result<CriStream> {
-    let rewritten = resolve_stream_url(url)?;
-    // tungstenite needs a ws:// scheme; the runtime hands back http(s)://.
-    let ws_url = if let Some(rest) = rewritten.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else if let Some(rest) = rewritten.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else {
-        rewritten
-    };
-
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let mut req = ws_url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| anyhow::anyhow!("building WS request for {ws_url:?}: {e}"))?;
-    // Offer the full channel-protocol ladder; the runtime's stream server picks
-    // the highest it supports. Offering only v5 makes containerd's WebSocket
-    // handshake reject with 403 when it negotiates an older revision.
-    req.headers_mut().insert(
-        "sec-websocket-protocol",
-        tokio_tungstenite::tungstenite::http::HeaderValue::from_static(
-            "v5.channel.k8s.io, v4.channel.k8s.io, v3.channel.k8s.io, v2.channel.k8s.io, channel.k8s.io",
-        ),
-    );
-    let (stream, _resp) = tokio_tungstenite::connect_async(req)
-        .await
-        .map_err(|e| anyhow::anyhow!("connecting to CRI stream {ws_url:?}: {e}"))?;
-    Ok(stream)
-}
-
-/// Open an interactive exec WebSocket to a container over CRI.
-///
-/// Calls the streaming `Exec` RPC, then [`connect_stream`]s to the returned URL.
-/// The stream speaks the same channel-framed protocol the api-server exposes to
-/// kubectl, so the exec handler proxies frames straight through. (#1256.)
-pub async fn open_exec_stream(
-    cri: &mut CriClient,
-    container_id: &str,
-    cmd: &[String],
-    tty: bool,
-    stdin: bool,
-) -> anyhow::Result<CriStream> {
-    // CRI forbids tty && stderr both set; with a TTY stdout+stderr are merged.
-    let url = cri
-        .exec(v1::ExecRequest {
-            container_id: container_id.to_string(),
-            cmd: cmd.to_vec(),
-            tty,
-            stdin,
-            stdout: true,
-            stderr: !tty,
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("CRI Exec for {container_id}: {e}"))?;
-    connect_stream(&url).await
-}
-
-/// Open an interactive attach WebSocket to a container's running process over
-/// CRI. Like [`open_exec_stream`] but hooks the container's existing stdio
-/// (no command). Used by the WS attach handler. (#1256.)
-pub async fn open_attach_stream(
-    cri: &mut CriClient,
-    container_id: &str,
-    tty: bool,
-    stdin: bool,
-) -> anyhow::Result<CriStream> {
-    let url = cri
-        .attach(v1::AttachRequest {
-            container_id: container_id.to_string(),
-            stdin,
-            tty,
-            stdout: true,
-            stderr: !tty,
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("CRI Attach for {container_id}: {e}"))?;
-    connect_stream(&url).await
 }
 
 /// Resolve the CRI container id for a pod's named container.

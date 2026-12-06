@@ -1,7 +1,7 @@
 /// OpenAPI specification handler
 use crate::openapi::generate_openapi_spec;
 use crate::state::ApiServerState;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::gnostic;
 use axum::{
@@ -27,22 +27,108 @@ pub fn encode_varint(buf: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-/// Content type emitted for the v3 protobuf response.
-/// Client-go negotiates this via the matching Accept header when calling
-/// `OpenAPIV3Client.Paths()`; we use a substring match on `proto-openapi.spec.v3`
-/// so quality values / fallbacks like `, application/json` still resolve.
-/// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
-const V3_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v3@v1.0+protobuf";
+/// Content type of the v3 protobuf response: both protobuf subtypes answer
+/// with the non-deprecated one (handler3/handler.go:44-45, :252-255).
+const V3_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v3.v1.0+protobuf";
+/// The v2 equivalent (handler/handler.go:43-44).
+const V2_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v2.v1.0+protobuf";
 
-/// Does the Accept header request the gnostic v3 proto envelope?
-/// Substring match keeps the check lenient w.r.t. quality values and the
-/// `application/json` fallback that client-go always tacks on.
-fn wants_v3_protobuf(headers: &HeaderMap) -> bool {
-    headers
+/// The wire format an OpenAPI Accept header selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OpenApiFormat {
+    Json,
+    Protobuf,
+}
+
+/// The first Accept clause (in `goautoneg.ParseAccept` order) matching one of
+/// the `accepted` `(subtype, format)` pairs under `application/`; no Accept
+/// header means `*/*`; `None` is upstream's 406
+/// (kube-openapi handler/handler.go:141-190, handler3/handler.go:226-285).
+fn negotiate_openapi(
+    headers: &HeaderMap,
+    accepted: &[(&str, OpenApiFormat)],
+) -> Option<OpenApiFormat> {
+    let accept = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.contains("proto-openapi.spec.v3"))
-        .unwrap_or(false)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*/*");
+    for (typ, sub) in kubernetes_rs_discovery::negotiation::accept_clauses(accept) {
+        for (accepts_sub, format) in accepted {
+            if typ != "application" && typ != "*" {
+                continue;
+            }
+            if sub != *accepts_sub && sub != "*" {
+                continue;
+            }
+            return Some(*format);
+        }
+    }
+    None
+}
+
+const V3_FORMATS: [(&str, OpenApiFormat); 3] = [
+    ("json", OpenApiFormat::Json),
+    (
+        "com.github.proto-openapi.spec.v3.v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+    (
+        "com.github.proto-openapi.spec.v3@v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+];
+
+const V2_FORMATS: [(&str, OpenApiFormat); 3] = [
+    ("json", OpenApiFormat::Json),
+    (
+        "com.github.proto-openapi.spec.v2@v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+    (
+        "com.github.proto-openapi.spec.v2.v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+];
+
+/// `If-None-Match` as `http.ServeContent` reads it (`checkIfNoneMatch`): a
+/// list of entity tags, `*`, weak comparison.
+fn if_none_match_hits(headers: &HeaderMap, quoted_etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .map(str::trim)
+                .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == quoted_etag)
+        })
+}
+
+/// `Vary: Accept`, `Etag` and a 304 for a matching `If-None-Match`
+/// (`http.ServeContent`), around a body already serialised in `content_type`.
+fn serve_with_etag(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    etag: &str,
+    body: Vec<u8>,
+) -> Response {
+    let quoted = format!("\"{etag}\"");
+    let mut resp = if if_none_match_hits(headers, &quoted) {
+        Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .unwrap()
+    } else {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let h = resp.headers_mut();
+    h.insert(header::ETAG, quoted.parse().unwrap());
+    h.insert(header::VARY, "Accept".parse().unwrap());
+    resp
 }
 
 /// GET /openapi/v3
@@ -346,6 +432,15 @@ fn serve_group_version_with_etag(
     etag: &str,
 ) -> Response {
     let quoted = format!("\"{etag}\"");
+    // An Accept header naming no served format is a 406, before the hash
+    // redirect (handler3.HandleGroupVersion).
+    if negotiate_openapi(headers, &V3_FORMATS).is_none() {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    }
     let hash = query
         .into_iter()
         .flat_map(|q| q.split('&'))
@@ -362,10 +457,7 @@ fn serve_group_version_with_etag(
                 .unwrap();
         }
     }
-    let not_modified = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == quoted));
+    let not_modified = if_none_match_hits(headers, &quoted);
     let mut resp = if not_modified {
         Response::builder()
             .status(StatusCode::NOT_MODIFIED)
@@ -524,6 +616,10 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
                 continue;
             }
 
+            // A builder error aborts the whole CRD (controller.go buildSpec).
+            let Some(built) = build_served_crd_schemas(crd, false) else {
+                continue;
+            };
             let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
             for version in versions.into_iter().flatten() {
                 let served = version
@@ -541,25 +637,33 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
 
                 // Build definition key matching K8s ToRESTFriendlyName format:
                 // group/version/kind -> reverse group domain parts, join with dots
-                let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-                let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
+                let def_key =
+                    kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, kind);
 
-                // Build the schema from CRD validation. Same publishing
-                // semantics as the v2 endpoint — see
-                // build_crd_schema_definition for the case analysis.
-                let crd_preserves = crd
-                    .pointer("/spec/preserveUnknownFields")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let schema_value =
-                    build_crd_schema_definition(crd_preserves, version, group, kind, ver);
+                // Same publishing semantics as the v2 endpoint: the kind and
+                // the listKind definitions (builder.go getDefinition).
+                let Some(schemas_built) = built.get(ver) else {
+                    continue;
+                };
+                let list_kind = crd
+                    .pointer("/spec/names/listKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
 
                 // Insert into components/schemas
                 if let Some(schemas) = spec_json
                     .pointer_mut("/components/schemas")
                     .and_then(|v| v.as_object_mut())
                 {
-                    schemas.insert(def_key.clone(), schema_value);
+                    schemas.insert(def_key.clone(), schemas_built.kind.clone());
+                    if !list_kind.is_empty() {
+                        schemas.insert(
+                            kubernetes_rs_common::crd_openapi::gvk_to_model_name(
+                                group, ver, list_kind,
+                            ),
+                            schemas_built.list.clone(),
+                        );
+                    }
                 }
 
                 // Add OpenAPI paths for this CRD resource.
@@ -651,34 +755,35 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
 }
 
 /// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`
-/// protobuf when the client asks for it.
+/// protobuf, by the negotiated Accept clause; an Accept header naming neither
+/// is a 406 (handler3.HandleGroupVersion).
 fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Response {
+    let Some(format) = negotiate_openapi(headers, &V3_FORMATS) else {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    };
     let json_bytes = serde_json::to_vec(spec_json).unwrap_or_default();
+    // Both formats carry the ETag of the JSON (handler3 `pbCache` reuses the
+    // JSON cache's etag).
+    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
 
-    if wants_v3_protobuf(headers) {
+    if format == OpenApiFormat::Protobuf {
         match gnostic::openapi_v3_json_to_protobuf(&json_bytes) {
             Ok(proto_bytes) => {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, V3_PROTO_CONTENT_TYPE)
-                    .body(Body::from(proto_bytes))
-                    .unwrap();
+                return serve_with_etag(headers, V3_PROTO_CONTENT_TYPE, &etag, proto_bytes);
             }
             Err(e) => {
                 info!(
                     "Failed to convert OpenAPI v3 spec to protobuf: {}, falling back to JSON",
                     e
                 );
-                // Fall through to JSON response
             }
         }
     }
-
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json_bytes))
-        .unwrap()
+    serve_with_etag(headers, "application/json", &etag, json_bytes)
 }
 
 /// Upstream's generated `components.schemas` for a group-version, vendored
@@ -946,7 +1051,7 @@ fn merge_aggregated_swagger(local: serde_json::Value) -> Result<serde_json::Valu
         .unwrap_or(local))
 }
 
-/// GET /openapi/v2 and /swagger.json
+/// GET /openapi/v2 (`/swagger.json` is no longer served: apiserver/pkg/server/routes/openapi.go:47 registers `/openapi/v2` only)
 /// Returns an OpenAPI v2 (Swagger) specification.
 ///
 /// Supports both protobuf and JSON Accept headers.
@@ -959,6 +1064,15 @@ pub async fn get_swagger_spec(
     State(state): State<Arc<ApiServerState>>,
     headers: HeaderMap,
 ) -> Response {
+    // An Accept header naming no served format is a 406
+    // (kube-openapi handler/handler.go:141-190).
+    let Some(format) = negotiate_openapi(&headers, &V2_FORMATS) else {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    };
     // Read CRDs from storage as raw JSON to preserve nested schemas.
     // Using typed deserialization (CustomResourceDefinition) loses nested
     // schemas in JSONSchemaPropsOrArray untagged enums. Raw JSON preserves
@@ -1013,11 +1127,6 @@ pub async fn get_swagger_spec(
     );
     let json_bytes = serde_json::to_vec(&spec).unwrap_or_default();
 
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
     // Cache the protobuf conversion to avoid regenerating on every request.
     // The swagger spec changes when CRDs are created/deleted. We use a simple
     // hash of the JSON bytes to detect changes.
@@ -1026,60 +1135,44 @@ pub async fn get_swagger_spec(
     static PROTO_CACHE: OnceLock<Mutex<(u64, Vec<u8>)>> = OnceLock::new();
     let cache = PROTO_CACHE.get_or_init(|| Mutex::new((0, Vec::new())));
 
-    let wants_protobuf = accept.contains("proto-openapi.spec.v2");
-    if wants_protobuf {
-        // Simple hash of JSON bytes for cache invalidation
+    if format == OpenApiFormat::Protobuf {
         let hash = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             json_bytes.hash(&mut hasher);
             hasher.finish()
         };
-        // Check cache
-        {
+        let cached = {
             let cached = cache.lock().unwrap();
-            if cached.0 == hash && !cached.1.is_empty() {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(
-                        header::CONTENT_TYPE,
-                        "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
-                    )
-                    .body(Body::from(cached.1.clone()))
-                    .unwrap();
-            }
-        }
-        match gnostic::swagger_json_to_protobuf(&json_bytes) {
-            Ok(proto_bytes) => {
-                // Cache for future requests
-                {
-                    let mut cached = cache.lock().unwrap();
-                    *cached = (hash, proto_bytes.clone());
+            (cached.0 == hash && !cached.1.is_empty()).then(|| cached.1.clone())
+        };
+        let proto_bytes = match cached {
+            Some(b) => Some(b),
+            None => match gnostic::swagger_json_to_protobuf(&json_bytes) {
+                Ok(proto_bytes) => {
+                    *cache.lock().unwrap() = (hash, proto_bytes.clone());
+                    Some(proto_bytes)
                 }
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(
-                        header::CONTENT_TYPE,
-                        "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
-                    )
-                    .body(Body::from(proto_bytes))
-                    .unwrap();
-            }
-            Err(e) => {
-                info!(
-                    "Failed to convert swagger to protobuf: {}, falling back to JSON",
-                    e
-                );
-                // Fall through to JSON response
-            }
+                Err(e) => {
+                    info!(
+                        "Failed to convert swagger to protobuf: {}, falling back to JSON",
+                        e
+                    );
+                    None
+                }
+            },
+        };
+        if let Some(proto_bytes) = proto_bytes {
+            // The protobuf cache reuses the JSON ETag ("We can re-use the same
+            // etag as json because of the Vary header",
+            // kube-openapi handler/handler.go:96-97).
+            let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+            return serve_with_etag(&headers, V2_PROTO_CONTENT_TYPE, &etag, proto_bytes);
         }
     }
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json_bytes))
-        .unwrap()
+    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+    serve_with_etag(&headers, "application/json", &etag, json_bytes)
 }
 
 /// Build a complete swagger v2 spec given a list of CRDs (as raw JSON).
@@ -1113,13 +1206,14 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             .and_then(|v| v.as_str())
             .unwrap_or("Namespaced");
 
-        // CRD-level preserveUnknownFields applies to all versions unless
-        // overridden at the schema level. K8s ref: builder.go:392-407
-        let crd_preserves = crd
-            .pointer("/spec/preserveUnknownFields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
+        // A builder error aborts the whole CRD (controller.go buildSpec).
+        let Some(built) = build_served_crd_schemas(crd, true) else {
+            continue;
+        };
+        let list_kind = crd
+            .pointer("/spec/names/listKind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
         for version in versions.into_iter().flatten() {
             // Skip versions that are not served — they must NOT appear in the
@@ -1142,16 +1236,22 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             // Build definition key like "io.example.stable.v1.CronTab"
             // (reverse-domain group + version + kind), matching K8s
             // ToRESTFriendlyName format.
-            let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-            let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
+            let def_key = kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, kind);
 
-            let schema_value =
-                build_crd_schema_definition(crd_preserves, version, group, kind, ver);
+            let Some(schemas_built) = built.get(ver) else {
+                continue;
+            };
             info!(
                 "OpenAPI: publishing CRD definition {} (group={}, kind={}, version={})",
                 def_key, group, kind, ver
             );
-            definitions.insert(def_key.clone(), schema_value);
+            definitions.insert(def_key.clone(), schemas_built.kind.clone());
+            if !list_kind.is_empty() {
+                definitions.insert(
+                    kubernetes_rs_common::crd_openapi::gvk_to_model_name(group, ver, list_kind),
+                    schemas_built.list.clone(),
+                );
+            }
 
             // Add path entries for the CRD's API endpoints.
             let base_path = format!("/apis/{}/{}", group, ver);
@@ -1500,66 +1600,74 @@ fn rewrite_definition_refs_to_components(value: &mut serde_json::Value) {
     }
 }
 
-/// Build the per-version CRD schema definition that's inserted into the spec's
-/// definitions map. Handles the three cases that upstream kube-apiserver
-/// distinguishes:
-///   * preserveUnknownFields (CRD- or schema-level) — replace with a bare object
-///   * has openAPIV3Schema — strip Go-omitempty defaults, inject the GVK extension
-///   * no schema — emit a minimal object skeleton with the GVK extension
+/// Build the `kind` and `<kind>List` definitions of one served CRD version
+/// with the ported apiextensions OpenAPI builder (see `crd_openapi`).
 ///
-/// In all cases the standard metadata/apiVersion/kind properties are added,
-/// matching upstream conformance expectations:
-/// "works for CRD with validation schema" and
-/// "works for CRD without validation schema".
-fn build_crd_schema_definition(
-    crd_preserves: bool,
+/// Port of apiextensions-apiserver builder.go `BuildOpenAPIV2`/`buildKubeNative`;
+/// the oracle is conformance/oracle/crdopenapi. Upstream publishes both the
+/// kind and the listKind definition (builder.go `getDefinition`, keys
+/// `gvkToModelName(group, version, kind|listKind)`).
+fn build_crd_schema_definitions(
+    crd: &serde_json::Value,
     version: &serde_json::Value,
-    group: &str,
-    kind: &str,
     ver: &str,
-) -> serde_json::Value {
-    let gvk = serde_json::json!([{
-        "group": group,
-        "kind": kind,
-        "version": ver,
-    }]);
-
-    if let Some(schema_val) = version.pointer("/schema/openAPIV3Schema") {
-        let schema_preserves = schema_val
-            .get("x-kubernetes-preserve-unknown-fields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if crd_preserves || schema_preserves {
-            // Replace entire schema with just {type: object}.
-            // K8s ref: builder.go:393-395
-            let mut def = serde_json::json!({
-                "type": "object",
-                "x-kubernetes-group-version-kind": gvk,
-            });
-            add_standard_crd_properties(&mut def);
-            return def;
-        }
-
-        let mut cleaned = schema_val.clone();
-        strip_false_extensions(&mut cleaned);
-        if let Some(obj) = cleaned.as_object_mut() {
-            obj.insert("x-kubernetes-group-version-kind".to_string(), gvk);
-        }
-        add_standard_crd_properties(&mut cleaned);
-        return cleaned;
+    v2: bool,
+) -> Result<kubernetes_rs_common::crd_openapi::BuiltSchemas, String> {
+    let mut version = version.clone();
+    if let Some(obj) = version.as_object_mut() {
+        obj.insert("name".into(), serde_json::json!(ver));
     }
+    let mut one = serde_json::json!({ "spec": crd.get("spec").cloned().unwrap_or_default() });
+    one["spec"]["versions"] = serde_json::json!([version]);
+    let opts = kubernetes_rs_common::crd_openapi::Options {
+        v2,
+        include_selectable_fields: true,
+        ..Default::default()
+    };
+    kubernetes_rs_common::crd_openapi::build_schemas(&one, ver, &opts)
+}
 
-    // No openAPIV3Schema declared. K8s still publishes a definition stub so
-    // kubectl explain / discovery sees the GVK. Conformance test
-    // "works for CRD without validation schema" depends on the definition
-    // being present.
-    let mut def = serde_json::json!({
-        "type": "object",
-        "x-kubernetes-group-version-kind": gvk,
-    });
-    add_standard_crd_properties(&mut def);
-    def
+/// Build every served version of `crd`, or None when any fails.
+///
+/// Port of apiextensions-apiserver controller.go `buildSpec`
+/// (`BuildOpenAPIV2` error -> `return nil, "", err`): a builder error aborts
+/// the whole CRD's spec, it is never replaced by a placeholder schema.
+fn build_served_crd_schemas(
+    crd: &serde_json::Value,
+    v2: bool,
+) -> Option<std::collections::HashMap<String, kubernetes_rs_common::crd_openapi::BuiltSchemas>> {
+    let mut out = std::collections::HashMap::new();
+    let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
+    for version in versions.into_iter().flatten() {
+        if !version
+            .get("served")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let ver = version.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if ver.is_empty() {
+            continue;
+        }
+        match build_crd_schema_definitions(crd, version, ver, v2) {
+            Ok(b) => {
+                out.insert(ver.to_string(), b);
+            }
+            Err(e) => {
+                warn!(
+                    "OpenAPI: not publishing CRD {}: building version {} failed: {}",
+                    crd.pointer("/metadata/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?"),
+                    ver,
+                    e
+                );
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Add standard K8s properties (metadata, apiVersion, kind) to a CRD schema definition.

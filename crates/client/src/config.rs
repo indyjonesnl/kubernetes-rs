@@ -11,6 +11,9 @@ pub const SA_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
 pub struct ClientConfig {
     pub base_url: String,
     pub token: Option<String>,
+    /// `rest.Config.BearerTokenFile`: re-read every minute so a rotated
+    /// projected ServiceAccount token keeps working (transport/token_source.go).
+    pub bearer_token_file: Option<std::path::PathBuf>,
     pub ca_pem: Option<String>,
     /// Client certificate PEM for mTLS auth (#1578). Paired with
     /// `client_key_pem`; both must be present or both absent. Mirrors upstream
@@ -53,6 +56,8 @@ impl ClientConfig {
         Ok(Self {
             base_url: format!("https://{}:{}", host, port),
             token: Some(token.trim().to_string()),
+            // InClusterConfig (rest/config.go:543): BearerTokenFile = tokenFile.
+            bearer_token_file: Some(sa_dir.join("token")),
             ca_pem,
             // In-cluster auth uses the bearer SA token, not a client cert.
             client_cert_pem: None,

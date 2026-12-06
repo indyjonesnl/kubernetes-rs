@@ -199,7 +199,10 @@ fn kernel_has_mountinfo_bug() -> bool {
             .release
             .iter()
             .take_while(|c| **c != 0)
-            .map(|c| *c as u8)
+            // c_char is i8 on x86_64 and u8 on aarch64; to_ne_bytes is a
+            // no-op reinterpretation on both (a plain `as u8` trips
+            // clippy::unnecessary_cast on aarch64).
+            .map(|c| c.to_ne_bytes()[0])
             .collect();
         kernel_release_has_mountinfo_bug(&release)
     })

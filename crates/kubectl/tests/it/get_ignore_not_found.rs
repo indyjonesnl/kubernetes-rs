@@ -10,8 +10,8 @@ fn respond(path: &str) -> (u16, String) {
     let body = match path {
         "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","verbs":["get","list"]},{"resource":"nodes","scope":"Cluster","responseKind":{"group":"","version":"v1","kind":"Node"},"singularResource":"node","verbs":["get","list"]}]}]}]}"#.to_string(),
         "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
-        "/api/v1/namespaces/default/pods" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string"}],"rows":[]}"#.to_string(),
-        "/api/v1/nodes" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string"}],"rows":[{"cells":["node-a"],"object":{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"node-a"}}}]}"#.to_string(),
+        "/api/v1/namespaces/default/pods" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string","format":"name"}],"rows":[]}"#.to_string(),
+        "/api/v1/nodes" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string","format":"name"}],"rows":[{"cells":["node-a"],"object":{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"node-a"}}}]}"#.to_string(),
         "/api/v1/namespaces/default/pods/forbidden" => return (403, r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"forbidden","reason":"Forbidden","code":403}"#.to_string()),
         _ => return (404, r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"missing\" not found","reason":"NotFound","details":{"name":"missing","kind":"pods"},"code":404}"#.to_string()),
     };
@@ -151,4 +151,15 @@ fn kind_prefix_follows_the_gvks_actually_returned() {
         assert!(out.contains("node-a"), "{arg}: {out}{err}");
         assert!(!out.contains("node/node-a"), "{arg}: {out}{err}");
     }
+}
+
+#[test]
+fn empty_server_side_table_still_counts_as_a_returned_gvk() {
+    // An empty Table is one resource.Info (it has `rows`, not `items`, so
+    // FlattenListVisitor does not drop it): `pods,nodes` with no pods still
+    // spans two GVKs and prefixes the node names (get.go:815-826).
+    let url = spawn_server();
+    let (ok, out, err) = run(&url, &["pods,nodes"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("node/node-a"), "{out}{err}");
 }

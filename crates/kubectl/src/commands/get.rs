@@ -584,7 +584,10 @@ impl Fetched {
     fn object_count(&self) -> usize {
         match self {
             Fetched::Single(_) => 1,
-            Fetched::Table(t) => t.rows.len(),
+            // An unstructured Table has `rows`, not `items`, so FlattenListVisitor
+            // (cli-runtime visitor.go:431, meta.IsListType) keeps it as one Info
+            // even when it has no rows.
+            Fetched::Table(_) => 1,
             Fetched::Items(i) => i.len(),
         }
     }

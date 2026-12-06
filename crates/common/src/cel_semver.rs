@@ -17,7 +17,7 @@
 //! keeps one function per name, so `semver`/`isSemver` share a handler across
 //! arities, and `isLessThan`/`isGreaterThan`/`compareTo` (which
 //! `kubernetes.quantity` declares too) dispatch on the runtime receiver type
-//! between [`crate::cel_quantity::compare`] and the semver comparison.
+//! between [`crate::cel_k8s_libs::compare`] and the semver comparison.
 //!
 //! Library versioning (`semverLibType.version`: the `bool` overloads are v1) is
 //! `cel_versions`'s table; evaluation here binds the full library.
@@ -268,7 +268,7 @@ fn string_bool(name: &str, args: &[Value]) -> Result<(Arc<String>, bool), Execut
 /// `isGreaterThan` / `isLessThan` / `compareTo`: a `kubernetes.Quantity` pair
 /// or a `kubernetes.Semver` pair.
 fn compare(name: &str, this: &Value, other: &Value) -> Result<i64, ExecutionError> {
-    if let Some(c) = crate::cel_quantity::compare(this, other) {
+    if let Some(c) = crate::cel_k8s_libs::compare(this, other) {
         return Ok(c);
     }
     match (as_semver(this), as_semver(other)) {

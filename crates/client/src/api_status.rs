@@ -203,6 +203,11 @@ pub fn is_forbidden(err: &anyhow::Error) -> bool {
     reason_or_code(err, "Forbidden", 403)
 }
 
+/// `IsMethodNotSupported` (errors.go:621-630).
+pub fn is_method_not_supported(err: &anyhow::Error) -> bool {
+    reason_or_code(err, "MethodNotAllowed", 405)
+}
+
 /// `IsTimeout` (errors.go:689-698).
 pub fn is_timeout(err: &anyhow::Error) -> bool {
     reason_or_code(err, "Timeout", 504)

@@ -20,8 +20,7 @@ static COMPAT_VERSION_INFO: LazyLock<GaugeVec> = LazyLock::new(|| {
         &["component", "binary", "emulation", "min_compat"],
     )
     .expect("valid version_info opts");
-    prometheus::default_registry()
-        .register(Box::new(g.clone()))
+    crate::observability::register_tracked(prometheus::default_registry(), &g)
         .expect("version_info registered once");
     g
 });

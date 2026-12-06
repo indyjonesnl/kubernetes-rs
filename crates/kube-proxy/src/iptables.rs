@@ -1382,6 +1382,20 @@ impl IptablesManager {
         Ok(())
     }
 
+    /// pkg/util/iptables/iptables.go:273-289 `EnsureChain`: only exit status 1
+    /// (chain already exists) is tolerated; any other failure (xtables lock,
+    /// resource problem status 4, permissions) is an error:
+    /// `error creating chain %q: %v: %s`. Used by the canary monitor, which
+    /// retries on error (iptables.go:594-601). The lenient [`Self::ensure_chain`]
+    /// is left for the sync path, whose callers predate this port.
+    fn ensure_chain_strict(&self, table: &str, chain: &str) -> Result<()> {
+        let output = Command::new(&self.iptables_cmd)
+            .args(["-t", table, "-N", chain])
+            .output()
+            .with_context(|| format!("error creating chain {chain:?}"))?;
+        ensure_chain_status(chain, &output)
+    }
+
     /// Ensure a jump rule exists
     fn ensure_jump_rule(
         &self,
@@ -2916,11 +2930,24 @@ pub fn get_local_detectors(
     }
 }
 
+/// Interpret the result of `iptables -N` the way `EnsureChain` does
+/// (iptables.go:279-288): success or exit status 1 is fine, the rest is an error.
+fn ensure_chain_status(chain: &str, output: &std::process::Output) -> Result<()> {
+    if output.status.success() || output.status.code() == Some(1) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "error creating chain {chain:?}: {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
 /// The iptables runner operations `Monitor` uses (pkg/util/iptables/iptables.go
 /// `EnsureChain`, `ChainExists`, `DeleteChain`).
 impl crate::canary::CanaryChains for IptablesManager {
     fn ensure_chain(&self, table: &str, chain: &str) -> Result<()> {
-        IptablesManager::ensure_chain(self, table, chain)
+        self.ensure_chain_strict(table, chain)
     }
 
     fn chain_exists(&self, table: &str, chain: &str) -> Result<bool> {
@@ -2959,6 +2986,26 @@ impl crate::canary::CanaryChains for IptablesManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// iptables.go:279-288: exit status 4 (resource problem / lock) is not a
+    /// successful canary creation; exit 1 (already exists) and 0 are.
+    #[test]
+    fn strict_ensure_chain_only_tolerates_exit_1() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kubernetes-rs-ensure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut results = Vec::new();
+        for code in [0, 1, 4] {
+            let script = dir.join(format!("ipt{code}"));
+            std::fs::write(&script, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut m = IptablesManager::for_testing(false);
+            m.iptables_cmd = script.display().to_string();
+            results.push(m.ensure_chain_strict("mangle", "KUBE-PROXY-CANARY").is_ok());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(results, [true, true, false]);
+    }
 
     fn probe(path: &str, kube: bool, rules: usize) -> Option<Probe> {
         Some((path.to_string(), (kube, rules)))

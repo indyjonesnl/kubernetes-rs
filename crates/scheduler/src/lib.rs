@@ -10,6 +10,7 @@ pub mod default_preemption;
 pub mod device_taint_rules;
 pub mod diagnosis;
 pub mod dra_claim;
+pub mod dra_taints;
 pub mod extender;
 pub mod framework;
 pub mod framework_runtime;

@@ -14,6 +14,7 @@ mod conformance_scheduling_preemption_conditions;
 mod conformance_scheduling_priority_preemption_hostport;
 mod coverage_affinity_taints;
 mod coverage_topology_preempt_score;
+mod dra_taints;
 mod extender;
 mod extender_bind_preempt;
 mod extender_cycle;

@@ -43,6 +43,40 @@ struct OwnerReference {
     block_owner_deletion: Option<bool>,
 }
 
+/// metav1.ManagedFieldsEntry (types.go:1340); `fieldsV1` is a raw JSON value.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManagedFieldsEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manager: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_version: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "meta_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields_v1: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subresource: Option<String>,
+}
+
+/// `metav1.Time.UnmarshalJSON` (time.go:100): `null` is the zero time, else
+/// a JSON string that must parse as RFC3339.
+fn meta_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v: Option<String> = Option::deserialize(d)?;
+    if let Some(s) = &v {
+        chrono::DateTime::parse_from_rfc3339(s).map_err(serde::de::Error::custom)?;
+    }
+    Ok(v)
+}
+
 /// metav1.ObjectMeta, typed on the fields client-go's `json.Unmarshal` would
 /// type-check; wrongly-typed values are decode errors, `null` is the zero
 /// value. Unknown fields are preserved.
@@ -61,9 +95,17 @@ struct ObjectMeta {
     resource_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "meta_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     creation_timestamp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "meta_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     deletion_timestamp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     deletion_grace_period_seconds: Option<i64>,
@@ -75,6 +117,10 @@ struct ObjectMeta {
     owner_references: Option<Vec<OwnerReference>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finalizers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    self_link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed_fields: Option<Vec<ManagedFieldsEntry>>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -138,15 +184,54 @@ fn is_likely(p: &PartialObjectMetadata) -> bool {
 }
 
 /// What the Go scheme decode (`result.Get()`) does with the body's
-/// apiVersion/kind: the metadata client's scheme knows only the
-/// `meta.k8s.io/v1` types, so any other (registered-elsewhere) kind is a
-/// `NotRegisteredError` and takes the fallback; a missing kind is a decode
-/// error that `result.Get()` returns as-is.
+/// apiVersion/kind. The client's `NegotiatedSerializer` is
+/// `metainternalversionscheme.Codecs.WithoutConversion()` (metadata.go:68),
+/// so a GVK registered in that scheme decodes to its Go type (Native when it
+/// is the expected one, else "unexpected object"), and an unregistered GVK is
+/// a `NotRegisteredError` that takes the JSON fallback. A missing kind is a
+/// decode error `result.Get()` returns as-is.
 enum Decoded {
     Native,
     NotRegistered,
     Unexpected(String),
 }
+
+/// Kinds registered in `meta.k8s.io/v1` of that scheme:
+/// internalversion/register.go:46-67 (Table, TableOptions via `AddMetaToScheme`
+/// v1 :89-95, `metav1.AddToGroupVersion` v1/register.go:66-86 for WatchEvent
+/// and `optionsTypes` :56-63, plus the unversioned options types :75-80).
+const REGISTERED_META_V1: &[&str] = &[
+    "Table",
+    "TableOptions",
+    "PartialObjectMetadata",
+    "PartialObjectMetadataList",
+    "WatchEvent",
+    "ListOptions",
+    "GetOptions",
+    "DeleteOptions",
+    "CreateOptions",
+    "UpdateOptions",
+    "PatchOptions",
+];
+
+/// `meta.k8s.io/v1beta1` (v1beta1/register.go:38-47, called from
+/// internalversion/register.go:62).
+const REGISTERED_META_V1BETA1: &[&str] = &[
+    "Table",
+    "TableOptions",
+    "PartialObjectMetadata",
+    "PartialObjectMetadataList",
+];
+
+/// Unversioned types, registered under `v1` with an empty group
+/// (v1/register.go:40, :75-81).
+const REGISTERED_UNVERSIONED: &[&str] = &[
+    "Status",
+    "APIVersions",
+    "APIGroupList",
+    "APIGroup",
+    "APIResourceList",
+];
 
 fn classify(body: &Value, expected_kind: &str) -> Result<Decoded, GetError> {
     let s = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
@@ -156,10 +241,16 @@ fn classify(body: &Value, expected_kind: &str) -> Result<Decoded, GetError> {
             "Object 'Kind' is missing in '{body}'"
         )));
     }
-    if api_version != META_GROUP_VERSION {
+    let registered = match api_version {
+        META_GROUP_VERSION => REGISTERED_META_V1.contains(&kind),
+        "meta.k8s.io/v1beta1" => REGISTERED_META_V1BETA1.contains(&kind),
+        "v1" => REGISTERED_UNVERSIONED.contains(&kind),
+        _ => false,
+    };
+    if !registered {
         return Ok(Decoded::NotRegistered);
     }
-    if kind == expected_kind {
+    if api_version == META_GROUP_VERSION && kind == expected_kind {
         Ok(Decoded::Native)
     } else {
         Ok(Decoded::Unexpected(kind.to_string()))
@@ -178,8 +269,8 @@ fn to_value<T: Serialize>(v: &T) -> Result<Value, GetError> {
 /// body is the fallback (:193-208): decoded as `PartialObjectMetadata`,
 /// checked with `isLikelyObjectMetadata`, `TypeMeta` cleared.
 ///
-/// Deviation: an unexpected registered `meta.k8s.io/v1` kind errors as Go's
-/// `%T` would, but with the kind name instead of the Go type name.
+/// Deviation: the unexpected-object error carries the kind name instead of
+/// Go's `%T` type name.
 pub async fn get(client: &ApiClient, path: &str) -> Result<Value, GetError> {
     let body: Value = client
         .get_with_accept(path, ACCEPT_PARTIAL_OBJECT_METADATA)

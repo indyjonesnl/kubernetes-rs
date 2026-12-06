@@ -173,3 +173,81 @@ async fn list_fallback_wrongly_typed_item_metadata_is_decode_error() {
     .unwrap_err();
     assert!(err.contains("unable to decode"), "{err}");
 }
+
+#[tokio::test]
+async fn unregistered_meta_kind_takes_the_fallback() {
+    let body = json!({"apiVersion": "meta.k8s.io/v1", "kind": "Bogus", "metadata": {"name": "p"}});
+    assert_eq!(get(body).await.unwrap(), json!({"metadata": {"name": "p"}}));
+    let got = list(json!({
+        "apiVersion": "meta.k8s.io/v1", "kind": "BogusList",
+        "items": [{"metadata": {"name": "a"}}]
+    }))
+    .await
+    .unwrap();
+    assert_eq!(got["items"][0]["metadata"]["name"], "a");
+}
+
+#[tokio::test]
+async fn registered_unexpected_kinds_error_on_get_and_list() {
+    for (av, kind) in [
+        ("meta.k8s.io/v1", "Table"),
+        ("meta.k8s.io/v1beta1", "PartialObjectMetadata"),
+        ("v1", "Status"),
+    ] {
+        let body = json!({"apiVersion": av, "kind": kind, "metadata": {"name": "p"}});
+        let err = list(body).await.unwrap_err();
+        assert!(err.contains("unexpected object"), "{av} {kind}: {err}");
+    }
+    let err = get(json!({"apiVersion": "meta.k8s.io/v1", "kind": "PartialObjectMetadataList"}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("unexpected object"), "{err}");
+}
+
+fn malformed_metadata() -> Vec<Value> {
+    vec![
+        json!({"name": "p", "creationTimestamp": "garbage"}),
+        json!({"name": "p", "creationTimestamp": 5}),
+        json!({"name": "p", "deletionTimestamp": "not-a-time"}),
+        json!({"name": "p", "managedFields": "invalid"}),
+        json!({"name": "p", "managedFields": [{"time": "garbage"}]}),
+        json!({"name": "p", "managedFields": [{"manager": 1}]}),
+        json!({"name": "p", "generation": "x"}),
+        json!({"name": "p", "deletionGracePeriodSeconds": "x"}),
+        json!({"name": "p", "labels": {"a": 1}}),
+        json!({"name": "p", "annotations": ["a"]}),
+        json!({"name": "p", "finalizers": "f"}),
+        json!({"name": "p", "ownerReferences": [{"controller": "yes"}]}),
+    ]
+}
+
+#[tokio::test]
+async fn malformed_object_meta_is_a_decode_error_on_get_and_list_fallback() {
+    for m in malformed_metadata() {
+        let err = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": m.clone()}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("unable to decode"), "{m}: {err}");
+        let err = list(
+            json!({"apiVersion": "v1", "kind": "PodList", "items": [{"metadata": m.clone()}]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("unable to decode"), "{m}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn valid_timestamps_null_and_managed_fields_round_trip() {
+    let m = json!({
+        "name": "p", "creationTimestamp": "2026-01-01T00:00:00Z", "deletionTimestamp": null,
+        "managedFields": [{"manager": "m", "operation": "Update", "apiVersion": "v1",
+            "time": "2026-01-01T00:00:00Z", "fieldsType": "FieldsV1", "fieldsV1": {"f:a": {}}}]
+    });
+    let got = get(json!({"apiVersion": "v1", "kind": "Pod", "metadata": m.clone()}))
+        .await
+        .unwrap();
+    let mut want = m;
+    want.as_object_mut().unwrap().remove("deletionTimestamp");
+    assert_eq!(got, json!({"metadata": want}));
+}

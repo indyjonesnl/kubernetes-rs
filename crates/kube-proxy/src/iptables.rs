@@ -3308,8 +3308,16 @@ impl crate::canary::CanaryChains for IptablesManager {
             return Ok(true);
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        // Exit status 1 with "No chain/target/match" means the chain is
-        // absent; anything else is a resource error, not a flush.
+        // iptables.go:641-655 + isResourceError (iptables.go:805-810): exit
+        // status 4 is a resource error (lock timeout etc.); the monitor keeps
+        // polling on it. Any other failure, including "No chain/target/match",
+        // is a plain error which the monitor treats as "canary absent".
+        if out.status.code() == Some(crate::canary::IPTABLES_STATUS_RESOURCE_PROBLEM) {
+            return Err(crate::canary::ResourceError(format!(
+                "error listing chain {chain:?} in table {table:?}: {stderr}"
+            ))
+            .into());
+        }
         if out.status.code() == Some(1) && stderr.contains("No chain/target/match") {
             return Ok(false);
         }

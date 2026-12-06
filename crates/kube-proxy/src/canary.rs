@@ -26,13 +26,42 @@ pub const CANARY_TABLES: [&str; 3] = ["mangle", "nat", "filter"];
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_POLL: Duration = Duration::from_millis(100);
 
+/// `iptablesStatusResourceProblem` (iptables.go:800): iptables exited 4, "ran
+/// into a resource problem and was unable to attempt the request", e.g. it
+/// timed out on the xtables lock.
+pub const IPTABLES_STATUS_RESOURCE_PROBLEM: i32 = 4;
+
+/// Marker error for `isResourceError`.
+#[derive(Debug)]
+pub struct ResourceError(pub String);
+
+impl std::fmt::Display for ResourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ResourceError {}
+
+/// `isResourceError` (iptables.go:805-810).
+pub fn is_resource_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<ResourceError>().is_some()
+}
+
+// Note: upstream wraps the ExitError with `%w` in ChainExists and then
+// type-asserts it directly in isResourceError, which cannot see through the
+// wrapper, so its exit-4 branch never fires in 1.35. We implement the
+// documented behaviour (exit 4 is a resource error: log and keep polling).
+
 /// The slice of the iptables runner `Monitor` needs.
 pub trait CanaryChains: Send + Sync {
     /// `EnsureChain`.
     fn ensure_chain(&self, table: &str, chain: &str) -> Result<()>;
-    /// `ChainExists`: `Ok(false)` only when the chain is definitely absent,
-    /// `Err` for a resource error (`isResourceError`), which is never treated
-    /// as a flush.
+    /// `ChainExists` (iptables.go:641-655): `Ok(true)` when listing the chain
+    /// succeeds, any other failure is an `Err`. An `Err` that is a
+    /// [`ResourceError`] (iptables exit status 4, `isResourceError`,
+    /// iptables.go:800-810) means "could not check"; every other `Err` (and
+    /// `Ok(false)`) means the chain is absent.
     fn chain_exists(&self, table: &str, chain: &str) -> Result<bool>;
     /// `DeleteChain`.
     fn delete_chain(&self, table: &str, chain: &str) -> Result<()>;
@@ -94,13 +123,15 @@ pub(crate) fn monitor_with(
                 delete_all(ops);
                 return;
             }
+            // iptables.go:606-610: exists -> keep polling; resource error ->
+            // log and keep polling; anything else counts as "canary deleted".
             match ops.chain_exists(CANARY_TABLES[0], chain) {
                 Ok(true) => continue,
-                Err(e) => {
+                Err(e) if is_resource_error(&e) => {
                     tracing::error!(table = CANARY_TABLES[0], %chain, "Could not check for iptables canary: {e}");
                     continue;
                 }
-                Ok(false) => {}
+                Ok(false) | Err(_) => {}
             }
             tracing::debug!(table = CANARY_TABLES[0], %chain, "IPTables canary deleted");
             // Wait for the other canaries to be deleted too before reloading,
@@ -108,9 +139,14 @@ pub(crate) fn monitor_with(
             let deadline = Instant::now() + flush_timeout;
             let mut consistent = false;
             loop {
+                // iptables.go:616: `exists || isResourceError(err)` means the
+                // flush has not reached this table yet.
                 if CANARY_TABLES[1..]
                     .iter()
-                    .all(|t| matches!(ops.chain_exists(t, chain), Ok(false)))
+                    .all(|t| match ops.chain_exists(t, chain) {
+                        Ok(exists) => !exists,
+                        Err(e) => !is_resource_error(&e),
+                    })
                 {
                     consistent = true;
                     break;
@@ -264,7 +300,7 @@ mod tests {
         }
         fn chain_exists(&self, t: &str, c: &str) -> Result<bool> {
             if t == self.err_table && self.err.load(Ordering::SeqCst) {
-                anyhow::bail!("resource problem");
+                return Err(ResourceError("resource problem".into()).into());
             }
             self.inner.chain_exists(t, c)
         }
@@ -351,5 +387,121 @@ mod tests {
             Some(kubernetes_rs_storage::RECONCILE_ALL_SENTINEL)
         );
         assert!(force.load(Ordering::SeqCst));
+    }
+
+    /// Fake whose `chain_exists` can fail with a plain or a resource error per
+    /// table.
+    #[derive(Default)]
+    struct ModeFake {
+        inner: Fake,
+        plain_err: Mutex<HashSet<String>>,
+        resource_err: Mutex<HashSet<String>>,
+    }
+    impl CanaryChains for ModeFake {
+        fn ensure_chain(&self, t: &str, c: &str) -> Result<()> {
+            self.inner.ensure_chain(t, c)
+        }
+        fn chain_exists(&self, t: &str, c: &str) -> Result<bool> {
+            if self.resource_err.lock().unwrap().contains(t) {
+                return Err(ResourceError("exit status 4".into()).into());
+            }
+            if self.plain_err.lock().unwrap().contains(t) {
+                anyhow::bail!("exit status 2");
+            }
+            self.inner.chain_exists(t, c)
+        }
+        fn delete_chain(&self, t: &str, c: &str) -> Result<()> {
+            self.inner.delete_chain(t, c)
+        }
+    }
+
+    fn run_monitor(
+        ops: &ModeFake,
+        flush_timeout: Duration,
+        setup: impl FnOnce(),
+    ) -> (u32, Duration) {
+        let reloads = Mutex::new(0u32);
+        let stop = AtomicBool::new(false);
+        let mut elapsed = Duration::ZERO;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                monitor_with(
+                    ops,
+                    &|| {
+                        *reloads.lock().unwrap() += 1;
+                        stop.store(true, Ordering::Relaxed);
+                    },
+                    Duration::from_millis(10),
+                    flush_timeout,
+                    Duration::from_millis(5),
+                    &stop,
+                )
+            });
+            wait(|| ops.inner.count() == CANARY_TABLES.len());
+            let started = Instant::now();
+            setup();
+            let end = Instant::now() + Duration::from_millis(600);
+            while *reloads.lock().unwrap() == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            elapsed = started.elapsed();
+            stop.store(true, Ordering::Relaxed);
+        });
+        let n = *reloads.lock().unwrap();
+        (n, elapsed)
+    }
+
+    /// iptables.go:606-610: a non-resource error on the first table is not
+    /// "exists" and not a resource error, so the canary counts as deleted.
+    #[test]
+    fn non_resource_error_on_first_table_counts_as_flush() {
+        let ops = ModeFake::default();
+        let (n, _) = run_monitor(&ops, Duration::from_millis(50), || {
+            ops.plain_err.lock().unwrap().insert("mangle".into());
+        });
+        assert_eq!(n, 1);
+    }
+
+    /// Exit status 4 on the first table keeps polling: no reload.
+    #[test]
+    fn resource_error_on_first_table_keeps_polling() {
+        let ops = ModeFake::default();
+        let (n, _) = run_monitor(&ops, Duration::from_millis(50), || {
+            ops.resource_err.lock().unwrap().insert("mangle".into());
+        });
+        assert_eq!(n, 0);
+    }
+
+    /// iptables.go:616: a non-resource error on a secondary table counts as
+    /// absent, so the monitor reloads without waiting out the flush timeout.
+    #[test]
+    fn non_resource_error_on_secondary_table_counts_as_absent() {
+        let ops = ModeFake::default();
+        let (n, elapsed) = run_monitor(&ops, Duration::from_secs(5), || {
+            ops.inner
+                .delete_chain("mangle", KUBE_PROXY_CANARY_CHAIN)
+                .unwrap();
+            ops.plain_err.lock().unwrap().insert("nat".into());
+            ops.inner
+                .delete_chain("filter", KUBE_PROXY_CANARY_CHAIN)
+                .unwrap();
+        });
+        assert_eq!(n, 1);
+        assert!(elapsed < Duration::from_secs(2), "did not wait for timeout");
+    }
+
+    /// A resource error on a secondary table means "not yet": the monitor waits
+    /// out iptablesFlushTimeout before reloading.
+    #[test]
+    fn resource_error_on_secondary_table_waits_for_timeout() {
+        let ops = ModeFake::default();
+        let (n, elapsed) = run_monitor(&ops, Duration::from_millis(200), || {
+            ops.inner
+                .delete_chain("mangle", KUBE_PROXY_CANARY_CHAIN)
+                .unwrap();
+            ops.resource_err.lock().unwrap().insert("nat".into());
+        });
+        assert_eq!(n, 1);
+        assert!(elapsed >= Duration::from_millis(200));
     }
 }

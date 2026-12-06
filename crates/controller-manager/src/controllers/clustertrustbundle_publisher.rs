@@ -65,7 +65,7 @@ static SYNC_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["code"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
     c
 });
 
@@ -80,7 +80,7 @@ static SYNC_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         &["code"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(h.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &h);
     h
 });
 

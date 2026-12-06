@@ -761,4 +761,27 @@ mod tests {
         assert_eq!(r.headers()["x-audited"], "peer");
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
+
+    // goaway.go: HTTP/2 requests the decider approves are marked for GOAWAY;
+    // HTTP/1.1 requests and declined requests are not.
+    #[tokio::test]
+    async fn probabilistic_goaway_marks_only_approved_http2() {
+        let app = |roll: f64| {
+            with_goaway_decider(
+                Router::new().route("/x", get(|| async { "ok" })),
+                Arc::new(ProbabilisticGoawayDecider::with_source(0.5, move || roll)),
+            )
+        };
+        let req = |v: Version| {
+            let mut r = Request::builder().uri("/x").body(Body::empty()).unwrap();
+            *r.version_mut() = v;
+            r
+        };
+        let r = app(0.1).oneshot(req(Version::HTTP_2)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_some());
+        let r = app(0.9).oneshot(req(Version::HTTP_2)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_none());
+        let r = app(0.1).oneshot(req(Version::HTTP_11)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_none());
+    }
 }

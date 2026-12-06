@@ -374,6 +374,148 @@ contexts:
         assert!(head.contains("impersonate-group: g1"), "{head}");
     }
 
+    /// `--request-timeout` reaches the HTTP client (rest.Config.Timeout): a
+    /// server that never answers fails the request instead of hanging.
+    #[tokio::test]
+    async fn config_flags_request_timeout_applies_to_requests() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock); // accept, never respond
+            }
+        });
+        let server = format!("http://{addr}");
+        let r = resolve(
+            &Config::default(),
+            &flags(&["--server", &server, "--request-timeout", "300ms"]).to_overrides(),
+        )
+        .unwrap();
+        let c = build_api_client(&r).unwrap();
+        let started = std::time::Instant::now();
+        let res: Result<serde_json::Value, _> = c.get("/x").await;
+        assert!(res.is_err(), "request must time out");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(
+            c.request_timeout(),
+            Some(std::time::Duration::from_millis(300))
+        );
+    }
+
+    /// `--request-timeout` defaults to "0" and zero is no timeout
+    /// (config_flags.go:476, rest/config.go `Timeout`): the client carries no
+    /// total timeout, and a server slower than a short timeout still answers.
+    #[tokio::test]
+    async fn config_flags_request_timeout_zero_means_no_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for extra in [&[][..], &["--request-timeout", "0"][..]] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+                )
+                .await
+                .unwrap();
+            });
+            let server = format!("http://{addr}");
+            let mut args = vec!["--server", server.as_str()];
+            args.extend_from_slice(extra);
+            let r = resolve(&Config::default(), &flags(&args).to_overrides()).unwrap();
+            let c = build_api_client(&r).unwrap();
+            assert_eq!(c.request_timeout(), None, "{extra:?}");
+            let _: serde_json::Value = c.get("/x").await.unwrap();
+        }
+    }
+
+    fn exec_cfg(command: &str) -> kubernetes_rs_client::exec_auth::ExecConfig {
+        kubernetes_rs_client::exec_auth::ExecConfig {
+            api_version: "client.authentication.k8s.io/v1".into(),
+            command: command.into(),
+            interactive_mode: "Never".into(),
+            ..Default::default()
+        }
+    }
+
+    /// exec_test.go TestRoundTripper: the plugin's token is sent as the bearer
+    /// credential (`UpdateTransportConfig` wires the exec round tripper).
+    #[tokio::test]
+    async fn config_flags_build_api_client_runs_exec_plugin() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let script = write(
+            dir.path(),
+            "plugin.sh",
+            "#!/bin/sh\necho '{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\"status\":{\"token\":\"exec-tok\"}}'\n",
+        );
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let head = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let h = head.clone();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            *h.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+            )
+            .await
+            .unwrap();
+        });
+        let server = format!("http://{addr}");
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &server]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.exec = Some(exec_cfg(&script));
+        let c = build_api_client(&r).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        let head = head.lock().unwrap().clone();
+        assert!(head.contains("authorization: bearer exec-tok"), "{head}");
+    }
+
+    /// validation_test.go: exec needs command, apiVersion and interactiveMode.
+    #[test]
+    fn config_flags_build_api_client_validates_exec() {
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", "http://x"]).to_overrides(),
+        )
+        .unwrap();
+        let mut e = exec_cfg("");
+        e.interactive_mode = String::new();
+        e.api_version = String::new();
+        r.auth_info.exec = Some(e);
+        let err = build_api_client(&r).err().unwrap();
+        assert!(err.contains("command must be specified"), "{err}");
+        assert!(err.contains("apiVersion must be specified"), "{err}");
+        assert!(err.contains("interactiveMode must be specified"), "{err}");
+    }
+
+    /// loader.go ResolveLocalPaths: a relative exec command with a path
+    /// separator is relative to the kubeconfig directory.
+    #[test]
+    fn config_flags_exec_command_with_separator_is_resolved_against_kubeconfig_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = write(
+            dir.path(),
+            "kc",
+            "users:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: ./bin/plug\n      interactiveMode: Never\n",
+        );
+        let c = load_from_file(Path::new(&kc)).unwrap();
+        let e = c.auth_infos["u"].exec.as_ref().unwrap();
+        assert!(e.command.ends_with("/bin/plug") && Path::new(&e.command).is_absolute());
+    }
+
     #[test]
     fn config_flags_build_api_client_rejects_token_with_basic_auth() {
         let r = resolve(
@@ -428,5 +570,95 @@ contexts:
             .err()
             .unwrap()
             .starts_with("open /nonexistent/ca.crt"));
+    }
+
+    /// Answers every request with `{}` and reports its `Authorization` header.
+    async fn auth_echo_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<Option<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap();
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let auth = head.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("authorization")
+                            .then(|| v.trim().to_string())
+                    });
+                    let _ = tx.send(auth);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        (url, rx)
+    }
+
+    /// NewBearerAuthWithRefreshRoundTripper (transport/round_trippers.go:
+    /// 290-330): `token` AND `tokenFile` both set still installs the refreshing
+    /// file source, the static token is only the fallback bearer. Goes through
+    /// `build_api_client` (the construction site), not `with_token_source`.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_and_token_file_keeps_refreshing() {
+        use kubernetes_rs_client::token_source::{CachingTokenSource, FileTokenSource};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let tf = write(dir.path(), "token", "old\n");
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token = "fixed".into();
+        r.auth_info.token_file = tf.clone();
+        let c = build_api_client(&r).unwrap();
+        // The file token wins over the static one from the first request on.
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer old"));
+        // The built-in cache period is a minute; swap in a zero-period source
+        // over the same file to observe the rotation.
+        let zero = CachingTokenSource::with_parts(
+            Arc::new(FileTokenSource::new(&tf, Duration::ZERO)),
+            Duration::ZERO,
+            Box::new(std::time::Instant::now),
+        );
+        let c = c.with_token_source(Arc::new(zero));
+        std::fs::write(&tf, "new\n").unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer new"));
+        // A file that becomes unreadable keeps the last token read
+        // (cachingTokenSource.Token, token_source.go:178-190 "Unable to rotate
+        // token"); the fixed token is only used while the source never read.
+        std::fs::remove_file(&tf).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer new"));
+    }
+
+    /// Both set and the file missing at construction: no initial read since a
+    /// bearer exists (round_trippers.go:303), so construction succeeds and the
+    /// static token is sent.
+    #[tokio::test]
+    async fn config_flags_build_api_client_token_with_missing_token_file_falls_back() {
+        let (url, mut seen) = auth_echo_server().await;
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", &url]).to_overrides(),
+        )
+        .unwrap();
+        r.auth_info.token = "fixed".into();
+        r.auth_info.token_file = "/nonexistent/token".into();
+        let c = build_api_client(&r).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert_eq!(seen.recv().await.unwrap().as_deref(), Some("Bearer fixed"));
     }
 }

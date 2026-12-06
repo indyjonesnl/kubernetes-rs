@@ -304,3 +304,17 @@ fn uri_matches_go_parse_request_uri() {
         assert_eq!(got, want, "input {input:?}");
     }
 }
+
+/// Go `regexp` `$` (no `(?m)`) matches only at the end of the text, so a valid
+/// value followed by a newline is invalid.
+#[test]
+fn trailing_newline_is_invalid() {
+    for src in [
+        r#"format.uuid().validate("123e4567-e89b-12d3-a456-426614174000\n")"#,
+        r#"format.byte().validate("aGVsbG8=\n")"#,
+        r#"format.datetime().validate("2021-01-01T00:00:00Z\n")"#,
+        r#"format.date().validate("2021-01-01\n")"#,
+    ] {
+        assert!(validate(src).is_some(), "{src}");
+    }
+}

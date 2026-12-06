@@ -87,7 +87,7 @@ fn uuid(s: &str) -> Vec<String> {
     static RX: OnceLock<Regex> = OnceLock::new();
     let rx = RX.get_or_init(|| {
         // `strfmt.UUIDPattern`
-        Regex::new(r"(?i)^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$")
+        Regex::new(r"(?i)^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\z")
             .expect("static regex")
     });
     if rx.is_match(s) {
@@ -102,7 +102,7 @@ fn byte(s: &str) -> Vec<String> {
     let rx = RX.get_or_init(|| {
         // `govalidator.Base64`
         Regex::new(
-            r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$",
+            r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})\z",
         )
         .expect("static regex")
     });
@@ -170,7 +170,7 @@ fn is_date_time(s: &str) -> bool {
     }
     let rx = RX.get_or_init(|| {
         // `strfmt.DateTimePattern` (its `.` is unescaped upstream).
-        Regex::new(r"^([0-9]{2}):([0-9]{2}):([0-9]{2})(.[0-9]+)?(z|([+-][0-9]{2}:[0-9]{2}))$")
+        Regex::new(r"^([0-9]{2}):([0-9]{2}):([0-9]{2})(.[0-9]+)?(z|([+-][0-9]{2}:[0-9]{2}))\z")
             .expect("static regex")
     });
     let Some(m) = rx.captures(t) else {

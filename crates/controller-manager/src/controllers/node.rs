@@ -996,6 +996,7 @@ impl<S: Storage + 'static> NodeController<S> {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             });
         let taints = spec.taints.get_or_insert_with(Vec::new);
         for key in &to_add {
@@ -1047,6 +1048,7 @@ impl<S: Storage + 'static> NodeController<S> {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             });
         let taints = spec.taints.get_or_insert_with(Vec::new);
         let before = serde_json::to_value(&*taints).unwrap_or_default();
@@ -1734,6 +1736,7 @@ impl<S: Storage + 'static> NodeController<S> {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             });
         let taints = spec.taints.get_or_insert_with(Vec::new);
         if !taints.iter().any(|t| t.key == shutdown_taint.key) {

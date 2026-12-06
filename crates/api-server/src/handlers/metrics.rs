@@ -349,6 +349,7 @@ mod tests {
                 provider_id: None,
                 taints: None,
                 unschedulable: None,
+                ..Default::default()
             }),
             status: None,
         };

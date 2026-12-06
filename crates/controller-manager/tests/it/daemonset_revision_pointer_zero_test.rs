@@ -140,6 +140,7 @@ async fn reconcile_and_read_data(with_zeros: bool) -> serde_json::Value {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: None,
     };

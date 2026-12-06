@@ -119,6 +119,7 @@ fn node_with(name: &str, labels: &[(&str, &str)], cpu: &str, memory: &str) -> No
         provider_id: None,
         unschedulable: Some(false),
         taints: None,
+        ..Default::default()
     });
     node.status = Some(NodeStatus {
         capacity: Some(allocatable.clone()),

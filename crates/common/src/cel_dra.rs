@@ -1756,6 +1756,13 @@ impl<'a> Coster<'a> {
                     Some((self.size_or_unknown(t).times_factor(STRING_TRAVERSAL), None))
                 }
             }
+            // cel-go `ext/sets.go` `estimateSetsCost(costFactor)`.
+            "sets.contains" | "sets.intersects" | "sets.equivalent" if args.len() == 2 => {
+                let factor = if name == "sets.equivalent" { 2.0 } else { 1.0 };
+                let a = self.size_or_unknown(&args[0]);
+                let b = self.size_or_unknown(&args[1]);
+                Some((a.mul(b).times_factor(factor).add(Cost::fixed(1)), None))
+            }
             "url" | "jsonpatch.escapeKey" if args.len() == 1 => {
                 let sz = self.size_or_unknown(&args[0]);
                 Some((sz.times_factor(STRING_TRAVERSAL), Some(sz)))

@@ -79,6 +79,8 @@ struct Inner {
     /// `containerRuntimeReadyExpected` (kubelet.go:1344): false during the
     /// node-initialization grace period so not-ready logs stay at debug.
     container_runtime_ready_expected: bool,
+    /// `podCIDR` (runtime.go): the CIDR last handed to the runtime.
+    pod_cidr: String,
 }
 
 /// Mirrors upstream `runtimeState`.
@@ -96,7 +98,18 @@ impl RuntimeState {
             runtime_error: None,
             storage_error: None,
             container_runtime_ready_expected: false,
+            pod_cidr: String::new(),
         }))
+    }
+
+    /// `podCIDR()` (runtime.go).
+    pub fn pod_cidr(&self) -> String {
+        self.0.lock().unwrap().pod_cidr.clone()
+    }
+
+    /// `setPodCIDR` (runtime.go).
+    pub fn set_pod_cidr(&self, cidr: &str) {
+        self.0.lock().unwrap().pod_cidr = cidr.to_string();
     }
 
     /// Set by `fastStatusUpdateOnce` when it exits (kubelet.go:1346-1348,

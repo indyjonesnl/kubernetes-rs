@@ -223,6 +223,70 @@ fn insert_connection_close(resp: &mut Response) {
     }
 }
 
+/// `GoawayDecider` (`filters/goaway.go`): decides whether the server sends a
+/// GOAWAY for a request.
+pub trait GoawayDecider: Send + Sync {
+    fn goaway(&self, req: &Request) -> bool;
+}
+
+/// `probabilisticGoawayDecider` (`goaway.go`): `p.next() < p.chance`, with
+/// `next` a uniform float in `[0, 1)`.
+pub struct ProbabilisticGoawayDecider {
+    chance: f64,
+    next: Box<dyn Fn() -> f64 + Send + Sync>,
+}
+
+impl ProbabilisticGoawayDecider {
+    pub fn new(chance: f64) -> Self {
+        Self::with_source(chance, rand::random::<f64>)
+    }
+
+    pub fn with_source(chance: f64, next: impl Fn() -> f64 + Send + Sync + 'static) -> Self {
+        Self {
+            chance,
+            next: Box::new(next),
+        }
+    }
+}
+
+impl GoawayDecider for ProbabilisticGoawayDecider {
+    fn goaway(&self, _req: &Request) -> bool {
+        (self.next)() < self.chance
+    }
+}
+
+/// `goaway.ServeHTTP` (`goaway.go`): for an `HTTP/2.0` request the decider
+/// approves, send a GOAWAY and tear the connection down when idle
+/// (`w.Header().Set("Connection", "close")`), carried here as the
+/// [`CloseConnection`] extension (see [`insert_connection_close`]). Unlike the
+/// DoS mitigation this is not feature gated.
+pub async fn goaway_middleware(
+    decider: Arc<dyn GoawayDecider>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let close = req.version() == Version::HTTP_2 && decider.goaway(&req);
+    let mut resp = next.run(req).await;
+    if close {
+        resp.extensions_mut().insert(CloseConnection);
+    }
+    resp
+}
+
+/// `WithProbabilisticGoaway(handler, chance)` (`goaway.go`), mounted by
+/// `DefaultBuildHandlerChain` (`server/config.go:1075`) when
+/// `c.GoawayChance > 0` and HTTP/2 is enabled.
+pub fn with_probabilistic_goaway(app: Router, chance: f64) -> Router {
+    with_goaway_decider(app, Arc::new(ProbabilisticGoawayDecider::new(chance)))
+}
+
+/// [`with_probabilistic_goaway`] with an explicit decider.
+pub fn with_goaway_decider(app: Router, decider: Arc<dyn GoawayDecider>) -> Router {
+    app.layer(from_fn(move |req: Request, next: Next| {
+        goaway_middleware(decider.clone(), req, next)
+    }))
+}
+
 /// `isAnonymousUser` (authentication.go:131-141).
 pub fn is_anonymous_user(u: &UserInfo) -> bool {
     u.username == ANONYMOUS_USER || u.groups.iter().any(|g| g == ALL_UNAUTHENTICATED)

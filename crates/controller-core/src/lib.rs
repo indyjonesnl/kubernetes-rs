@@ -9,6 +9,8 @@
 
 pub mod apiservice;
 pub mod clusterrole_aggregation;
+pub mod controller_selection;
+pub mod parallelizer;
 pub mod worker_pool;
 
 /// `MinResyncPeriod`, the floor of the informers' resync

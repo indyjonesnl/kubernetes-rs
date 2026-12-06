@@ -8,15 +8,20 @@
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
 mod apply_direct_backend_fieldmanager;
+mod continue_token_test;
+mod etcd_list_paginated;
 mod etcd_prefix_clean;
 mod etcd_prefix_live;
 mod etcd_unix_socket;
 mod event_bus_integration;
 mod patch_status_direct_backend;
 mod patch_strategic_merge_direct_backend;
+mod prepare_key_test;
+mod readiness_check_test;
 mod rhino_bus_test;
 mod rhino_bus_ttl_test;
 mod rhino_busy_contention_test;
+mod rhino_encryption_test;
 mod stor_unit;
 mod strategic_merge_applier_reachable;
 mod update_status_test;

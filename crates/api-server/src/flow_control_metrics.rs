@@ -36,9 +36,7 @@ use std::time::{Duration, Instant};
 
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::{Bucket, Histogram, LabelPair, Metric, MetricFamily, MetricType};
-use prometheus::{
-    register, Gauge, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts,
-};
+use prometheus::{Gauge, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
 
 const NAMESPACE: &str = "apiserver";
 const SUBSYSTEM: &str = "flowcontrol";
@@ -62,13 +60,15 @@ fn counter_vec(name: &str, help: &str, labels: &[&str]) -> IntCounterVec {
     let c = IntCounterVec::new(opts(name, help), labels).expect("valid metric");
     // `Register()` (metrics.go:56-60) is a once; a duplicate registration is
     // harmless (the vector we keep is still the one we update).
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 }
 
 fn gauge_vec(name: &str, help: &str, labels: &[&str]) -> IntGaugeVec {
     let g = IntGaugeVec::new(opts(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 }
 
@@ -78,7 +78,8 @@ fn histogram_vec(name: &str, help: &str, buckets: &[f64], labels: &[&str]) -> Hi
         .subsystem(SUBSYSTEM)
         .buckets(buckets.to_vec());
     let h = HistogramVec::new(o, labels).expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 }
 
@@ -418,6 +419,18 @@ impl TimingInner {
     }
 }
 
+/// `TimingRatioHistogramVec.Reset` (timing_ratio_histogram.go:Reset, delegating
+/// to the underlying vector's `Reset`): drops every member so `DELETE /metrics`
+/// clears the series, and registering through `register_tracked` records it.
+impl kubernetes_rs_common::observability::TrackReset for TimingRatioHistogramVec {
+    fn track_reset(&self) {
+        let inner = self.0.clone();
+        kubernetes_rs_common::observability::register_resettable(move || {
+            inner.members.lock().unwrap().clear();
+        });
+    }
+}
+
 impl Collector for TimingRatioHistogramVec {
     fn desc(&self) -> Vec<&Desc> {
         vec![&self.0.desc]
@@ -481,7 +494,8 @@ impl Collector for TimingRatioHistogramVec {
 
 fn float_gauge_vec(name: &str, help: &str, labels: &[&str]) -> GaugeVec {
     let g = GaugeVec::new(opts(name, help), labels).expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 }
 
@@ -499,7 +513,8 @@ fn timing_ratio_vec(
         const_labels,
         labels,
     );
-    let _ = register(Box::new(v.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &v);
     v
 }
 
@@ -758,7 +773,8 @@ static SEAT_FAIR_FRAC: LazyLock<Gauge> = LazyLock::new(|| {
         "Fair fraction of server's concurrency to allocate to each priority level that can use it",
     ))
     .expect("valid metric");
-    let _ = register(Box::new(g.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
     g
 });
 

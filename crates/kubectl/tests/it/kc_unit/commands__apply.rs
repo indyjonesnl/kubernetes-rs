@@ -94,7 +94,7 @@ mod tests {
     fn test_build_query_string_field_manager_with_force() {
         let options = ApplyOptions {
             server_side: true,
-            force: true,
+            force_conflicts: true,
             field_manager: "my-manager".to_string(),
             ..Default::default()
         };
@@ -344,7 +344,7 @@ mod tests {
     fn test_build_query_string_combined() {
         let options = ApplyOptions {
             server_side: true,
-            force: true,
+            force_conflicts: true,
             field_manager: "test-mgr".to_string(),
             dry_run: Some("server".to_string()),
             validate: Some("strict".to_string()),
@@ -681,6 +681,7 @@ mod tests {
             dry_run: Some("server".to_string()),
             server_side: true,
             force: true,
+            force_conflicts: false,
             recursive: true,
             field_manager: "custom-manager".to_string(),
             output: Some("json".to_string()),
@@ -919,5 +920,75 @@ mod tests {
                 .is_none(),
             "annotation must not self-reference"
         );
+    }
+}
+
+/// `ApplyOptions.Validate` (apply.go:391-424).
+mod apply_validate {
+    use kubernetes_rs_kubectl::commands::apply::{validate_options, ApplyOptions};
+
+    #[test]
+    fn force_conflicts_requires_server_side() {
+        let o = ApplyOptions {
+            force_conflicts: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&o).unwrap_err(),
+            "--force-conflicts only works with --server-side"
+        );
+    }
+
+    #[test]
+    fn force_conflicts_with_server_side_is_fine() {
+        let o = ApplyOptions {
+            force_conflicts: true,
+            server_side: true,
+            ..Default::default()
+        };
+        assert!(validate_options(&o).is_ok());
+    }
+
+    #[test]
+    fn force_is_rejected_with_server_side_and_server_dry_run() {
+        let ss = ApplyOptions {
+            force: true,
+            server_side: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&ss).unwrap_err(),
+            "--force cannot be used with --server-side"
+        );
+        let dr = ApplyOptions {
+            force: true,
+            dry_run: Some("server".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&dr).unwrap_err(),
+            "--dry-run=server cannot be used with --force"
+        );
+    }
+
+    #[test]
+    fn client_dry_run_is_rejected_with_server_side() {
+        for v in ["client", "true"] {
+            let o = ApplyOptions {
+                server_side: true,
+                dry_run: Some(v.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_options(&o).unwrap_err(),
+                "--dry-run=client doesn't work with --server-side (did you mean --dry-run=server instead?)"
+            );
+        }
+        let ok = ApplyOptions {
+            server_side: true,
+            dry_run: Some("server".into()),
+            ..Default::default()
+        };
+        assert!(validate_options(&ok).is_ok());
     }
 }

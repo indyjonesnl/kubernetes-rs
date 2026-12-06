@@ -19,24 +19,88 @@ pub async fn execute(
     // as `ForwardPorts` listens on each pair (portforward.go:200-240).
     let forwards = parse_ports(ports)?;
 
-    let mut set = tokio::task::JoinSet::new();
-    for (local_port, remote_port) in forwards {
+    let mut bound = Vec::new();
+    let mut errout = std::io::stderr();
+    for (local_port, remote_port, listener) in
+        bind_forwards(&forwards, address, &mut errout, bind_one).await?
+    {
         let url_path = format!(
             "/api/v1/namespaces/{}/pods/{}/portforward?ports={}",
             namespace, pod_name, remote_port
         );
         let ws_url = client.get_ws_url(&url_path)?;
-        let address = address.to_string();
-        set.spawn(async move {
-            websocket::port_forward_stream(ws_url, local_port, remote_port, &address).await
-        });
+        bound.push((listener, local_port, ws_url, remote_port));
     }
-    // The first listener to fail (or finish) ends the command, like
-    // `ForwardPorts` returning the first error from its `errCh`.
-    match set.join_next().await {
-        Some(Ok(res)) => res,
-        Some(Err(e)) => Err(anyhow::anyhow!("port-forward task failed: {e}")),
-        None => Ok(()),
+
+    // Every listener serves independently; the command runs until they all
+    // end (an accept failure ends only its own listener, as upstream
+    // `waitForConnection`).
+    let mut set = tokio::task::JoinSet::new();
+    for (listener, local_port, ws_url, remote_port) in bound {
+        set.spawn(websocket::serve_port_forward_listener(
+            listener,
+            local_port,
+            ws_url,
+            remote_port,
+        ));
+    }
+    while set.join_next().await.is_some() {}
+    Ok(())
+}
+
+async fn bind_one(
+    local_port: u16,
+    remote_port: u16,
+    address: String,
+) -> Result<tokio::net::TcpListener> {
+    websocket::bind_port_forward_listener(local_port, remote_port, &address).await
+}
+
+/// `forward()` (client-go portforward.go:216-240): try to listen on every
+/// requested port, print `Unable to listen on port %d: %v` for each failure
+/// and carry on; error only when no listener could be created. Returns
+/// `(bound local port, remote port, listener)` for the successes.
+pub async fn bind_forwards<L, F, Fut>(
+    forwards: &[(u16, u16)],
+    address: &str,
+    errout: &mut impl std::io::Write,
+    mut bind: F,
+) -> Result<Vec<(u16, u16, L)>>
+where
+    F: FnMut(u16, u16, String) -> Fut,
+    Fut: std::future::Future<Output = Result<L>>,
+    L: LocalPort,
+{
+    let mut bound = Vec::new();
+    for &(local, remote) in forwards {
+        match bind(local, remote, address.to_string()).await {
+            Ok(l) => bound.push((l.local_port(), remote, l)),
+            Err(e) => {
+                let _ = writeln!(errout, "Unable to listen on port {}: {}", local, e);
+            }
+        }
+    }
+    if bound.is_empty() {
+        let list: Vec<String> = forwards
+            .iter()
+            .map(|(l, r)| format!("{{{} {}}}", l, r))
+            .collect();
+        anyhow::bail!(
+            "unable to listen on any of the requested ports: [{}]",
+            list.join(" ")
+        );
+    }
+    Ok(bound)
+}
+
+/// The local port a bound listener ended up on (`:REMOTE` picks one).
+pub trait LocalPort {
+    fn local_port(&self) -> u16;
+}
+
+impl LocalPort for tokio::net::TcpListener {
+    fn local_port(&self) -> u16 {
+        self.local_addr().map(|a| a.port()).unwrap_or(0)
     }
 }
 

@@ -217,37 +217,75 @@ impl PortForwardFrame {
     }
 }
 
-/// Forward a local port to a pod port
-pub async fn port_forward_stream(
-    ws_url: String,
+/// Bind the local listener for one forwarded port (client-go
+/// `getListener`, tools/portforward/portforward.go:289) and print the
+/// `Forwarding from` line. Binding is separate from serving so that
+/// `forward()` (portforward.go:216) can try every port before any is served.
+/// `local_port` 0 (`:REMOTE`) binds an ephemeral port, reported in the line.
+pub async fn bind_port_forward_listener(
     local_port: u16,
     remote_port: u16,
     bind_address: &str,
-) -> Result<()> {
-    use tokio::net::TcpListener;
-
-    // Parse WebSocket URL
-    let url = Url::parse(&ws_url)?;
-
-    // Bind local TCP listener
-    let listener = TcpListener::bind(format!("{}:{}", bind_address, local_port)).await?;
-
-    // `:REMOTE` binds an ephemeral local port (portforward.go `Ports()`).
+) -> Result<tokio::net::TcpListener> {
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind_address, local_port))
+        .await
+        .map_err(|e| anyhow::anyhow!("unable to create listener: Error {}", e))?;
     let local_port = listener.local_addr()?.port();
     println!(
-        "Forwarding from {}:{} -> pod port {}",
+        "Forwarding from {}:{} -> {}",
         bind_address, local_port, remote_port
     );
+    Ok(listener)
+}
 
+/// Source of local connections for [`serve_port_forward_listener`]
+/// (implemented for `TcpListener`; mockable in tests).
+pub trait PortForwardAccept: Send {
+    fn accept_conn(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<tokio::net::TcpStream>> + Send;
+}
+
+impl PortForwardAccept for tokio::net::TcpListener {
+    async fn accept_conn(&mut self) -> std::io::Result<tokio::net::TcpStream> {
+        self.accept().await.map(|(s, _)| s)
+    }
+}
+
+/// Accept loop for one listener (client-go `waitForConnection`,
+/// portforward.go:312). An accept error is reported and ends only THIS
+/// listener's loop; the other listeners keep serving (upstream runs each loop
+/// in its own goroutine and `runtime.HandleError`s the error).
+///
+/// Transport note: client-go multiplexes every port over ONE shared streaming
+/// connection (`pf.streamConn`, two SPDY streams per local connection). This
+/// repo's port-forward transport opens one WebSocket per accepted local
+/// connection, carrying a single remote port in its frames
+/// (`PortForwardFrame`), so one connection per port is inherent to the
+/// current design, not a per-spec choice.
+pub async fn serve_port_forward_listener<L: PortForwardAccept>(
+    mut listener: L,
+    local_port: u16,
+    ws_url: String,
+    remote_port: u16,
+) {
+    let url = match Url::parse(&ws_url) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("error parsing port-forward URL: {e}");
+            return;
+        }
+    };
     loop {
-        // Accept connection
-        let (tcp_stream, addr) = listener.accept().await?;
-        println!("Connection from {}", addr);
-
-        // Clone URL for this connection
+        let tcp_stream = match listener.accept_conn().await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error accepting connection on port {}: {}", local_port, e);
+                return;
+            }
+        };
+        println!("Handling connection for {}", local_port);
         let ws_url = url.clone();
-
-        // Spawn handler for this connection
         tokio::spawn(async move {
             if let Err(e) = handle_port_forward_connection(tcp_stream, ws_url, remote_port).await {
                 eprintln!("Port-forward error: {}", e);

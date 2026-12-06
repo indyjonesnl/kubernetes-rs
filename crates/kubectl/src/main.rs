@@ -77,6 +77,10 @@ enum Commands {
         /// Sort output by JSONPath expression (e.g. .metadata.name, .status.startTime)
         #[arg(long)]
         sort_by: Option<String>,
+
+        /// If the requested object does not exist the command will return exit code 0
+        #[arg(long = "ignore-not-found")]
+        ignore_not_found: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1417,6 +1421,7 @@ async fn main() -> Result<()> {
             watch,
             show_labels,
             sort_by,
+            ignore_not_found,
         } => {
             let ns = if all_namespaces {
                 None
@@ -1436,8 +1441,11 @@ async fn main() -> Result<()> {
                 watch,
                 show_labels,
                 sort_by.as_deref(),
+                ignore_not_found,
             )
             .await?;
+            // --ignore-not-found is applied per resource inside execute_enhanced
+            // (get.go `r.IgnoreErrors(apierrors.IsNotFound)`), not here.
         }
         Commands::Create {
             file,

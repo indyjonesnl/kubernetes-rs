@@ -476,3 +476,31 @@ async fn force_with_no_objects_errors() {
     let (r, _) = run(&m, "---\n", &o).await;
     assert_eq!(r.unwrap_err().to_string(), "no objects passed to replace");
 }
+
+/// `RESTMapping(gk, version)`: a kind that exists only in other versions
+/// does not match, and nothing is sent (plain, force and dry-run paths).
+#[tokio::test]
+async fn unserved_version_is_a_no_match_and_sends_nothing() {
+    let m = start(Arc::new(|_, _, _| (500, json!({})))).await;
+    let yaml = "apiVersion: v99\nkind: Pod\nmetadata:\n  name: p\n";
+    for o in [
+        opts(),
+        ReplaceOptions {
+            dry_run: "server".into(),
+            ..opts()
+        },
+        ReplaceOptions {
+            force: true,
+            ..opts()
+        },
+    ] {
+        let (r, out) = run(&m, yaml, &o).await;
+        let err = r.unwrap_err().to_string();
+        assert!(
+            err.contains("no matches for kind \"Pod\" in version \"v99\""),
+            "{err}"
+        );
+        assert!(out.is_empty());
+    }
+    assert!(m.calls().is_empty(), "{:?}", m.calls());
+}

@@ -334,12 +334,13 @@ fn build_info(
     let mapping = mapper
         .all()
         .iter()
-        .find(|m| m.kind == kind && m.group == group)
+        // `restMapper.RESTMapping(gvk.GroupKind(), gvk.Version)`
+        // (cli-runtime/pkg/resource/mapper.go:66): group, kind and version.
+        .find(|m| m.kind == kind && m.group == group && m.version == version)
         .ok_or_else(|| {
             format!("no matches for kind \"{kind}\" in version \"{api_version}\"\nensure CRDs are installed first")
         })?;
-    let mut mapping = mapping.clone();
-    mapping.version = version.to_string();
+    let mapping = mapping.clone();
 
     let name = crate::ops::value_name(object).unwrap_or_default();
     if name.is_empty() && need_name {

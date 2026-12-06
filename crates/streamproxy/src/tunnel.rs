@@ -94,6 +94,17 @@ fn websocket_subprotocols(headers: &HeaderMap) -> Vec<String> {
         .collect()
 }
 
+/// `strings.Split(strings.TrimSpace(req.Header.Get(WebSocketProtocolHeader)), ",")`
+/// (conn.go:101, :116): `Header.Get` returns only the FIRST field value, so a
+/// protocol offered in a second `Sec-WebSocket-Protocol` field is ignored.
+pub(crate) fn first_header_protocols(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get(WEBSOCKET_PROTOCOL_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().split(',').map(|p| p.trim().to_string()).collect())
+        .unwrap_or_default()
+}
+
 /// `protocolSupportsWebsocketTunneling` (conn.go:324).
 fn protocol_supports_websocket_tunneling(protocol: &str) -> bool {
     protocol.starts_with(WEBSOCKETS_SPDY_TUNNELING_PREFIX) && protocol.ends_with(KUBERNETES_SUFFIX)
@@ -102,7 +113,7 @@ fn protocol_supports_websocket_tunneling(protocol: &str) -> bool {
 /// `wsstream.IsWebSocketRequestWithTunnelingProtocol` (conn.go:113).
 pub fn is_websocket_request_with_tunneling_protocol(headers: &HeaderMap) -> bool {
     is_websocket_request(headers)
-        && websocket_subprotocols(headers)
+        && first_header_protocols(headers)
             .iter()
             .any(|p| protocol_supports_websocket_tunneling(p))
 }

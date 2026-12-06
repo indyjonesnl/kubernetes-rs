@@ -453,6 +453,10 @@ enum Commands {
         #[arg(short = 'c', long)]
         container: Option<String>,
 
+        /// The copied file/directory's ownership and permissions will not be preserved in the container
+        #[arg(long = "no-preserve")]
+        no_preserve: bool,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -1704,14 +1708,16 @@ async fn main() -> Result<()> {
             source,
             destination,
             container,
+            no_preserve,
             namespace,
         } => {
-            commands::cp::execute(
+            commands::cp::execute_with(
                 &client,
                 &source,
                 &destination,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 container.as_deref(),
+                no_preserve,
             )
             .await?;
         }

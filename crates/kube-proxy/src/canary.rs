@@ -137,6 +137,28 @@ fn delete_all(ops: &dyn CanaryChains) {
     }
 }
 
+/// `forceSyncProxyRules` (proxier.go:724-730): set `needFullSync`, then run
+/// `syncProxyRules` right away. Here `force` is `needFullSync` and the sync
+/// runs on the sync worker, woken at once through `queue` (the
+/// `RECONCILE_ALL_SENTINEL` key the watch loop also uses), so there is no wait
+/// for the periodic resync. The flag is set before the wake-up so the worker
+/// can never see the key without it. Called from the monitor thread.
+pub fn force_sync_reload(
+    force: Arc<AtomicBool>,
+    queue: kubernetes_rs_storage::WorkQueue,
+    handle: tokio::runtime::Handle,
+) -> impl Fn() + Send + 'static {
+    move || {
+        force.store(true, Ordering::SeqCst);
+        let queue = queue.clone();
+        handle.spawn(async move {
+            queue
+                .add(kubernetes_rs_storage::RECONCILE_ALL_SENTINEL.into())
+                .await
+        });
+    }
+}
+
 /// Start [`monitor`] on its own thread. Dropping the returned guard sets the
 /// stop flag (the thread then removes the canaries and exits).
 pub fn spawn_monitor(
@@ -228,5 +250,106 @@ mod tests {
 
         drop(guard);
         wait(|| ops.count() == 0);
+    }
+
+    /// Fake whose `chain_exists` errors for one table (isResourceError).
+    struct ErrFake {
+        inner: Fake,
+        err_table: &'static str,
+        err: AtomicBool,
+    }
+    impl CanaryChains for ErrFake {
+        fn ensure_chain(&self, t: &str, c: &str) -> Result<()> {
+            self.inner.ensure_chain(t, c)
+        }
+        fn chain_exists(&self, t: &str, c: &str) -> Result<bool> {
+            if t == self.err_table && self.err.load(Ordering::SeqCst) {
+                anyhow::bail!("resource problem");
+            }
+            self.inner.chain_exists(t, c)
+        }
+        fn delete_chain(&self, t: &str, c: &str) -> Result<()> {
+            self.inner.delete_chain(t, c)
+        }
+    }
+
+    /// iptables.go:606-609: a resource error while checking the canary is not
+    /// a flush; once it clears and the chain is really gone, reload happens.
+    #[test]
+    fn resource_error_is_not_a_flush() {
+        let ops = Arc::new(ErrFake {
+            inner: Fake::default(),
+            err_table: "mangle",
+            err: AtomicBool::new(true),
+        });
+        let reloads = Arc::new(Mutex::new(0u32));
+        let r = Arc::clone(&reloads);
+        let guard = spawn_monitor(
+            ops.clone(),
+            move || *r.lock().unwrap() += 1,
+            Duration::from_millis(10),
+        );
+        wait(|| ops.inner.count() == CANARY_TABLES.len());
+        ops.inner.flush();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*reloads.lock().unwrap(), 0, "error must not trigger reload");
+        ops.err.store(false, Ordering::SeqCst);
+        wait(|| *reloads.lock().unwrap() == 1);
+        drop(guard);
+    }
+
+    /// iptables.go:612-625: only the first table's canary is gone and the
+    /// others never follow; after iptablesFlushTimeout the monitor logs
+    /// "Inconsistent iptables state detected" and still reloads, once.
+    #[test]
+    fn partial_flush_reloads_after_timeout() {
+        let ops = Fake::default();
+        let reloads = Mutex::new(0u32);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                monitor_with(
+                    &ops,
+                    &|| {
+                        *reloads.lock().unwrap() += 1;
+                        stop.store(true, Ordering::Relaxed);
+                    },
+                    Duration::from_millis(10),
+                    Duration::from_millis(80),
+                    Duration::from_millis(5),
+                    &stop,
+                )
+            });
+            wait(|| ops.count() == CANARY_TABLES.len());
+            let started = Instant::now();
+            ops.delete_chain(CANARY_TABLES[0], KUBE_PROXY_CANARY_CHAIN)
+                .unwrap();
+            wait(|| *reloads.lock().unwrap() == 1);
+            assert!(started.elapsed() >= Duration::from_millis(80));
+        });
+        assert_eq!(*reloads.lock().unwrap(), 1);
+    }
+
+    /// forceSyncProxyRules syncs immediately: the reload sets the flag and the
+    /// sync worker's queue holds the reconcile key without any periodic tick.
+    #[tokio::test]
+    async fn force_reload_requests_immediate_sync() {
+        let force = Arc::new(AtomicBool::new(false));
+        let queue = kubernetes_rs_storage::WorkQueue::new();
+        let reload = force_sync_reload(
+            Arc::clone(&force),
+            queue.clone(),
+            tokio::runtime::Handle::current(),
+        );
+        // The monitor calls the reload from its own thread.
+        std::thread::spawn(reload).join().unwrap();
+        let key = tokio::time::timeout(Duration::from_secs(2), queue.get())
+            .await
+            .expect("sync was not requested immediately");
+        assert_eq!(
+            key.as_deref(),
+            Some(kubernetes_rs_storage::RECONCILE_ALL_SENTINEL)
+        );
+        assert!(force.load(Ordering::SeqCst));
     }
 }

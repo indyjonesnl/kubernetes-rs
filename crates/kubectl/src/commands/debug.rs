@@ -47,14 +47,21 @@ pub fn parse_string_to_string(
     Ok(out)
 }
 
-/// Go `csv.NewReader(..).Read()` with default options: the first non-empty
-/// record only (later lines are ignored); `"` quoting with `""` as an escaped
-/// quote; a bare quote in an unquoted field, text after a closing quote, or an
-/// unterminated quote is a parse error.
+/// Go `csv.NewReader(..).Read()` with default options (encoding/csv
+/// reader.go `readLine`/`readRecord`): the first non-empty record only (later
+/// lines are ignored); the line terminator is `\n` or `\r\n` (CRLF is
+/// normalised to LF everywhere, including inside quoted fields, and a `\r`
+/// right before EOF is dropped), a bare `\r` is ordinary data; `"` quoting
+/// with `""` as an escaped quote; a bare quote in an unquoted field, text
+/// after a closing quote, or an unterminated quote is a parse error.
 fn read_csv_record(v: &str) -> Result<Vec<String>> {
-    let mut chars = v.chars().peekable();
+    let mut norm = v.replace("\r\n", "\n");
+    if !norm.ends_with('\n') && norm.ends_with('\r') {
+        norm.pop();
+    }
+    let mut chars = norm.chars().peekable();
     // Skip empty lines before the record.
-    while matches!(chars.peek(), Some('\n' | '\r')) {
+    while chars.peek() == Some(&'\n') {
         chars.next();
     }
     let mut fields = Vec::new();
@@ -74,12 +81,12 @@ fn read_csv_record(v: &str) -> Result<Vec<String>> {
                 }
             }
             match chars.peek() {
-                None | Some(',' | '\n' | '\r') => {}
+                None | Some(',' | '\n') => {}
                 Some(_) => anyhow::bail!("parse error: extraneous or missing \" in quoted-field"),
             }
         } else {
             while let Some(&c) = chars.peek() {
-                if matches!(c, ',' | '\n' | '\r') {
+                if matches!(c, ',' | '\n') {
                     break;
                 }
                 if c == '"' {
@@ -468,6 +475,25 @@ mod env_tty_tests {
         assert!(e.to_string().contains("bare"), "{e}");
         assert!(parse_string_to_string(&s(&["A=1,\"B=2\"x"])).is_err());
         assert!(parse_string_to_string(&s(&["A=1,\"B=2"])).is_err());
+    }
+
+    #[test]
+    fn env_csv_bare_cr_is_data_and_crlf_normalised() {
+        // Bare CR does not end the record: one pair, value keeps the CR.
+        let m = parse_string_to_string(&s(&["A=x=y\rB=2"])).unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m["A"], "x=y\rB=2");
+        // CRLF inside a quoted field becomes LF; a bare CR is kept.
+        let m = parse_string_to_string(&s(&["A=1,\"B=a\r\nb\rc\""])).unwrap();
+        assert_eq!(m["B"], "a\nb\rc");
+        // Trailing CRLF / LF / lone CR terminators are accepted.
+        for tail in ["\r\n", "\n", "\r"] {
+            let m = parse_string_to_string(&s(&[&format!("A=1,B=2{tail}")])).unwrap();
+            assert_eq!((m["A"].as_str(), m["B"].as_str()), ("1", "2"));
+        }
+        // Later lines are ignored, empty leading lines skipped.
+        let m = parse_string_to_string(&s(&["\r\nA=1,B=2\r\nignored"])).unwrap();
+        assert_eq!(m.len(), 2);
     }
 
     #[test]

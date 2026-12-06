@@ -81,6 +81,10 @@ pub fn parse_copy_spec(source: &str, dest: &str) -> Result<(bool, String, String
     }
 }
 
+/// `copyToPod` (cp.go:302). Mirrors upstream: probe whether the destination
+/// is an existing directory (`checkDestinationIsDir`), if so upload into it
+/// under the source basename; the archive members carry the destination
+/// basename and tar extracts them under `-C <dir of destination>`.
 pub async fn copy_to_pod(
     client: &ApiClient,
     namespace: &str,
@@ -90,21 +94,25 @@ pub async fn copy_to_pod(
     container: Option<&str>,
     no_preserve: bool,
 ) -> Result<()> {
-    // Check if local path exists
-    let local_metadata =
-        fs::metadata(local_path).context(format!("Local path not found: {}", local_path))?;
+    // `os.Stat(src)`: "<src> doesn't exist in local filesystem".
+    fs::metadata(local_path).context(format!("Local path not found: {}", local_path))?;
 
-    // Create tar archive of local file/directory
-    let tar_data = if local_metadata.is_dir() {
-        create_tar_from_dir(local_path)?
-    } else {
-        create_tar_from_file(local_path)?
-    };
+    let mut dest_file = new_remote_path(pod_path);
+    // checkDestinationIsDir: Ok means a directory; a deadline error aborts,
+    // any other error means "not a directory".
+    match check_destination_is_dir(client, namespace, pod_name, container, &dest_file).await {
+        Ok(()) => {
+            dest_file = go_join_remote(&dest_file, &go_base(&new_local_path(local_path)));
+        }
+        Err(DirProbeError::Timeout) => {
+            anyhow::bail!("context deadline exceeded");
+        }
+        Err(DirProbeError::Other) => {}
+    }
 
-    // Build exec command to extract tar in pod
-    let extract_cmd = extract_command(no_preserve, pod_path);
+    let tar_data = make_tar(local_path, &dest_file)?;
+    let extract_cmd = extract_command(no_preserve, &go_dir(&dest_file));
 
-    // Execute tar extraction via exec API
     exec_with_stdin(
         client,
         namespace,
@@ -116,6 +124,126 @@ pub async fn copy_to_pod(
     .await?;
 
     println!("Copied {} to {}:{}", local_path, pod_name, pod_path);
+    Ok(())
+}
+
+enum DirProbeError {
+    Timeout,
+    Other,
+}
+
+/// `checkDestinationIsDir` (cp.go:269): `test -d <dest>` in the pod with a
+/// 30s deadline.
+async fn check_destination_is_dir(
+    client: &ApiClient,
+    namespace: &str,
+    pod_name: &str,
+    container: Option<&str>,
+    dest: &str,
+) -> std::result::Result<(), DirProbeError> {
+    let cmd = vec!["test".to_string(), "-d".to_string(), dest.to_string()];
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        exec_capture_output(client, namespace, pod_name, container, &cmd),
+    )
+    .await
+    {
+        Err(_) => Err(DirProbeError::Timeout),
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) => Err(DirProbeError::Other),
+    }
+}
+
+/// `newRemotePath` (filespec.go:90): strip trailing slash, `\` -> `/`.
+fn new_remote_path(p: &str) -> String {
+    strip_trailing_slash(p).replace('\\', "/")
+}
+
+fn new_local_path(p: &str) -> String {
+    strip_trailing_slash(p)
+}
+
+/// `path.Dir` / `filepath.Dir` (Unix), wrapped like `remotePath.Dir`.
+pub fn go_dir(p: &str) -> String {
+    let i = p.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let dir = go_clean(&p[..i]);
+    new_remote_path(&dir)
+}
+
+/// `path.Base` / `filepath.Base` (Unix), wrapped like `remotePath.Base`.
+pub fn go_base(p: &str) -> String {
+    if p.is_empty() {
+        return ".".to_string();
+    }
+    let t = p.trim_end_matches('/');
+    if t.is_empty() {
+        return "/".to_string();
+    }
+    let t = t.rsplit('/').next().unwrap_or(t);
+    new_remote_path(t)
+}
+
+fn go_join_remote(a: &str, b: &str) -> String {
+    new_remote_path(&go_join(a, b))
+}
+
+/// `makeTar` (cp.go:426): archive `src` so that its members are named after
+/// `dest`'s basename (extraction happens under `-C dirname(dest)`).
+pub fn make_tar(src: &str, dest: &str) -> Result<Vec<u8>> {
+    let src_path = go_clean(&new_local_path(src));
+    let dest_path = new_remote_path(&go_clean(&new_remote_path(dest)));
+    let mut output = Vec::new();
+    {
+        let mut tw = tar::Builder::new(&mut output);
+        recursive_tar(
+            &go_dir(&src_path),
+            &go_base(&src_path),
+            &go_base(&dest_path),
+            &mut tw,
+        )?;
+        tw.finish()?;
+    }
+    Ok(output)
+}
+
+/// `recursiveTar` (cp.go:436). Upstream globs `srcDir/srcFile`; the source has
+/// already passed `os.Stat`, so only a literal match is archived here.
+fn recursive_tar<W: std::io::Write>(
+    src_dir: &str,
+    src_file: &str,
+    dest_file: &str,
+    tw: &mut tar::Builder<W>,
+) -> Result<()> {
+    let fpath = go_join(src_dir, src_file);
+    let stat = fs::symlink_metadata(&fpath)?;
+    let mut hdr = tar::Header::new_gnu();
+    hdr.set_metadata(&stat);
+    if stat.is_dir() {
+        let mut names: Vec<String> = fs::read_dir(&fpath)?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().to_string()))
+            .collect::<std::io::Result<_>>()?;
+        names.sort();
+        if names.is_empty() {
+            // case empty directory
+            tw.append_data(&mut hdr, dest_file, std::io::empty())?;
+        }
+        for f in names {
+            recursive_tar(
+                src_dir,
+                &go_join(src_file, &f),
+                &go_join_remote(dest_file, &f),
+                tw,
+            )?;
+        }
+    } else if stat.file_type().is_symlink() {
+        // case soft link
+        hdr.set_link_name(fs::read_link(&fpath)?)?;
+        tw.append_data(&mut hdr, dest_file, std::io::empty())?;
+    } else {
+        // case regular file or other file type like pipe
+        let f = fs::File::open(&fpath)?;
+        tw.append_data(&mut hdr, dest_file, f)?;
+    }
     Ok(())
 }
 

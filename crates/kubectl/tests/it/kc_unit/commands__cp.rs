@@ -513,3 +513,67 @@ mod extract_command_tests {
         assert_eq!(extract_command(false, ""), ["tar", "-xmf", "-"]);
     }
 }
+
+/// `copyToPod` / `makeTar` / `recursiveTar` (cp.go:302-505): member naming.
+mod make_tar_tests {
+    use kubernetes_rs_kubectl::commands::cp::*;
+    use std::fs;
+
+    fn names(tar_data: &[u8]) -> Vec<String> {
+        let mut a = tar::Archive::new(tar_data);
+        let mut v: Vec<String> = a
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn file_upload_is_named_after_destination_basename() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("foo.txt");
+        fs::write(&src, b"hi").unwrap();
+        // kubectl cp ./foo.txt pod:/tmp/bar.txt => member bar.txt, -C /tmp
+        let t = make_tar(src.to_str().unwrap(), "/tmp/bar.txt").unwrap();
+        assert_eq!(names(&t), ["bar.txt"]);
+        assert_eq!(go_dir("/tmp/bar.txt"), "/tmp");
+        assert_eq!(
+            extract_command(false, &go_dir("/tmp/bar.txt")),
+            ["tar", "-xmf", "-", "-C", "/tmp"]
+        );
+    }
+
+    #[test]
+    fn upload_into_existing_dir_keeps_source_basename() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("foo.txt");
+        fs::write(&src, b"hi").unwrap();
+        // dest is a dir => copyToPod joins srcFile.Base() onto it.
+        let dest = format!("/tmp/dir/{}", "foo.txt");
+        let t = make_tar(src.to_str().unwrap(), &dest).unwrap();
+        assert_eq!(names(&t), ["foo.txt"]);
+        assert_eq!(go_dir(&dest), "/tmp/dir");
+    }
+
+    #[test]
+    fn directory_upload_nests_under_destination_basename() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("srcdir");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir(src.join("empty")).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("sub/b.txt"), b"b").unwrap();
+        let t = make_tar(src.to_str().unwrap(), "/opt/dst/").unwrap();
+        assert_eq!(names(&t), ["dst/a.txt", "dst/empty", "dst/sub/b.txt"]);
+        assert_eq!(go_dir("/opt/dst"), "/opt");
+    }
+
+    #[test]
+    fn relative_destination_uses_dot_dir() {
+        assert_eq!(go_dir("bar.txt"), ".");
+        assert_eq!(go_base("/"), "/");
+        assert_eq!(go_dir("/bar"), "/");
+    }
+}

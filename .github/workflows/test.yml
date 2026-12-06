@@ -75,7 +75,10 @@ env:
 jobs:
   clippy:
     name: cargo clippy
-    runs-on: [self-hosted, kubernetes-rs]
+    # ci-ram-4gb: clippy runs with default features (no sqlite) and peaks
+    # well under ~4 GiB; it may run on any runner that carries the tier
+    # label, including the ARM64 rke2-cluster.
+    runs-on: [self-hosted, kubernetes-rs, ci-ram-4gb]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.
@@ -146,7 +149,10 @@ jobs:
 
   nextest:
     name: cargo nextest
-    runs-on: [self-hosted, kubernetes-rs]
+    # ci-ram-16gb: a full-workspace nextest build is the heaviest job
+    # (~15 GiB; see the OOM that killed the rke2-cluster runner), so it
+    # only schedules on runners that carry the 16 GiB tier label.
+    runs-on: [self-hosted, kubernetes-rs, ci-ram-16gb]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.

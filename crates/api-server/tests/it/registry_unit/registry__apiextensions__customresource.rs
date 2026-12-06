@@ -447,3 +447,91 @@ mod field_converter_tests {
             .is_none());
     }
 }
+
+/// Field selector gate for custom resources. Upstream:
+/// `crConverter.ConvertFieldLabel` (apiextensions-apiserver/pkg/apiserver/
+/// conversion/converter.go:126-141) accepts `metadata.name`, `metadata.namespace`
+/// only for namespaced CRDs, and declared `selectableFields`; everything else
+/// is `field label not supported: <label>`. The handler turns any such error
+/// into a 400 (`apiserver/pkg/endpoints/handlers/get.go:214-223`,
+/// `NewBadRequest`), never a 422.
+mod field_selector_gate {
+    use super::__parent::*;
+    use kubernetes_rs_common::Error;
+    use serde_json::json;
+
+    fn crd(scope: &str) -> CustomResourceDefinition {
+        serde_json::from_value(json!({
+            "apiVersion": "apiextensions.k8s.io/v1",
+            "kind": "CustomResourceDefinition",
+            "metadata": {"name": "widgets.example.com"},
+            "spec": {
+                "group": "example.com", "scope": scope,
+                "names": {"plural": "widgets", "kind": "Widget", "listKind": "WidgetList"},
+                "versions": [{"name": "v1", "served": true, "storage": true,
+                    "schema": {"openAPIV3Schema": {"type": "object"}},
+                    "selectableFields": [{"jsonPath": ".spec.color"}]}]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn bad_request(r: kubernetes_rs_common::Result<()>) -> String {
+        match r {
+            Err(Error::BadRequest(m)) => m,
+            other => panic!("want BadRequest (400), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepted_labels() {
+        for (scope, sel) in [
+            ("Namespaced", "metadata.name=a"),
+            ("Namespaced", "metadata.namespace=a"),
+            ("Namespaced", "spec.color=red,metadata.name=a"),
+            ("Cluster", "metadata.name=a"),
+            ("Cluster", "spec.color!=red"),
+        ] {
+            validate_field_selector_paths(&crd(scope), "v1", sel)
+                .unwrap_or_else(|e| panic!("{scope} {sel}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn undeclared_label_is_a_400_with_the_upstream_message() {
+        let m = bad_request(validate_field_selector_paths(
+            &crd("Namespaced"),
+            "v1",
+            "spec.weight=10",
+        ));
+        assert_eq!(m, "field label not supported: spec.weight");
+    }
+
+    #[test]
+    fn namespace_label_is_unsupported_on_a_cluster_scoped_crd() {
+        let m = bad_request(validate_field_selector_paths(
+            &crd("Cluster"),
+            "v1",
+            "metadata.namespace=x",
+        ));
+        assert_eq!(m, "field label not supported: metadata.namespace");
+    }
+
+    #[test]
+    fn an_unparsable_selector_is_a_400() {
+        let _ = bad_request(validate_field_selector_paths(
+            &crd("Namespaced"),
+            "v1",
+            "a=b=c",
+        ));
+    }
+
+    #[test]
+    fn a_declared_path_of_another_version_is_not_selectable() {
+        let _ = bad_request(validate_field_selector_paths(
+            &crd("Namespaced"),
+            "v2",
+            "spec.color=red",
+        ));
+    }
+}

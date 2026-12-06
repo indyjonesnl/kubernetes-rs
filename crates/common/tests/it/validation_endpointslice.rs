@@ -244,6 +244,19 @@ fn legacy_ipv4_leading_zeros_accepted() {
     assert!(errs.is_empty(), "got: {errs:?}");
 }
 
+// `netutils.IsIPv4String` is `IPFamilyOf(ParseIPSloppy(s)) == IPv4`, i.e.
+// `net.IP.To4() != nil` (k8s.io/utils/net ipfamily.go:102-111,166), which is
+// true for an IPv4-mapped IPv6 address. An IPv4 slice validates with the
+// legacy (sloppy) check, which does not reject the mapped form
+// (apimachinery ip.go:30-52 only rejects it under strictValidation), so it is
+// accepted. The same value is rejected in an IPv6 slice (IsIPv6String is false).
+#[test]
+fn ipv4_mapped_ipv6_accepted_in_ipv4_slice() {
+    let errs = addr_slice("IPv4", json!(["::ffff:1.2.3.4"]));
+    assert!(errs.is_empty(), "got: {errs:?}");
+    assert_eq!(addr_slice("IPv6", json!(["::ffff:1.2.3.4"])).len(), 1);
+}
+
 // IPv6 goes through the strict `IsValidIP`: canonical form only.
 #[test]
 fn ipv6_must_be_canonical() {
@@ -397,4 +410,24 @@ fn endpointslice_endpoints_hints() {
         has(&errs, "endpoints[0].hints.forNodes", ErrorType::TooMany),
         "{errs:?}"
     );
+}
+
+/// Upstream `validatePorts` (validation.go:169-204) emits, per port: name
+/// errors, Duplicate, protocol, appProtocol — and `ValidateEndpointSlice`
+/// (:63-66) runs ports before endpoints.
+#[test]
+fn error_ordering_matches_upstream() {
+    let errs = validate_endpoint_slice(&es(json!({
+        "addressType": "IPv4",
+        "ports": [
+            {"name": "a", "protocol": "TCP"},
+            {"name": "a", "protocol": "BOGUS", "appProtocol": "-bad-"}
+        ],
+        "endpoints": [{"addresses": []}]
+    })));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap();
+    assert!(pos("ports[1].name") < pos("ports[1].protocol"));
+    assert!(pos("ports[1].protocol") < pos("ports[1].appProtocol"));
+    assert!(pos("ports[1].appProtocol") < pos("endpoints[0].addresses"));
 }

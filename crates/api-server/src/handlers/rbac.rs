@@ -225,7 +225,15 @@ pub async fn list_roles(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut roles, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut roles,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "Role",
+        ),
+    )?;
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
     list.metadata.resource_version = Some(
@@ -275,7 +283,15 @@ pub async fn list_all_roles(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut roles, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut roles,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "Role",
+        ),
+    )?;
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
     list.metadata.resource_version = Some(
@@ -460,7 +476,15 @@ pub async fn list_rolebindings(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rolebindings, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rolebindings,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "RoleBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "RoleBindingList",
@@ -519,7 +543,15 @@ pub async fn list_all_rolebindings(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rolebindings, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rolebindings,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "RoleBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "RoleBindingList",
@@ -705,7 +737,15 @@ pub async fn list_clusterroles(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut clusterroles, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut clusterroles,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "ClusterRole",
+        ),
+    )?;
 
     let mut list = List::new(
         "ClusterRoleList",
@@ -889,7 +929,15 @@ pub async fn list_clusterrolebindings(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut clusterrolebindings, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut clusterrolebindings,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "rbac.authorization.k8s.io",
+            "v1",
+            "ClusterRoleBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "ClusterRoleBindingList",

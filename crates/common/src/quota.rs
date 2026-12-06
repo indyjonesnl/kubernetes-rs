@@ -436,6 +436,47 @@ fn effective_with_status(
     }
 }
 
+/// The pod-level `determineEffectiveRequests` / `determineEffectiveLimits`
+/// (`helpers.go:287-299`) input, applied when both `UseStatusResources` and
+/// `InPlacePodLevelResourcesVerticalScalingEnabled` are on and
+/// `pod.Status.Resources` is set (`helpers.go:158-166`, `:347-355`).
+/// `None` means the spec values are used as-is.
+fn pod_level_effective(pod: &Pod, use_status: bool, requests: bool) -> Option<ResourceList> {
+    if !use_status
+        || !crate::feature_gates::enabled(
+            crate::feature_gates::Feature::InPlacePodLevelResourcesVerticalScaling,
+        )
+    {
+        return None;
+    }
+    let status = pod.status.as_ref()?;
+    let actuated_rr = status.resources.as_ref()?;
+    let spec_rr = pod.spec.as_ref()?.resources.as_ref();
+    let infeasible = is_pod_resize_infeasible(pod);
+    if requests {
+        let spec = side(spec_rr, true);
+        let actuated = side(Some(actuated_rr), true);
+        let allocated = status
+            .allocated_resources
+            .as_ref()
+            .map(parse_resource_list)
+            .unwrap_or_default();
+        Some(if infeasible {
+            max(&actuated, &allocated)
+        } else {
+            max(&max(&spec, &actuated), &allocated)
+        })
+    } else {
+        let spec = side(spec_rr, false);
+        let actuated = side(Some(actuated_rr), false);
+        Some(if infeasible {
+            actuated
+        } else {
+            max(&spec, &actuated)
+        })
+    }
+}
+
 /// [`aggregate_container_resources_non_missing`] with upstream's
 /// `UseStatusResources` option (`AggregateContainerRequests`
 /// `helpers.go:191-278`, `AggregateContainerLimits` `:382-455`): app
@@ -545,8 +586,18 @@ pub fn pod_requests_opts(
         .and_then(|r| r.requests.as_ref())
         .map(parse_resource_list)
     {
+        // `reqs[name] = effectiveReqs[name]` (a name absent from the effective
+        // list becomes the zero quantity), helpers.go:168-176.
+        let effective = pod_level_effective(pod, use_status, true);
         for (name, value) in pod_level {
             if is_supported_pod_level_resource(&name) {
+                let value = match &effective {
+                    Some(e) => e
+                        .get(&name)
+                        .copied()
+                        .unwrap_or_else(|| Quantity::from_value(0, value.format())),
+                    None => value,
+                };
                 reqs.insert(name, value);
             }
         }
@@ -583,8 +634,16 @@ pub fn pod_limits_opts(pod: &Pod, use_status: bool) -> ResourceList {
         .and_then(|r| r.limits.as_ref())
         .map(parse_resource_list)
     {
+        let effective = pod_level_effective(pod, use_status, false);
         for (name, value) in pod_level {
             if is_supported_pod_level_resource(&name) {
+                let value = match &effective {
+                    Some(e) => e
+                        .get(&name)
+                        .copied()
+                        .unwrap_or_else(|| Quantity::from_value(0, value.format())),
+                    None => value,
+                };
                 limits.insert(name, value);
             }
         }

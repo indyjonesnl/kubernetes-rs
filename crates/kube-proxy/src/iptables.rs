@@ -390,6 +390,15 @@ fn cluster_policy_chain_name(service_port_name: &str, protocol: &str) -> String 
     format!("KUBE-SVC-{}", port_proto_hash(service_port_name, protocol))
 }
 
+/// Whether an ingress entry gets kube-proxy rules: `ip` set and
+/// `proxyutil.IsVIPMode` (pkg/proxy/util/utils.go:216; ipMode nil or "VIP").
+/// Port of the filter in `newBaseServiceInfo` (pkg/proxy/serviceport.go:215-226),
+/// so `ipMode: Proxy` load balancers (which proxy by themselves) get no rules.
+fn is_vip_mode(ing: &kubernetes_rs_common::resources::LoadBalancerIngress) -> bool {
+    ing.ip.as_deref().is_some_and(|i| !i.is_empty())
+        && ing.ip_mode.as_deref().is_none_or(|m| m == "VIP")
+}
+
 /// The externally reachable VIPs of one family: `externalIPs`
 /// (proxier.go:1056-1085) and load-balancer ingress IPs (`LoadBalancerVIPs`,
 /// :1107-1121), each with the rule comment upstream uses.
@@ -414,6 +423,7 @@ fn external_vips(
     out.extend(
         ingress
             .iter()
+            .filter(|lb| is_vip_mode(lb))
             .filter_map(|lb| lb.ip.as_deref())
             .filter(|ip| IpFamily::of(ip) == Some(family))
             .map(|ip| (ip.to_string(), "loadbalancer IP")),
@@ -2714,7 +2724,7 @@ impl IptablesManager {
                     .and_then(|st| st.load_balancer.as_ref())
                     .map(|lb| lb.ingress.as_slice())
                     .unwrap_or_default();
-                for lb in ingress {
+                for lb in ingress.iter().filter(|lb| is_vip_mode(lb)) {
                     if let Some(ip) = lb.ip.as_deref().filter(|i| IpFamily::of(i) == Some(family)) {
                         reject(&external_chain, Some(ip), false, &port);
                     }
@@ -3366,6 +3376,45 @@ mod tests {
             external_chain_name("ns2/svc2:p80", "tcp"),
             "KUBE-EXT-GNZBNJ2PO5MGZ6GT"
         );
+    }
+
+    /// serviceport.go:215-226 + utils.go IsVIPMode: ipMode nil/VIP get rules,
+    /// ipMode Proxy gets none.
+    #[test]
+    fn lb_ingress_ip_mode_proxy_is_excluded() {
+        use kubernetes_rs_common::resources::{
+            LoadBalancerIngress, LoadBalancerStatus, ServiceStatus, ServiceType,
+        };
+        let mut service = make_service(
+            "s",
+            "ns",
+            "172.30.0.42",
+            ServiceType::LoadBalancer,
+            vec![],
+            None,
+            None,
+        );
+        let ing = |ip: &str, mode: Option<&str>| LoadBalancerIngress {
+            ip: Some(ip.to_string()),
+            hostname: None,
+            ip_mode: mode.map(str::to_string),
+            ports: None,
+        };
+        service.status = Some(ServiceStatus {
+            load_balancer: Some(LoadBalancerStatus {
+                ingress: vec![
+                    ing("1.1.1.1", None),
+                    ing("2.2.2.2", Some("VIP")),
+                    ing("3.3.3.3", Some("Proxy")),
+                ],
+            }),
+            conditions: None,
+        });
+        let ips: Vec<String> = external_vips(&service, IpFamily::V4)
+            .into_iter()
+            .map(|(ip, _)| ip)
+            .collect();
+        assert_eq!(ips, vec!["1.1.1.1", "2.2.2.2"]);
     }
 
     /// proxier.go:1056-1121 + :1211-1224: externalIPs and LB ingress jump to

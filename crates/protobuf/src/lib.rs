@@ -8294,11 +8294,17 @@ impl ProtoRegistry {
                                 // PodSecurityContext.SupplementalGroups,
                                 // k8s.io/api/core/v1/generated.pb.go) decodes
                                 // every element of the payload.
+                                // Upstream only allocates the slice when the
+                                // element count is non-zero, so an empty
+                                // payload leaves the field nil (omitted) and
+                                // never erases earlier elements.
                                 let vals = decode_packed(inner, field_data)?;
-                                repeated_fields
-                                    .entry(name.clone())
-                                    .or_default()
-                                    .extend(vals);
+                                if !vals.is_empty() {
+                                    repeated_fields
+                                        .entry(name.clone())
+                                        .or_default()
+                                        .extend(vals);
+                                }
                             }
                             FieldType::Repeated(_) => {
                                 let json_val = self.decode_field_value(field_type, field_data)?;
@@ -16482,7 +16488,12 @@ mod tests {
 
         // Empty packed payload: no elements, not an error.
         let got = d(&[0x0a, 0]).unwrap().unwrap();
-        assert!(got.get("ints").is_none_or(|v| v == &json!([])));
+        assert!(got.get("ints").is_none(), "empty-only stays absent");
+        // An empty packed occurrence never erases earlier elements.
+        let got = d(&[0x08, 7, 0x0a, 0, 0x08, 8]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([7, 8]));
+        let got = d(&[0x0a, 2, 5, 6, 0x0a, 0]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([5, 6]));
 
         // Packed element truncated by the payload bound / fixed64 short.
         assert_eq!(

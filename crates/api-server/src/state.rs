@@ -35,6 +35,10 @@ pub struct ApiServerState {
     pub unfiltered_authorizer: Arc<dyn Authorizer>,
     pub metrics: Arc<MetricsRegistry>,
     pub skip_auth: bool,
+    /// The API Priority and Fairness controller behind
+    /// `/debug/api_priority_and_fairness/*` (`cfgCtlr.Install`); `None` when
+    /// flow control is off.
+    pub apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
     /// `--anonymous-auth` (authentication.go:359, :600): when false,
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
@@ -158,6 +162,7 @@ impl ApiServerState {
             unfiltered_authorizer: authorizer,
             metrics,
             skip_auth,
+            apf_debug: None,
             anonymous_enabled: true,
             profiling_enabled: true,
             contention_profiling_enabled: false,
@@ -181,6 +186,15 @@ impl ApiServerState {
     /// requests are admitted as `system:anonymous` (authentication.go:359,
     /// :600). `true` (the default, upstream's default) admits anonymous;
     /// `false` rejects them with 401.
+    /// Serve the APF debug dumps from `apf_debug` (flow control on).
+    pub fn with_apf_debug(
+        mut self,
+        apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
+    ) -> Self {
+        self.apf_debug = apf_debug;
+        self
+    }
+
     pub fn with_anonymous_enabled(mut self, enabled: bool) -> Self {
         self.anonymous_enabled = enabled;
         self

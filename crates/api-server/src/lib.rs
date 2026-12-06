@@ -45,6 +45,7 @@ pub mod egress_selector;
 pub mod endpoints;
 pub mod flow_control;
 pub mod flow_control_conc_alloc;
+pub mod flow_control_debug;
 pub mod flow_control_filter;
 pub mod flow_control_integrator;
 pub mod flow_control_metrics;

@@ -2994,6 +2994,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
+    // `cfgCtlr.Install(c)` (apf_controller_debug.go:41): the APF dump routes,
+    // present only when flow control is enabled.
+    protected_routes =
+        crate::flow_control_debug::install(protected_routes, state.apf_debug.clone());
 
     // `--runtime-config`: a disabled group/version/resource has no route
     // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage

@@ -1037,6 +1037,8 @@ async fn main() -> Result<()> {
         storage.clone(),
         args.enable_priority_and_fairness,
     );
+    let mut apf_debug: Option<Arc<dyn kubernetes_rs_api_server::flow_control_debug::ApfDebug>> =
+        None;
     if args.enable_priority_and_fairness {
         let engine = Arc::new(flow_control::FlowControlEngine::with_limits(
             storage.clone(),
@@ -1047,6 +1049,7 @@ async fn main() -> Result<()> {
             .initialize()
             .await
             .map_err(|e| anyhow::anyhow!("initializing API Priority and Fairness: {e}"))?;
+        apf_debug = Some(engine.clone());
         let apf = Arc::new(flow_control_filter::ApfFilter::new(
             engine.clone(),
             flow_control_filter::DEFAULT_REQUEST_TIMEOUT / 4,
@@ -1103,6 +1106,7 @@ async fn main() -> Result<()> {
 
     let state = Arc::new(
         ApiServerState::new(storage, token_manager, authorizer, metrics, args.skip_auth)
+            .with_apf_debug(apf_debug)
             .with_mutating_admission_policy(mutating_admission_policy)
             .with_service_cluster_ip_ranges(&service_ranges)
             .with_ca_cert(ca_cert_pem)

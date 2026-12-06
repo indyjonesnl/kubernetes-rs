@@ -257,6 +257,26 @@ fn ipv4_mapped_ipv6_accepted_in_ipv4_slice() {
     assert_eq!(addr_slice("IPv6", json!(["::ffff:1.2.3.4"])).len(), 1);
 }
 
+// Go's net.IP.IsLoopback/IsLinkLocalUnicast/IsLinkLocalMulticast/IsUnspecified
+// use To4() (net/ip.go:121-182), so IPv4-mapped forms are rejected like the
+// plain IPv4 address, and the error carries the original input string.
+#[test]
+fn ipv4_mapped_restricted_addresses_rejected_in_ipv4_slice() {
+    for ip in [
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.1.1",
+        "::ffff:224.0.0.5",
+        "::ffff:0.0.0.0",
+    ] {
+        let errs = addr_slice("IPv4", json!([ip]));
+        assert!(!errs.is_empty(), "{ip} accepted");
+        assert!(
+            errs.iter().all(|e| format!("{e:?}").contains(ip)),
+            "{ip}: {errs:?}"
+        );
+    }
+}
+
 // IPv6 goes through the strict `IsValidIP`: canonical form only.
 #[test]
 fn ipv6_must_be_canonical() {

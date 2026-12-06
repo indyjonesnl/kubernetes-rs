@@ -176,6 +176,13 @@ pub(crate) fn validate_endpoint_ip(ip_address: &str, fld: &Path) -> ErrorList {
         );
         return errs;
     };
+    // Go's net.IP.IsUnspecified/IsLoopback/IsLinkLocalUnicast/IsLinkLocalMulticast
+    // all go through To4() (net/ip.go:121-182) so an IPv4-mapped IPv6 address is
+    // judged by its IPv4 form. Messages keep the original input string.
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
     if ip.is_unspecified() {
         errs.push(Error::invalid(
             fld,

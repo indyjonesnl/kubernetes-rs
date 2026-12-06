@@ -78,6 +78,7 @@ fn elector_at(
             on_stopped_leading: Arc::new(|| {}),
             on_new_leader: None,
         },
+        watch_dog: None,
     })
     .unwrap();
     let mut observed = e.observed.lock().unwrap();

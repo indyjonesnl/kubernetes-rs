@@ -8,6 +8,10 @@
 //! `JitterFactor`), `release` (`ReleaseOnCancel`) and the
 //! `OnStartedLeading` / `OnStoppedLeading` / `OnNewLeader` callbacks.
 //!
+//! The watchdog health check (`Check`, leaderelection.go:507, and
+//! `HealthzAdaptor`, healthzadaptor.go) is ported as
+//! [`LeaderElector::check`] and [`HealthzAdaptor`].
+//!
 //! Not ported: coordinated leader election (`tryCoordinatedRenew`,
 //! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields),
 //! and metrics.
@@ -16,7 +20,7 @@ use crate::signal::ShutdownContext;
 use crate::{Error, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tracing::{debug, error, info};
 
@@ -86,6 +90,9 @@ pub struct ElectionConfig {
     pub release_on_cancel: bool,
     pub name: String,
     pub callbacks: LeaderCallbacks,
+    /// `LeaderElectionConfig.WatchDog` (leaderelection.go:149-151): registered
+    /// with the elector by [`LeaderElector::run_or_die`].
+    pub watch_dog: Option<Arc<HealthzAdaptor>>,
 }
 
 pub struct Observed {
@@ -133,6 +140,18 @@ impl LeaderElector {
                 reported_leader: String::new(),
             }),
         })
+    }
+
+    /// `RunOrDie` (leaderelection.go:224-235): registers the configured
+    /// watchdog (`WatchDog.SetLeaderElection(le)`) and then runs. Upstream
+    /// builds the elector here and panics on a bad config; Rust callers build
+    /// it with [`LeaderElector::new`] (which returns that error) and hand over
+    /// the `Arc` the watchdog needs to hold.
+    pub async fn run_or_die(self: Arc<Self>, ctx: ShutdownContext) {
+        if let Some(wd) = &self.config.watch_dog {
+            wd.set_leader_election(&self);
+        }
+        self.run(ctx).await
     }
 
     /// `Run` (leaderelection.go:196-206): returns when `ctx` is cancelled or
@@ -418,5 +437,56 @@ impl LeaderElector {
         let mut o = self.observed.lock().unwrap();
         o.record = record.clone();
         o.time = (self.clock)();
+    }
+}
+
+/// `leaderelection.HealthzAdaptor` (healthzadaptor.go): associates a `/healthz`
+/// check with a [`LeaderElector`] that may be created after the endpoint.
+pub struct HealthzAdaptor {
+    /// Weak: `ElectionConfig.watch_dog` holds this adaptor strongly, so a
+    /// strong elector reference here would be an `Arc` cycle (Go's GC hides
+    /// that upstream).
+    le: Mutex<Option<Weak<LeaderElector>>>,
+    timeout: Duration,
+}
+
+impl HealthzAdaptor {
+    /// `NewLeaderHealthzAdaptor`: `timeout` is the time beyond the lease expiry
+    /// that is still reported healthy.
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            le: Mutex::new(None),
+            timeout,
+        }
+    }
+
+    /// `Name`.
+    pub fn name(&self) -> &'static str {
+        "leaderElection"
+    }
+
+    /// `SetLeaderElection`.
+    pub fn set_leader_election(&self, le: &Arc<LeaderElector>) {
+        *self.le.lock().unwrap() = Some(Arc::downgrade(le));
+    }
+
+    /// `Check`: healthy before an elector is set, otherwise
+    /// [`LeaderElector::check`] with the adaptor's timeout.
+    pub fn check(&self) -> Result<()> {
+        // A dropped elector counts as "no elector yet".
+        let le = self.le.lock().unwrap().as_ref().and_then(Weak::upgrade);
+        match le {
+            None => Ok(()),
+            // `LeaderElector::check` returns upstream's bare `fmt.Errorf` text;
+            // wrap it in the verbatim-Display Status variant (500) rather than
+            // `Error::Internal`, whose Display adds an "Internal error: " prefix.
+            Some(le) => le.check(self.timeout).map_err(|msg| {
+                Error::Status(Box::new(crate::types::Status::failure(
+                    msg,
+                    "InternalError",
+                    500,
+                )))
+            }),
+        }
     }
 }

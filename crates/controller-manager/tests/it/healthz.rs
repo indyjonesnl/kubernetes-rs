@@ -62,6 +62,7 @@ fn config(identity: &str) -> ElectionConfig {
         release_on_cancel: false,
         name: "test".into(),
         callbacks: test_callbacks(),
+        watch_dog: None,
     }
 }
 

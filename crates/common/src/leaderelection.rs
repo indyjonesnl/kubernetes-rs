@@ -20,7 +20,7 @@ use crate::signal::ShutdownContext;
 use crate::{Error, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tracing::{debug, error, info};
 
@@ -149,7 +149,7 @@ impl LeaderElector {
     /// the `Arc` the watchdog needs to hold.
     pub async fn run_or_die(self: Arc<Self>, ctx: ShutdownContext) {
         if let Some(wd) = &self.config.watch_dog {
-            wd.set_leader_election(self.clone());
+            wd.set_leader_election(&self);
         }
         self.run(ctx).await
     }
@@ -443,7 +443,10 @@ impl LeaderElector {
 /// `leaderelection.HealthzAdaptor` (healthzadaptor.go): associates a `/healthz`
 /// check with a [`LeaderElector`] that may be created after the endpoint.
 pub struct HealthzAdaptor {
-    le: Mutex<Option<Arc<LeaderElector>>>,
+    /// Weak: `ElectionConfig.watch_dog` holds this adaptor strongly, so a
+    /// strong elector reference here would be an `Arc` cycle (Go's GC hides
+    /// that upstream).
+    le: Mutex<Option<Weak<LeaderElector>>>,
     timeout: Duration,
 }
 
@@ -463,14 +466,16 @@ impl HealthzAdaptor {
     }
 
     /// `SetLeaderElection`.
-    pub fn set_leader_election(&self, le: Arc<LeaderElector>) {
-        *self.le.lock().unwrap() = Some(le);
+    pub fn set_leader_election(&self, le: &Arc<LeaderElector>) {
+        *self.le.lock().unwrap() = Some(Arc::downgrade(le));
     }
 
     /// `Check`: healthy before an elector is set, otherwise
     /// [`LeaderElector::check`] with the adaptor's timeout.
     pub fn check(&self) -> Result<()> {
-        match self.le.lock().unwrap().as_ref() {
+        // A dropped elector counts as "no elector yet".
+        let le = self.le.lock().unwrap().as_ref().and_then(Weak::upgrade);
+        match le {
             None => Ok(()),
             // `LeaderElector::check` returns upstream's bare `fmt.Errorf` text;
             // wrap it in the verbatim-Display Status variant (500) rather than

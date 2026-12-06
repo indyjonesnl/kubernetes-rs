@@ -491,7 +491,8 @@ mod tests {
                 o.time = current;
             }
             let adaptor = HealthzAdaptor::new(Duration::from_secs(20));
-            adaptor.set_leader_election(Arc::new(e));
+            let e = Arc::new(e);
+            adaptor.set_leader_election(&e);
             let got = adaptor.check();
             if want_err {
                 let msg = got.expect_err(desc).to_string();
@@ -539,5 +540,33 @@ mod tests {
         assert_eq!(msg, "failed election to renew leadership on lease test");
         ctx.cancel();
         let _ = run.await;
+    }
+
+    /// The elector <-> adaptor link is not a strong cycle: both are freed once
+    /// the caller's references go, and a dropped elector reads as healthy.
+    #[tokio::test]
+    async fn watchdog_does_not_leak_arc_cycle() {
+        let lock = FakeLock::new("healthTest", None);
+        let adaptor = Arc::new(HealthzAdaptor::new(Duration::from_secs(20)));
+        let mut cfg = config(lock);
+        cfg.watch_dog = Some(adaptor.clone());
+        let e = Arc::new(LeaderElector::new(cfg).unwrap());
+        let weak_e = Arc::downgrade(&e);
+        let weak_a = Arc::downgrade(&adaptor);
+        let ctx = ShutdownContext::new();
+        ctx.cancel();
+        e.clone().run_or_die(ctx).await;
+        // Registered: a leader with an hour-old lease is unhealthy.
+        {
+            let mut o = e.observed.lock().unwrap();
+            o.record = rec("healthTest", 15);
+            o.time = Utc::now() - chrono::Duration::hours(1);
+        }
+        assert!(adaptor.check().is_err());
+        drop(e);
+        assert!(weak_e.upgrade().is_none(), "elector freed");
+        assert!(adaptor.check().is_ok(), "dropped elector reads as healthy");
+        drop(adaptor);
+        assert!(weak_a.upgrade().is_none(), "adaptor freed");
     }
 }

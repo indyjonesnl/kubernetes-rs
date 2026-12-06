@@ -138,3 +138,17 @@ fn no_stray_separator_for_a_skipped_resource() {
         );
     }
 }
+
+#[test]
+fn kind_prefix_follows_the_gvks_actually_returned() {
+    // get.go:815-826 multipleGVKsRequested(infos): infos holds only the objects
+    // that came back, so skipped (NotFound) kinds and repeats of one kind must
+    // not turn the `kind/name` prefix on.
+    let url = spawn_server();
+    for arg in ["pod/missing,nodes", "nodes,pod/missing,nodes"] {
+        let (ok, out, err) = run(&url, &[arg, "--ignore-not-found"]);
+        assert!(ok, "{arg}: {out}{err}");
+        assert!(out.contains("node-a"), "{arg}: {out}{err}");
+        assert!(!out.contains("node/node-a"), "{arg}: {out}{err}");
+    }
+}

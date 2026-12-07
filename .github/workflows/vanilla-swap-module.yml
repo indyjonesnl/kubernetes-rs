@@ -71,7 +71,7 @@ on:
 jobs:
   swap:
     name: ${{ inputs.module }}
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-conformance
     # contents:write lets the badge step push to the orphan `badges` branch
     # (best-effort; never fails the run).
     permissions:

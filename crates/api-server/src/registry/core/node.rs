@@ -30,12 +30,23 @@ pub fn convert_to_internal(node: &mut Node) {
     crate::handlers::defaults::default_resource_list(&mut status.allocatable);
 }
 
-/// `dropDisabledFields` (strategy.go:94-118). `spec.configSource` is not
-/// modelled, so decoding already dropped it; RuntimeHandlers and Features are
-/// behind gates that are on (RecursiveReadOnlyMounts and
+/// `dropDisabledFields` (strategy.go:94-118). `spec.configSource` is cleared on
+/// create, and on update unless the old node already used it
+/// (`nodeConfigSourceInUse`, strategy.go:121-129). RuntimeHandlers and Features
+/// are behind gates that are on (RecursiveReadOnlyMounts and
 /// SupplementalGroupsPolicy are GA and locked). `status.declaredFeatures` is
 /// behind the alpha `NodeDeclaredFeatures` gate.
 fn drop_disabled_fields(node: &mut Node, old: Option<&Node>) {
+    // Create: `node.Spec.ConfigSource = nil` (:98); update when the old node did
+    // not use it (:103-105).
+    let config_source_in_use = old
+        .and_then(|o| o.spec.as_ref())
+        .is_some_and(|s| s.config_source.is_some());
+    if old.is_none() || !config_source_in_use {
+        if let Some(spec) = node.spec.as_mut() {
+            spec.config_source = None;
+        }
+    }
     let status = node.status.get_or_insert_with(Default::default);
     if old.is_none() {
         status.config = None;
@@ -48,18 +59,31 @@ fn drop_disabled_fields(node: &mut Node, old: Option<&Node>) {
     }
 }
 
-/// `nodeWarnings` (strategy.go:295-314). `spec.configSource` and
-/// `spec.externalID` are not modelled, so only the podCIDRs warnings apply.
+/// `nodeWarnings` (strategy.go:295-314).
 fn node_warnings(node: &Node) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let spec = node.spec.as_ref();
+    if spec.is_some_and(|s| s.config_source.is_some()) {
+        // KEP https://github.com/kubernetes/enhancements/issues/281
+        warnings.push("spec.configSource: the feature is removed".to_string());
+    }
+    if spec
+        .and_then(|s| s.external_id.as_deref())
+        .is_some_and(|id| !id.is_empty())
+    {
+        warnings.push(
+            "spec.externalID: this field is deprecated, and is unused by Kubernetes".to_string(),
+        );
+    }
     let cidrs_path = Path::new("spec").child("podCIDRs");
-    node.spec
-        .as_ref()
-        .and_then(|s| s.pod_cidrs.as_ref())
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .flat_map(|(i, value)| get_warnings_for_cidr(&cidrs_path.index(i), value))
-        .collect()
+    warnings.extend(
+        spec.and_then(|s| s.pod_cidrs.as_ref())
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .flat_map(|(i, value)| get_warnings_for_cidr(&cidrs_path.index(i), value)),
+    );
+    warnings
 }
 
 /// `nodeStrategy` (strategy.go:47-55).

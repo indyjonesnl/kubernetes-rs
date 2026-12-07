@@ -2,8 +2,10 @@
 # Register the label of the self-hosted runners this repo's workflows target
 # so actionlint's `runner-label` check doesn't flag it as unknown. The runners
 # are ephemeral containers on the maintainer's PC (see ci/local-runner/README.md).
+# `arc-runner-set` is the ARC runner scale set (see docs/CI.md).
 self-hosted-runner:
   labels:
     - kubernetes-rs
     - ci-ram-4gb
     - ci-ram-16gb
+    - arc-runner-set

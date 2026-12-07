@@ -22,7 +22,7 @@ on:
 
 jobs:
   node-conformance:
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-conformance
     # contents:write lets the "Update badge" step push the latest pass-rate
     # JSON to the orphan `badges` branch (best-effort; never fails the run).
     permissions:

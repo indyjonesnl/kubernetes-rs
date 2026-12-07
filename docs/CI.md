@@ -2,39 +2,30 @@
 
 Workflow: `.github/workflows/test.yml` (jobs `cargo clippy`, `cargo nextest`,
 aggregate `cargo clippy + nextest`) and `.github/workflows/fmt.yml`
-(`Verify formatting with cargo fmt`). Runners: `ci/local-runner/`.
+(`Verify formatting with cargo fmt`). Runners: ARC scale sets (below).
 
 The merge ruleset requires the checks `Verify formatting with cargo fmt`,
 `cargo clippy` and `cargo nextest`. Job names and ids must not change.
 
-## RAM tiers and runner labels
+## Runners: ARC scale sets
 
-Each self-hosted job declares the RAM tier it needs in `runs-on`, and each
-runner carries the tier labels for every tier it is sized to handle:
+Jobs run on GitHub Actions Runner Controller (ARC) runner scale sets. A scale
+set is targeted by its name alone: `runs-on: <scale-set-name>` (no
+`self-hosted` or other labels). The names are the helm release names of the
+`gha-runner-scale-set` installs, and `.github/actionlint.yaml` registers them
+so actionlint's `runner-label` check accepts them.
 
-| Tier label | Requirement | Jobs |
-|---|---|---|
-| `ci-ram-4gb` | ~4 GiB | `fmt`, `cargo clippy` |
-| `ci-ram-16gb` | ~16 GiB | `cargo nextest` (full workspace; heaviest job) |
+| Scale set | Used by |
+|---|---|
+| `arc-runner-set` | `cargo clippy`, `cargo nextest`, `storage-contract` (etcd and kine run as processes, no Docker) |
+| `arc-runner-set-small` | `fmt` (`Verify formatting with cargo fmt`) |
+| `arc-runner-set-conformance` | `conformance-target`, `node-conformance`, `vanilla-swap-module` |
+| `arc-runner-set-dind` | `cert-manager-smoke`, `release-binaries` (need a docker daemon) |
 
-GitHub matches `runs-on` labels exactly (no `>=` comparison), so a runner
-carries every tier it can handle. A full-workspace cargo build needs ~15 GiB
-(it OOM-killed the ARM64 runner's 15 GiB machine before the tier labels were
-added), so it runs only on runners carrying `ci-ram-16gb`. Runners that
-carry only `ci-ram-4gb` can never pick up a job that requires `ci-ram-16gb` —
-the required tier label gate is the guard, not a cgroup kill.
-
-- Ephemeral x64 runners (`ci/local-runner/`) are 16 GiB containers and carry
-  `ci-ram-4gb` + `ci-ram-16gb`. Bump `--memory` and `RUNNER_LABELS` in
-  `run-runners.sh` together; the labels are minted at registration, so
-  already-running containers keep the old labels.
-- `rke2-cluster` (ARM64, 15 GiB machine, hard cgroup cap 12 GiB) carries only
-  `ci-ram-4gb`. It fits clippy/fmt and scoped runs; the full-workspace
-  nextest (~15 GiB) does not fit under its 12 GiB cap, so it is never
-  scheduled there.
-
-Heavy DinD workflows (cert-manager-smoke, conformance-*, node-conformance,
-vanilla-swap-*, storage-contract, release-binaries) are not tier-labeled yet.
+The `publish-*` image workflows keep their GitHub-hosted matrix runners
+(`ubuntu-24.04-arm`), and the remaining `ubuntu-latest` jobs stay hosted.
+A new scale set must be added to `.github/actionlint.yaml` before a workflow
+can use it.
 
 ## When the whole workspace runs
 

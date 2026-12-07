@@ -321,9 +321,9 @@ not checked in:
   fingerprinting already skips unchanged crates, so local sccache hit-rate is
   ~0% — you pay the no-incremental cost for no cache benefit. Locally, **unset
   `RUSTC_WRAPPER` and set `CARGO_INCREMENTAL=1`**. Measured: a trivial edit →
-  rebuild of one crate drops from ~35s to ~5s. CI runs on ephemeral
-  runner containers on the maintainer's PC (`ci/local-runner/`) with their own
-  sccache volume, independent of local — leave that alone.
+  rebuild of one crate drops from ~35s to ~5s. CI runs on the ARC runner
+  scale sets (see `docs/CI.md`) with their own sccache volume, independent of
+  local — leave that alone.
 - **mold linker.** Uncomment the `[target.x86_64-unknown-linux-gnu]` block in
   `~/.cargo/config.toml` (`linker = "clang"`, `-fuse-ld=mold`; needs
   `apt-get install mold clang`). 3–5× faster links. The checked-in

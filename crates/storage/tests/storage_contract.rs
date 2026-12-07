@@ -4,6 +4,7 @@
 //! Every `Storage` backend must satisfy the same contract. See
 //! `contract/mod.rs` for the provenance of these tests.
 
+mod backend_process;
 mod contract;
 
 // MemoryStorage keeps a monotonic write counter and stamps

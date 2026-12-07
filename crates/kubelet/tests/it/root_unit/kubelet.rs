@@ -799,7 +799,20 @@ mod tests {
         // everything else copies capacity.
         let allocatable = status.allocatable.as_ref().unwrap();
         assert_eq!(allocatable["memory"], "1948Mi");
-        assert_eq!(allocatable["ephemeral-storage"], "884538805627");
+        // `ephemeral-storage` capacity is read from the host's root
+        // filesystem, so its size differs per machine: derive the expected
+        // value from the reported capacity instead of hardcoding one disk.
+        // Reservation = capacity * float32(10)/100 (hardEvictionReservation,
+        // pkg/kubelet/cm/helpers.go:42-64; parsePercentage,
+        // pkg/kubelet/eviction/helpers.go:427-433).
+        let eph = kubernetes_rs_common::quantity::Quantity::parse(&capacity["ephemeral-storage"])
+            .unwrap()
+            .value() as i64;
+        let reserved = (eph as f64 * (10.0_f32 / 100.0_f32) as f64) as i64;
+        assert_eq!(
+            allocatable["ephemeral-storage"],
+            (eph - reserved).to_string()
+        );
         assert_eq!(allocatable["cpu"], capacity["cpu"]);
         assert_eq!(allocatable["pods"], capacity["pods"]);
 

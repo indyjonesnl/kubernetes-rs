@@ -31,7 +31,7 @@ fn main() {
 
     // konnectivity `ProxyService` messages for the GRPC egress tunnel (#3463).
     // Verbatim copy of apiserver-network-proxy konnectivity-client
-    // proto/client/client.proto (v0.33.0); no `package`, so output is `_.rs`.
+    // proto/client/client.proto (v0.31.2); no `package`, so output is `_.rs`.
     prost_build::Config::new()
         .compile_protos(&["proto/konnectivity.proto"], &["proto/"])
         .expect("Failed to compile konnectivity.proto");

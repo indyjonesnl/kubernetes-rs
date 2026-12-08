@@ -3,7 +3,7 @@
 //!
 //! Generated from `proto/konnectivity.proto`, a verbatim copy of
 //! `sigs.k8s.io/apiserver-network-proxy/konnectivity-client/proto/client/client.proto`
-//! (v0.33.0, the version vendored by kubernetes release-1.35): `Packet`,
+//! (v0.31.2, the version vendored by kubernetes release-1.35, go.mod:220): `Packet`,
 //! `PacketType`, `DialRequest`, `DialResponse`, `CloseRequest`,
 //! `CloseResponse`, `CloseDial`, `Drain`, `Data`. The proto has no `package`, so
 //! the service path is `/ProxyService/Proxy`, as in `client_grpc.pb.go`.

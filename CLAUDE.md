@@ -396,6 +396,14 @@ If you forget and push a branch with formatting drift, the `Check formatting` jo
 
 When working across multiple branches (rebases, cherry-picks, parallel work), re-run `cargo fmt --all` on **every** branch before pushing, not just the one you happen to be on. Multi-line `if let` bindings and method chains are the most common drift cases.
 
+### PR review and merge loop
+Every PR lands through the review loop in `docs/PR_REVIEW.md`: oldest first,
+rebase if it cannot merge cleanly, request the ChatGPT review through the
+`pr-reviewer` MCP, record **every review as a PR comment**
+(`scripts/pr-review-comment.sh`), fix findings, re-review, and merge only on a
+`MERGEABLE` verdict for the current head with CI green. To resume after a reset
+run `bash scripts/pr-review-state.sh <pr>...`; GitHub holds all the state.
+
 ## Cluster Details
 
 ### Common

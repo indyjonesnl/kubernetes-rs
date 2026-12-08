@@ -40,11 +40,10 @@ for pr in "$@"; do
   # Latest recorded review marker (comments are oldest-first).
   marker="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
     --jq '.[] | .body' | grep -o '<!-- pr-review:v1 [^>]*-->' | tail -n 1 || true)"
-  r_head="" r_verdict="" r_thread=""
+  r_head="" r_verdict=""
   if [ -n "$marker" ]; then
     r_head="$(sed -n 's/.*head=\([0-9a-f]*\).*/\1/p' <<<"$marker")"
     r_verdict="$(sed -n 's/.*verdict=\([A-Z_]*\).*/\1/p' <<<"$marker")"
-    r_thread="$(sed -n 's/.*thread=\([^ ]*\).*/\1/p' <<<"$marker")"
   fi
 
   echo "   head $head  base $base  mergeable_state $mstate"
@@ -54,7 +53,7 @@ for pr in "$@"; do
   else
     cur="stale (reviewed ${r_head:0:9})"
     [ "$r_head" = "$head" ] && cur="current"
-    echo "   review: $r_verdict, $cur, thread $r_thread"
+    echo "   review: $r_verdict, $cur"
   fi
 
   # Next step, in the order docs/PR_REVIEW.md prescribes.
@@ -67,7 +66,7 @@ for pr in "$@"; do
   elif [ -z "$marker" ] || [ "$r_head" != "$head" ]; then
     next="REQUEST REVIEW of ${head:0:9} (none recorded for this head)"
   elif [ "$r_verdict" = "NOT_MERGEABLE" ]; then
-    next="FIX FINDINGS in the latest review comment, push, then re-request review in the same thread"
+    next="FIX FINDINGS in the latest review comment, push, then re-request review"
   elif [ "$mstate" != "clean" ] && [ "$mstate" != "unstable" ] && [ "$mstate" != "has_hooks" ]; then
     next="mergeable_state is '$mstate': wait for GitHub to compute it, then re-run"
   else

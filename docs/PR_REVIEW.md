@@ -58,9 +58,11 @@ move to the next, and come back when it finishes. Many PRs can be in flight.
    - `NOT MERGEABLE`: go to "Fixing findings".
    - `MERGEABLE`: go to "Merge gate".
 6. **Re-review after every push.** Post a follow-up in the same ChatGPT thread
-   (`thread_url` from the previous review), so the reviewer keeps its context.
-   Record that review as a new comment too. Repeat until the reviewer says
-   `MERGEABLE`.
+   (`thread_url` from the previous `get_review` result, or from
+   `list_reviews` for the PR), so the reviewer keeps its context. After a reset
+   the thread URL is not on GitHub (see "Never link the ChatGPT thread"); start
+   a new thread and say which findings were fixed. Record that review as a new
+   comment too. Repeat until the reviewer says `MERGEABLE`.
 
 ## Review request
 
@@ -80,25 +82,37 @@ PR moves, the review is stale.
 ```bash
 # <review-body-file> holds the reviewer's text exactly as returned
 bash scripts/pr-review-comment.sh <pr> <reviewed-head-sha-40-hex> \
-     <MERGEABLE|NOT_MERGEABLE> <job-id> <thread-url> <review-body-file>
+     <MERGEABLE|NOT_MERGEABLE> <job-id> <review-body-file>
 ```
 
 The comment starts with a marker that `pr-review-state.sh` parses:
 
 ```text
-<!-- pr-review:v1 head=<sha> verdict=<MERGEABLE|NOT_MERGEABLE> job=<id> thread=<url> -->
+<!-- pr-review:v1 head=<sha> verdict=<MERGEABLE|NOT_MERGEABLE> job=<id> -->
 ```
 
-followed by a one-line summary, the thread link and the full review in a
-collapsed block. Rules:
+followed by a one-line summary and the full review in a collapsed block. Rules:
 
 - Post **every** review and re-review, including `MERGEABLE` ones.
 - Paste the review verbatim. Put your own reasoning (a finding you disproved,
   a decision to defer) in a separate, ordinary comment, not inside the record.
 - Use the head sha the reviewer reviewed, not the current PR head. If they
   differ, the script still posts it, marked stale.
+- **Never link the ChatGPT thread** (see below).
 - If a review fails or is lost, request it again. A missing comment means "no
   review", whatever the MCP job list says.
+
+## Never link the ChatGPT thread
+
+This repository is public. A ChatGPT thread or project URL
+(`chatgpt.com/g/...`, `chatgpt.com/c/...`) belongs to the owner's private
+account and must not appear in a PR comment, PR body, commit message, doc or
+issue. `scripts/pr-review-comment.sh` refuses a body containing one and never
+writes the thread itself, so use the script rather than `gh pr comment`.
+`thread_url` is only an argument to `request_review`; keep it in the session.
+GitHub edit history keeps old comment text, so a URL that slips through is
+removed by deleting the comment and re-posting it, not by editing it. The same
+goes for the reviewer's own text: strip any such link before posting.
 
 ## Fixing findings
 

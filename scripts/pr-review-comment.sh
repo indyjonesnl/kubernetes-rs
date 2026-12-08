@@ -8,7 +8,11 @@
 #
 # Usage:
 #   bash scripts/pr-review-comment.sh <pr> <reviewed-head-sha> \
-#        <MERGEABLE|NOT_MERGEABLE> <job-id> <thread-url> <review-body-file>
+#        <MERGEABLE|NOT_MERGEABLE> <job-id> <review-body-file>
+#
+# The ChatGPT thread URL is NEVER written to GitHub: the repository is public
+# and the thread lives in the owner's private ChatGPT account. The script
+# refuses a body that contains one.
 #
 # <reviewed-head-sha> is the head the reviewer says it reviewed (the review text
 # names it), not necessarily the PR's current head. If they differ the comment
@@ -18,11 +22,11 @@ set -euo pipefail
 
 repo="${PR_REVIEW_REPO:-indyjonesnl/kubernetes-rs}"
 
-if [ "$#" -ne 6 ]; then
+if [ "$#" -ne 5 ]; then
   sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
   exit 2
 fi
-pr="$1" head="$2" verdict="$3" job="$4" thread="$5" body_file="$6"
+pr="$1" head="$2" verdict="$3" job="$4" body_file="$5"
 
 case "$pr" in '' | *[!0-9]*) echo "pr must be a number: $pr" >&2; exit 2 ;; esac
 case "$verdict" in
@@ -33,7 +37,14 @@ if ! printf '%s' "$head" | grep -Eq '^[0-9a-f]{40}$'; then
   echo "reviewed-head-sha must be the full 40-hex sha: $head" >&2
   exit 2
 fi
+case "$job" in *[!0-9a-f]* | '') echo "job id must be the hex job id: $job" >&2; exit 2 ;; esac
 [ -s "$body_file" ] || { echo "review body file is empty or missing: $body_file" >&2; exit 2; }
+
+# Private ChatGPT thread/project links must not reach a public comment.
+if grep -Eq 'chatgpt\.com/(g|c|share)/' "$body_file"; then
+  echo "refusing: the review body contains a ChatGPT thread URL; remove it first" >&2
+  exit 2
+fi
 
 current="$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)"
 if [ "$current" = "$head" ]; then
@@ -46,14 +57,13 @@ fi
 comment="$(mktemp)"
 trap 'rm -f "$comment"' EXIT
 {
-  echo "<!-- pr-review:v1 head=$head verdict=$verdict job=$job thread=$thread -->"
+  echo "<!-- pr-review:v1 head=$head verdict=$verdict job=$job -->"
   echo "**ChatGPT review** (pr-reviewer MCP) of \`${head:0:9}\` (${note}): **${verdict/_/ }**"
-  echo
-  echo "Thread: $thread"
   echo
   echo "<details><summary>Full review</summary>"
   echo
-  cat "$body_file"
+  # The reviewer's citation links carry a tracking parameter; drop it.
+  sed 's/?utm_source=chatgpt\.com//g' "$body_file"
   echo
   echo "</details>"
 } >"$comment"

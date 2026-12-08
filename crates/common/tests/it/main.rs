@@ -30,6 +30,7 @@ mod cel_typed_env;
 mod common_unit;
 mod crd_jsonschemaprops_roundtrip_test;
 mod decode_parity;
+mod defaults_sa_token;
 mod fuzz_roundtrip_jsonproto_test;
 mod intorstring_lossy_type_guard;
 mod ipaddress_test;

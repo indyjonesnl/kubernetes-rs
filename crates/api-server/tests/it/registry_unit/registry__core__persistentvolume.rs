@@ -203,4 +203,31 @@ mod tests {
             ]
         );
     }
+
+    /// `TestSetDefaultHostPathVolumeSource` (core/v1/defaults_test.go:3231) for the
+    /// PersistentVolume arm (`zz_generated.defaults.go:138`): a missing hostPath
+    /// `type` becomes `HostPathUnset` (`""`), an explicit one is kept, and `""`
+    /// round-trips instead of being read back as unset.
+    #[test]
+    fn host_path_type_defaults_to_unset() {
+        let mut pv = pv();
+        pv.spec.host_path.as_mut().unwrap().r#type = None;
+        convert_to_internal(&mut pv);
+        let json = serde_json::to_value(&pv).unwrap();
+        assert_eq!(json["spec"]["hostPath"]["type"], "");
+        let back: PersistentVolume = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            back.spec.host_path.unwrap().r#type,
+            Some(kubernetes_rs_common::resources::volume::HostPathType::Unset)
+        );
+
+        let mut pv2 = self::pv();
+        pv2.spec.host_path.as_mut().unwrap().r#type =
+            Some(kubernetes_rs_common::resources::volume::HostPathType::Directory);
+        convert_to_internal(&mut pv2);
+        assert_eq!(
+            pv2.spec.host_path.unwrap().r#type,
+            Some(kubernetes_rs_common::resources::volume::HostPathType::Directory)
+        );
+    }
 }

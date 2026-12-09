@@ -70,3 +70,71 @@ async fn lease_candidate_crud_validation_and_immutable_lease_name() {
     let (s, body) = api.delete(&format!("{LCS}/c")).await;
     assert_eq!(s, StatusCode::OK, "{body}");
 }
+
+const ALL: &str = "/apis/coordination.k8s.io/v1beta1/leasecandidates";
+
+/// Cluster-wide LIST, PUT (mutable field), PATCH, DELETE collection.
+#[tokio::test]
+#[serial_test::serial]
+async fn lease_candidate_cluster_list_put_patch_and_delete_collection() {
+    let _gate = with_feature(Feature::CoordinatedLeaderElection, true);
+    let api = TestApiServer::new();
+    let (s, created) = api.post(LCS, &lc("a", "l")).await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let (s, _) = api.post(LCS, &lc("b", "l")).await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    let (s, list) = api.get(ALL).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+
+    let mut put = lc("a", "l");
+    put["metadata"]["resourceVersion"] = created["metadata"]["resourceVersion"].clone();
+    put["spec"]["binaryVersion"] = json!("1.36.0");
+    let (s, body) = api.put(&format!("{LCS}/a"), &put).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["spec"]["binaryVersion"], "1.36.0");
+
+    let (s, body) = api
+        .patch(
+            &format!("{LCS}/a"),
+            &json!({"spec": {"binaryVersion": "1.37.0"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["spec"]["binaryVersion"], "1.37.0");
+
+    let (s, body) = api.delete(LCS).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (_, list) = api.get(ALL).await;
+    assert!(list["items"].as_array().unwrap().is_empty(), "{list}");
+}
+
+/// ValidateListOptions applies to every watch entry point: sendInitialEvents
+/// without resourceVersionMatch=NotOlderThan, and an unsupported
+/// resourceVersionMatch, are rejected.
+#[tokio::test]
+#[serial_test::serial]
+async fn lease_candidate_watch_validates_list_options() {
+    let _gate = with_feature(Feature::CoordinatedLeaderElection, true);
+    let api = TestApiServer::new();
+    let bad = [
+        "watch=true&sendInitialEvents=true&resourceVersion=0",
+        "watch=true&resourceVersion=1&resourceVersionMatch=Exact",
+    ];
+    let bases = [
+        LCS.to_string(),
+        ALL.to_string(),
+        "/apis/coordination.k8s.io/v1beta1/watch/namespaces/default/leasecandidates".to_string(),
+        "/apis/coordination.k8s.io/v1beta1/watch/leasecandidates".to_string(),
+    ];
+    for base in &bases {
+        for q in bad {
+            let (s, body) = api.get(&format!("{base}?{q}")).await;
+            assert!(
+                s == StatusCode::BAD_REQUEST || s == StatusCode::UNPROCESSABLE_ENTITY,
+                "{base}?{q} -> {s} {body}"
+            );
+        }
+    }
+}

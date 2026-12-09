@@ -208,6 +208,10 @@ pub async fn list(
         .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
+        // ValidateListOptions: sendInitialEvents needs resourceVersionMatch=NotOlderThan,
+        // an unsupported resourceVersionMatch is a 422 (apimachinery
+        // meta/internalversion/validation/validation.go:28-76).
+        crate::handlers::validate_synthesized_list_options(&params)?;
         let watch_params = crate::handlers::watch::WatchParams {
             resource_version: crate::handlers::watch::normalize_resource_version(
                 params.get("resourceVersion").cloned(),
@@ -292,6 +296,10 @@ pub async fn list_all_leasecandidates(
         .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
+        // ValidateListOptions: sendInitialEvents needs resourceVersionMatch=NotOlderThan,
+        // an unsupported resourceVersionMatch is a 422 (apimachinery
+        // meta/internalversion/validation/validation.go:28-76).
+        crate::handlers::validate_synthesized_list_options(&params)?;
         let watch_params = crate::handlers::watch::WatchParams {
             resource_version: crate::handlers::watch::normalize_resource_version(
                 params.get("resourceVersion").cloned(),
@@ -372,8 +380,13 @@ pub async fn watch_leasecandidates(
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
     Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(list_options): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
+    // WatchOptions are validated like a list with watch=true.
+    let mut opts = list_options;
+    opts.insert("watch".to_string(), "true".to_string());
+    crate::handlers::validate_synthesized_list_options(&opts)?;
     crate::handlers::watch::watch_namespaced::<LeaseCandidate>(
         state,
         auth_ctx,
@@ -390,8 +403,13 @@ pub async fn watch_all_leasecandidates(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(list_options): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
+    // WatchOptions are validated like a list with watch=true.
+    let mut opts = list_options;
+    opts.insert("watch".to_string(), "true".to_string());
+    crate::handlers::validate_synthesized_list_options(&opts)?;
     crate::handlers::watch::watch_cluster_scoped::<LeaseCandidate>(
         state,
         auth_ctx,

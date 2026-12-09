@@ -60,9 +60,9 @@ on:
   workflow_dispatch:
     inputs:
       image-tag:
-        description: "GHCR kubernetes-rs image tag to swap in (default main)."
+        description: "GHCR kubernetes-rs image tag to swap in (default: the immutable sha-<this commit> tag)."
         required: false
-        default: main
+        default: ""
       k8s-version:
         description: "Vanilla baseline Kubernetes version (default v1.35)."
         required: false
@@ -82,7 +82,7 @@ jobs:
     uses: ./.github/workflows/vanilla-swap-module.yml
     with:
       module: $module
-      image-tag: \${{ github.event.inputs.image-tag || 'main' }}
+      image-tag: \${{ github.event.inputs.image-tag || format('sha-{0}', github.sha) }}
       k8s-version: \${{ github.event.inputs.k8s-version || 'v1.35' }}
 EOF
 }

@@ -44,10 +44,14 @@ pub const ALL_AUTHENTICATED: &str = "system:authenticated";
 /// `user.CredentialIDKey` (user.go:87).
 pub const CREDENTIAL_ID_KEY: &str = "authentication.kubernetes.io/credential-id";
 
-/// `authenticator.Response` (audiences are out of scope, see the module docs).
+/// `authenticator.Response`.
 #[derive(Debug, Clone)]
 pub struct Response {
     pub user: UserInfo,
+    /// `Response.Audiences`: the audiences the token was validated for. Empty
+    /// when the authenticator is audience-agnostic or the request context is
+    /// not audience-limited.
+    pub audiences: Vec<String>,
 }
 
 /// `(resp, ok, err)` of `AuthenticateRequest` / `AuthenticateToken`:
@@ -73,7 +77,22 @@ pub trait RequestAuthenticator: Send + Sync {
 /// `authenticator.Token`.
 #[async_trait]
 pub trait TokenAuthenticator: Send + Sync {
+    /// `AuthenticateToken` with a context that is not audience-limited.
     async fn authenticate_token(&self, token: &str) -> AuthResult;
+
+    /// `AuthenticateToken(ctx, token)` where `ctx` carries `audiences`
+    /// (`authenticator.AudiencesFrom`): `WithAuthentication` puts the API
+    /// audiences there when `--api-audiences` (or `--service-account-issuer`)
+    /// is set (filters/authentication.go:`authenticator.WithAudiences`); empty
+    /// means the context is not audience-limited. Authenticators that are
+    /// audience-agnostic keep this default.
+    async fn authenticate_token_with_audiences(
+        &self,
+        token: &str,
+        _audiences: &[String],
+    ) -> AuthResult {
+        self.authenticate_token(token).await
+    }
 }
 
 /// `utilerrors.NewAggregate(errs).Error()` (errors.go): nil for none, the
@@ -249,6 +268,7 @@ impl RequestAuthenticator for AnonymousAuthenticator {
             return Ok(None);
         }
         Ok(Some(Response {
+            audiences: Vec::new(),
             user: UserInfo {
                 username: ANONYMOUS_USER.to_string(),
                 uid: String::new(),
@@ -673,6 +693,7 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
         .filter_map(go_attr_string)
         .collect();
     Ok(Some(Response {
+        audiences: Vec::new(),
         user: UserInfo {
             username: cn,
             uid,
@@ -886,6 +907,7 @@ impl RequestAuthenticator for RequestHeaderAuthenticator {
             &s.extra_header_prefixes,
         );
         Ok(Some(Response {
+            audiences: Vec::new(),
             user: UserInfo {
                 username: name,
                 uid,
@@ -951,12 +973,18 @@ struct CacheInner {
 }
 
 impl CacheInner {
-    /// `keyFunc` (cached_token_authenticator.go:~ 245-270), with no audiences.
-    fn key_func(&self, token: &str) -> String {
+    /// `keyFunc` (cached_token_authenticator.go:232-253): the audiences are part
+    /// of the key, so a token accepted for one audience is never served from the
+    /// cache for another.
+    fn key_func(&self, auds: &[String], token: &str) -> String {
         let mut h = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("hmac key");
         h.update(&(token.len() as u32).to_be_bytes());
         h.update(token.as_bytes());
-        h.update(&0u32.to_be_bytes()); // len(auds)
+        h.update(&(auds.len() as u32).to_be_bytes()); // len(auds)
+        for aud in auds {
+            h.update(&(aud.len() as u32).to_be_bytes());
+            h.update(aud.as_bytes());
+        }
         h.finalize()
             .into_bytes()
             .iter()
@@ -1022,11 +1050,11 @@ impl CachedTokenAuthenticator {
     }
 
     /// `doAuthenticateToken` (cached_token_authenticator.go:~ 130-215).
-    async fn do_authenticate_token(&self, token: &str) -> Arc<CacheRecord> {
+    async fn do_authenticate_token(&self, token: &str, auds: &[String]) -> Arc<CacheRecord> {
         // `stats.authenticating` (:131); the `authentication_token_cache_*`
         // metrics are in `crate::authentication_metrics`.
         let done_authenticating = crate::authentication_metrics::token_cache_authenticating();
-        let key = self.inner.key_func(token);
+        let key = self.inner.key_func(auds, token);
         if let Some(r) = self.inner.get(&key) {
             // Record cache hit.
             done_authenticating(true);
@@ -1047,8 +1075,9 @@ impl CachedTokenAuthenticator {
                     let inner = self.inner.clone();
                     let k = key.clone();
                     let token = token.to_string();
+                    let auds = auds.to_vec();
                     let f: Lookup = async move {
-                        let rec = lookup(&inner, &k, &token).await;
+                        let rec = lookup(&inner, &k, &token, &auds).await;
                         inner.inflight.lock().unwrap().remove(&k);
                         rec
                     }
@@ -1095,7 +1124,12 @@ impl Drop for FetchRecorder {
 
 /// The `DoChan` body: re-check the cache, call the wrapped authenticator
 /// (crashes become `errAuthnCrash`), and store the record.
-async fn lookup(inner: &Arc<CacheInner>, key: &str, token: &str) -> Arc<CacheRecord> {
+async fn lookup(
+    inner: &Arc<CacheInner>,
+    key: &str,
+    token: &str,
+    auds: &[String],
+) -> Arc<CacheRecord> {
     // `stats.fetching` (:166).
     let mut fetch = FetchRecorder {
         done_fetching: Some(Box::new(
@@ -1110,7 +1144,9 @@ async fn lookup(inner: &Arc<CacheInner>, key: &str, token: &str) -> Arc<CacheRec
     }
     let call = std::panic::AssertUnwindSafe(tokio::time::timeout(
         SHARED_LOOKUP_TIMEOUT,
-        inner.authenticator.authenticate_token(token),
+        inner
+            .authenticator
+            .authenticate_token_with_audiences(token, auds),
     ))
     .catch_unwind();
     let result = match call.await {
@@ -1148,7 +1184,15 @@ fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
 #[async_trait]
 impl TokenAuthenticator for CachedTokenAuthenticator {
     async fn authenticate_token(&self, token: &str) -> AuthResult {
-        let record = self.do_authenticate_token(token).await;
+        self.authenticate_token_with_audiences(token, &[]).await
+    }
+
+    async fn authenticate_token_with_audiences(
+        &self,
+        token: &str,
+        audiences: &[String],
+    ) -> AuthResult {
+        let record = self.do_authenticate_token(token, audiences).await;
         match &record.result {
             Ok(Some(r)) => Ok(Some(r.clone())),
             Ok(None) => Ok(None),
@@ -1161,9 +1205,20 @@ impl TokenAuthenticator for CachedTokenAuthenticator {
 
 /// `webhook.WebhookTokenAuthenticator` over `TokenReview`.
 pub struct WebhookTokenAuthenticator {
+    /// `implicitAuds` (webhook.go `NewFromInterface`/`New`): the API server's
+    /// own audiences (`--api-audiences`), used when the webhook returns none.
+    implicit_auds: Vec<String>,
     client: Arc<dyn ReviewClient>,
     retry_backoff: Backoff,
     request_timeout: Duration,
+    /// `apiVersion` of the TokenReview sent (`authentication.k8s.io/<version>`).
+    api_version: String,
+    /// Path posted to. The delegating client posts to
+    /// `/apis/authentication.k8s.io/v1/tokenreviews`; the generic webhook
+    /// client posts to the exact URL in the kubeconfig (webhook.go
+    /// `tokenReviewInterfaceFromConfig`: "arbitrary non-API servers can be
+    /// targeted"), i.e. an empty path.
+    path: String,
 }
 
 impl WebhookTokenAuthenticator {
@@ -1174,20 +1229,73 @@ impl WebhookTokenAuthenticator {
         request_timeout: Duration,
     ) -> Self {
         Self {
+            implicit_auds: Vec::new(),
             client,
             retry_backoff,
             request_timeout,
+            api_version: "authentication.k8s.io/v1".to_string(),
+            path: "/apis/authentication.k8s.io/v1/tokenreviews".to_string(),
         }
+    }
+
+    /// `implicitAuds` of `webhook.New` / `NewFromInterface`
+    /// (`authenticator.Audiences` of the API server).
+    pub fn with_implicit_audiences(mut self, implicit_auds: Vec<String>) -> Self {
+        self.implicit_auds = implicit_auds;
+        self
+    }
+
+    /// `webhook.New` (webhook.go `tokenReviewInterfaceFromConfig`): the
+    /// TokenReview `version` (`v1` or `v1beta1`) sent to the exact URL of the
+    /// webhook kubeconfig. Other versions are rejected with upstream's error.
+    pub fn new_generic(
+        client: Arc<dyn ReviewClient>,
+        version: &str,
+        retry_backoff: Backoff,
+    ) -> Result<Self, String> {
+        if version != "v1" && version != "v1beta1" {
+            return Err(format!(
+                "unsupported authentication webhook version {version:?}, supported versions are \"v1\", \"v1beta1\""
+            ));
+        }
+        let mut a = Self::new(client, retry_backoff, Duration::ZERO);
+        a.api_version = format!("authentication.k8s.io/{version}");
+        a.path = String::new();
+        Ok(a)
     }
 }
 
 #[async_trait]
 impl TokenAuthenticator for WebhookTokenAuthenticator {
     async fn authenticate_token(&self, token: &str) -> AuthResult {
+        self.authenticate_token_with_audiences(token, &[]).await
+    }
+
+    /// `AuthenticateToken` (webhook.go:101-193). The audience outline:
+    /// * if the ctx is not audience limited, don't do any audience validation.
+    /// * if ctx is audience-limited, add the audiences to the tokenreview spec
+    ///   * if the tokenreview returns with audiences in the status that
+    ///     intersect with the audiences in the ctx, copy into the response and
+    ///     return success
+    ///   * if the tokenreview returns without an audience in the status,
+    ///     ensure the ctx audiences intersect with the implicit audiences, and
+    ///     set the intersection in the response.
+    ///   * otherwise return unauthenticated.
+    async fn authenticate_token_with_audiences(
+        &self,
+        token: &str,
+        want_auds: &[String],
+    ) -> AuthResult {
+        let check_auds = !want_auds.is_empty();
+        let mut spec = serde_json::json!({"token": token});
+        if check_auds {
+            // `Audiences: wantAuds` is `omitempty`.
+            spec["audiences"] = serde_json::json!(want_auds);
+        }
         let review = serde_json::json!({
-            "apiVersion": "authentication.k8s.io/v1",
+            "apiVersion": self.api_version,
             "kind": "TokenReview",
-            "spec": {"token": token},
+            "spec": spec,
         });
         let result: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
         let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1196,11 +1304,10 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
             || {
                 let client = self.client.clone();
                 let review = review.clone();
+                let path = self.path.clone();
                 let result = result.clone();
                 async move {
-                    let r = client
-                        .create("/apis/authentication.k8s.io/v1/tokenreviews", &review)
-                        .await?;
+                    let r = client.create(&path, &review).await?;
                     *result.lock().unwrap() = Some(r);
                     Ok(())
                 }
@@ -1226,6 +1333,31 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
         }
         let result = result.lock().unwrap().take().unwrap_or_default();
         let status = &result["status"];
+        let mut auds: Vec<String> = Vec::new();
+        if check_auds {
+            let returned: Vec<String> = status["audiences"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let got = if returned.is_empty() {
+                &self.implicit_auds
+            } else {
+                &returned
+            };
+            // `wantAuds.Intersect(gotAuds)` (audiences.go:55): gotAuds in order.
+            for a in got {
+                if want_auds.contains(a) {
+                    auds.push(a.clone());
+                }
+            }
+            if auds.is_empty() {
+                return Ok(None);
+            }
+        }
         if !status["authenticated"].as_bool().unwrap_or(false) {
             return match status["error"].as_str() {
                 Some(e) if !e.is_empty() => Err(e.to_string()),
@@ -1253,8 +1385,53 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
                 groups: strings(&u["groups"]),
                 extra,
             },
+            audiences: auds,
         }))
     }
+}
+
+/// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:402-416):
+/// load the webhook kubeconfig (`webhookutil.LoadKubeconfig`), build
+/// `webhook.New(config, version, ...)` and wrap it in
+/// `tokencache.New(auth, false, cacheTTL, cacheTTL)`. `implicit_auds` is
+/// `config.APIAudiences`.
+pub fn new_webhook_token_authenticator(
+    config_file: &str,
+    version: &str,
+    cache_ttl: Duration,
+    retry_backoff: Backoff,
+    implicit_auds: Vec<String>,
+) -> Result<Arc<dyn TokenAuthenticator>, String> {
+    let cfg = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file(
+        &std::path::PathBuf::from(config_file),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let server = cfg.get_server().map_err(|e| format!("{e:#}"))?;
+    let client = kubernetes_rs_client::http::ApiClient::with_tls(
+        &server,
+        cfg.should_skip_tls_verify().unwrap_or(false),
+        cfg.get_ca_cert_pem().ok().flatten(),
+        cfg.get_client_cert_pem()
+            .ok()
+            .flatten()
+            .map(String::into_bytes),
+        cfg.get_client_key_pem()
+            .ok()
+            .flatten()
+            .map(String::into_bytes),
+        cfg.get_token().ok().flatten(),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let review: Arc<dyn ReviewClient> =
+        Arc::new(super::webhook::ApiClientReviewClient(Arc::new(client)));
+    // `webhook.New(..., config.APIAudiences)` (config.go:404-410).
+    let auth = Arc::new(
+        WebhookTokenAuthenticator::new_generic(review, version, retry_backoff)?
+            .with_implicit_audiences(implicit_auds),
+    );
+    Ok(Arc::new(CachedTokenAuthenticator::new(
+        auth, false, cache_ttl, cache_ttl,
+    )))
 }
 
 // ------------------------------------------------------------------ factory

@@ -46,6 +46,7 @@ impl RequestAuthenticator for Stub {
     async fn authenticate_request(&self, _req: &mut AuthRequest<'_>) -> AuthResult {
         match self.result.as_str() {
             "ok" => Ok(Some(Response {
+                audiences: Vec::new(),
                 user: UserInfo {
                     username: self.user.clone(),
                     uid: String::new(),

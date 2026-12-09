@@ -428,9 +428,13 @@ impl RequestAuthenticator for HeaderAuthn {
         Ok(match name.as_deref() {
             None => Some(AuthResponse {
                 user: user(ANONYMOUS_USER),
+                audiences: Vec::new(),
             }),
             Some("bad") => None,
-            Some(n) => Some(AuthResponse { user: user(n) }),
+            Some(n) => Some(AuthResponse {
+                user: user(n),
+                audiences: Vec::new(),
+            }),
         })
     }
 }

@@ -85,6 +85,67 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub tracing_config_file: Option<String>,
 
+    /// `--authentication-config` (authentication.go:349): structured
+    /// `AuthenticationConfiguration` file; mutually exclusive with `--oidc-*`.
+    #[arg(long)]
+    pub authentication_config: Option<String>,
+
+    /// `--oidc-issuer-url` (authentication.go:377). Requires `--oidc-client-id`.
+    #[arg(long)]
+    pub oidc_issuer_url: Option<String>,
+
+    /// `--oidc-client-id` (authentication.go:382): the audience of accepted tokens.
+    #[arg(long)]
+    pub oidc_client_id: Option<String>,
+
+    /// `--oidc-ca-file` (authentication.go:386): CA bundle for the issuer's TLS.
+    #[arg(long)]
+    pub oidc_ca_file: Option<String>,
+
+    /// `--oidc-username-claim` (authentication.go:391, default `sub`).
+    #[arg(long)]
+    pub oidc_username_claim: Option<String>,
+
+    /// `--oidc-username-prefix` (authentication.go:397); `-` means none.
+    #[arg(long)]
+    pub oidc_username_prefix: Option<String>,
+
+    /// `--oidc-groups-claim` (authentication.go:403).
+    #[arg(long)]
+    pub oidc_groups_claim: Option<String>,
+
+    /// `--oidc-groups-prefix` (authentication.go:409).
+    #[arg(long)]
+    pub oidc_groups_prefix: Option<String>,
+
+    /// `--oidc-signing-algs` (authentication.go:414, default `RS256`).
+    #[arg(long, value_delimiter = ',')]
+    pub oidc_signing_algs: Vec<String>,
+
+    /// `--oidc-required-claim` `key=value` (authentication.go:420), repeatable.
+    #[arg(long)]
+    pub oidc_required_claim: Vec<String>,
+
+    /// `--authentication-token-webhook-config-file`
+    /// (pkg/kubeapiserver/options/authentication.go:478): kubeconfig of the
+    /// webhook that validates bearer tokens with a `TokenReview`.
+    #[arg(long, default_value = "")]
+    pub authentication_token_webhook_config_file: String,
+
+    /// `--authentication-token-webhook-version` (authentication.go:482):
+    /// `v1` or `v1beta1`.
+    #[arg(long, default_value = "v1")]
+    pub authentication_token_webhook_version: String,
+
+    /// `--authentication-token-webhook-cache-ttl` (authentication.go:485,
+    /// default 2m, `WithWebHook`).
+    #[arg(
+        long,
+        default_value = "2m",
+        value_parser = kubernetes_rs_api_server::authorization_webhook::parse_go_duration
+    )]
+    pub authentication_token_webhook_cache_ttl: std::time::Duration,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -300,6 +361,142 @@ impl UpstreamCompatArgs {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Whether any `--oidc-*` flag was given (`OIDC.FlagsSet`).
+    fn oidc_flags_set(&self) -> bool {
+        self.oidc_issuer_url.is_some()
+            || self.oidc_client_id.is_some()
+            || self.oidc_ca_file.is_some()
+            || self.oidc_username_claim.is_some()
+            || self.oidc_username_prefix.is_some()
+            || self.oidc_groups_claim.is_some()
+            || self.oidc_groups_prefix.is_some()
+            || !self.oidc_signing_algs.is_empty()
+            || !self.oidc_required_claim.is_empty()
+    }
+
+    /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
+    /// with `--service-account-issuer` as the disallowed issuers)
+    /// and install one JWT authenticator per `jwt` entry. Features not
+    /// implemented yet (CEL expressions, `extra`, `uid.expression`,
+    /// `discoveryURL`, egress selector, `anonymous`) are startup errors rather
+    /// than silently ignored.
+    pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
+        use kubernetes_rs_api_server::authentication_config as ac;
+        use kubernetes_rs_api_server::oidc_authenticator as oidc;
+        let Some(path) = &self.authentication_config else {
+            return Ok(());
+        };
+        if self.oidc_flags_set() {
+            bail!("authentication-config file and oidc-* flags are mutually exclusive");
+        }
+        let (cfg, _) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
+        let errs = ac::validate_authentication_configuration(&cfg, service_account_issuers);
+        if !errs.is_empty() {
+            bail!("invalid authentication config: {}", errs.join(", "));
+        }
+        let unsupported = |what: &str| {
+            anyhow::anyhow!("invalid authentication config: {what} is not supported yet")
+        };
+        if cfg.anonymous.is_some() {
+            return Err(unsupported("anonymous"));
+        }
+        let mut auths: Vec<
+            std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
+        > = vec![];
+        for j in &cfg.jwt {
+            let m = &j.claim_mappings;
+            if j.issuer
+                .discovery_url
+                .as_deref()
+                .is_some_and(|d| !d.is_empty())
+                || !j.issuer.egress_selector_type.is_empty()
+            {
+                return Err(unsupported("issuer.discoveryURL / egressSelectorType"));
+            }
+            if !m.username.expression.is_empty()
+                || !m.groups.expression.is_empty()
+                || !m.uid.expression.is_empty()
+                || !m.extra.is_empty()
+                || j.claim_validation_rules
+                    .iter()
+                    .any(|r| !r.expression.is_empty())
+                || !j.user_validation_rules.is_empty()
+            {
+                return Err(unsupported("CEL claim mapping / validation expressions"));
+            }
+            let opts =
+                oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
+            auths.push(std::sync::Arc::new(
+                oidc::OidcAuthenticator::from_options(opts).map_err(|e| anyhow::anyhow!(e))?,
+            ));
+        }
+        if !auths.is_empty() {
+            kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(
+                oidc::UnionTokenAuthenticator(auths),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `validateOIDCOptions` (authentication.go:851-860) +
+    /// `ToAuthenticationConfig` (:529-586): with an issuer and client ID,
+    /// install the JWT authenticator in the chain. Does nothing when no
+    /// `--oidc-*` flag is set.
+    pub fn apply_oidc_authenticator(&self) -> Result<()> {
+        if !self.oidc_flags_set() {
+            return Ok(());
+        }
+        let issuer = self.oidc_issuer_url.clone().unwrap_or_default();
+        let client = self.oidc_client_id.clone().unwrap_or_default();
+        if issuer.is_empty() || client.is_empty() {
+            bail!("oidc-issuer-url and oidc-client-id must be specified together when any oidc-* flags are set");
+        }
+        let algs = if self.oidc_signing_algs.is_empty() {
+            vec!["RS256".to_string()]
+        } else {
+            self.oidc_signing_algs.clone()
+        };
+        let opts = kubernetes_rs_api_server::oidc_authenticator::OidcOptions::from_flags(
+            &issuer,
+            &client,
+            self.oidc_username_claim.as_deref().unwrap_or("sub"),
+            self.oidc_username_prefix.as_deref().unwrap_or(""),
+            self.oidc_groups_claim.as_deref().unwrap_or(""),
+            self.oidc_groups_prefix.as_deref().unwrap_or(""),
+            self.oidc_ca_file.as_deref().unwrap_or(""),
+            &algs,
+            &self.oidc_required_claim,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let a = kubernetes_rs_api_server::oidc_authenticator::OidcAuthenticator::from_options(opts)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
+        Ok(())
+    }
+
+    /// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:195-201,
+    /// 402-416): with `--authentication-token-webhook-config-file`, install
+    /// the cached webhook token authenticator in the chain. `Ok` and does
+    /// nothing when the flag is unset.
+    pub fn apply_webhook_token_authenticator(&self, api_audiences: &[String]) -> Result<()> {
+        if self.authentication_token_webhook_config_file.is_empty() {
+            return Ok(());
+        }
+        let auth =
+            kubernetes_rs_middleware::secure_serving::authn::new_webhook_token_authenticator(
+                &self.authentication_token_webhook_config_file,
+                &self.authentication_token_webhook_version,
+                self.authentication_token_webhook_cache_ttl,
+                // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
+                kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
+                // `config.APIAudiences` (config.go:404-410), the webhook's `implicitAuds`.
+                api_audiences.to_vec(),
+            )
+            .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
+        kubernetes_rs_middleware::set_webhook_token_authenticator(auth);
         Ok(())
     }
 
@@ -1010,6 +1207,88 @@ mod tests {
             .ignored_flags()
             .iter()
             .any(|f| f.contains("--debug-socket-path")));
+    }
+
+    #[test]
+    fn webhook_token_authn_flags_default_and_reject_bad_version() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert_eq!(a.authentication_token_webhook_version, "v1");
+        assert_eq!(
+            a.authentication_token_webhook_cache_ttl,
+            std::time::Duration::from_secs(120)
+        );
+        // unset: nothing installed, no error
+        assert!(a.apply_webhook_token_authenticator(&[]).is_ok());
+        let dir = std::env::temp_dir().join(format!("wh-kc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kc = dir.join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: \"http://127.0.0.1:1/auth\"}\nusers:\n- name: u\n  user: {}\ncontexts:\n- name: x\n  context: {cluster: c, user: u}\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let bad = Args::try_parse_from([
+            "api-server".to_string(),
+            format!(
+                "--authentication-token-webhook-config-file={}",
+                kc.display()
+            ),
+            "--authentication-token-webhook-version=v2".to_string(),
+        ])
+        .unwrap()
+        .upstream;
+        let e = bad.apply_webhook_token_authenticator(&[]).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("unsupported authentication webhook version"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn oidc_flags_require_issuer_and_client_together() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_oidc_authenticator().is_ok());
+        let a = Args::try_parse_from(["api-server", "--oidc-issuer-url=https://i.example"])
+            .unwrap()
+            .upstream;
+        let e = a.apply_oidc_authenticator().unwrap_err();
+        assert!(e.to_string().contains("must be specified together"), "{e}");
+        let a = Args::try_parse_from(["api-server", "--oidc-groups-claim=groups"])
+            .unwrap()
+            .upstream;
+        assert!(a.apply_oidc_authenticator().is_err());
+    }
+
+    #[test]
+    fn authentication_config_flag_rules() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_authentication_config(&[]).is_ok());
+        let a = Args::try_parse_from([
+            "api-server",
+            "--authentication-config=/nonexistent",
+            "--oidc-groups-claim=g",
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config(&[]).unwrap_err();
+        assert!(e.to_string().contains("mutually exclusive"), "{e}");
+        let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.yaml");
+        std::fs::write(
+            &f,
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a]}\n  claimMappings: {username: {expression: 'claims.sub'}}\n",
+        )
+        .unwrap();
+        let a = Args::try_parse_from([
+            "api-server".to_string(),
+            format!("--authentication-config={}", f.display()),
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config(&[]).unwrap_err();
+        assert!(e.to_string().contains("CEL claim mapping"), "{e}");
     }
 
     #[test]

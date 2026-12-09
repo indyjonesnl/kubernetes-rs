@@ -53,8 +53,6 @@ services:
       # KUBERNETES_SERVICE_PORT from the kubernetes Service's targetPort
       # (6443), not from `port` (443) — so binding 6443 means pods
       # connect to the same port the env vars advertise.
-      - "--console-dir"
-      - "/app/console"
       - "--network"
       - "kubernetes-rs-network"
       - "--cluster-dns"

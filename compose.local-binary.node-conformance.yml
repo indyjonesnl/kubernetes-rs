@@ -6,8 +6,7 @@
 #                  -f compose.local-binary.node-conformance.yml \
 #                  up -d --build
 #
-# Drops --console-dir (no console assets in this runtime image) and
-# swaps the Dockerfile to the cargo-less variant.
+# Swaps the Dockerfile to the cargo-less variant.
 
 services:
   api-server:

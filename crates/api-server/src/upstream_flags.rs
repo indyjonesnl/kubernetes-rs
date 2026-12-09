@@ -380,9 +380,8 @@ impl UpstreamCompatArgs {
     /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
     /// with `--service-account-issuer` as the disallowed issuers)
     /// and install one JWT authenticator per `jwt` entry. Features not
-    /// implemented yet (CEL expressions, `extra`, `uid.expression`,
-    /// `discoveryURL`, egress selector, `anonymous`) are startup errors rather
-    /// than silently ignored.
+    /// implemented yet (`discoveryURL`, egress selector, `anonymous`) are
+    /// startup errors rather than silently ignored.
     pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
         use kubernetes_rs_api_server::authentication_config as ac;
         use kubernetes_rs_api_server::oidc_authenticator as oidc;
@@ -407,7 +406,6 @@ impl UpstreamCompatArgs {
             std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
         > = vec![];
         for j in &cfg.jwt {
-            let m = &j.claim_mappings;
             if j.issuer
                 .discovery_url
                 .as_deref()
@@ -415,17 +413,6 @@ impl UpstreamCompatArgs {
                 || !j.issuer.egress_selector_type.is_empty()
             {
                 return Err(unsupported("issuer.discoveryURL / egressSelectorType"));
-            }
-            if !m.username.expression.is_empty()
-                || !m.groups.expression.is_empty()
-                || !m.uid.expression.is_empty()
-                || !m.extra.is_empty()
-                || j.claim_validation_rules
-                    .iter()
-                    .any(|r| !r.expression.is_empty())
-                || !j.user_validation_rules.is_empty()
-            {
-                return Err(unsupported("CEL claim mapping / validation expressions"));
             }
             let opts =
                 oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
@@ -1278,7 +1265,7 @@ mod tests {
         let f = dir.join("c.yaml");
         std::fs::write(
             &f,
-            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a]}\n  claimMappings: {username: {expression: 'claims.sub'}}\n",
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a], discoveryURL: 'https://d.example.com'}\n  claimMappings: {username: {claim: sub, prefix: ''}}\n",
         )
         .unwrap();
         let a = Args::try_parse_from([
@@ -1288,7 +1275,7 @@ mod tests {
         .unwrap()
         .upstream;
         let e = a.apply_authentication_config(&[]).unwrap_err();
-        assert!(e.to_string().contains("CEL claim mapping"), "{e}");
+        assert!(e.to_string().contains("discoveryURL"), "{e}");
     }
 
     #[test]

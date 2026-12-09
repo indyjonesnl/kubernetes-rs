@@ -280,20 +280,25 @@ mod backend {
             Ok(())
         }
 
-        /// Whether the value stored at `key` is `stale` per
-        /// `TransformFromStorage` (written by a non-primary provider/key).
-        /// Upstream `GuaranteedUpdate` (`etcd3/store.go`) rewrites a stale
-        /// object even when the update is otherwise a no-op, which is how
-        /// `kubectl get secrets -A -o json | kubectl replace -f -` re-encrypts
-        /// after a key rotation.
-        pub async fn is_stale(&self, key: &str) -> bool {
-            match self.inner.get(key, "", 0, 0, false).await {
-                Ok((_, Some(kv))) if !kv.value.is_empty() => self
-                    .handle
-                    .from_storage(&kv.key, &kv.value)
-                    .map(|(_, stale)| stale)
-                    .unwrap_or(false),
-                _ => false,
+        /// The decoded value stored at `key` together with whether it is `stale`
+        /// per `TransformFromStorage` (written by a non-primary provider/key),
+        /// both from ONE read of the same revision, as upstream `getState`
+        /// returns `objState{data, stale}`. Upstream `GuaranteedUpdate`
+        /// (`etcd3/store.go`) rewrites a stale object even when the update is
+        /// otherwise a no-op, which is how `kubectl get secrets -A -o json |
+        /// kubectl replace -f -` re-encrypts after a key rotation. A failed read
+        /// or transform is an error, never "not stale"; `None` = no such key.
+        /// The third element is the `mod_revision` the value was read at.
+        pub async fn get_with_stale(&self, key: &str) -> Result<Option<(Vec<u8>, bool, i64)>> {
+            match self.inner.get(key, "", 0, 0, false).await? {
+                (_, Some(kv)) if !kv.value.is_empty() => {
+                    let (out, stale) =
+                        self.handle.from_storage(&kv.key, &kv.value).map_err(|e| {
+                            BackendError::Internal(format!("failed to decode {}: {e}", kv.key))
+                        })?;
+                    Ok(Some((out, stale, kv.mod_revision)))
+                }
+                _ => Ok(None),
             }
         }
 

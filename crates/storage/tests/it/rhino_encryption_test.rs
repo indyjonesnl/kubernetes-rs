@@ -295,3 +295,54 @@ async fn noop_update_rewrites_a_stale_object_under_the_primary_key() {
     st.update::<Value>(skey, &got).await.unwrap();
     assert_eq!(raw_value(&db, skey).await, before);
 }
+
+/// Upstream checks the precondition before the no-op/stale handling: a stale
+/// object updated with a stale resourceVersion is a Conflict, not a rewrite.
+#[tokio::test]
+async fn stale_object_with_mismatched_resource_version_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    drop(st);
+
+    let handle = secrets_keys(&[("key2", 9), ("key1", 7)]);
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, handle).await.unwrap(),
+    );
+    let mut got: Value = st.get(skey).await.unwrap();
+    got["metadata"]["resourceVersion"] = Value::String("1".into());
+    let before = raw_value(&db, skey).await;
+    assert!(
+        st.update::<Value>(skey, &got).await.is_err(),
+        "a mismatched resourceVersion must conflict"
+    );
+    assert_eq!(raw_value(&db, skey).await, before, "failed update wrote");
+}
+
+/// A transform failure while checking staleness is an error, never "fresh":
+/// with the wrong key the object cannot be decoded, so the update must fail
+/// instead of taking the no-op path.
+#[tokio::test]
+async fn undecodable_object_fails_the_update_instead_of_skipping_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    drop(st);
+
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, secrets_keys(&[("key9", 1)]))
+            .await
+            .unwrap(),
+    );
+    let before = raw_value(&db, skey).await;
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert_eq!(raw_value(&db, skey).await, before);
+}

@@ -13,7 +13,8 @@
 //!
 //! The filters themselves are ported in `kubernetes_rs_middleware`
 //! (`secure_serving::server_filters`). `c.lifecycleSignals`,
-//! `NonLongRunningRequestWaitGroup` and `WatchRequestWaitGroup` are created in
+//! `NonLongRunningRequestWaitGroup` (a `SafeWaitGroup`) and `WatchRequestWaitGroup`
+//! (a `RateLimitedSafeWaitGroup`, config.go:194,431) are created in
 //! `NewConfig` upstream; here they live in one [`ApiServerLifecycle`] value
 //! ([`lifecycle`]) shared by the router and the shutdown sequence.
 //! Until the shutdown sequence signals them the filters pass every request
@@ -28,6 +29,7 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use kubernetes_rs_middleware::lifecycle::{LifecycleSignal, LifecycleSignals};
+use kubernetes_rs_middleware::ratelimited_waitgroup::RateLimitedSafeWaitGroup;
 use kubernetes_rs_middleware::secure_serving::server_filters::{
     with_retry_after, with_wait_group, with_watch_termination_during_shutdown, LongRunningCheck,
     RequestInfoFn, RequestInfoView, RetryAfterState, SafeWaitGroup, ServerShutdownSignal,
@@ -43,7 +45,7 @@ pub struct ApiServerLifecycle {
     /// `NonLongRunningRequestWaitGroup`.
     pub non_long_running_requests: Arc<SafeWaitGroup>,
     /// `WatchRequestWaitGroup`.
-    pub watch_requests: Arc<SafeWaitGroup>,
+    pub watch_requests: Arc<RateLimitedSafeWaitGroup>,
     /// `Config.ShutdownSendRetryAfter` (default false).
     shutdown_send_retry_after: AtomicBool,
     /// `Config.ShutdownWatchTerminationGracePeriod` in ns, as Go's Duration (default 0).
@@ -95,7 +97,7 @@ impl ApiServerLifecycle {
         Self {
             signals: LifecycleSignals::new(),
             non_long_running_requests: Arc::new(SafeWaitGroup::new()),
-            watch_requests: Arc::new(SafeWaitGroup::new()),
+            watch_requests: Arc::new(RateLimitedSafeWaitGroup::new()),
             shutdown_send_retry_after: AtomicBool::new(false),
             watch_termination_grace_period_ns: AtomicU64::new(0),
         }
@@ -197,6 +199,7 @@ mod tests {
     use axum::middleware::from_fn;
     use axum::routing::get;
     use axum::Router;
+    use kubernetes_rs_middleware::ratelimited_waitgroup::watch_drain_limiter_factory;
     use tower::ServiceExt;
 
     /// The three filters in `DefaultBuildHandlerChain` order over a private
@@ -270,7 +273,9 @@ mod tests {
     #[tokio::test]
     async fn watch_termination_refuses_watches_after_wait() {
         let l = leaked(true, Duration::from_secs(1));
-        l.watch_requests.wait().await;
+        l.watch_requests
+            .wait(watch_drain_limiter_factory(Duration::from_secs(1)))
+            .await;
         let resp = app(l)
             .oneshot(req("/api/v1/pods?watch=true"))
             .await
@@ -337,7 +342,9 @@ mod tests {
     #[tokio::test]
     async fn watch_termination_absent_with_zero_grace_period() {
         let l = leaked(true, Duration::ZERO);
-        l.watch_requests.wait().await;
+        l.watch_requests
+            .wait(watch_drain_limiter_factory(Duration::from_secs(1)))
+            .await;
         let resp = app(l)
             .oneshot(req("/api/v1/pods?watch=true"))
             .await
@@ -345,7 +352,9 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         let l = leaked(true, Duration::from_secs(1));
-        l.watch_requests.wait().await;
+        l.watch_requests
+            .wait(watch_drain_limiter_factory(Duration::from_secs(1)))
+            .await;
         let resp = app(l)
             .oneshot(req("/api/v1/pods?watch=true"))
             .await

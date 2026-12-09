@@ -211,18 +211,18 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 # CRATE-ENUMERATION (2/3): dummy lib.rs / main.rs per crate. Lib vs
 # bin choice MUST match each Cargo.toml's [lib] + [[bin]] entries.
 #   - lib only:   common, controller-core, storage, cri, test_support
-#   - bin only:   kubectl, kubernetes-rs
-#   - lib + bin:  api-server, controller-manager, dns, kubelet, kube-proxy,
-#                 scheduler
+#   - bin only:   kubernetes-rs
+#   - lib + bin:  api-server, controller-manager, dns, kubectl, kubelet,
+#                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
     for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
-    for c in kubectl kubernetes-rs; do \
+    for c in kubernetes-rs; do \
         mkdir -p crates/$c/src && echo "fn main(){}" > crates/$c/src/main.rs; \
     done; \
-    for c in api-server controller-manager dns kubelet kube-proxy scheduler; do \
+    for c in api-server controller-manager dns kubectl kubelet kube-proxy scheduler; do \
         mkdir -p crates/$c/src && \
         : > crates/$c/src/lib.rs && \
         echo "fn main(){}" > crates/$c/src/main.rs; \
@@ -263,6 +263,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --bin controller-manager \
         --bin kube-proxy \
         --bin kubernetes-rs-dns \
+        --bin kubectl \
  && cargo clean --profile release-fast \
         -p kubernetes-rs-admission-webhook \
         -p kubernetes-rs-api-server \
@@ -365,6 +366,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --bin controller-manager \
         --bin kube-proxy \
         --bin kubernetes-rs-dns \
+        --bin kubectl \
  && { [ "$USE_SCCACHE" = "1" ] && sccache --show-stats || true; } \
  && mkdir -p /out \
  && cp target/release-fast/api-server         /out/api-server \
@@ -372,7 +374,31 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release-fast/scheduler          /out/scheduler \
  && cp target/release-fast/controller-manager /out/controller-manager \
  && cp target/release-fast/kube-proxy         /out/kube-proxy \
- && cp target/release-fast/kubernetes-rs-dns    /out/kubernetes-rs-dns
+ && cp target/release-fast/kubernetes-rs-dns    /out/kubernetes-rs-dns \
+ && cp target/release-fast/kubectl            /out/kubectl \
+ && printf '{"gitSha":"%s","profile":"release-fast","cargoFeatures":"%s","targetArch":"%s","rustc":"%s"}\n' \
+        "$KUBERNETES_RS_GIT_SHA" "$CARGO_FEATURES" "$(uname -m)" "$(rustc --version)" \
+        > /out/build-info.json
+
+# ---------------------------------------------------------------------
+# Stage 2b: `binaries` — the canonical production build output.
+#
+# This is the ONE place production binaries are compiled. Everything
+# below (the runtime stages) only COPYs from `binaries`; none of them
+# runs cargo. CI (publish-images.yml) builds this target once per
+# architecture, pushes it as ghcr.io/.../binaries:sha-<git-sha>-<arch>, and
+# then packages the runtime images with
+#   --build-context binaries=docker-image://<that image>@sha256:<digest>
+# so BuildKit never even instantiates cargo-builder for packaging. A plain
+# `docker compose build` (no override) still works: `binaries` then resolves to
+# this in-file stage and compiles locally.
+# ---------------------------------------------------------------------
+FROM scratch AS binaries
+COPY --from=cargo-builder /out/ /
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs" \
+      org.opencontainers.image.title="kubernetes-rs production binaries"
 
 # ---------------------------------------------------------------------
 # Stage 3: api-server runtime.
@@ -390,7 +416,7 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY --from=cargo-builder /out/api-server /app/api-server
+COPY --from=binaries /api-server /app/api-server
 # Upstream's server images install the binary at /usr/local/bin/<name>
 # (build/server-image/kube-apiserver/Dockerfile); kubeadm/Talos manifests exec
 # it by that name (#3908).
@@ -401,6 +427,11 @@ RUN chmod +x /app/entrypoint.sh
 
 EXPOSE 6443
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["--bind-address", "0.0.0.0:6443", "--etcd-servers", "http://etcd:2379"]
 
@@ -449,7 +480,7 @@ RUN mkdir -p /opt/cni/bin && \
 RUN mkdir -p /etc/cni/net.d
 COPY cni-config/10-kubernetes-rs.conflist /etc/cni/net.d/
 
-COPY --from=cargo-builder /out/kubelet /app/kubelet
+COPY --from=binaries /kubelet /app/kubelet
 RUN ln -s /app/kubelet /usr/local/bin/kubelet
 
 # Upstream (Go) kubectl, release-1.35 binary from dl.k8s.io, sha256-verified.
@@ -482,6 +513,11 @@ RUN chmod +x /app/entrypoint.sh
 # accumulating anonymous volumes' _data dirs — a 2^n host mount-table explosion
 # that exhausts fs.mount-max during crash-loops. See #66.
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["--hostname-override", "node-1", "--etcd-servers", "http://etcd:2379"]
 
@@ -497,9 +533,14 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY --from=cargo-builder /out/scheduler /app/scheduler
+COPY --from=binaries /scheduler /app/scheduler
 RUN ln -s /app/scheduler /usr/local/bin/kube-scheduler
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/scheduler"]
 CMD ["--etcd-servers", "http://etcd:2379"]
 
@@ -515,9 +556,14 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY --from=cargo-builder /out/controller-manager /app/controller-manager
+COPY --from=binaries /controller-manager /app/controller-manager
 RUN ln -s /app/controller-manager /usr/local/bin/kube-controller-manager
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/controller-manager"]
 CMD ["--etcd-servers", "http://etcd:2379"]
 
@@ -539,9 +585,14 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY --from=cargo-builder /out/kube-proxy /app/kube-proxy
+COPY --from=binaries /kube-proxy /app/kube-proxy
 RUN ln -s /app/kube-proxy /usr/local/bin/kube-proxy
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/kube-proxy"]
 CMD ["--node-name", "node-1"]
 
@@ -561,14 +612,42 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY --from=cargo-builder /out/kubernetes-rs-dns /app/kubernetes-rs-dns
+COPY --from=binaries /kubernetes-rs-dns /app/kubernetes-rs-dns
 
 # 53 is privileged on Linux. The compose entry adds NET_BIND_SERVICE
 # (or runs as root) so this works without sysctl knobs.
 EXPOSE 53/udp
 EXPOSE 53/tcp
 
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/kubernetes-rs-dns"]
 # No CMD: the in-cluster Deployment runs arg-free so the binary
 # autodetects ClientConfig::in_cluster(); a baked-in --etcd-servers
 # default would defeat that detection (clap sees an explicit flag).
+
+# ---------------------------------------------------------------------
+# Stage: kubectl runtime. Replaces the standalone kubectl.Dockerfile, which
+# compiled kubectl a second time; this packages the binary from `binaries`.
+# ---------------------------------------------------------------------
+FROM debian:sid-slim AS kubectl
+
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=binaries /kubectl /app/kubectl
+
+# Revision label last, so a new commit only invalidates metadata, not the
+# apt/COPY layers above it.
+ARG KUBERNETES_RS_GIT_SHA=""
+LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
+      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
+ENTRYPOINT ["/app/kubectl"]
+CMD ["--server", "http://api-server:6443"]

@@ -333,6 +333,15 @@ pub(crate) fn backoff_from_error(err: &anyhow::Error) -> std::time::Duration {
     crate::lifecycle::BackoffHint::from_anyhow(err)
 }
 
+/// `should_skip_phase_write` for the pod found in storage. A static pod's
+/// storage object is its mirror, and upstream never gives a static pod a
+/// terminal phase (`getPhase`, kubelet_pods.go:1841; status_manager.go:784,
+/// TODO(#116484)), so a terminal phase on the mirror is not the static pod's
+/// and never blocks a write, a restart or a start (#5403).
+fn should_skip_phase_write_for(pod: &Pod, current: Option<&Phase>, incoming: &Phase) -> bool {
+    !crate::lifecycle_predicate::is_static_pod(pod) && should_skip_phase_write(current, incoming)
+}
+
 pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
     let is_terminal_phase = pod
         .status
@@ -4793,7 +4802,8 @@ impl Kubelet {
                             // Upstream parity: kubelet_pods.go:1934-1942
                             // generateAPIPodStatus ("pods are not allowed to
                             // transition out of terminal phases").
-                            if should_skip_phase_write(
+                            if should_skip_phase_write_for(
+                                &fresh_pod,
                                 fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                                 &Phase::Running,
                             ) {
@@ -4876,7 +4886,8 @@ impl Kubelet {
                                         // Terminal phases are sticky — don't
                                         // regress a Succeeded/Failed pod to
                                         // Running on the conflict retry.
-                                        if should_skip_phase_write(
+                                        if should_skip_phase_write_for(
+                                            &fresh_pod,
                                             fresh_pod
                                                 .status
                                                 .as_ref()
@@ -5223,7 +5234,8 @@ impl Kubelet {
                     // Running. Upstream parity: kubelet_pods.go:1934-1942
                     // generateAPIPodStatus ("pods are not allowed to
                     // transition out of terminal phases").
-                    if should_skip_phase_write(
+                    if should_skip_phase_write_for(
+                        &fresh_pod,
                         fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                         &Phase::Running,
                     ) {
@@ -5638,7 +5650,8 @@ impl Kubelet {
                                     // it Running/CrashLoopBackOff), so this guard does
                                     // NOT affect legitimate liveness-probe restarts —
                                     // it only blocks a racing terminal->Running flap.
-                                    if should_skip_phase_write(
+                                    if should_skip_phase_write_for(
+                                        &new_pod,
                                         new_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                                         &Phase::Running,
                                     ) {
@@ -7264,7 +7277,7 @@ impl Kubelet {
         // terminal phases" forces the computed phase back to the API
         // server's terminal value ("Pod attempted illegal phase transition").
         let current_phase = new_pod.status.as_ref().and_then(|s| s.phase.clone());
-        if should_skip_phase_write(current_phase.as_ref(), &phase) {
+        if should_skip_phase_write_for(&new_pod, current_phase.as_ref(), &phase) {
             debug!(
                 "refusing to regress terminal phase of pod {}/{}: storage={:?} requested={:?} (upstream: generateAPIPodStatus illegal-phase-transition guard)",
                 pod.metadata.namespace.as_deref().unwrap_or("default"),

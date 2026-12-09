@@ -6,6 +6,7 @@
 pub mod admission_metrics;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
+pub mod equivalent;
 pub mod operation_options;
 pub mod rules_matcher;
 pub mod service_resolver;
@@ -13,6 +14,8 @@ pub mod side_effects;
 pub mod transport;
 pub mod webhook_match;
 
+#[cfg(test)]
+mod equivalent_pipeline_tests;
 #[cfg(test)]
 mod match_conditions_budget_tests;
 #[cfg(test)]
@@ -967,9 +970,27 @@ impl Default for AdmissionWebhookClient {
 pub struct AdmissionWebhookManager<S: Storage> {
     storage: Arc<S>,
     client: AdmissionWebhookClient,
+    /// Overrides the process-wide [`equivalent::equivalence_provider`]
+    /// (test isolation).
+    equivalence: Option<Arc<dyn equivalent::EquivalenceProvider>>,
 }
 
 impl<S: Storage> AdmissionWebhookManager<S> {
+    /// Use this equivalence provider instead of the process-wide one.
+    pub fn with_equivalence_provider(
+        mut self,
+        p: Arc<dyn equivalent::EquivalenceProvider>,
+    ) -> Self {
+        self.equivalence = Some(p);
+        self
+    }
+
+    fn equivalence(&self) -> Option<Arc<dyn equivalent::EquivalenceProvider>> {
+        self.equivalence
+            .clone()
+            .or_else(|| equivalent::equivalence_provider().cloned())
+    }
+
     /// Create a new admission webhook manager
     pub fn new(storage: Arc<S>) -> Self {
         // metrics.go:260-268 registers the families at package init.
@@ -977,6 +998,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         Self {
             storage,
             client: AdmissionWebhookClient::new(),
+            equivalence: None,
         }
     }
 
@@ -1090,34 +1112,63 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
         let mut invocations = Vec::new();
         let mut relevant_hooks = 0usize;
+        // `EquivalentResourcesFor` for this request, resolved once, and the
+        // `VersionedAttribute` conversions per matched kind.
+        let mut equivalents_cache: Option<Vec<(GroupVersionResource, GroupVersionKind)>> = None;
+        let mut converted_cache: std::collections::HashMap<String, (Option<Value>, Option<Value>)> =
+            std::collections::HashMap::new();
 
         for config in configs {
             if let Some(webhooks) = &config.webhooks {
                 for webhook in webhooks {
-                    // Check if this webhook applies to this request
+                    // Check if this webhook applies to this request.
+                    // `ShouldCallHook` (generic/webhook.go:156): exact match,
+                    // else matchPolicy Equivalent through the other served
+                    // versions. The equivalents are resolved below, after the
+                    // namespace/object selectors, as upstream orders them.
+                    let mut needs_equivalent = false;
                     if !self.webhook_matches(&webhook.rules, operation, gvk, gvr, namespace) {
-                        continue;
+                        if self.equivalence().is_none()
+                            || !equivalent::policy_is_equivalent(webhook.match_policy.as_ref())
+                        {
+                            continue;
+                        }
+                        needs_equivalent = true;
                     }
+
+                    // `ShouldCallHook` (generic/webhook.go:157-167): a selector
+                    // that does not match skips the webhook; a selector ERROR is
+                    // retained (`matchNsErr`, then `matchObjErr`) and only returned
+                    // once a rule (exact or equivalent) has matched (:213-221).
+                    let mut selector_err: Option<kubernetes_rs_common::Error> = None;
 
                     // Check namespaceSelector
                     if let Some(ref ns_selector) = webhook.namespace_selector {
                         if let Some(ns_name) =
                             namespace_selector_target(ns_selector, namespace, name, gvr)
                         {
-                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is returned
-                            // (404 / internal error), never swallowed into "no labels".
-                            let ns_labels = self
+                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is
+                            // an error (404 / internal), never swallowed into "no labels".
+                            let ns_labels = match self
                                 .namespace_selector_labels(operation, gvr, ns_name, object.as_ref())
-                                .await?;
-
-                            let matches = if let Some(ref match_labels) = ns_selector.match_labels {
-                                match_labels
-                                    .iter()
-                                    .all(|(k, v)| ns_labels.get(k) == Some(v))
-                            } else {
-                                true
+                                .await
+                            {
+                                Ok(l) => Some(l),
+                                Err(e) => {
+                                    selector_err = Some(e);
+                                    None
+                                }
                             };
-                            let expr_matches = ns_selector
+                            if let Some(ns_labels) = ns_labels {
+                                let matches =
+                                    if let Some(ref match_labels) = ns_selector.match_labels {
+                                        match_labels
+                                            .iter()
+                                            .all(|(k, v)| ns_labels.get(k) == Some(v))
+                                    } else {
+                                        true
+                                    };
+                                let expr_matches = ns_selector
                                 .match_expressions
                                 .as_ref()
                                 .map(|exprs| {
@@ -1162,12 +1213,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 })
                                 .unwrap_or(true);
 
-                            if !matches || !expr_matches {
-                                debug!(
+                                if !matches || !expr_matches {
+                                    debug!(
                                     "Skipping webhook {} — namespace {} doesn't match namespaceSelector",
                                     webhook.name, ns_name
                                 );
-                                continue;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1194,13 +1246,101 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 continue;
                             }
                             Err(e) => {
-                                return Err(kubernetes_rs_common::Error::Internal(format!(
-                                    "webhook {} has an invalid objectSelector: {e}",
-                                    webhook.name
-                                )));
+                                // `matchObjErr`: after `matchNsErr`, which wins.
+                                if selector_err.is_none() {
+                                    selector_err =
+                                        Some(kubernetes_rs_common::Error::Internal(format!(
+                                            "webhook {} has an invalid objectSelector: {e}",
+                                            webhook.name
+                                        )));
+                                }
                             }
                         }
                     }
+
+                    // The exact rule match was found before the selectors ran
+                    // (generic/webhook.go:213-221): return the retained error.
+                    if !needs_equivalent {
+                        if let Some(e) = selector_err.take() {
+                            return Err(e);
+                        }
+                    }
+
+                    // generic/webhook.go:182-211: with no exact rule match and
+                    // matchPolicy Equivalent, try the equivalent resources. A
+                    // failed lookup is an internal error, not "no match".
+                    let mut equivalent_match: Option<equivalent::EquivalentMatch> = None;
+                    if needs_equivalent {
+                        let Some(provider) = self.equivalence() else {
+                            continue;
+                        };
+                        if equivalents_cache.is_none() {
+                            let found = provider
+                                .equivalents(&equivalent::base_resource(gvr))
+                                .await
+                                .map_err(|e| {
+                                    kubernetes_rs_common::Error::Internal(format!(
+                                        "unable to determine equivalent resources of {}: {e}",
+                                        gvr.resource
+                                    ))
+                                })?;
+                            equivalents_cache = Some(found);
+                        }
+                        equivalent_match = equivalent::match_equivalent(
+                            equivalents_cache.as_deref().unwrap_or_default(),
+                            &webhook.rules,
+                            webhook.match_policy.as_ref(),
+                            operation,
+                            gvr,
+                            namespace,
+                        );
+                        if equivalent_match.is_none() {
+                            // No rule matched: the retained selector error is
+                            // dropped (webhook.go:213-215).
+                            continue;
+                        }
+                        if let Some(e) = selector_err.take() {
+                            return Err(e);
+                        }
+                    }
+
+                    // `VersionedAttribute(invocation.Kind)` (generic/webhook.go:224,
+                    // validating/dispatcher.go:104-108): the objects are converted
+                    // to the matched version BEFORE matchConditions run, and a
+                    // conversion failure is `NewInternalError` returned from the
+                    // dispatch, whatever the webhook's failurePolicy. Cached per
+                    // kind (`versionedAttributeAccessor.versionedAttrs`).
+                    let (eff_gvk, eff_object, eff_old_object) = match &equivalent_match {
+                        None => (gvk.clone(), object.clone(), old_object.clone()),
+                        Some(eq) => {
+                            let key =
+                                format!("{}/{}/{}", eq.gvk.group, eq.gvk.version, eq.gvk.kind);
+                            if !converted_cache.contains_key(&key) {
+                                let Some(p) = self.equivalence() else {
+                                    continue;
+                                };
+                                let mut out = Vec::new();
+                                for o in [object.as_ref(), old_object.as_ref()] {
+                                    out.push(match o {
+                                        None => None,
+                                        Some(v) => Some(
+                                            p.convert(v.clone(), &eq.gvk).await.map_err(|e| {
+                                                kubernetes_rs_common::Error::Internal(format!(
+                                                    "unable to convert to {}/{}, Kind={}: {e}",
+                                                    eq.gvk.group, eq.gvk.version, eq.gvk.kind
+                                                ))
+                                            })?,
+                                        ),
+                                    });
+                                }
+                                let old = out.pop().flatten();
+                                let new = out.pop().flatten();
+                                converted_cache.insert(key.clone(), (new, old));
+                            }
+                            let (n, o) = converted_cache[&key].clone();
+                            (eq.gvk.clone(), n, o)
+                        }
+                    };
 
                     // Evaluate matchConditions (CEL expressions) for validating webhooks.
                     // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
@@ -1208,11 +1348,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         if !conditions.is_empty() {
                             let request = build_admission_request_for_match(
                                 operation,
-                                gvk,
+                                &eff_gvk,
                                 namespace,
                                 name,
-                                object.as_ref(),
-                                old_object.as_ref(),
+                                eff_object.as_ref(),
+                                eff_old_object.as_ref(),
                                 Some(user_info),
                             );
                             // webhook/generic/webhook.go:224-240 `ShouldCallHook` over
@@ -1342,10 +1482,30 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         (gvr.clone(), None)
                     };
 
+                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
+                    // resource / objects are those of the matched (equivalent)
+                    // version; requestKind / requestResource stay the original.
+                    let (kind, resource) = match equivalent_match {
+                        None => (gvk.clone(), wire_gvr.clone()),
+                        Some(eq) => (
+                            eq.gvk,
+                            GroupVersionResource {
+                                group: eq.gvr.group,
+                                version: eq.gvr.version,
+                                resource: eq
+                                    .gvr
+                                    .resource
+                                    .split_once('/')
+                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
+                            },
+                        ),
+                    };
+                    let (object, old_object) = (eff_object, eff_old_object);
+
                     let request = AdmissionReviewRequest {
                         uid: uuid::Uuid::new_v4().to_string(),
-                        kind: gvk.clone(),
-                        resource: wire_gvr.clone(),
+                        kind,
+                        resource,
                         sub_resource: sub_resource.clone(),
                         request_kind: Some(gvk.clone()),
                         request_resource: Some(wire_gvr),
@@ -1354,8 +1514,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         namespace: namespace.map(|s| s.to_string()),
                         operation: operation.clone(),
                         user_info: user_info.clone(),
-                        object: object.clone(),
-                        old_object: old_object.clone(),
+                        object,
+                        old_object,
                         dry_run: if dry_run { Some(true) } else { None },
                         options: operation_options::current(),
                     };

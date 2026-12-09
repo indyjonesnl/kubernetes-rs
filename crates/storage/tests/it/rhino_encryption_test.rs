@@ -346,3 +346,27 @@ async fn undecodable_object_fails_the_update_instead_of_skipping_it() {
     assert!(st.update::<Value>(skey, &secret()).await.is_err());
     assert_eq!(raw_value(&db, skey).await, before);
 }
+
+/// Upstream `getState` (etcd3/store.go) fails when the stored object decrypts
+/// but cannot be decoded; the update must not overwrite it. Reviewer finding on
+/// #5422 (decrypts fine, but the plaintext is not JSON).
+#[tokio::test]
+async fn undecodable_plaintext_fails_the_update_instead_of_overwriting() {
+    use rhino::backend::Backend;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let rs = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    // Encrypted by the transformer, but the plaintext is not JSON.
+    rs.backend.create(skey, b"not json", 0).await.unwrap();
+    let before = raw_value(&db, skey).await;
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(rs);
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert_eq!(
+        raw_value(&db, skey).await,
+        before,
+        "corrupt object was overwritten"
+    );
+}

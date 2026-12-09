@@ -290,7 +290,12 @@ mod backend {
         /// or transform is an error, never "not stale"; `None` = no such key.
         /// The third element is the `mod_revision` the value was read at.
         pub async fn get_with_stale(&self, key: &str) -> Result<Option<(Vec<u8>, bool, i64)>> {
-            match self.inner.get(key, "", 0, 0, false).await? {
+            // Same bounded SQLite busy-retry as every other rhino read.
+            let read = crate::busy::retry_busy(crate::busy::RetryPolicy::default(), || {
+                self.inner.get(key, "", 0, 0, false)
+            })
+            .await?;
+            match read {
                 (_, Some(kv)) if !kv.value.is_empty() => {
                     let (out, stale) =
                         self.handle.from_storage(&kv.key, &kv.value).map_err(|e| {

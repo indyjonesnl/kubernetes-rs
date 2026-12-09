@@ -1396,13 +1396,15 @@ pub enum StorageBackend {
 /// of the revision it was read at (what `Storage::get` would return), so the
 /// stale flag and the compared object come from one read.
 #[cfg(any(feature = "sqlite", feature = "redis"))]
-fn noop_candidate(data: &[u8], mod_revision: i64) -> Option<serde_json::Value> {
-    let mut v: serde_json::Value = serde_json::from_slice(data).ok()?;
+fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
+    // Upstream `getState` (etcd3/store.go) fails the operation when the stored
+    // object cannot be decoded; it never treats that as permission to overwrite.
+    let mut v: serde_json::Value = serde_json::from_slice(data).map_err(Error::Serialization)?;
     if let Some(metadata) = v.get_mut("metadata") {
         metadata["resourceVersion"] =
             serde_json::Value::String(concurrency::mod_revision_to_resource_version(mod_revision));
     }
-    Some(v)
+    Ok(v)
 }
 
 fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json::Value) -> bool {
@@ -1728,7 +1730,7 @@ impl Storage for StorageBackend {
                         Error::Storage(format!("failed to read {key} for update: {e}"))
                     })? {
                         Some((data, false, rev)) => {
-                            current = noop_candidate(&data, rev);
+                            current = Some(noop_candidate(&data, rev)?);
                         }
                         // stale, or no such key (the backend update reports it)
                         _ => skip_noop = true,
@@ -1740,7 +1742,7 @@ impl Storage for StorageBackend {
                         Error::Storage(format!("failed to read {key} for update: {e}"))
                     })? {
                         Some((data, false, rev)) => {
-                            current = noop_candidate(&data, rev);
+                            current = Some(noop_candidate(&data, rev)?);
                         }
                         _ => skip_noop = true,
                     }
@@ -1751,7 +1753,12 @@ impl Storage for StorageBackend {
                 if let Ok(incoming) = serde_json::to_value(value) {
                     let current = match current {
                         Some(c) => Some(c),
-                        None => Storage::get::<serde_json::Value>(self, key).await.ok(),
+                        None => match Storage::get::<serde_json::Value>(self, key).await {
+                            Ok(c) => Some(c),
+                            // Missing key: the backend update reports it.
+                            Err(Error::NotFound(_)) => None,
+                            Err(e) => return Err(e),
+                        },
                     };
                     if let Some(current) = current {
                         // Only short-circuit when the caller's resourceVersion is

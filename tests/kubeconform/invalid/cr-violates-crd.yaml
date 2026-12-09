@@ -1,0 +1,7 @@
+apiVersion: kubeconform.kubernetes-rs.test/v1
+kind: Widget
+metadata:
+  name: bad
+spec:
+  size: 0        # minimum 1
+  color: blue    # not in enum

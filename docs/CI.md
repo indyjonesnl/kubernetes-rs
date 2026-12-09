@@ -27,6 +27,26 @@ The `publish-*` image workflows keep their GitHub-hosted matrix runners
 A new scale set must be added to `.github/actionlint.yaml` before a workflow
 can use it.
 
+## Manifest validation (kubeconform)
+
+Workflow: `.github/workflows/kubeconform.yml` (GitHub-hosted runner, docker only,
+no compile). It pulls the latest published `all-in-one-musl:musl` image, boots
+it, applies the CRDs found in the validated manifests, and runs
+[kubeconform](https://github.com/yannh/kubeconform) (pinned and sha256-checked in
+`scripts/kubeconform/versions.env`) in two passes over `examples/`, `deploy/`,
+`manifests/` and `tests/kubeconform/valid/`:
+
+- **A**: upstream Kubernetes 1.35.0 schemas (`yannh/kubernetes-json-schema`) plus the
+  CRD schemas the image serves, plus the community CRD catalog for third-party kinds.
+- **B**: the schemas the image itself serves (`/openapi/v2` for core kinds, the CRD
+  `openAPIV3Schema` for custom ones), so a served-schema regression fails here.
+
+Fixtures in `tests/kubeconform/invalid/` must be rejected by both passes (and for a
+validation error, not a missing schema). Run it locally with
+`bash scripts/kubeconform/install-tools.sh && bash scripts/kubeconform/run.sh`
+(`IMAGE=... ` to test another image). Files with `@X@` / `%{X}%` placeholders are
+skipped: they are rendered by the bootstrap scripts, not valid YAML as stored.
+
 ## When the whole workspace runs
 
 | Trigger | Scope |

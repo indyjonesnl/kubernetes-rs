@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::net::IpAddr;
 use std::process::Command;
 use tracing::{debug, error, info, warn};
 
@@ -274,14 +275,6 @@ impl IpFamily {
         }
     }
 
-    /// Prefix length of a single-host match (`-d <ip>/<n>`).
-    fn host_prefix(self) -> u8 {
-        match self {
-            Self::V4 => 32,
-            Self::V6 => 128,
-        }
-    }
-
     /// `ip6tables*` counterpart of an `iptables*` binary, keeping the
     /// directory and backend variant (`iptables-nft-restore` ->
     /// `ip6tables-nft-restore`). Upstream: `cmdIP6Tables = "ip6tables"`,
@@ -301,27 +294,6 @@ impl IpFamily {
         match path.parent().filter(|d| !d.as_os_str().is_empty()) {
             Some(dir) => dir.join(v6).to_string_lossy().into_owned(),
             None => v6,
-        }
-    }
-
-    /// Per-endpoint chain name. IPv4 keeps the existing dotted-quad form; an
-    /// IPv6 address cannot be embedded (`:` and length — iptables chain names
-    /// are capped at 28 bytes), so it is hashed like upstream's
-    /// `servicePortEndpointChainName` (proxier.go:643-647, `KUBE-SEP-` + 16
-    /// base32 chars). kubernetes-rs deviation: FNV-1a instead of SHA-256 to
-    /// avoid a new dependency; the name is only an internal identifier.
-    fn sep_chain(self, cluster_ip: &str, port: u16, proto: &str, idx: usize) -> String {
-        match self {
-            Self::V4 => format!("KUBE-SEP-{}-{}-{}", cluster_ip.replace('.', ""), port, idx),
-            Self::V6 => format!("KUBE-SEP-{}", chain_hash(cluster_ip, port, proto, idx)),
-        }
-    }
-
-    /// `xt_recent` list name for session affinity (same keying as the SEP chain).
-    fn affinity_name(self, cluster_ip: &str, port: u16, proto: &str, idx: usize) -> String {
-        match self {
-            Self::V4 => format!("AFFINITY-{}-{}-{}", cluster_ip.replace('.', ""), port, idx),
-            Self::V6 => format!("AFFINITY-{}", chain_hash(cluster_ip, port, proto, idx)),
         }
     }
 }
@@ -371,33 +343,11 @@ fn matching_endpoints(
         .unwrap_or_default()
 }
 
-/// 16 base32 chars of an FNV-1a 64-bit hash over `ip/port/proto/idx`.
-fn chain_hash(cluster_ip: &str, port: u16, proto: &str, idx: usize) -> String {
-    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{cluster_ip}/{port}/{proto}/{idx}").bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    (0..12)
-        .map(|i| ALPHABET[((h >> (59 - 5 * i)) & 31) as usize] as char)
-        .collect()
-}
-
-/// `ServicePortName.String()` (pkg/proxy/types.go): `namespace/name[:port]`.
-fn service_port_name_string(namespace: &str, name: &str, port_name: &str) -> String {
-    if port_name.is_empty() {
-        format!("{namespace}/{name}")
-    } else {
-        format!("{namespace}/{name}:{port_name}")
-    }
-}
-
 /// `portProtoHash` (pkg/proxy/iptables/proxier.go:643-647): the first 16
 /// characters of the standard base32 encoding of
 /// `sha256(servicePortName + protocol)`, with the protocol lower-cased
 /// (`strings.ToLower(string(svcPort.Protocol()))`, proxier.go:345).
-fn port_proto_hash(service_port_name: &str, protocol: &str) -> String {
+pub(crate) fn port_proto_hash(service_port_name: &str, protocol: &str) -> String {
     use sha2::{Digest, Sha256};
     const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let digest = Sha256::digest(format!("{service_port_name}{protocol}").as_bytes());
@@ -411,64 +361,13 @@ fn port_proto_hash(service_port_name: &str, protocol: &str) -> String {
 }
 
 /// `servicePortExternalChainName` (proxier.go:649-653 `KUBE-EXT-`).
-fn external_chain_name(service_port_name: &str, protocol: &str) -> String {
+pub(crate) fn external_chain_name(service_port_name: &str, protocol: &str) -> String {
     format!("KUBE-EXT-{}", port_proto_hash(service_port_name, protocol))
 }
 
 /// `servicePortPolicyClusterChainName` (`KUBE-SVC-`).
-fn cluster_policy_chain_name(service_port_name: &str, protocol: &str) -> String {
+pub(crate) fn cluster_policy_chain_name(service_port_name: &str, protocol: &str) -> String {
     format!("KUBE-SVC-{}", port_proto_hash(service_port_name, protocol))
-}
-
-/// Whether an ingress entry gets kube-proxy rules: `ip` set and
-/// `proxyutil.IsVIPMode` (pkg/proxy/util/utils.go:216; ipMode nil or "VIP").
-/// Port of the filter in `newBaseServiceInfo` (pkg/proxy/serviceport.go:215-226),
-/// so `ipMode: Proxy` load balancers (which proxy by themselves) get no rules.
-fn is_vip_mode(ing: &kubernetes_rs_common::resources::LoadBalancerIngress) -> bool {
-    ing.ip.as_deref().is_some_and(|i| !i.is_empty())
-        && ing.ip_mode.as_deref().is_none_or(|m| m == "VIP")
-}
-
-/// The externally reachable VIPs of one family: `externalIPs`
-/// (proxier.go:1056-1085) and load-balancer ingress IPs (`LoadBalancerVIPs`,
-/// :1107-1121), each with the rule comment upstream uses.
-fn external_vips(
-    service: &kubernetes_rs_common::resources::Service,
-    family: IpFamily,
-) -> Vec<(String, &'static str)> {
-    let mut out: Vec<(String, &'static str)> = service
-        .spec
-        .external_ips
-        .iter()
-        .flatten()
-        .filter(|ip| IpFamily::of(ip) == Some(family))
-        .map(|ip| (ip.clone(), "external IP"))
-        .collect();
-    let ingress = service
-        .status
-        .as_ref()
-        .and_then(|st| st.load_balancer.as_ref())
-        .map(|lb| lb.ingress.as_slice())
-        .unwrap_or_default();
-    out.extend(
-        ingress
-            .iter()
-            .filter(|lb| is_vip_mode(lb))
-            .filter_map(|lb| lb.ip.as_deref())
-            .filter(|ip| IpFamily::of(ip) == Some(family))
-            .map(|ip| (ip.to_string(), "loadbalancer IP")),
-    );
-    out
-}
-
-/// Go's `net.JoinHostPort`: IPv6 literals are bracketed (`[fd00::1]:80`),
-/// which `iptables --to-destination` requires.
-fn join_host_port(ip: &str, port: u16) -> String {
-    if ip.contains(':') {
-        format!("[{ip}]:{port}")
-    } else {
-        format!("{ip}:{port}")
-    }
 }
 
 /// The Service's ClusterIP for `family`, or `None`. Port of
@@ -548,6 +447,9 @@ pub struct IptablesManager {
     local_detector: crate::localdetector::DetectLocal,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
+    /// `proxier.nodeIP`: this node's IP of the manager's family (used to allow
+    /// the node itself through `loadBalancerSourceRanges`).
+    node_ip: Option<IpAddr>,
     /// Detected container bridge interface name (e.g., "podman1", "br-abcdef")
     bridge_iface: Option<String>,
     /// Detected container bridge CIDR (e.g., "10.89.0.0/24", "172.18.0.0/16")
@@ -613,6 +515,11 @@ impl IptablesManager {
         self
     }
 
+    /// Record this node's IP (`proxier.nodeIP`).
+    pub fn set_node_ip(&mut self, ip: Option<IpAddr>) {
+        self.node_ip = ip;
+    }
+
     pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
         self.local_detector = detector;
     }
@@ -675,6 +582,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             recent_available,
+            node_ip: None,
             bridge_iface: None,
             bridge_cidr: None,
         }
@@ -749,6 +657,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             recent_available,
+            node_ip: None,
             bridge_iface,
             bridge_cidr,
         }
@@ -839,6 +748,27 @@ impl IptablesManager {
             ("OUTPUT", &self.services_chain, "kubernetes service portals"),
         ] {
             self.ensure_jump_rule_with_match("filter", from, chain, comment, &ct_new)?;
+        }
+        // KUBE-NODEPORTS (health check ports) and KUBE-PROXY-FIREWALL
+        // (load-balancer source-range drops) in the filter table
+        // (`iptablesJumpChains`, proxier.go:379-387).
+        let firewall_chain = self.firewall_chain();
+        self.ensure_chain("filter", &self.nodeports_chain)?;
+        self.ensure_chain("filter", &firewall_chain)?;
+        self.ensure_jump_rule(
+            "filter",
+            "INPUT",
+            &self.nodeports_chain,
+            "kubernetes health check service ports",
+        )?;
+        for from in ["INPUT", "OUTPUT", "FORWARD"] {
+            self.ensure_jump_rule_with_match(
+                "filter",
+                from,
+                &firewall_chain,
+                "kubernetes load balancer firewall",
+                &ct_new,
+            )?;
         }
 
         // Add jump rules from PREROUTING and OUTPUT to our chains
@@ -1576,6 +1506,8 @@ impl IptablesManager {
         self.flush_chain("filter", "KUBE-FORWARD")?;
         self.flush_chain("filter", &self.services_chain)?;
         self.flush_chain("filter", &self.external_services_chain())?;
+        self.flush_chain("filter", &self.nodeports_chain)?;
+        self.flush_chain("filter", &self.firewall_chain())?;
 
         // Clean up all per-endpoint (SEP) chains from previous sync.
         // These must be flushed and deleted, otherwise on resync:
@@ -2494,6 +2426,121 @@ impl IptablesManager {
     /// `pods` and `node_name` are used to install KUBE-HOSTPORTS DNAT rules
     /// for pods scheduled on this node. Pass an empty slice to skip hostPort
     /// programming (e.g. when the caller hasn't fetched pods yet).
+    /// Render the `nat` and `filter` restore inputs for the given service and
+    /// endpoint maps: `syncProxyRules` (proxier.go:894-1347), see
+    /// [`crate::proxier_rules`]. Returns `(nat, filter)`.
+    ///
+    /// `pods` and `node_name` install the KUBE-HOSTPORTS DNAT rules for pods
+    /// scheduled on this node (empty slice: skip hostPort programming).
+    pub fn build_proxier_rules(
+        &self,
+        svc_port_map: &crate::service_map::ServicePortMap,
+        endpoints_map: &crate::endpointslice_cache::EndpointsMap,
+        topology_labels: &std::collections::BTreeMap<String, String>,
+        pods: &[kubernetes_rs_common::resources::Pod],
+        node_name: &str,
+    ) -> (String, String) {
+        let family = self.ip_family;
+        let external_chain = self.external_services_chain();
+        let firewall_chain = self.firewall_chain();
+        let input = crate::proxier_rules::RenderInput {
+            services_chain: &self.services_chain,
+            external_services_chain: &external_chain,
+            nodeports_chain: &self.nodeports_chain,
+            firewall_chain: &firewall_chain,
+            node_name,
+            node_ip: self.node_ip,
+            topology_labels,
+            local_detector: &self.local_detector,
+            recent_available: self.recent_available,
+        };
+        let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);
+
+        // iptables-restore format: table header, chain definitions, rules, COMMIT
+        let mut nat = String::from("*nat\n");
+        nat.push_str(&format!(":{} - [0:0]\n", self.services_chain));
+        nat.push_str(&format!(":{} - [0:0]\n", self.nodeports_chain));
+        // KUBE-HOSTPORTS lines (chain header + DNAT rules) emitted in-place
+        // so the entire NAT table is replaced atomically with one restore.
+        // hostPort DNAT is programmed from IPv4 podIPs only for now.
+        let hostport_pods: &[kubernetes_rs_common::resources::Pod] =
+            if family == IpFamily::V4 { pods } else { &[] };
+        nat.push_str(&self.build_hostport_chain_block(hostport_pods, node_name));
+        nat.push_str(&svc.nat_chains);
+        nat.push_str(&svc.nat_rules);
+        nat.push_str("COMMIT\n");
+
+        let mut filter = String::from("*filter\n");
+        for chain in [
+            self.services_chain.as_str(),
+            external_chain.as_str(),
+            self.nodeports_chain.as_str(),
+            firewall_chain.as_str(),
+        ] {
+            filter.push_str(&format!(":{chain} - [0:0]\n"));
+        }
+        filter.push_str(&svc.filter_rules);
+        filter.push_str("COMMIT\n");
+        (nat, filter)
+    }
+
+    /// The Service and Endpoints maps for a list of Services and the flat
+    /// `(ip, port name, port)` endpoint table, treating every endpoint as
+    /// ready and remote. A test/fallback adapter: the sync loop builds the
+    /// maps from EndpointSlices (`endpoints_map_from_slices`) instead.
+    #[allow(clippy::type_complexity)]
+    pub fn maps_from_flat(
+        &self,
+        services: &[kubernetes_rs_common::resources::Service],
+        endpointslice_map: &std::collections::HashMap<String, Vec<(String, Option<String>, u16)>>,
+    ) -> (
+        crate::service_map::ServicePortMap,
+        crate::endpointslice_cache::EndpointsMap,
+    ) {
+        use crate::endpointslice_cache::{EndpointInfo, NamespacedName, ServicePortName};
+        let family = self.ip_family;
+        let svc_map = crate::service_map::service_port_map_from_services(services, family);
+        let mut ep_map = crate::endpointslice_cache::EndpointsMap::new();
+        for service in services {
+            if cluster_ip_for_family(service, family).is_none() {
+                continue;
+            }
+            let namespace = service.metadata.namespace.clone().unwrap_or_default();
+            for svc_port in &service.spec.ports {
+                let eps = matching_endpoints(service, svc_port, family, endpointslice_map);
+                if eps.is_empty() {
+                    continue;
+                }
+                let key = ServicePortName {
+                    namespaced_name: NamespacedName {
+                        namespace: namespace.clone(),
+                        name: service.metadata.name.clone(),
+                    },
+                    port: svc_port.name.clone().unwrap_or_default(),
+                    protocol: svc_port.protocol.clone(),
+                };
+                ep_map.insert(
+                    key,
+                    eps.into_iter()
+                        .map(|(ip, port)| EndpointInfo {
+                            ip,
+                            port,
+                            is_local: false,
+                            ready: true,
+                            serving: true,
+                            terminating: false,
+                            zone_hints: Default::default(),
+                            node_hints: Default::default(),
+                        })
+                        .collect(),
+                );
+            }
+        }
+        (svc_map, ep_map)
+    }
+
+    /// `nat` table of [`Self::build_proxier_rules`] over the flat endpoint
+    /// table of [`Self::maps_from_flat`].
     #[allow(clippy::type_complexity)]
     pub async fn build_nat_rules(
         &self,
@@ -2502,426 +2549,31 @@ impl IptablesManager {
         pods: &[kubernetes_rs_common::resources::Pod],
         node_name: &str,
     ) -> String {
-        let family = self.ip_family;
-        let mask = family.host_prefix();
-        let mut rules = String::new();
-
-        // iptables-restore format: table header, chain definitions, rules, COMMIT
-        rules.push_str("*nat\n");
-        rules.push_str(&format!(":{} - [0:0]\n", self.services_chain));
-        rules.push_str(&format!(":{} - [0:0]\n", self.nodeports_chain));
-        // KUBE-HOSTPORTS lines (chain header + DNAT rules) emitted in-place
-        // so the entire NAT table is replaced atomically with one restore.
-        // hostPort DNAT is programmed from IPv4 podIPs only for now.
-        let hostport_pods: &[kubernetes_rs_common::resources::Pod] =
-            if family == IpFamily::V4 { pods } else { &[] };
-        rules.push_str(&self.build_hostport_chain_block(hostport_pods, node_name));
-
-        // Build DNAT rules for each service
-        for service in services {
-            // Only this family's ClusterIP (GetClusterIPByFamily).
-            let Some(cluster_ip) = cluster_ip_for_family(service, family) else {
-                continue;
-            };
-
-            let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
-
-            for svc_port in &service.spec.ports {
-                let port = svc_port.port;
-                let proto = svc_port.protocol.to_lowercase();
-
-                // Find endpoints for this service+port.
-                // EndpointSlice ports are TARGET ports (container port), not service ports.
-                // Match by: port name, target port number, or if service has only one port
-                // take all endpoints.
-                // K8s ref: pkg/proxy/iptables/proxier.go — servicePortEndpointChains
-                let svc_key = format!("{}/{}", namespace, service.metadata.name);
-                let target_port = svc_port.target_port.as_ref().and_then(|tp| match tp {
-                    kubernetes_rs_common::resources::IntOrString::Int(p) => Some(*p as u16),
-                    kubernetes_rs_common::resources::IntOrString::String(s) => {
-                        s.parse::<u16>().ok()
-                    }
-                });
-                // iptables/proxier.go:1195-1205: with a local detector,
-                // masquerade off-cluster traffic to a service VIP so a static
-                // route for the Service range can bridge into the Service from
-                // any node. (`masqueradeAll` is not implemented here.)
-                use crate::localdetector::LocalTrafficDetector;
-                if self.local_detector.is_implemented() {
-                    rules.push_str(&format!(
-                        "-A {} -d {}/{} -p {} --dport {} {} -j {}\n",
-                        self.services_chain,
-                        cluster_ip,
-                        mask,
-                        proto,
-                        port,
-                        self.local_detector.if_not_local().join(" "),
-                        MARK_MASQ_CHAIN
-                    ));
-                }
-
-                let endpoints = matching_endpoints(service, svc_port, family, endpointslice_map);
-
-                if endpoints.is_empty() {
-                    debug!(
-                        "No endpoints matched for service {}/{}:{} (target_port={:?}, endpointslice_entries={})",
-                        namespace,
-                        service.metadata.name,
-                        port,
-                        target_port,
-                        endpointslice_map.get(&svc_key).map(|e| e.len()).unwrap_or(0)
-                    );
-                    continue;
-                }
-
-                let session_affinity = service.spec.session_affinity.as_deref() == Some("ClientIP");
-                let affinity_timeout = service
-                    .spec
-                    .session_affinity_config
-                    .as_ref()
-                    .and_then(|c| c.client_ip.as_ref())
-                    .and_then(|c| c.timeout_seconds)
-                    .unwrap_or(10800); // K8s default: 3 hours
-
-                let n = endpoints.len();
-
-                if session_affinity && self.recent_available {
-                    // Session affinity with xt_recent: create per-endpoint chains.
-                    // K8s pattern: writeServiceToEndpointRules (proxier.go:1541-1562).
-                    // Combine recent --set with DNAT in one rule so --set only
-                    // fires for packets that actually DNAT (correct protocol).
-                    for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                        let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-                        let recent_name = family.affinity_name(&cluster_ip, port, &proto, idx);
-                        let dnat_target = join_host_port(endpoint_ip, *endpoint_port);
-
-                        // Define the per-endpoint chain
-                        rules.push_str(&format!(":{} - [0:0]\n", sep_chain));
-
-                        // SEP chain: single rule that sets the recent mark and DNATs.
-                        rules.push_str(&format!(
-                            "-A {} -p {} -m recent --name {} --set -j DNAT --to-destination {}\n",
-                            sep_chain, proto, recent_name, dnat_target
-                        ));
-
-                        // Service chain: affinity check (--rcheck) jumps to SEP if recent
-                        rules.push_str(&format!(
-                            "-A {} -d {}/{} -p {} --dport {} -m recent --name {} --rcheck --seconds {} --reap -j {}\n",
-                            self.services_chain, cluster_ip, mask, proto, port,
-                            recent_name, affinity_timeout, sep_chain
-                        ));
-                    }
-
-                    // Fallback: probability-based load balancing for new connections.
-                    // With a single endpoint the rule has no probability match
-                    // and unconditionally jumps to that endpoint's SEP chain.
-                    for (idx, (_endpoint_ip, _endpoint_port)) in endpoints.iter().enumerate() {
-                        let is_last = idx == n - 1;
-                        let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-
-                        let mut rule = format!(
-                            "-A {} -d {}/{} -p {} --dport {}",
-                            self.services_chain, cluster_ip, mask, proto, port
-                        );
-                        if !is_last {
-                            let prob = 1.0 / (n - idx) as f64;
-                            rule.push_str(&format!(
-                                " -m statistic --mode random --probability {:.10}",
-                                prob
-                            ));
-                        }
-                        rule.push_str(&format!(" -j {}", sep_chain));
-                        rules.push_str(&rule);
-                        rules.push('\n');
-                    }
-                } else {
-                    // No session affinity or single endpoint: direct DNAT
-                    for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                        let is_last = idx == n - 1;
-                        let dnat_target = join_host_port(endpoint_ip, *endpoint_port);
-                        let comment = format!("kubernetes-rs service {}:{}", cluster_ip, port);
-
-                        let mut rule = format!(
-                            "-A {} -d {}/{} -p {} --dport {}",
-                            self.services_chain, cluster_ip, mask, proto, port
-                        );
-                        if !is_last {
-                            let prob = 1.0 / (n - idx) as f64;
-                            rule.push_str(&format!(
-                                " -m statistic --mode random --probability {:.10}",
-                                prob
-                            ));
-                        }
-                        rule.push_str(&format!(
-                            " -j DNAT --to-destination {} -m comment --comment \"{}\"",
-                            dnat_target, comment
-                        ));
-                        rules.push_str(&rule);
-                        rules.push('\n');
-                    }
-                }
-
-                // External destinations (externalIPs, load-balancer ingress).
-                // iptables/proxier.go:1056-1121 jump from KUBE-SERVICES to the
-                // service's KUBE-EXT chain, which (policy=Cluster,
-                // :1211-1224) marks the packet for masquerade and then falls
-                // through to the service's KUBE-SVC chain holding the
-                // endpoint selection.
-                // Not yet ported (own slices, #4941): externalTrafficPolicy=Local
-                // (KUBE-SVL), loadBalancerSourceRanges (KUBE-FW) and the
-                // pod->external short-circuit.
-                let vips = external_vips(service, family);
-                if !vips.is_empty() {
-                    let spn = service_port_name_string(
-                        namespace,
-                        &service.metadata.name,
-                        svc_port.name.as_deref().unwrap_or(""),
-                    );
-                    let svc_chain = cluster_policy_chain_name(&spn, &proto);
-                    let ext_chain = external_chain_name(&spn, &proto);
-                    rules.push_str(&format!(":{svc_chain} - [0:0]\n"));
-                    rules.push_str(&format!(":{ext_chain} - [0:0]\n"));
-                    for (ip, what) in &vips {
-                        rules.push_str(&format!(
-                            "-A {} -m comment --comment \"{spn} {what}\" -p {proto} -d {ip}/{mask} --dport {port} -j {ext_chain}\n",
-                            self.services_chain
-                        ));
-                    }
-                    rules.push_str(&format!(
-                        "-A {ext_chain} -m comment --comment \"masquerade traffic for {spn} external destinations\" -j {MARK_MASQ_CHAIN}\n"
-                    ));
-                    rules.push_str(&format!("-A {ext_chain} -j {svc_chain}\n"));
-                    if session_affinity && self.recent_available {
-                        // writeServiceToEndpointRules: affinity check first.
-                        for idx in 0..n {
-                            let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-                            let recent_name = family.affinity_name(&cluster_ip, port, &proto, idx);
-                            rules.push_str(&format!(
-                                "-A {svc_chain} -m recent --name {recent_name} --rcheck --seconds {affinity_timeout} --reap -j {sep_chain}\n"
-                            ));
-                        }
-                        for idx in 0..n {
-                            let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-                            if idx == n - 1 {
-                                rules.push_str(&format!("-A {svc_chain} -j {sep_chain}\n"));
-                            } else {
-                                let prob = 1.0 / (n - idx) as f64;
-                                rules.push_str(&format!(
-                                    "-A {svc_chain} -m statistic --mode random --probability {prob:.10} -j {sep_chain}\n"
-                                ));
-                            }
-                        }
-                    } else {
-                        for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                            let dnat_target = join_host_port(endpoint_ip, *endpoint_port);
-                            let mut rule = format!("-A {svc_chain}");
-                            if idx != n - 1 {
-                                let prob = 1.0 / (n - idx) as f64;
-                                rule.push_str(&format!(
-                                    " -m statistic --mode random --probability {prob:.10}"
-                                ));
-                            }
-                            rule.push_str(&format!(
-                                " -p {proto} -j DNAT --to-destination {dnat_target}\n"
-                            ));
-                            rules.push_str(&rule);
-                        }
-                    }
-                }
-            }
-        }
-
-        // NodePort rules — add DNAT rules to KUBERNETES_RS-NODEPORTS chain.
-        // Session affinity for NodePort reuses the same KUBE-SEP-* chains and
-        // AFFINITY-* recent names created by the ClusterIP section above.
-        // This matches K8s behavior where NodePort traffic goes through the same
-        // KUBE-SVC chain and thus shares affinity state with ClusterIP traffic.
-        // K8s ref: pkg/proxy/iptables/proxier.go — writeServiceToEndpointRules
-        for service in services {
-            // Only this family's ClusterIP (GetClusterIPByFamily).
-            let Some(cluster_ip) = cluster_ip_for_family(service, family) else {
-                continue;
-            };
-
-            for svc_port in &service.spec.ports {
-                let node_port = match svc_port.node_port {
-                    Some(np) if np > 0 => np,
-                    _ => continue,
-                };
-                let proto = svc_port.protocol.to_lowercase();
-                let port = svc_port.port;
-
-                let endpoints = matching_endpoints(service, svc_port, family, endpointslice_map);
-
-                if endpoints.is_empty() {
-                    continue;
-                }
-
-                let session_affinity = service.spec.session_affinity.as_deref() == Some("ClientIP");
-                let affinity_timeout = service
-                    .spec
-                    .session_affinity_config
-                    .as_ref()
-                    .and_then(|c| c.client_ip.as_ref())
-                    .and_then(|c| c.timeout_seconds)
-                    .unwrap_or(10800);
-
-                let n = endpoints.len();
-
-                if session_affinity && self.recent_available {
-                    // Session affinity for NodePort: reuse the same SEP chains and
-                    // recent names as ClusterIP. The SEP chains (KUBE-SEP-*) were
-                    // already defined in the ClusterIP section above and contain
-                    // the --set + DNAT rules. We just need --rcheck rules and
-                    // probability fallback rules in the nodeports chain.
-                    let timeout_str = affinity_timeout.to_string();
-                    for (idx, _) in endpoints.iter().enumerate() {
-                        let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-                        let recent_name = family.affinity_name(&cluster_ip, port, &proto, idx);
-
-                        // Affinity check: if client IP was recently seen, jump to SEP chain
-                        rules.push_str(&format!(
-                            "-A {} -p {} --dport {} -m recent --name {} --rcheck --seconds {} --reap -j {}\n",
-                            self.nodeports_chain, proto, node_port,
-                            recent_name, timeout_str, sep_chain
-                        ));
-                    }
-
-                    // Probability-based fallback for new connections
-                    for (idx, _) in endpoints.iter().enumerate() {
-                        let is_last = idx == n - 1;
-                        let sep_chain = family.sep_chain(&cluster_ip, port, &proto, idx);
-
-                        let mut rule = format!(
-                            "-A {} -p {} --dport {}",
-                            self.nodeports_chain, proto, node_port
-                        );
-                        if !is_last {
-                            let prob = 1.0 / (n - idx) as f64;
-                            rule.push_str(&format!(
-                                " -m statistic --mode random --probability {:.10}",
-                                prob
-                            ));
-                        }
-                        rule.push_str(&format!(" -j {}", sep_chain));
-                        rules.push_str(&rule);
-                        rules.push('\n');
-                    }
-                } else {
-                    // No session affinity or single endpoint: direct DNAT
-                    for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                        let is_last = idx == n - 1;
-                        let dnat_target = join_host_port(endpoint_ip, *endpoint_port);
-
-                        let mut rule = format!(
-                            "-A {} -p {} --dport {}",
-                            self.nodeports_chain, proto, node_port
-                        );
-                        if !is_last {
-                            let prob = 1.0 / (n - idx) as f64;
-                            rule.push_str(&format!(
-                                " -m statistic --mode random --probability {:.10}",
-                                prob
-                            ));
-                        }
-                        rule.push_str(&format!(" -j DNAT --to-destination {}", dnat_target));
-                        rules.push_str(&rule);
-                        rules.push('\n');
-                    }
-                }
-            }
-        }
-
-        rules.push_str("COMMIT\n");
-        rules
+        let (svc_map, ep_map) = self.maps_from_flat(services, endpointslice_map);
+        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), pods, node_name)
+            .0
     }
 
-    /// The `filter`-table counterpart of [`Self::build_nat_rules`]: service
-    /// chains holding the REJECT rules for Services without endpoints.
-    ///
-    /// Ported from `syncProxyRules` (pkg/proxy/iptables/proxier.go:996-1027
-    /// and :1056-1160): a service port with no endpoints at all gets
-    /// `-j REJECT` rules in `KUBE-SERVICES` for its ClusterIP and in
-    /// `KUBE-EXTERNAL-SERVICES` for each externalIP, load-balancer ingress IP
-    /// and its NodePort (`-m addrtype --dst-type LOCAL`), so clients get an
-    /// immediate refusal instead of hanging. The `DROP` cases of
-    /// `internalTrafficPolicy`/`externalTrafficPolicy: Local` are not modelled
-    /// by this proxier yet (the nat builder does not know about traffic
-    /// policies either), nor are KUBE-NODEPORTS/KUBE-PROXY-FIREWALL.
+    /// `filter` table of [`Self::build_proxier_rules`] over the flat endpoint
+    /// table of [`Self::maps_from_flat`].
     #[allow(clippy::type_complexity)]
     pub fn build_filter_rules(
         &self,
         services: &[kubernetes_rs_common::resources::Service],
         endpointslice_map: &std::collections::HashMap<String, Vec<(String, Option<String>, u16)>>,
     ) -> String {
-        use crate::linebuffer::{Arg, LineBuffer, RealLineBuffer};
-        let family = self.ip_family;
-        let external_chain = self.external_services_chain();
-        let mut rules = RealLineBuffer::new();
-        rules.write(&["*filter".into()]);
-        rules.write(&[format!(":{} - [0:0]", self.services_chain).as_str().into()]);
-        rules.write(&[format!(":{external_chain} - [0:0]").as_str().into()]);
+        let (svc_map, ep_map) = self.maps_from_flat(services, endpointslice_map);
+        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), &[], "")
+            .1
+    }
 
-        for service in services {
-            let Some(cluster_ip) = cluster_ip_for_family(service, family) else {
-                continue;
-            };
-            let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
-            for svc_port in &service.spec.ports {
-                if !matching_endpoints(service, svc_port, family, endpointslice_map).is_empty() {
-                    continue;
-                }
-                // `svcPortNameString` (servicePortName.String(): ns/name:port).
-                let name = match svc_port.name.as_deref() {
-                    Some(n) if !n.is_empty() => {
-                        format!("{namespace}/{}:{n}", service.metadata.name)
-                    }
-                    _ => format!("{namespace}/{}", service.metadata.name),
-                };
-                let comment = format!("\"{name} has no endpoints\"");
-                let proto = svc_port.protocol.to_lowercase();
-                let port = svc_port.port.to_string();
-                let mut reject = |chain: &str, dst: Option<&str>, local: bool, dport: &str| {
-                    let mut line: Vec<&str> =
-                        vec!["-A", chain, "-m", "comment", "--comment", &comment];
-                    if local {
-                        line.extend(["-m", "addrtype", "--dst-type", "LOCAL"]);
-                    }
-                    line.extend(["-m", &proto, "-p", &proto]);
-                    if let Some(d) = dst {
-                        line.extend(["-d", d]);
-                    }
-                    line.extend(["--dport", dport, "-j", "REJECT"]);
-                    rules.write(&[Arg::Strs(&line)]);
-                };
-                // ClusterIP (proxier.go:1056-1067).
-                reject(&self.services_chain, Some(&cluster_ip), false, &port);
-                // externalIPs (:1070-1085).
-                for ip in service.spec.external_ips.iter().flatten() {
-                    if IpFamily::of(ip) == Some(family) {
-                        reject(&external_chain, Some(ip), false, &port);
-                    }
-                }
-                // Load-balancer ingress (:1107-1121).
-                let ingress = service
-                    .status
-                    .as_ref()
-                    .and_then(|st| st.load_balancer.as_ref())
-                    .map(|lb| lb.ingress.as_slice())
-                    .unwrap_or_default();
-                for lb in ingress.iter().filter(|lb| is_vip_mode(lb)) {
-                    if let Some(ip) = lb.ip.as_deref().filter(|i| IpFamily::of(i) == Some(family)) {
-                        reject(&external_chain, Some(ip), false, &port);
-                    }
-                }
-                // NodePort (:1146-1160).
-                if let Some(np) = svc_port.node_port.filter(|np| *np > 0) {
-                    reject(&external_chain, None, true, &np.to_string());
-                }
-            }
+    /// `kubeProxyFirewallChain` (iptables/proxier.go:63), under this
+    /// manager's chain prefix.
+    fn firewall_chain(&self) -> String {
+        match self.services_chain.strip_suffix("-SERVICES") {
+            Some(prefix) => format!("{prefix}-PROXY-FIREWALL"),
+            None => format!("{}-PROXY-FIREWALL", self.services_chain),
         }
-        rules.write(&["COMMIT".into()]);
-        rules.string()
     }
 
     /// `kubeExternalServicesChain` = `KUBE-EXTERNAL-SERVICES`
@@ -3149,7 +2801,7 @@ impl IptablesManager {
     }
 
     /// proxier.go:1560-1580 (`existingNATChains` vs `activeNATChains`): after a
-    /// successful restore, delete `KUBE-SVC-`/`KUBE-EXT-` chains that exist in
+    /// successful restore, delete service chains (`isServiceChainName`) that exist in
     /// the nat table but were not declared in the rules just applied.
     fn delete_stale_service_chains(&self, applied: &str) {
         let Ok(out) = Command::new(&self.iptables_cmd)
@@ -3162,7 +2814,7 @@ impl IptablesManager {
             let Some(chain) = line.strip_prefix("-N ") else {
                 continue;
             };
-            if !(chain.starts_with("KUBE-SVC-") || chain.starts_with("KUBE-EXT-")) {
+            if !crate::proxier_rules::is_service_chain_name(chain) {
                 continue;
             }
             if applied.contains(&format!(":{chain} ")) {
@@ -3176,6 +2828,48 @@ impl IptablesManager {
                 .output();
             debug!("Deleted stale chain {}", chain);
         }
+    }
+
+    /// `RestoreAll` of the `filter` and `nat` tables in ONE `iptables-restore`
+    /// (pkg/proxy/iptables/proxier.go:1478-1505): the filter table first, then
+    /// nat, in a single input. Two separate restores let a nat success followed
+    /// by a filter failure leave a new `KUBE-FW-*` chain without its
+    /// `KUBE-PROXY-FIREWALL` DROP rule, i.e. a `loadBalancerSourceRanges`
+    /// policy that admits traffic it should reject. Each table is still
+    /// committed on its own by iptables-restore, so as upstream this narrows
+    /// the window rather than making the two tables atomic together.
+    pub fn apply_all_rules_atomic(&self, nat_rules: &str, filter_rules: &str) -> Result<()> {
+        debug!(
+            "Applying {} bytes of NAT and {} bytes of filter rules via one iptables-restore",
+            nat_rules.len(),
+            filter_rules.len()
+        );
+        let old_sep_chains = {
+            let mut guard = self.sep_chains.lock().unwrap();
+            std::mem::take(&mut *guard)
+        };
+        if let Err(e) = self.restore_noflush(&combine_restore_input(filter_rules, nat_rules)) {
+            // The old chains are still referenced by the live rules: keep
+            // them for the next successful restore.
+            self.sep_chains.lock().unwrap().extend(old_sep_chains);
+            return Err(e);
+        }
+        self.cleanup_after_nat_restore(&old_sep_chains, nat_rules);
+        Ok(())
+    }
+
+    /// Delete the SEP and service chains the just-restored nat rules no longer
+    /// reference (they are unreferenced only after a successful restore).
+    fn cleanup_after_nat_restore(&self, old_sep_chains: &[String], nat_rules: &str) {
+        for chain in old_sep_chains {
+            let _ = Command::new(&self.iptables_cmd)
+                .args(["-t", "nat", "-F", chain.as_str()])
+                .output();
+            let _ = Command::new(&self.iptables_cmd)
+                .args(["-t", "nat", "-X", chain.as_str()])
+                .output();
+        }
+        self.delete_stale_service_chains(nat_rules);
     }
 
     /// Atomically apply NAT rules using iptables-restore --noflush.
@@ -3202,16 +2896,7 @@ impl IptablesManager {
 
         // Clean up old SEP chains AFTER successful restore.
         // These chains are no longer referenced by the new rules.
-        for chain in &old_sep_chains {
-            let _ = Command::new(&self.iptables_cmd)
-                .args(["-t", "nat", "-F", chain.as_str()])
-                .output();
-            let _ = Command::new(&self.iptables_cmd)
-                .args(["-t", "nat", "-X", chain.as_str()])
-                .output();
-        }
-
-        self.delete_stale_service_chains(rules);
+        self.cleanup_after_nat_restore(&old_sep_chains, rules);
 
         Ok(())
     }
@@ -3351,6 +3036,15 @@ fn is_not_found_error(stderr: &str) -> bool {
 
 /// `kubeProxyCanaryChain` (pkg/proxy/iptables/proxier.go).
 const KUBE_PROXY_CANARY_CHAIN: &str = "KUBE-PROXY-CANARY";
+
+/// The single `iptables-restore` input of `syncProxyRules`: the `*filter`
+/// block, then the `*nat` block (proxier.go:1478-1487).
+pub(crate) fn combine_restore_input(filter_rules: &str, nat_rules: &str) -> String {
+    let mut out = String::with_capacity(filter_rules.len() + nat_rules.len());
+    out.push_str(filter_rules);
+    out.push_str(nat_rules);
+    out
+}
 
 /// Jumps upstream's `iptablesJumpChains` installs (proxier.go:379-387), as
 /// `(table, source chain, destination chain)`.
@@ -3948,45 +3642,6 @@ mod tests {
         );
     }
 
-    /// serviceport.go:215-226 + utils.go IsVIPMode: ipMode nil/VIP get rules,
-    /// ipMode Proxy gets none.
-    #[test]
-    fn lb_ingress_ip_mode_proxy_is_excluded() {
-        use kubernetes_rs_common::resources::{
-            LoadBalancerIngress, LoadBalancerStatus, ServiceStatus, ServiceType,
-        };
-        let mut service = make_service(
-            "s",
-            "ns",
-            "172.30.0.42",
-            ServiceType::LoadBalancer,
-            vec![],
-            None,
-            None,
-        );
-        let ing = |ip: &str, mode: Option<&str>| LoadBalancerIngress {
-            ip: Some(ip.to_string()),
-            hostname: None,
-            ip_mode: mode.map(str::to_string),
-            ports: None,
-        };
-        service.status = Some(ServiceStatus {
-            load_balancer: Some(LoadBalancerStatus {
-                ingress: vec![
-                    ing("1.1.1.1", None),
-                    ing("2.2.2.2", Some("VIP")),
-                    ing("3.3.3.3", Some("Proxy")),
-                ],
-            }),
-            conditions: None,
-        });
-        let ips: Vec<String> = external_vips(&service, IpFamily::V4)
-            .into_iter()
-            .map(|(ip, _)| ip)
-            .collect();
-        assert_eq!(ips, vec!["1.1.1.1", "2.2.2.2"]);
-    }
-
     /// proxier.go:1056-1121 + :1211-1224: externalIPs and LB ingress jump to
     /// the KUBE-EXT chain, which masquerades and falls through to KUBE-SVC.
     #[tokio::test]
@@ -4029,16 +3684,23 @@ mod tests {
             ],
         );
         let rules = mgr.build_nat_rules(&[service], &ep_map, &[], "n").await;
-        for expected in [
-            ":KUBE-SVC-GNZBNJ2PO5MGZ6GT - [0:0]",
-            ":KUBE-EXT-GNZBNJ2PO5MGZ6GT - [0:0]",
-            "-A KUBERNETES_RS-SERVICES -m comment --comment \"ns2/svc2:p80 external IP\" -p tcp -d 192.168.99.11/32 --dport 80 -j KUBE-EXT-GNZBNJ2PO5MGZ6GT",
-            "-A KUBERNETES_RS-SERVICES -m comment --comment \"ns2/svc2:p80 loadbalancer IP\" -p tcp -d 1.2.3.4/32 --dport 80 -j KUBE-EXT-GNZBNJ2PO5MGZ6GT",
-            "-A KUBE-EXT-GNZBNJ2PO5MGZ6GT -m comment --comment \"masquerade traffic for ns2/svc2:p80 external destinations\" -j KUBE-MARK-MASQ",
-            "-A KUBE-EXT-GNZBNJ2PO5MGZ6GT -j KUBE-SVC-GNZBNJ2PO5MGZ6GT",
-            "-A KUBE-SVC-GNZBNJ2PO5MGZ6GT -m statistic --mode random --probability 0.5000000000 -p tcp -j DNAT --to-destination 10.180.0.1:80",
-            "-A KUBE-SVC-GNZBNJ2PO5MGZ6GT -p tcp -j DNAT --to-destination 10.180.2.1:80",
-        ] {
+        let sep0 =
+            crate::proxier_rules::endpoint_chain_name("ns2/svc2:p80", "tcp", "10.180.0.1:80");
+        let sep1 =
+            crate::proxier_rules::endpoint_chain_name("ns2/svc2:p80", "tcp", "10.180.2.1:80");
+        let expected_lines = [
+            ":KUBE-SVC-GNZBNJ2PO5MGZ6GT - [0:0]".to_string(),
+            ":KUBE-EXT-GNZBNJ2PO5MGZ6GT - [0:0]".to_string(),
+            "-A KUBERNETES_RS-SERVICES -m comment --comment \"ns2/svc2:p80 cluster IP\" -m tcp -p tcp -d 172.30.0.42 --dport 80 -j KUBE-SVC-GNZBNJ2PO5MGZ6GT".to_string(),
+            "-A KUBERNETES_RS-SERVICES -m comment --comment \"ns2/svc2:p80 external IP\" -m tcp -p tcp -d 192.168.99.11 --dport 80 -j KUBE-EXT-GNZBNJ2PO5MGZ6GT".to_string(),
+            "-A KUBERNETES_RS-SERVICES -m comment --comment \"ns2/svc2:p80 loadbalancer IP\" -m tcp -p tcp -d 1.2.3.4 --dport 80 -j KUBE-EXT-GNZBNJ2PO5MGZ6GT".to_string(),
+            "-A KUBE-EXT-GNZBNJ2PO5MGZ6GT -m comment --comment \"masquerade traffic for ns2/svc2:p80 external destinations\" -j KUBE-MARK-MASQ".to_string(),
+            "-A KUBE-EXT-GNZBNJ2PO5MGZ6GT -j KUBE-SVC-GNZBNJ2PO5MGZ6GT".to_string(),
+            format!("-A KUBE-SVC-GNZBNJ2PO5MGZ6GT -m comment --comment \"ns2/svc2:p80 -> 10.180.0.1:80\" -m statistic --mode random --probability 0.5000000000 -j {sep0}"),
+            format!("-A KUBE-SVC-GNZBNJ2PO5MGZ6GT -m comment --comment \"ns2/svc2:p80 -> 10.180.2.1:80\" -j {sep1}"),
+            format!("-A {sep0} -m comment --comment ns2/svc2:p80 -m tcp -p tcp -j DNAT --to-destination 10.180.0.1:80"),
+        ];
+        for expected in expected_lines.iter().map(String::as_str) {
             assert!(rules.contains(expected), "missing {expected:?} in\n{rules}");
         }
     }
@@ -4144,17 +3806,14 @@ mod tests {
         let v4 = IptablesManager::for_testing(false)
             .build_nat_rules(std::slice::from_ref(&svc), &eps, &[], "n")
             .await;
-        assert!(v4.contains("-d 10.96.0.7/32 -p tcp --dport 80"), "{v4}");
+        assert!(v4.contains("-d 10.96.0.7 --dport 80"), "{v4}");
         assert!(v4.contains("--to-destination 10.244.0.5:8080"), "{v4}");
         assert!(!v4.contains("fd00"), "{v4}");
 
         let mut m6 = IptablesManager::for_testing(false);
         m6.ip_family = IpFamily::V6;
         let v6 = m6.build_nat_rules(&[svc], &eps, &[], "n").await;
-        assert!(
-            v6.contains("-d fd00:10:96::7/128 -p tcp --dport 80"),
-            "{v6}"
-        );
+        assert!(v6.contains("-d fd00:10:96::7 --dport 80"), "{v6}");
         assert!(v6.contains("--to-destination [fd00:244::5]:8080"), "{v6}");
         assert!(
             !v6.contains("10.96.0.7") && !v6.contains("10.244.0.5"),
@@ -4218,52 +3877,31 @@ mod tests {
             .build_nat_rules(&[service], &ep_map, &[], "test-node")
             .await;
 
-        assert!(
-            rules.contains(":KUBE-SEP-109605-80-0 - [0:0]"),
-            "missing SEP chain 0 declaration:\n{}",
-            rules
-        );
-        assert!(
-            rules.contains(":KUBE-SEP-109605-80-1 - [0:0]"),
-            "missing SEP chain 1 declaration:\n{}",
-            rules
-        );
-
-        // --rcheck rules in services chain with custom timeout
-        assert!(
-            rules.contains(
-                "-A KUBERNETES_RS-SERVICES -d 10.96.0.5/32 -p tcp --dport 80 -m recent --name AFFINITY-109605-80-0 --rcheck --seconds 7200 --reap -j KUBE-SEP-109605-80-0"
-            ),
-            "missing --rcheck rule for endpoint 0:\n{}",
-            rules
-        );
-        assert!(
-            rules.contains("--name AFFINITY-109605-80-1 --rcheck --seconds 7200 --reap"),
-            "missing --rcheck rule for endpoint 1:\n{}",
-            rules
-        );
-
-        // Combined --set + DNAT inside SEP chain (K8s style)
-        assert!(
-            rules.contains(
-                "-A KUBE-SEP-109605-80-0 -p tcp -m recent --name AFFINITY-109605-80-0 --set -j DNAT --to-destination 10.0.0.1:80"
-            ),
-            "missing combined set+DNAT for endpoint 0:\n{}",
-            rules
-        );
-        assert!(
-            rules.contains(
-                "-A KUBE-SEP-109605-80-1 -p tcp -m recent --name AFFINITY-109605-80-1 --set -j DNAT --to-destination 10.0.0.2:80"
-            ),
-            "missing combined set+DNAT for endpoint 1:\n{}",
-            rules
-        );
-
-        // Probability fallback for new connections: idx 0 gets 1/2, last has no prob.
+        // proxier.go:1545-1586 writeServiceToEndpointRules and :1334-1356.
+        let svc_chain = cluster_policy_chain_name("default/my-svc", "tcp");
+        for (ip, port) in [("10.0.0.1", 80), ("10.0.0.2", 80)] {
+            let ep = format!("{ip}:{port}");
+            let sep = crate::proxier_rules::endpoint_chain_name("default/my-svc", "tcp", &ep);
+            assert!(
+                rules.contains(&format!(":{sep} - [0:0]")),
+                "missing SEP chain for {ep}:\n{rules}"
+            );
+            assert!(
+                rules.contains(&format!(
+                    "-A {svc_chain} -m comment --comment \"default/my-svc -> {ep}\" -m recent --name {sep} --rcheck --seconds 7200 --reap -j {sep}"
+                )),
+                "missing --rcheck rule for {ep}:\n{rules}"
+            );
+            assert!(
+                rules.contains(&format!(
+                    "-A {sep} -m comment --comment default/my-svc -m recent --name {sep} --set -m tcp -p tcp -j DNAT --to-destination {ep}"
+                )),
+                "missing set+DNAT for {ep}:\n{rules}"
+            );
+        }
         assert!(
             rules.contains("-m statistic --mode random --probability 0.5000000000"),
-            "missing probability fallback rule:\n{}",
-            rules
+            "missing probability fallback rule:\n{rules}"
         );
     }
 
@@ -4294,17 +3932,16 @@ mod tests {
             .build_nat_rules(&[service], &ep_map, &[], "test-node")
             .await;
 
+        let sep = crate::proxier_rules::endpoint_chain_name("default/solo", "tcp", "10.0.0.9:8080");
         assert!(
-            rules.contains(":KUBE-SEP-109607-8080-0 - [0:0]"),
-            "single-endpoint SEP chain missing:\n{}",
-            rules
+            rules.contains(&format!(":{sep} - [0:0]")),
+            "single-endpoint SEP chain missing:\n{rules}"
         );
         assert!(
-            rules.contains(
-                "-A KUBE-SEP-109607-8080-0 -p tcp -m recent --name AFFINITY-109607-8080-0 --set -j DNAT --to-destination 10.0.0.9:8080"
-            ),
-            "single-endpoint set+DNAT missing:\n{}",
-            rules
+            rules.contains(&format!(
+                "-A {sep} -m comment --comment default/solo -m recent --name {sep} --set -m tcp -p tcp -j DNAT --to-destination 10.0.0.9:8080"
+            )),
+            "single-endpoint set+DNAT missing:\n{rules}"
         );
         assert!(
             rules.contains("--rcheck --seconds 10800 --reap"),
@@ -4349,23 +3986,29 @@ mod tests {
             .build_nat_rules(&[service], &ep_map, &[], "test-node")
             .await;
 
+        // NodePort traffic goes KUBE-NODEPORTS -> KUBE-EXT -> KUBE-SVC, so
+        // it shares the service chain's affinity state (proxier.go:1226-1228).
+        let ext = external_chain_name("default/np-svc", "tcp");
+        let svc_chain = cluster_policy_chain_name("default/np-svc", "tcp");
         assert!(
-            rules.contains(
-                "-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30080 -m recent --name AFFINITY-1096011-80-0 --rcheck --seconds 600 --reap -j KUBE-SEP-1096011-80-0"
-            ),
-            "missing NodePort --rcheck rule for endpoint 0:\n{}",
-            rules
+            rules.contains(&format!(
+                "-A KUBERNETES_RS-NODEPORTS -m comment --comment default/np-svc -m tcp -p tcp --dport 30080 -j {ext}"
+            )),
+            "missing NodePort jump to the EXT chain:\n{rules}"
         );
         assert!(
-            rules.contains("--name AFFINITY-1096011-80-1 --rcheck --seconds 600 --reap"),
-            "missing NodePort --rcheck rule for endpoint 1:\n{}",
-            rules
+            rules.contains(&format!("-A {ext} -j {svc_chain}")),
+            "{rules}"
         );
-        assert!(
-            rules.contains("-A KUBERNETES_RS-NODEPORTS -p tcp --dport 30080 -m statistic"),
-            "missing NodePort probability fallback:\n{}",
-            rules
-        );
+        for ep in ["10.0.0.3:80", "10.0.0.4:80"] {
+            let sep = crate::proxier_rules::endpoint_chain_name("default/np-svc", "tcp", ep);
+            assert!(
+                rules.contains(&format!(
+                    "-m recent --name {sep} --rcheck --seconds 600 --reap -j {sep}"
+                )),
+                "missing --rcheck rule for {ep}:\n{rules}"
+            );
+        }
     }
 
     #[tokio::test]

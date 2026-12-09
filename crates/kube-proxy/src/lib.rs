@@ -11,6 +11,7 @@ pub mod node_manager;
 pub mod node_net;
 pub mod nodeport_addresses;
 pub mod platform;
+pub mod proxier_rules;
 pub mod proxy;
 pub mod runner;
 pub mod serve_metrics;

@@ -285,3 +285,19 @@ pub fn cells(pod: &Value, name: &str, age: &str) -> Vec<Value> {
         s(readiness_gates),
     ]
 }
+
+/// `row.Conditions` set by `printPod` for a terminal phase (printers.go:881-884,
+/// :919-923): a `Completed` row condition whose reason is the phase.
+pub fn row_conditions(pod: &Value) -> Option<Vec<Value>> {
+    let (reason, message) = match text(pod, "/status/phase") {
+        "Succeeded" => ("Succeeded", "The pod has completed successfully."),
+        "Failed" => ("Failed", "The pod failed."),
+        _ => return None,
+    };
+    Some(vec![serde_json::json!({
+        "type": "Completed",
+        "status": "True",
+        "reason": reason,
+        "message": message,
+    })])
+}

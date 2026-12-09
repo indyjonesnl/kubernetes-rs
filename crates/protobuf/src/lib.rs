@@ -168,6 +168,39 @@ impl Default for ProtoRegistry {
     }
 }
 
+/// Why [`ProtoRegistry::try_decode_k8s_resource`] failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TryDecodeError {
+    /// `runtime.notRegisteredErr`: no schema for the kind (the CRD-style
+    /// fallback decoders may still apply).
+    NotRegistered(String),
+    /// Any other `Serializer.Decode` / generated `Unmarshal` error.
+    Failed(String),
+}
+
+impl TryDecodeError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotRegistered(m) | Self::Failed(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for TryDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// The `gvk` default of `Serializer.Decode` (`copyKindDefaults` source): the
+/// request scope's kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultGvk {
+    pub group: String,
+    pub version: String,
+    pub kind: String,
+}
+
 /// A malformed protobuf message, worded as the Go generated `Unmarshal` code
 /// (`io.ErrUnexpectedEOF` is `unexpected EOF`; `proto: illegal wireType N`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8933,12 +8966,25 @@ impl ProtoRegistry {
     /// (`apimachinery/pkg/runtime/serializer/protobuf/protobuf.go`) produce:
     /// `runtime.NewMissingKindErr` / `NewMissingVersionErr` (`runtime/error.go`),
     /// and `notRegisteredErr` from `runtime.UseOrCreateObject`.
-    pub fn try_decode_k8s_resource(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn try_decode_k8s_resource(&self, data: &[u8]) -> Result<Vec<u8>, TryDecodeError> {
+        self.try_decode_k8s_resource_with_default(data, None)
+    }
+
+    /// [`Self::try_decode_k8s_resource`] with the `gvk` argument of
+    /// `Serializer.Decode`: the request scope's kind
+    /// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`,
+    /// likewise `update.go`, `patch.go`), applied by `copyKindDefaults` to an
+    /// envelope whose `TypeMeta` is empty before the missing Kind/Version checks.
+    pub fn try_decode_k8s_resource_with_default(
+        &self,
+        data: &[u8],
+        default_gvk: Option<&DefaultGvk>,
+    ) -> Result<Vec<u8>, TryDecodeError> {
         if data.len() < 5 || &data[0..4] != b"k8s\0" {
-            return Err(
+            return Err(TryDecodeError::Failed(
                 "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]"
                     .to_string(),
-            );
+            ));
         }
         let envelope = &data[4..];
 
@@ -8949,13 +8995,14 @@ impl ProtoRegistry {
 
         let mut pos = 0;
         while pos < envelope.len() {
-            let (tag, new_pos) = read_varint_err(envelope, pos)?;
+            let (tag, new_pos) = read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
 
             if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) = read_varint_err(envelope, pos)?;
+                let (len, new_pos) =
+                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
                 pos = new_pos;
                 let len = len as usize;
                 if len_exceeds(pos, len, envelope.len()) {
@@ -8969,12 +9016,14 @@ impl ProtoRegistry {
                         // TypeMeta
                         let mut tp = 0;
                         while tp < field_data.len() {
-                            let (t, ntp) = read_varint_err(field_data, tp)?;
+                            let (t, ntp) =
+                                read_varint_err(field_data, tp).map_err(TryDecodeError::Failed)?;
                             tp = ntp;
                             let fnum = (t >> 3) as u32;
                             let wt = (t & 0x07) as u8;
                             if wt == WIRE_LENGTH_DELIMITED {
-                                let (slen, ntp) = read_varint_err(field_data, tp)?;
+                                let (slen, ntp) = read_varint_err(field_data, tp)
+                                    .map_err(TryDecodeError::Failed)?;
                                 tp = ntp;
                                 let slen = slen as usize;
                                 if !len_exceeds(tp, slen, field_data.len()) {
@@ -8988,7 +9037,8 @@ impl ProtoRegistry {
                                 }
                                 tp = tp.saturating_add(slen);
                             } else if wt == WIRE_VARINT {
-                                let (_, ntp) = read_varint_err(field_data, tp)?;
+                                let (_, ntp) = read_varint_err(field_data, tp)
+                                    .map_err(TryDecodeError::Failed)?;
                                 tp = ntp;
                             } else {
                                 break;
@@ -9004,7 +9054,8 @@ impl ProtoRegistry {
                     _ => {}
                 }
             } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) = read_varint_err(envelope, pos)?;
+                let (_, new_pos) =
+                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
                 pos = new_pos;
             } else if wire_type == WIRE_64BIT {
                 pos += 8;
@@ -9015,21 +9066,43 @@ impl ProtoRegistry {
             }
         }
 
-        // DEVIATION: upstream runs `copyKindDefaults(&actual, gvk)` with the
-        // request scope's GVK (`handlers/create.go:127`) before this check, so a
-        // body with an empty kind/apiVersion decodes as the scope kind. The
-        // middleware decodes before routing and has no scope GVK, so such a
-        // body is rejected. Real clients always encode TypeMeta (client-go's
-        // `WithVersionEncoder` sets the GVK on every encode), so only
-        // hand-crafted envelopes differ; tracked as a follow-up.
-        // `Serializer.Decode`: `unk.TypeMeta` is formatted with `%#v`.
+        // `Serializer.Decode`: `actual := unk.GroupVersionKind()`
+        // (`schema.FromAPIVersionAndKind`, which leaves group/version empty when
+        // the apiVersion does not parse), then `copyKindDefaults(&actual, gvk)`
+        // and only then the missing Kind / Version checks. `unk.TypeMeta` is
+        // formatted with `%#v`.
         let type_meta = format!("runtime.TypeMeta{{APIVersion:{api_version:?}, Kind:{kind:?}}}");
+        let (mut group, mut version) = match api_version.split_once('/') {
+            None => (String::new(), api_version.clone()),
+            Some((g, v)) if !v.contains('/') && !g.is_empty() => (g.to_string(), v.to_string()),
+            // `ParseGroupVersion` error: FromAPIVersionAndKind keeps only Kind.
+            Some(_) => (String::new(), String::new()),
+        };
+        if let Some(def) = default_gvk {
+            // `copyKindDefaults` (`protobuf.go:292-304`).
+            if kind.is_empty() {
+                kind = def.kind.clone();
+            }
+            if version.is_empty() && !def.version.is_empty() {
+                group = def.group.clone();
+                version = def.version.clone();
+            }
+        }
         if kind.is_empty() {
-            return Err(format!("Object 'Kind' is missing in '{type_meta}'"));
+            return Err(TryDecodeError::Failed(format!(
+                "Object 'Kind' is missing in '{type_meta}'"
+            )));
         }
-        if api_version.is_empty() {
-            return Err(format!("Object 'apiVersion' is missing in '{type_meta}'"));
+        if version.is_empty() {
+            return Err(TryDecodeError::Failed(format!(
+                "Object 'apiVersion' is missing in '{type_meta}'"
+            )));
         }
+        let api_version = if group.is_empty() {
+            version
+        } else {
+            format!("{group}/{version}")
+        };
 
         // An all-zero object marshals to an empty payload and prost drops the
         // empty `Unknown.raw`, so a missing `raw` is the empty message, not an
@@ -9046,10 +9119,17 @@ impl ProtoRegistry {
         // entirely distinct proto field numberings — pick the right schema.
         // Fall back to the bare kind for the (vast majority) of types where
         // only one definition exists.
+        // `unmarshalToObject` returns the generated `Unmarshal` error as is.
         let qualified = format!("{}.{}", api_version, kind);
-        let decoded = self
-            .decode_message(&qualified, raw)
-            .or_else(|| self.decode_message(&kind, raw));
+        let decoded = match self
+            .decode_message_checked(&qualified, raw)
+            .map_err(|e| TryDecodeError::Failed(e.0))?
+        {
+            Some(v) => Some(v),
+            None => self
+                .decode_message_checked(&kind, raw)
+                .map_err(|e| TryDecodeError::Failed(e.0))?,
+        };
         if let Some(json_obj) = decoded {
             // Add apiVersion and kind to the JSON
             let result = match json_obj {
@@ -9067,7 +9147,7 @@ impl ProtoRegistry {
                 other => other,
             };
 
-            serde_json::to_vec(&result).map_err(|e| e.to_string())
+            serde_json::to_vec(&result).map_err(|e| TryDecodeError::Failed(e.to_string()))
         } else {
             warn!(
                 "No schema found for kind '{}', cannot decode protobuf",
@@ -9075,9 +9155,9 @@ impl ProtoRegistry {
             );
             // `notRegisteredErr.Error()` (`runtime/error.go:68`); the apiserver
             // scheme is named by its callsite, `legacyscheme/scheme.go:30`.
-            Err(format!(
+            Err(TryDecodeError::NotRegistered(format!(
                 "no kind \"{kind}\" is registered for version \"{api_version}\" in scheme \"pkg/api/legacyscheme/scheme.go:30\""
-            ))
+            )))
         }
     }
 }

@@ -1516,6 +1516,7 @@ pub async fn normalize_content_type_middleware(
         || request.method() == axum::http::Method::PATCH
         || request.method() == axum::http::Method::DELETE
     {
+        let scope_gvk = request.extensions().get::<RequestScopeGvk>().cloned();
         let content_type = request
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -1607,7 +1608,10 @@ pub async fn normalize_content_type_middleware(
             };
 
             // `errors.NewBadRequest(err.Error())` (handlers/create.go:105).
-            let json_body = match decode_k8s_protobuf_request_body(&body_bytes) {
+            let json_body = match decode_k8s_protobuf_request_body_with_default(
+                &body_bytes,
+                scope_gvk.as_ref().map(|g| &g.0),
+            ) {
                 Ok(b) => b,
                 Err(msg) => return Err(bad_request(&msg)),
             };
@@ -2749,14 +2753,30 @@ fn go_unmarshal(msg: &GoMessage, data: &[u8]) -> Result<(), String> {
 /// A body that is already JSON (`{`/`[`) is rejected like any other body
 /// without the `k8s\0` prefix: `Serializer.Decode` has no JSON passthrough.
 ///
-/// DEVIATIONS: (a) upstream's missing `kind`/`apiVersion` errors are only
-/// raised when no later decoder can handle the body: the handlers default them
-/// from the request scope (`copyKindDefaults` with the scope's GVK), which the
-/// later decoders do. (b) The per-kind generated
-/// `Unmarshal` errors are not reproduced by the schema decoder (it is lenient
-/// about field wire types); what it does report (missing kind/apiVersion,
-/// unregistered kind, as `unmarshalToObject` does) is propagated verbatim.
+/// Deviation: a kind the schema registry does not know (`notRegisteredErr`)
+/// still falls back to the best-effort CRD decoder, which upstream has no
+/// equivalent for (custom resources do not accept protobuf there).
 pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    decode_k8s_protobuf_request_body_with_default(body_bytes, None)
+}
+
+/// The request scope's kind (`RequestScope.Kind`, `fqKindToRegister` in
+/// `installer.go`), inserted as a request extension by the layer in front of
+/// [`normalize_content_type_middleware`]. It is the `gvk` default upstream's
+/// create / update / patch handlers pass to `Serializer.Decode`
+/// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestScopeGvk(pub kubernetes_rs_protobuf::DefaultGvk);
+
+/// [`decode_k8s_protobuf_request_body`] with `Serializer.Decode`'s default
+/// `gvk`: an envelope with an empty kind / version takes the request scope's
+/// (`copyKindDefaults`, `protobuf.go:292-304`) before the missing Kind /
+/// Version checks. Known fields are decoded with the generated `Unmarshal`
+/// checks (wire types, lengths, varints), and their errors are returned as is.
+pub fn decode_k8s_protobuf_request_body_with_default(
+    body_bytes: &[u8],
+    default_gvk: Option<&kubernetes_rs_protobuf::DefaultGvk>,
+) -> Result<Vec<u8>, String> {
     if body_bytes.is_empty() {
         return Err("empty data".to_string());
     }
@@ -2774,20 +2794,24 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
     // of the K8s .proto definitions.
     // `unmarshalToObject` returns the decoding error as-is; keep the schema
     // decoder's so the 400 carries it if the CRD decoder cannot help either.
-    let schema_err = match PROTO_REGISTRY.try_decode_k8s_resource(body_bytes) {
-        Ok(json_bytes) => {
-            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                info!(
-                    "Decoded K8s protobuf via schema registry ({} bytes)",
-                    json_bytes.len()
-                );
-                return Ok(json_bytes);
+    let schema_err =
+        match PROTO_REGISTRY.try_decode_k8s_resource_with_default(body_bytes, default_gvk) {
+            Ok(json_bytes) => {
+                if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+                    info!(
+                        "Decoded K8s protobuf via schema registry ({} bytes)",
+                        json_bytes.len()
+                    );
+                    return Ok(json_bytes);
+                }
+                warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
+                "schema-decoded protobuf produced invalid JSON".to_string()
             }
-            warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
-            "schema-decoded protobuf produced invalid JSON".to_string()
-        }
-        Err(e) => e,
-    };
+            // A malformed or otherwise rejected body is the answer: `Serializer.
+            // Decode` does not retry it with a more lenient decoder.
+            Err(kubernetes_rs_protobuf::TryDecodeError::Failed(msg)) => return Err(msg),
+            Err(kubernetes_rs_protobuf::TryDecodeError::NotRegistered(msg)) => msg,
+        };
     // Unknown kind (or invalid schema output) — try the CRD decoder.
     if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
         if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {

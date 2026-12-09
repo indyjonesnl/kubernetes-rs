@@ -3,7 +3,10 @@
 //! wrapper — not hoist the inner DaemonSet from `data.raw` to the top level.
 //! (decode_k8s_resource alone is correct; the bug is the cascade preferring an
 //! extract that digs into the nested k8s\0-Unknown inside data.raw.)
-use kubernetes_rs_middleware::decode_k8s_protobuf_request_body;
+use kubernetes_rs_middleware::{
+    decode_k8s_protobuf_request_body, decode_k8s_protobuf_request_body_with_default,
+};
+use kubernetes_rs_protobuf::DefaultGvk;
 
 #[test]
 fn controllerrevision_request_decodes_with_data() {
@@ -287,4 +290,129 @@ fn json_in_unknown_raw_is_not_a_decoded_resource() {
     // For an unregistered kind there is nothing to decode it with.
     let out = decode_k8s_protobuf_request_body(&envelope("v1", "NoSuchKind", POD_JSON, &[]));
     assert!(out.is_err(), "got {:?}", out.map(String::from_utf8));
+}
+
+// ---- Serializer.Decode's `gvk` default (`copyKindDefaults`, protobuf.go:292).
+
+fn pod_scope() -> DefaultGvk {
+    DefaultGvk {
+        group: String::new(),
+        version: "v1".into(),
+        kind: "Pod".into(),
+    }
+}
+
+/// A native-protobuf `Pod{metadata: {name: "x"}}`.
+fn pod_raw() -> Vec<u8> {
+    vec![0x0a, 0x03, 0x0a, 0x01, b'x']
+}
+
+#[test]
+fn empty_type_meta_takes_the_request_scope_kind() {
+    let body = envelope("", "", &pod_raw(), &[]);
+    // No scope: Serializer.Decode with a nil gvk reports the missing kind.
+    let err = decode_k8s_protobuf_request_body(&body).unwrap_err();
+    assert!(err.starts_with("Object 'Kind' is missing in '"), "{err}");
+    // With the scope kind (handlers/create.go:127) it decodes as that kind.
+    let json = decode_k8s_protobuf_request_body_with_default(&body, Some(&pod_scope())).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(v["kind"], "Pod");
+    assert_eq!(v["apiVersion"], "v1");
+    assert_eq!(v["metadata"]["name"], "x");
+}
+
+#[test]
+fn scope_version_fills_only_an_empty_version() {
+    let apps = DefaultGvk {
+        group: "apps".into(),
+        version: "v1".into(),
+        kind: "Deployment".into(),
+    };
+    // kind present, apiVersion empty: version (and group) come from the scope,
+    // the envelope's kind is kept.
+    let body = envelope("", "Pod", &pod_raw(), &[]);
+    let json = decode_k8s_protobuf_request_body_with_default(&body, Some(&apps)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        (v["apiVersion"].as_str(), v["kind"].as_str()),
+        (Some("apps/v1"), Some("Pod"))
+    );
+    // A non-empty envelope version is never overridden.
+    let body = envelope("v1", "Pod", &pod_raw(), &[]);
+    let json = decode_k8s_protobuf_request_body_with_default(&body, Some(&apps)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(v["apiVersion"], "v1");
+    // Scope without a version leaves the version missing.
+    let no_version = DefaultGvk {
+        group: String::new(),
+        version: String::new(),
+        kind: "Pod".into(),
+    };
+    let err = decode_k8s_protobuf_request_body_with_default(
+        &envelope("", "", &pod_raw(), &[]),
+        Some(&no_version),
+    )
+    .unwrap_err();
+    assert!(
+        err.starts_with("Object 'apiVersion' is missing in '"),
+        "{err}"
+    );
+}
+
+// ---- unmarshalToObject: the generated Unmarshal errors of known fields.
+
+fn pod_with(raw: &[u8]) -> Result<Vec<u8>, String> {
+    decode_k8s_protobuf_request_body(&envelope("v1", "Pod", raw, &[]))
+}
+
+#[test]
+fn known_field_wire_type_mismatches_are_rejected() {
+    // string: ObjectMeta.name (1) as varint.
+    assert_eq!(
+        pod_with(&[0x0a, 0x02, 0x08, 0x01]),
+        Err("proto: wrong wireType = 0 for field Name".into())
+    );
+    // message: Pod.spec (2) as fixed32.
+    assert_eq!(
+        pod_with(&[0x15, 0, 0, 0, 0]),
+        Err("proto: wrong wireType = 5 for field Spec".into())
+    );
+    // scalar int64: ObjectMeta.generation (7) length-delimited.
+    assert_eq!(
+        pod_with(&[0x0a, 0x03, 0x3a, 0x01, 0x00]),
+        Err("proto: wrong wireType = 2 for field Generation".into())
+    );
+    // map: ObjectMeta.labels (11) as varint.
+    assert_eq!(
+        pod_with(&[0x0a, 0x02, 0x58, 0x01]),
+        Err("proto: wrong wireType = 0 for field Labels".into())
+    );
+    // repeated message: PodSpec.containers (2) as varint.
+    assert_eq!(
+        pod_with(&[0x12, 0x02, 0x10, 0x01]),
+        Err("proto: wrong wireType = 0 for field Containers".into())
+    );
+}
+
+#[test]
+fn known_field_malformed_encodings_are_rejected() {
+    // Length past the end of the message: io.ErrUnexpectedEOF.
+    assert_eq!(pod_with(&[0x0a, 0x09, 0x0a]), Err("unexpected EOF".into()));
+    // Truncated varint inside a nested message.
+    assert_eq!(
+        pod_with(&[0x0a, 0x02, 0x38, 0x80]),
+        Err("unexpected EOF".into())
+    );
+    // Eleventh varint byte: ErrIntOverflowGenerated.
+    let mut raw = vec![0x0a, 0x0c, 0x38];
+    raw.extend_from_slice(&[0xff; 10]);
+    raw.push(0x01);
+    assert_eq!(pod_with(&raw), Err("proto: integer overflow".into()));
+    // Field number 0 in a nested message.
+    assert_eq!(
+        pod_with(&[0x0a, 0x02, 0x00, 0x00]),
+        Err("proto: ObjectMeta: illegal tag 0 (wire type 0)".into())
+    );
+    // The well-formed body still decodes.
+    assert!(pod_with(&pod_raw()).is_ok());
 }

@@ -1606,8 +1606,14 @@ async fn main() -> Result<()> {
             override_type,
             extra_args,
         } => {
-            // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
-            let enforce_namespace = namespace.is_some() || cli.config_flags.namespace.is_some();
+            // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
+            // only for a non-empty `-n` override.
+            let enforce_namespace = namespace.as_deref().is_some_and(|ns| !ns.is_empty())
+                || cli
+                    .config_flags
+                    .namespace
+                    .as_deref()
+                    .is_some_and(|ns| !ns.is_empty());
             commands::run::execute(
                 &client,
                 namespace.as_deref().unwrap_or(&default_namespace),

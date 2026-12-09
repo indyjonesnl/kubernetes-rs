@@ -508,9 +508,20 @@ pub(crate) fn respond_object<T: Object>(
 /// envelope instead of JSON. Only successful responses are re-encoded; an
 /// error Status stays JSON, as every kubernetes-rs error does today.
 pub async fn negotiate(headers: &HeaderMap, response: Response) -> Response {
-    use crate::response::{encode_native, negotiate_content_type, ContentType};
+    use crate::response::{negotiate_content_type, ContentType};
 
-    if negotiate_content_type(headers) != ContentType::Protobuf || !response.status().is_success() {
+    if negotiate_content_type(headers) != ContentType::Protobuf {
+        return response;
+    }
+    encode_protobuf(response).await
+}
+
+/// The protobuf half of [`negotiate`]: the caller has already decided the
+/// client is served protobuf. Only successful responses are re-encoded.
+pub async fn encode_protobuf(response: Response) -> Response {
+    use crate::response::{encode_native, ContentType};
+
+    if !response.status().is_success() {
         return response;
     }
     let (mut parts, body) = response.into_parts();

@@ -15,6 +15,60 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
+/// `/api` and `/apis` answer through `WriteObjectNegotiated`
+/// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
+/// `ServeHTTP`, root.go `rootAPIHandler.ServeHTTP`; the root and legacy codecs
+/// also carry the protobuf serializer for `APIVersions` / `APIGroupList`), so a
+/// client that negotiates `application/vnd.kubernetes.protobuf` gets the
+/// protobuf envelope. `/version` is not negotiated upstream
+/// (`routes/version.go` `WriteRawJSON`).
+async fn negotiate_discovery(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use kubernetes_rs_discovery::negotiation::{
+        negotiate_output_media_type, DefaultEndpointRestrictions, SUPPORTED_MEDIA_TYPES,
+    };
+    let header = |headers: &axum::http::HeaderMap, name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let accept = header(req.headers(), axum::http::header::ACCEPT);
+    let user_agent = header(req.headers(), axum::http::header::USER_AGENT);
+    let query = req.uri().query().unwrap_or("").to_string();
+    let resp = next.run(req).await;
+    // The aggregated handler answers first when the Accept header names
+    // `apidiscovery.k8s.io/v2 APIGroupDiscoveryList` (aggregated/wrapper.go
+    // `WrappedHandler.ServeHTTP`); that document is JSON and is not re-encoded.
+    let aggregated = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("APIGroupDiscoveryList"));
+    if aggregated {
+        return resp;
+    }
+    // `WriteObjectNegotiated` -> `NegotiateOutputMediaType` with
+    // `DefaultEndpointRestrictions` (negotiation/negotiate.go:49-63): the
+    // first Accept clause (by q-value, then specificity) that a supported
+    // serializer satisfies wins; protobuf only when it is that choice.
+    match negotiate_output_media_type(
+        &accept,
+        &query,
+        &user_agent,
+        &SUPPORTED_MEDIA_TYPES,
+        &DefaultEndpointRestrictions,
+    ) {
+        Ok((_, info, _)) if info.media_type == "application/vnd.kubernetes.protobuf" => {
+            crate::endpoints::handlers::rest::encode_protobuf(resp).await
+        }
+        _ => resp,
+    }
+}
+
 /// Serve the `/apis` discovery document, then (for the aggregated
 /// `apidiscovery.k8s.io/v2` inline-resources format) inline each
 /// aggregated/extension API group's resources.
@@ -1022,8 +1076,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // K8s ref: aggregated discovery uses ETag + `public` (kept below);
     // everything else defaults to no-cache (WithCacheControl).
     let discovery_routes = Router::new()
-        .route("/api", get(handlers::discovery::get_core_api))
-        .route("/api/", get(handlers::discovery::get_core_api))
+        .route(
+            "/api",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
+        .route(
+            "/api/",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
         .route("/api/v1", get(handlers::discovery::get_core_resources))
         .route("/api/v1/", get(handlers::discovery::get_core_resources))
         .route(
@@ -1032,7 +1094,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/",
@@ -1040,7 +1103,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/:group/",
@@ -3421,4 +3485,135 @@ async fn runtime_config_filter_resource_list(
     }
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     axum::response::Response::from_parts(parts, axum::body::Body::from(out))
+}
+
+#[cfg(test)]
+mod discovery_negotiation_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn get(accept: &str) -> Response {
+        let app = Router::new().route(
+            "/api",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "kind": "APIVersions",
+                    "versions": ["v1"],
+                    "serverAddressByClientCIDRs": [{"clientCIDR": "0.0.0.0/0", "serverAddress": "10.0.0.1:6443"}]
+                }))
+            })
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
+        );
+        app.oneshot(
+            axum::http::Request::builder()
+                .uri("/api")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn api_versions_negotiates_protobuf() {
+        let resp = get("application/vnd.kubernetes.protobuf").await;
+        assert_eq!(
+            resp.headers()["content-type"],
+            "application/vnd.kubernetes.protobuf"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..4], b"k8s\0");
+    }
+
+    #[tokio::test]
+    async fn json_stays_json() {
+        let resp = get("application/json").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
+    }
+    async fn get_with(path: &str, accept: &str, handler: axum::routing::MethodRouter) -> Response {
+        Router::new()
+            .route(
+                path,
+                handler.layer(axum::middleware::from_fn(negotiate_discovery)),
+            )
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(path)
+                    .header("accept", accept)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    const PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
+
+    // negotiate.go `NegotiateMediaTypeOptions`: clauses are tried in
+    // preference order, so an earlier JSON clause beats a later protobuf one.
+    #[tokio::test]
+    async fn earlier_json_clause_beats_later_protobuf() {
+        for accept in [
+            "application/json, application/vnd.kubernetes.protobuf",
+            "application/vnd.kubernetes.protobuf;q=0.5, application/json",
+        ] {
+            let resp = get(accept).await;
+            assert_eq!(
+                resp.headers()["content-type"],
+                "application/json",
+                "{accept}"
+            );
+        }
+        let resp = get("application/vnd.kubernetes.protobuf, application/json").await;
+        assert_eq!(resp.headers()["content-type"], PROTOBUF);
+    }
+
+    // kubectl/client-go send the aggregated-discovery clause first with
+    // protobuf only as a fallback; the aggregated JSON document is served
+    // (aggregated/wrapper.go `WrappedHandler.ServeHTTP`).
+    #[tokio::test]
+    async fn aggregated_clause_keeps_json_with_protobuf_fallback() {
+        let accept = "application/json;as=APIGroupDiscoveryList;v=v2;g=apidiscovery.k8s.io, \
+                      application/vnd.kubernetes.protobuf";
+        let resp = get_with(
+            "/api",
+            accept,
+            axum::routing::get(handlers::discovery::get_core_api),
+        )
+        .await;
+        let ct = resp.headers()["content-type"].to_str().unwrap().to_string();
+        assert!(ct.starts_with("application/json"), "{ct}");
+        assert!(ct.contains("APIGroupDiscoveryList"), "{ct}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(doc["kind"], "APIGroupDiscoveryList");
+    }
+
+    // `/apis` answers `APIGroupList` as protobuf when that is negotiated.
+    #[tokio::test]
+    async fn apis_group_list_negotiates_protobuf() {
+        let resp = get_with(
+            "/apis",
+            PROTOBUF,
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "kind": "APIGroupList", "apiVersion": "v1",
+                    "groups": [{"name": "apps", "versions": [{"groupVersion": "apps/v1", "version": "v1"}],
+                                "preferredVersion": {"groupVersion": "apps/v1", "version": "v1"}}]
+                }))
+            }),
+        )
+        .await;
+        assert_eq!(resp.headers()["content-type"], PROTOBUF);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..4], b"k8s\0");
+    }
 }

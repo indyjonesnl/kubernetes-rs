@@ -344,6 +344,47 @@ pub const HIGH_R: SeatSeconds = SeatSeconds(R_DECREMENT.0 + R_DECREMENT.0 / 2);
 /// `estimatedServiceDuration: 3 * time.Millisecond` (queueset.go:180).
 const ESTIMATED_SERVICE_DURATION_NS: i64 = 3_000_000;
 
+/// The user name and `RequestInfo` of a request, kept for
+/// `dump_requests?includeRequestDetails` (queueset `dumpRequest`,
+/// fairqueuing/queueset/types.go:173: `UserName`, `RequestInfo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestInfoDump {
+    pub user_name: String,
+    pub verb: String,
+    pub path: String,
+    pub namespace: String,
+    pub name: String,
+    pub api_group: String,
+    pub api_version: String,
+    pub resource: String,
+    pub subresource: String,
+}
+
+/// `debug.RequestDump` (fairqueuing/debug/debug.go) for one request.
+#[derive(Debug, Clone)]
+pub struct RequestDump {
+    pub matched_flow_schema: String,
+    pub flow_distinguisher: String,
+    pub arrive_time: chrono::DateTime<chrono::Utc>,
+    /// `None` for a request that has not started (Go's zero `time.Time`).
+    pub start_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub initial_seats: u64,
+    pub final_seats: u64,
+    pub additional_latency_ns: i64,
+    /// Present only when details were requested.
+    pub info: Option<RequestInfoDump>,
+}
+
+/// One row of `dumpRequests`: queue index and index in the queue; `-1` index
+/// for an executing request and `-1` queue for a queueless one
+/// (apf_controller_debug.go `dumpRequest(iq, ir, r)` callers).
+#[derive(Debug, Clone)]
+pub struct DumpedRequest {
+    pub queue_index: i64,
+    pub request_index: i64,
+    pub request: RequestDump,
+}
+
 #[derive(Debug)]
 pub struct Request {
     pub fs_name: String,
@@ -358,6 +399,11 @@ pub struct Request {
     /// `R(arrivalTime)`.
     pub arrival_r: SeatSeconds,
     pub start_time: Duration,
+    /// Wall-clock arrival and start for `Dump` (`request.arrivalTime` and
+    /// `request.startTime` are `time.Time` upstream).
+    pub arrival_wall: chrono::DateTime<chrono::Utc>,
+    pub start_wall: Option<chrono::DateTime<chrono::Utc>>,
+    pub info: Option<RequestInfoDump>,
 }
 
 #[derive(Debug)]
@@ -614,6 +660,7 @@ impl Inner {
         queue_id: Option<u64>,
         work: CompletedWorkEstimate,
         dispatched: bool,
+        info: Option<RequestInfoDump>,
     ) -> u64 {
         let id = self.next_request_id;
         self.next_request_id += 1;
@@ -630,6 +677,9 @@ impl Inner {
                 arrival_time: now,
                 arrival_r: self.current_r,
                 start_time: if dispatched { now } else { Duration::ZERO },
+                arrival_wall: chrono::Utc::now(),
+                start_wall: dispatched.then(chrono::Utc::now),
+                info,
             },
         );
         id
@@ -665,6 +715,7 @@ impl Inner {
         hash_value: u64,
         flow_distinguisher: &str,
         fs_name: &str,
+        info: Option<RequestInfoDump>,
     ) -> Option<u64> {
         let qpos = self.shuffle_shard(hash_value);
         let qid = self.queues[qpos].id;
@@ -674,7 +725,7 @@ impl Inner {
         let ok = !(self.tot_seats_in_use >= self.dcfg.concurrency_limit
             && cur_len as isize >= self.qcfg.queue_length_limit);
         let rid = if ok {
-            let rid = self.new_request(fs_name, flow_distinguisher, Some(qid), work, false);
+            let rid = self.new_request(fs_name, flow_distinguisher, Some(qid), work, false, info);
             self.enqueue_to_bound(qid, rid);
             // queueset.go:577 `ObserveQueueLength`
             fcmetrics::observe_queue_length(
@@ -742,9 +793,10 @@ impl Inner {
         we: &WorkEstimate,
         flow_distinguisher: &str,
         fs_name: &str,
+        info: Option<RequestInfoDump>,
     ) -> u64 {
         let work = self.complete_work_estimate(we);
-        let rid = self.new_request(fs_name, flow_distinguisher, None, work, true);
+        let rid = self.new_request(fs_name, flow_distinguisher, None, work, true, info);
         self.tot_requests_executing += 1;
         self.tot_seats_in_use += work.max_seats();
         self.note_seat_demand();
@@ -766,6 +818,7 @@ impl Inner {
             let req = self.requests.get_mut(&rid).expect("request");
             req.dispatched = true;
             req.start_time = now;
+            req.start_wall = Some(chrono::Utc::now());
             req.notify.notify_one();
         }
         // The request leaves its queue and starts executing.
@@ -1041,6 +1094,57 @@ impl QueueSet {
         }
     }
 
+    /// `Dump(includeRequestDetails)` (queueset.go:996), the request part:
+    /// per queue the waiting requests in FIFO order then the executing ones,
+    /// then the queueless executing requests (apf_controller_debug.go
+    /// `dumpRequests` iteration order). Executing sets are unordered, as the
+    /// Go maps are.
+    pub fn dump_requests(&self, include_details: bool) -> Vec<DumpedRequest> {
+        let g = self.lock();
+        let dump = |rid: &u64| -> RequestDump {
+            let r = &g.requests[rid];
+            RequestDump {
+                matched_flow_schema: r.fs_name.clone(),
+                flow_distinguisher: r.flow_distinguisher.clone(),
+                arrive_time: r.arrival_wall,
+                start_time: r.start_wall,
+                initial_seats: r.work.initial_seats,
+                final_seats: r.work.final_seats,
+                additional_latency_ns: r.work.additional_latency_ns,
+                info: if include_details {
+                    Some(r.info.clone().unwrap_or_default())
+                } else {
+                    None
+                },
+            }
+        };
+        let mut out = Vec::new();
+        for (iq, q) in g.queues.iter().enumerate() {
+            for (ir, rid) in q.waiting.iter().enumerate() {
+                out.push(DumpedRequest {
+                    queue_index: iq as i64,
+                    request_index: ir as i64,
+                    request: dump(rid),
+                });
+            }
+            for rid in &q.executing {
+                out.push(DumpedRequest {
+                    queue_index: iq as i64,
+                    request_index: -1,
+                    request: dump(rid),
+                });
+            }
+        }
+        for rid in &g.queueless_executing {
+            out.push(DumpedRequest {
+                queue_index: -1,
+                request_index: -1,
+                request: dump(rid),
+            });
+        }
+        out
+    }
+
     /// `StartRequest` (queueset.go:271). On success the request is either
     /// executing already or queued; await [`RequestHandle::wait`]. Dropping
     /// the handle while it waits cancels the request (upstream: ctx done).
@@ -1050,6 +1154,20 @@ impl QueueSet {
         hash_value: u64,
         flow_distinguisher: &str,
         fs_name: &str,
+    ) -> Result<RequestHandle, Rejected> {
+        self.start_request_with_info(we, hash_value, flow_distinguisher, fs_name, None)
+    }
+
+    /// [`Self::start_request`] recording the request's user and
+    /// `RequestInfo` (upstream keeps the whole `ctx` on the `request`) so
+    /// `dump_requests?includeRequestDetails` can print them.
+    pub fn start_request_with_info(
+        &self,
+        we: &WorkEstimate,
+        hash_value: u64,
+        flow_distinguisher: &str,
+        fs_name: &str,
+        info: Option<RequestInfoDump>,
     ) -> Result<RequestHandle, Rejected> {
         let qs = self.weak_self.upgrade().expect("QueueSet is Arc-held");
         let mut g = self.lock();
@@ -1064,15 +1182,19 @@ impl QueueSet {
                     idle: g.is_idle(),
                 });
             }
-            let rid = g.dispatch_sans_queue(we, flow_distinguisher, fs_name);
+            let rid = g.dispatch_sans_queue(we, flow_distinguisher, fs_name, info);
             let notify = g.requests[&rid].notify.clone();
             return Ok(RequestHandle::new(qs, rid, notify));
         }
 
         // Step 1: shuffle shard, reject or enqueue.
-        let Some(rid) =
-            g.shuffle_shard_and_reject_or_enqueue(we, hash_value, flow_distinguisher, fs_name)
-        else {
+        let Some(rid) = g.shuffle_shard_and_reject_or_enqueue(
+            we,
+            hash_value,
+            flow_distinguisher,
+            fs_name,
+            info,
+        ) else {
             g.tot_requests_rejected += 1;
             return Err(Rejected {
                 reason: RejectReason::QueueFull,

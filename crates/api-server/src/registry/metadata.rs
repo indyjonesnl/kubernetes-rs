@@ -669,6 +669,16 @@ impl HasMetadata for kubernetes_rs_common::resources::Lease {
     }
 }
 
+impl HasMetadata for kubernetes_rs_common::resources::LeaseCandidate {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
 impl HasMetadata for kubernetes_rs_common::resources::RuntimeClass {
     fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
         &self.metadata

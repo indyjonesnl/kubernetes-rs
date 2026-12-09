@@ -80,6 +80,7 @@ mod validation_ingressclass;
 mod validation_ipaddress;
 mod validation_job;
 mod validation_lease;
+mod validation_leasecandidate;
 mod validation_limitrange;
 mod validation_metav1;
 mod validation_mutating_admission_policy;

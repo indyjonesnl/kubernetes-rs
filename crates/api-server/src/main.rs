@@ -623,41 +623,41 @@ async fn install_audit_from_flags(
     Ok(buffered)
 }
 
-/// Flush the buffered audit backends when the process is told to stop.
+/// Flush the buffered audit backends once the requests in flight have drained.
 ///
-/// Upstream runs each backend with the server's stop channel and calls
-/// `Shutdown` once it closes (pkg/server/config.go `AuditBackend.Run` post-start
-/// hook, plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
-/// sent and in-flight deliveries awaited before the process exits. This
-/// server has no graceful-shutdown path, so SIGTERM/SIGINT flush the backends
-/// and then exit; a second signal exits at once.
-fn spawn_audit_shutdown(
-    buffered: Vec<std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>>,
+/// Upstream runs each backend with `drainedCh.Signaled()` (genericapiserver.go
+/// `s.AuditBackend.Run(drainedCh.Signaled())`) and calls `Shutdown` once it
+/// closes (plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
+/// sent and in-flight deliveries awaited before the process exits.
+async fn flush_audit_backends(
+    buffered: &[std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>],
 ) {
     if buffered.is_empty() {
         return;
     }
+    info!("Shutting down audit backends");
+    for b in buffered {
+        b.shutdown().await;
+    }
+}
+
+/// `SetupSignalContext` (apiserver/pkg/server/signal.go): the first
+/// SIGTERM/SIGINT signals `stop` (starting the graceful termination), a second
+/// one exits the process at once.
+fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        return;
+    };
     tokio::spawn(async move {
-        use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut int)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-        ) else {
-            return;
-        };
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        info!("Shutting down audit backends");
-        let flush = async {
-            for b in &buffered {
-                b.shutdown().await;
-            }
-        };
-        tokio::select! {
-            _ = flush => {}
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-        }
-        std::process::exit(0);
+        info!("Received termination signal, starting graceful shutdown");
+        stop.signal();
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        std::process::exit(1);
     });
 }
 
@@ -901,7 +901,6 @@ async fn main() -> Result<()> {
     }
 
     let audit_buffered = install_audit_from_flags(&args).await?;
-    spawn_audit_shutdown(audit_buffered);
 
     info!(
         "Starting kubernetes-rs API Server {}",
@@ -1252,6 +1251,39 @@ async fn main() -> Result<()> {
         });
     }
 
+    // `RunWithContext`'s [graceful-termination] sequence
+    // (server/genericapiserver.go:525-700), started on SIGTERM/SIGINT.
+    let shutdown_cfg = kubernetes_rs_api_server::lifecycle::ShutdownConfig::from_flags(
+        args.shutdown_delay_duration,
+        args.shutdown_send_retry_after,
+        args.shutdown_watch_termination_grace_period,
+        args.request_timeout,
+    );
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
+    let listener_stopped =
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
+    let lifecycle = kubernetes_rs_api_server::lifecycle::lifecycle();
+    let (stop_http_server, termination) =
+        lifecycle.graceful_termination(&shutdown_cfg, stop.clone(), listener_stopped.clone());
+    let drained = lifecycle.signals.in_flight_requests_drained.clone();
+    let termination = tokio::spawn(async move {
+        termination.await;
+        drained.signaled().await;
+        flush_audit_backends(&audit_buffered).await;
+    });
+    spawn_stop_signal_handler(stop);
+    let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
+    // `stopHTTPServerCtx`: the HTTP server stops listening (and drains
+    // connections for `shutdownTimeout`) when this signal fires.
+    let server_handle = axum_server::Handle::new();
+    {
+        let (handle, stop_http) = (server_handle.clone(), stop_http_server.clone());
+        tokio::spawn(async move {
+            stop_http.signaled().await;
+            handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+        });
+    }
+
     // Start server (with or without TLS)
     if args.tls {
         info!("TLS enabled - starting HTTPS server");
@@ -1324,21 +1356,31 @@ async fn main() -> Result<()> {
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
             tune_http2(&mut builder);
             let listener = tokio::net::TcpListener::bind(addr).await?;
+            // `stopHTTPServerCtx` -> `server.Shutdown(ctx)` with
+            // `shutdownTimeout` (secure_serving.go:233-243): stop accepting,
+            // GOAWAY and drain connections, drop what is left after the timeout.
+            let serve_handle = kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new();
+            {
+                let (handle, stop_http) = (serve_handle.clone(), stop_http_server.clone());
+                tokio::spawn(async move {
+                    stop_http.signaled().await;
+                    handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+                });
+            }
+            // Falls through to the shared epilogue below.
             kubernetes_rs_middleware::secure_serving::serve::accept_loop(
                 listener,
                 app,
                 acceptor,
                 builder,
-                kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new(),
+                serve_handle,
             )
             .await?;
-            return Ok(());
-        }
-
-        if let Some((acceptor, _ca_reload)) = mtls {
+        } else if let Some((acceptor, _ca_reload)) = mtls {
             let mut server = axum_server::bind(addr).acceptor(acceptor);
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         } else {
@@ -1346,16 +1388,37 @@ async fn main() -> Result<()> {
                 axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         }
     } else {
         info!("TLS disabled - starting HTTP server (not recommended for production)");
         info!("API Server listening on {}", args.bind_address);
-        let listener = tokio::net::TcpListener::bind(&args.bind_address).await?;
-        axum::serve(listener, kubernetes_rs_api_server::serve_service(app)).await?;
+        // Served by `axum_server` so the shared handle enforces the
+        // `shutdownTimeout` (secure_serving.go:233-243): `axum::serve`'s
+        // graceful shutdown waits for every connection without a bound.
+        // `TcpListener::bind` accepted a `host:port` name (`localhost:6443`):
+        // keep that by resolving it first, as `axum_server::bind` wants an address.
+        let addr = tokio::net::lookup_host(&args.bind_address)
+            .await?
+            .next()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--bind-address {} resolved to no address",
+                    args.bind_address
+                )
+            })?;
+        axum_server::bind(addr)
+            .handle(server_handle.clone())
+            .serve(kubernetes_rs_api_server::serve_service(app))
+            .await?;
     }
 
+    // The listener is closed and its connections drained: signal
+    // `HTTPServerStoppedListening` and wait for the audit backends to flush.
+    listener_stopped.signal();
+    let _ = termination.await;
     Ok(())
 }
 

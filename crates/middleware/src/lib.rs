@@ -8,6 +8,7 @@ pub mod healthz;
 pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
+pub mod printers_node;
 pub mod printers_pod;
 pub mod ratelimited_waitgroup;
 pub mod request_header;

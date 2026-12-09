@@ -1559,6 +1559,50 @@ impl Kubelet {
         self
     }
 
+    /// Build the image pull manager from the effective config and give it to
+    /// the runtime (`NewKubeGenericRuntimeManager`,
+    /// kuberuntime_manager.go:316-345): the `NoopImagePullManager` (none)
+    /// unless `KubeletEnsureSecretPulledImages` is on. Must be called right
+    /// after construction, before the runtime handle is shared.
+    pub async fn with_image_pull_manager(
+        mut self,
+        config: &crate::config::KubeletConfiguration,
+    ) -> Result<Self> {
+        let policy = config.effective_image_pull_credentials_verification_policy();
+        if policy.is_none() {
+            return Ok(self);
+        }
+        use crate::image_gc::ImageGcRuntime;
+        let images = match crate::image_gc_cri::CriImageGcRuntime::new(self.runtime.cri_client())
+            .list_images()
+            .await
+        {
+            Ok(images) => images,
+            Err(e) => {
+                warn!("failed to list images for the image pull manager: {e}");
+                Vec::new()
+            }
+        };
+        let allowlist = config
+            .preloaded_images_verification_allowlist
+            .clone()
+            .unwrap_or_default();
+        let manager =
+            crate::image_manager::image_pull_manager_core::new_main_kubelet_image_pull_manager(
+                policy.as_deref(),
+                &allowlist,
+                &self.eviction_root_dir,
+                config.max_parallel_image_pulls,
+                config.effective_max_pods(),
+                images,
+            )
+            .map_err(|e| anyhow::anyhow!("failed to create image pull manager: {e}"))?;
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        rt.image_pull_manager = manager.map(|m| m as Arc<_>);
+        Ok(self)
+    }
+
     pub fn with_image_gc_policy(mut self, policy: crate::image_gc::ImageGcPolicy) -> Self {
         self.image_gc_policy = Some(policy);
         self
@@ -1959,7 +2003,16 @@ impl Kubelet {
             match crate::image_gc::ImageGcManager::new(
                 Arc::new(crate::image_gc_cri::CriImageGcRuntime::new(cri.clone())),
                 Arc::new(crate::image_gc_cri::CriStatsProvider::new(cri)),
-                Vec::new(),
+                // `imageGCHooks = append(imageGCHooks, imagePullManager.PruneUnknownRecords)`
+                // (kuberuntime_manager.go:343).
+                self.runtime
+                    .image_pull_manager
+                    .clone()
+                    .into_iter()
+                    .map(|pm| -> crate::image_gc::PostImageGcHook {
+                        Box::new(move |images, until| pm.prune_unknown_records(images, until))
+                    })
+                    .collect(),
                 Arc::new(crate::image_gc_cri::NodeEvents::new(
                     kubernetes_rs_storage::EventRecorder::new(self.storage.clone()),
                     &self.node_name,

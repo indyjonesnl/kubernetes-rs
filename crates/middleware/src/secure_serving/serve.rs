@@ -783,6 +783,7 @@ pub struct ServerHandle {
 /// the server shuts down, or a response carries [`CloseConnection`] (GOAWAY).
 async fn serve_connection(
     tcp: tokio::net::TcpStream,
+    accepted_at: tokio::time::Instant,
     handler: Router,
     acceptor: PeerCertAcceptor,
     builder: Arc<hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>>,
@@ -803,9 +804,29 @@ async fn serve_connection(
     // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
     // destination IP for the certificate resolver during the handshake.
     let handshake = acceptor.accept(tcp, service);
-    let accepted = match local_ip {
-        Some(ip) => super::sni::CONNECTION_LOCAL_IP.scope(ip, handshake).await,
-        None => handshake.await,
+    let handshake = async {
+        match local_ip {
+            Some(ip) => super::sni::CONNECTION_LOCAL_IP.scope(ip, handshake).await,
+            None => handshake.await,
+        }
+    };
+    // `http.Server.Shutdown` closes connections that never left `StateNew`
+    // and `Close` drops the rest: a stalled handshake must not outlive the hard
+    // shutdown, or `accept_loop` waits for it forever and the lifecycle never
+    // reaches the audit flush.
+    // During graceful shutdown `closeIdleConns` (net/http/server.go) treats a
+    // connection still in `StateNew` for more than five seconds as idle and
+    // closes it, so a stalled handshake is reaped 5s after it was accepted
+    // rather than at the hard shutdown.
+    let stale_new_conn = async {
+        handle.wait_state(ShutdownState::Graceful).await;
+        tokio::time::sleep_until(accepted_at + std::time::Duration::from_secs(5)).await;
+    };
+    let accepted = tokio::select! {
+        biased;
+        _ = handle.wait_state(ShutdownState::Shutdown) => return,
+        _ = stale_new_conn => return,
+        accepted = handshake => accepted,
     };
     let Ok((stream, service)) = accepted else {
         return;
@@ -884,13 +905,16 @@ pub async fn accept_loop(
     let mut connections = tokio::task::JoinSet::new();
     let mut temp_delay = Duration::ZERO;
     let result = loop {
-        let tcp = tokio::select! {
+        let (tcp, accepted_at) = tokio::select! {
             biased;
             _ = handle.wait_state(ShutdownState::Graceful) => break Ok(()),
             // Reap finished connection tasks as we go.
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             r = listener.accept() => match r {
-                Ok((tcp, _addr)) => tcp,
+                // `StateNew` is stamped when the connection is accepted
+                // (net/http/server.go `Serve`: `c.setState(.., StateNew, ..)`),
+                // not when its task is first polled.
+                Ok((tcp, _addr)) => (tcp, tokio::time::Instant::now()),
                 Err(e) if is_retried_inside_accept(&e) => continue,
                 Err(e) if is_temporary_accept_error(&e) => {
                     temp_delay = if temp_delay.is_zero() {
@@ -911,6 +935,7 @@ pub async fn accept_loop(
         let guard = handle.track_connection();
         connections.spawn(serve_connection(
             tcp,
+            accepted_at,
             handler.clone(),
             acceptor.clone(),
             builder.clone(),

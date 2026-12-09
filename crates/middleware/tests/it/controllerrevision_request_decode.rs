@@ -56,14 +56,14 @@ fn request_body_with_malformed_unknown_is_an_error() {
         decode_k8s_protobuf_request_body(b"k8s\0\x0a\x05a"),
         Err("unexpected EOF".into())
     );
-    // Illegal wire type 6.
+    // Illegal wire type 6 on an unknown field (field 5), via skipGenerated.
     assert_eq!(
-        decode_k8s_protobuf_request_body(b"k8s\0\x0e"),
+        decode_k8s_protobuf_request_body(b"k8s\0\x2e"),
         Err("proto: illegal wireType 6".into())
     );
-    // Truncated varint.
+    // Truncated varint value of an unknown field.
     assert_eq!(
-        decode_k8s_protobuf_request_body(b"k8s\0\x08\x80"),
+        decode_k8s_protobuf_request_body(b"k8s\0\x28\x80"),
         Err("unexpected EOF".into())
     );
 }
@@ -78,4 +78,167 @@ fn request_body_garbage_inside_a_valid_envelope_is_not_stored_as_empty() {
     body.extend_from_slice(tm);
     body.extend_from_slice(&[0x12, 0x03, 0xff, 0xff, 0xff]);
     assert!(decode_k8s_protobuf_request_body(&body).is_err());
+}
+
+// ---- `runtime.Unknown.Unmarshal` (runtime/generated.pb.go:452) edge cases.
+// Upstream has no hand-written tests for the generated decoder, so each case
+// below is derived from the generated code itself; the expected strings are
+// the ones that code produces.
+
+fn unk(body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut b = b"k8s\0".to_vec();
+    b.extend_from_slice(body);
+    decode_k8s_protobuf_request_body(&b)
+}
+
+#[test]
+fn json_body_with_protobuf_content_type_is_rejected() {
+    // Serializer.Decode: no `k8s\0` prefix -> error; there is no JSON passthrough.
+    let want =
+        "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]";
+    assert_eq!(
+        decode_k8s_protobuf_request_body(b"{\"kind\":\"Pod\"}"),
+        Err(want.into())
+    );
+    assert_eq!(decode_k8s_protobuf_request_body(b"[1]"), Err(want.into()));
+}
+
+#[test]
+fn unknown_known_fields_must_be_length_delimited() {
+    // case 1..4: `wireType != 2` -> "proto: wrong wireType = %d for field %s".
+    for (tag, name) in [
+        (0x08u8, "TypeMeta"),
+        (0x10, "Raw"),
+        (0x18, "ContentEncoding"),
+        (0x20, "ContentType"),
+    ] {
+        assert_eq!(
+            unk(&[tag, 0x01]),
+            Err(format!("proto: wrong wireType = 0 for field {name}"))
+        );
+    }
+    // Same for a fixed32 (wire type 5) Raw.
+    assert_eq!(
+        unk(&[0x15, 0, 0, 0, 0]),
+        Err("proto: wrong wireType = 5 for field Raw".into())
+    );
+}
+
+#[test]
+fn unknown_nested_type_meta_is_validated() {
+    // TypeMeta{field 1 as varint}: TypeMeta.Unmarshal rejects it.
+    assert_eq!(
+        unk(&[0x0a, 0x02, 0x08, 0x01]),
+        Err("proto: wrong wireType = 0 for field APIVersion".into())
+    );
+    // Field 2 (Kind) as varint.
+    assert_eq!(
+        unk(&[0x0a, 0x02, 0x10, 0x01]),
+        Err("proto: wrong wireType = 0 for field Kind".into())
+    );
+    // Nested end group.
+    assert_eq!(
+        unk(&[0x0a, 0x01, 0x0c]),
+        Err("proto: TypeMeta: wiretype end group for non-group".into())
+    );
+}
+
+#[test]
+fn unknown_end_group_and_illegal_tag() {
+    assert_eq!(
+        unk(&[0x2c]),
+        Err("proto: Unknown: wiretype end group for non-group".into())
+    );
+    // Field 0, wire type 2: message prints the whole tag as the wire type.
+    assert_eq!(
+        unk(&[0x02, 0x00]),
+        Err("proto: Unknown: illegal tag 0 (wire type 2)".into())
+    );
+}
+
+#[test]
+fn unknown_fields_are_skipped_including_valid_groups() {
+    // Unknown field 5 as a group: start (0x2b) .. end (0x2c) is skipGenerated-valid.
+    // The body then has no decodable kind, so it fails later, but NOT in the
+    // wire-format walk.
+    let err = unk(&[0x2b, 0x08, 0x01, 0x2c]).unwrap_err();
+    assert!(
+        !err.starts_with("proto:") && err != "unexpected EOF",
+        "valid group must be skipped, got {err:?}"
+    );
+    // Nested groups.
+    let err = unk(&[0x2b, 0x2b, 0x2c, 0x2c]).unwrap_err();
+    assert!(
+        !err.starts_with("proto:") && err != "unexpected EOF",
+        "{err:?}"
+    );
+    // Unterminated group -> io.ErrUnexpectedEOF.
+    assert_eq!(unk(&[0x2b, 0x08, 0x01]), Err("unexpected EOF".into()));
+    // End group inside skip with depth 0 is caught before skip (non-group).
+    assert_eq!(
+        unk(&[0x2b, 0x2c, 0x2c]),
+        Err("proto: Unknown: wiretype end group for non-group".into())
+    );
+}
+
+#[test]
+fn unknown_varint_overflow_matches_generated_code() {
+    let ten = |last: u8| {
+        let mut v = vec![0x28u8]; // field 5 varint
+        v.extend_from_slice(&[0xff; 9]);
+        v.push(last);
+        v
+    };
+    // The tenth byte is not range-checked by the generated decoder: 0x7f is
+    // accepted (high bits shifted out), the field is then skipped.
+    let err = unk(&ten(0x7f)).unwrap_err();
+    assert!(
+        !err.starts_with("proto:") && err != "unexpected EOF",
+        "{err:?}"
+    );
+    // An eleventh continuation byte overflows (`shift >= 64`).
+    let mut v = vec![0x28u8];
+    v.extend_from_slice(&[0xff; 10]);
+    v.push(0x01);
+    assert_eq!(unk(&v), Err("proto: integer overflow".into()));
+    // Same in the tag varint.
+    let mut v = vec![0xffu8; 10];
+    v.push(0x01);
+    assert_eq!(unk(&v), Err("proto: integer overflow".into()));
+}
+
+#[test]
+fn unknown_negative_and_oversized_lengths() {
+    // Length varint = 2^63 -> negative `int` -> ErrInvalidLengthGenerated
+    // (Raw, field 2).
+    let mut v = vec![0x12u8];
+    v.extend_from_slice(&[0x80; 9]);
+    v.push(0x01);
+    assert_eq!(
+        unk(&v),
+        Err("proto: negative length found during unmarshaling".into())
+    );
+    // Length beyond the buffer -> io.ErrUnexpectedEOF.
+    assert_eq!(unk(&[0x12, 0x05, 0x01]), Err("unexpected EOF".into()));
+    // Fixed64 / fixed32 unknown fields running past the end.
+    assert_eq!(unk(&[0x29, 0x01]), Err("unexpected EOF".into()));
+    assert_eq!(unk(&[0x2d, 0x01]), Err("unexpected EOF".into()));
+}
+
+#[test]
+fn undecodable_body_reports_the_underlying_decode_error() {
+    // Valid Unknown, kind not in the scheme: unmarshalToObject's
+    // notRegisteredErr text, not a generic message.
+    let tm = b"\x0a\x02v1\x12\x0aNoSuchKind";
+    let mut body = vec![0x0a, tm.len() as u8];
+    body.extend_from_slice(tm);
+    body.extend_from_slice(&[0x12, 0x03, 0xff, 0xff, 0xff]);
+    let err = unk(&body).unwrap_err();
+    assert!(
+        err.contains("no kind \"NoSuchKind\" is registered for version \"v1\""),
+        "{err}"
+    );
+    // Missing kind: runtime.NewMissingKindErr.
+    let err = unk(&[0x0a, 0x04, 0x0a, 0x02, b'v', b'1']).unwrap_err();
+    assert!(err.starts_with("Object 'Kind' is missing in '"), "{err}");
 }

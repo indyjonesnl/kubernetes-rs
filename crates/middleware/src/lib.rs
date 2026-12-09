@@ -2689,52 +2689,189 @@ fn looks_like_k8s_resource_json(val: &serde_json::Value) -> bool {
 const K8S_PROTOBUF_PREFIX_ERR: &str =
     "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]";
 
-/// The wire-level walk of the generated `runtime.Unknown.Unmarshal`
-/// (`apimachinery/pkg/runtime/generated.pb.go`): every field is read by its
-/// wire type, anything truncated is "unexpected EOF" and an unknown wire type
-/// is "proto: illegal wireType N". Field values are not interpreted.
-fn validate_unknown_wire_format(mut data: &[u8]) -> Result<(), String> {
-    fn varint(data: &mut &[u8]) -> Result<u64, String> {
-        let mut v: u64 = 0;
-        for shift in (0..64).step_by(7) {
-            let (&b, rest) = data.split_first().ok_or("unexpected EOF")?;
-            *data = rest;
-            v |= u64::from(b & 0x7f) << shift;
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
+const ERR_EOF: &str = "unexpected EOF";
+const ERR_INT_OVERFLOW: &str = "proto: integer overflow";
+const ERR_INVALID_LENGTH: &str = "proto: negative length found during unmarshaling";
+const ERR_END_OF_GROUP: &str = "proto: unexpected end of group";
+
+/// The varint loop every generated `Unmarshal` inlines
+/// (`runtime/generated.pb.go`, e.g. `Unknown.Unmarshal`): at most ten bytes
+/// (`shift >= 64` is `ErrIntOverflowGenerated`), a truncated one is
+/// `io.ErrUnexpectedEOF`. The tenth byte is NOT range-checked: its high bits
+/// are shifted out, exactly as the generated code does.
+fn go_varint(data: &[u8], idx: &mut usize) -> Result<u64, String> {
+    let mut v: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        if shift >= 64 {
+            return Err(ERR_INT_OVERFLOW.to_string());
         }
-        Err("proto: integer overflow".to_string())
+        let Some(&b) = data.get(*idx) else {
+            return Err(ERR_EOF.to_string());
+        };
+        *idx += 1;
+        v |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Ok(v);
+        }
+        shift += 7;
     }
-    while !data.is_empty() {
-        let tag = varint(&mut data)?;
-        let (field, wire) = (tag >> 3, tag & 7);
-        if field == 0 {
-            return Err(format!(
-                "proto: Unknown: illegal tag {field} (wire type {wire})"
-            ));
-        }
-        match wire {
+}
+
+/// `skipGenerated` (`runtime/generated.pb.go:633`), with Go's signed `int`
+/// arithmetic: returns the byte length of the field (or group) at the start of
+/// `data`. Fixed-width fields are not bounds-checked here; the caller does.
+fn go_skip(data: &[u8]) -> Result<i64, String> {
+    let l = data.len() as i64;
+    let mut idx: i64 = 0;
+    let mut depth = 0;
+    while idx < l {
+        let mut pos = idx as usize;
+        let wire = go_varint(data, &mut pos)?;
+        idx = pos as i64;
+        match wire & 7 {
             0 => {
-                varint(&mut data)?;
-            }
-            1 | 5 => {
-                let n = if wire == 1 { 8 } else { 4 };
-                if data.len() < n {
-                    return Err("unexpected EOF".to_string());
+                let mut pos = idx as usize;
+                let mut shift = 0u32;
+                loop {
+                    if shift >= 64 {
+                        return Err(ERR_INT_OVERFLOW.to_string());
+                    }
+                    let Some(&b) = data.get(pos) else {
+                        return Err(ERR_EOF.to_string());
+                    };
+                    pos += 1;
+                    if b < 0x80 {
+                        break;
+                    }
+                    shift += 7;
                 }
-                data = &data[n..];
+                idx = pos as i64;
             }
+            1 => idx = idx.wrapping_add(8),
             2 => {
-                let len = usize::try_from(varint(&mut data)?)
-                    .map_err(|_| "proto: negative length found during unmarshaling".to_string())?;
-                if len > data.len() {
-                    return Err("unexpected EOF".to_string());
+                let mut pos = idx as usize;
+                let mut length: i64 = 0;
+                let mut shift = 0u32;
+                loop {
+                    if shift >= 64 {
+                        return Err(ERR_INT_OVERFLOW.to_string());
+                    }
+                    let Some(&b) = data.get(pos) else {
+                        return Err(ERR_EOF.to_string());
+                    };
+                    pos += 1;
+                    length |= i64::from(b & 0x7f) << shift;
+                    if b < 0x80 {
+                        break;
+                    }
+                    shift += 7;
                 }
-                data = &data[len..];
+                idx = pos as i64;
+                if length < 0 {
+                    return Err(ERR_INVALID_LENGTH.to_string());
+                }
+                idx = idx.wrapping_add(length);
             }
+            3 => depth += 1,
+            4 => {
+                if depth == 0 {
+                    return Err(ERR_END_OF_GROUP.to_string());
+                }
+                depth -= 1;
+            }
+            5 => idx = idx.wrapping_add(4),
             w => return Err(format!("proto: illegal wireType {w}")),
         }
+        if idx < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        if depth == 0 {
+            return Ok(idx);
+        }
+    }
+    Err(ERR_EOF.to_string())
+}
+
+/// One generated message: its name and its length-delimited fields as
+/// `(number, Go field name, nested message)`.
+struct GoMessage {
+    name: &'static str,
+    fields: &'static [(i32, &'static str, Option<&'static GoMessage>)],
+}
+
+/// `runtime.TypeMeta.Unmarshal` (`runtime/generated.pb.go:338`).
+static GO_TYPE_META: GoMessage = GoMessage {
+    name: "TypeMeta",
+    fields: &[(1, "APIVersion", None), (2, "Kind", None)],
+};
+
+/// `runtime.Unknown.Unmarshal` (`runtime/generated.pb.go:452`).
+static GO_UNKNOWN: GoMessage = GoMessage {
+    name: "Unknown",
+    fields: &[
+        (1, "TypeMeta", Some(&GO_TYPE_META)),
+        (2, "Raw", None),
+        (3, "ContentEncoding", None),
+        (4, "ContentType", None),
+    ],
+};
+
+/// Port of the generated `Unmarshal` loop for `msg`: wire type 4 is rejected
+/// first, then a non-positive field number, then each known field must be wire
+/// type 2 (nested messages recurse), and any other field is skipped with
+/// [`go_skip`] (which accepts well-formed groups). Values are not interpreted.
+fn go_unmarshal(msg: &GoMessage, data: &[u8]) -> Result<(), String> {
+    let l = data.len();
+    let mut idx = 0usize;
+    while idx < l {
+        let pre = idx;
+        let wire = go_varint(data, &mut idx)?;
+        let field = (wire >> 3) as i32;
+        let wire_type = (wire & 7) as i32;
+        if wire_type == 4 {
+            return Err(format!(
+                "proto: {}: wiretype end group for non-group",
+                msg.name
+            ));
+        }
+        if field <= 0 {
+            return Err(format!(
+                "proto: {}: illegal tag {field} (wire type {wire})",
+                msg.name
+            ));
+        }
+        let Some(&(_, fname, nested)) = msg.fields.iter().find(|f| f.0 == field) else {
+            let skippy = go_skip(&data[pre..])?;
+            if skippy < 0 || (pre as i64).wrapping_add(skippy) < 0 {
+                return Err(ERR_INVALID_LENGTH.to_string());
+            }
+            if pre as i64 + skippy > l as i64 {
+                return Err(ERR_EOF.to_string());
+            }
+            idx = pre + skippy as usize;
+            continue;
+        };
+        if wire_type != 2 {
+            return Err(format!(
+                "proto: wrong wireType = {wire_type} for field {fname}"
+            ));
+        }
+        let len = go_varint(data, &mut idx)? as i64;
+        if len < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        let post = (idx as i64).wrapping_add(len);
+        if post < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        if post > l as i64 {
+            return Err(ERR_EOF.to_string());
+        }
+        if let Some(n) = nested {
+            go_unmarshal(n, &data[idx..post as usize])?;
+        }
+        idx = post as usize;
     }
     Ok(())
 }
@@ -2756,20 +2893,19 @@ fn validate_unknown_wire_format(mut data: &[u8]) -> Result<(), String> {
 /// 4. an error. There is no brace-scan or TypeMeta-only `{}` fallback: a body
 ///    that cannot be decoded is rejected rather than stored as an empty object.
 ///
-/// DEVIATIONS: (a) a body that is already JSON (`{`/`[`) is still passed
-/// through despite the protobuf Content-Type, as before; upstream rejects it.
-/// (b) upstream's missing `kind`/`apiVersion` errors are not raised here: the
-/// handlers default them from the request scope (`copyKindDefaults` with the
-/// scope's GVK), which the later decoders do. (c) The final decode failure
-/// message is not upstream's, because the per-kind generated `Unmarshal`
-/// errors are not reproduced by the schema decoder yet.
+/// A body that is already JSON (`{`/`[`) is rejected like any other body
+/// without the `k8s\0` prefix: `Serializer.Decode` has no JSON passthrough.
+///
+/// DEVIATIONS: (a) upstream's missing `kind`/`apiVersion` errors are only
+/// raised when no later decoder can handle the body: the handlers default them
+/// from the request scope (`copyKindDefaults` with the scope's GVK), which the
+/// later decoders do. (b) The per-kind generated
+/// `Unmarshal` errors are not reproduced by the schema decoder (it is lenient
+/// about field wire types); what it does report (missing kind/apiVersion,
+/// unregistered kind, as `unmarshalToObject` does) is propagated verbatim.
 pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, String> {
     if body_bytes.is_empty() {
         return Err("empty data".to_string());
-    }
-    if body_bytes.starts_with(b"{") || body_bytes.starts_with(b"[") {
-        // Already JSON despite protobuf Content-Type (deviation (a)).
-        return Ok(body_bytes.to_vec());
     }
     if !body_bytes.starts_with(b"k8s\0") {
         return Err(K8S_PROTOBUF_PREFIX_ERR.to_string());
@@ -2777,7 +2913,7 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
     if body_bytes.len() == 4 {
         return Err("empty body".to_string());
     }
-    validate_unknown_wire_format(&body_bytes[4..])?;
+    go_unmarshal(&GO_UNKNOWN, &body_bytes[4..])?;
 
     // K8s protobuf envelope — extract the JSON from the `raw` field.
     if let Some(json) = extract_json_from_k8s_protobuf(body_bytes) {
@@ -2787,16 +2923,22 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
     // The generic proto schema-based decoder handles ALL standard K8s types
     // (Deployment, Pod, Service, etc.) from the field number -> name mappings
     // of the K8s .proto definitions.
-    if let Some(json_bytes) = PROTO_REGISTRY.decode_k8s_resource(body_bytes) {
-        if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-            info!(
-                "Decoded K8s protobuf via schema registry ({} bytes)",
-                json_bytes.len()
-            );
-            return Ok(json_bytes);
+    // `unmarshalToObject` returns the decoding error as-is; keep the schema
+    // decoder's so the 400 carries it if the CRD decoder cannot help either.
+    let schema_err = match PROTO_REGISTRY.try_decode_k8s_resource(body_bytes) {
+        Ok(json_bytes) => {
+            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+                info!(
+                    "Decoded K8s protobuf via schema registry ({} bytes)",
+                    json_bytes.len()
+                );
+                return Ok(json_bytes);
+            }
+            warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
+            "schema-decoded protobuf produced invalid JSON".to_string()
         }
-        warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
-    }
+        Err(e) => e,
+    };
     // Unknown kind (or invalid schema output) — try the CRD decoder.
     if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
         if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
@@ -2805,7 +2947,7 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
         }
         warn!("Decoded protobuf produced invalid JSON");
     }
-    Err("unable to decode the protobuf request body".to_string())
+    Err(schema_err)
 }
 
 /// Extract TypeMeta (apiVersion, kind) from a K8s protobuf envelope.

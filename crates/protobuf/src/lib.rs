@@ -8925,8 +8925,20 @@ impl ProtoRegistry {
     /// Decode a full K8s protobuf-encoded resource (with k8s\0 prefix) to JSON.
     /// Returns (apiVersion, kind, json_bytes) on success.
     pub fn decode_k8s_resource(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.try_decode_k8s_resource(data).ok()
+    }
+
+    /// Like [`Self::decode_k8s_resource`] but reports why decoding failed, with
+    /// the messages upstream's `Serializer.Decode` / `unmarshalToObject`
+    /// (`apimachinery/pkg/runtime/serializer/protobuf/protobuf.go`) produce:
+    /// `runtime.NewMissingKindErr` / `NewMissingVersionErr` (`runtime/error.go`),
+    /// and `notRegisteredErr` from `runtime.UseOrCreateObject`.
+    pub fn try_decode_k8s_resource(&self, data: &[u8]) -> Result<Vec<u8>, String> {
         if data.len() < 5 || &data[0..4] != b"k8s\0" {
-            return None;
+            return Err(
+                "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]"
+                    .to_string(),
+            );
         }
         let envelope = &data[4..];
 
@@ -8937,13 +8949,13 @@ impl ProtoRegistry {
 
         let mut pos = 0;
         while pos < envelope.len() {
-            let (tag, new_pos) = read_varint(envelope, pos)?;
+            let (tag, new_pos) = read_varint_err(envelope, pos)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
 
             if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) = read_varint(envelope, pos)?;
+                let (len, new_pos) = read_varint_err(envelope, pos)?;
                 pos = new_pos;
                 let len = len as usize;
                 if len_exceeds(pos, len, envelope.len()) {
@@ -8957,12 +8969,12 @@ impl ProtoRegistry {
                         // TypeMeta
                         let mut tp = 0;
                         while tp < field_data.len() {
-                            let (t, ntp) = read_varint(field_data, tp)?;
+                            let (t, ntp) = read_varint_err(field_data, tp)?;
                             tp = ntp;
                             let fnum = (t >> 3) as u32;
                             let wt = (t & 0x07) as u8;
                             if wt == WIRE_LENGTH_DELIMITED {
-                                let (slen, ntp) = read_varint(field_data, tp)?;
+                                let (slen, ntp) = read_varint_err(field_data, tp)?;
                                 tp = ntp;
                                 let slen = slen as usize;
                                 if !len_exceeds(tp, slen, field_data.len()) {
@@ -8976,7 +8988,7 @@ impl ProtoRegistry {
                                 }
                                 tp = tp.saturating_add(slen);
                             } else if wt == WIRE_VARINT {
-                                let (_, ntp) = read_varint(field_data, tp)?;
+                                let (_, ntp) = read_varint_err(field_data, tp)?;
                                 tp = ntp;
                             } else {
                                 break;
@@ -8992,7 +9004,7 @@ impl ProtoRegistry {
                     _ => {}
                 }
             } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) = read_varint(envelope, pos)?;
+                let (_, new_pos) = read_varint_err(envelope, pos)?;
                 pos = new_pos;
             } else if wire_type == WIRE_64BIT {
                 pos += 8;
@@ -9003,8 +9015,13 @@ impl ProtoRegistry {
             }
         }
 
-        if api_version.is_empty() || kind.is_empty() {
-            return None;
+        // `Serializer.Decode`: `unk.TypeMeta` is formatted with `%#v`.
+        let type_meta = format!("runtime.TypeMeta{{APIVersion:{api_version:?}, Kind:{kind:?}}}");
+        if kind.is_empty() {
+            return Err(format!("Object 'Kind' is missing in '{type_meta}'"));
+        }
+        if api_version.is_empty() {
+            return Err(format!("Object 'apiVersion' is missing in '{type_meta}'"));
         }
 
         // An all-zero object marshals to an empty payload and prost drops the
@@ -9014,7 +9031,7 @@ impl ProtoRegistry {
 
         // Check if raw is already JSON
         if !raw.is_empty() && (raw[0] == b'{' || raw[0] == b'[') {
-            return Some(raw.to_vec());
+            return Ok(raw.to_vec());
         }
 
         // Look up the schema. Prefer a group-qualified key
@@ -9045,13 +9062,17 @@ impl ProtoRegistry {
                 other => other,
             };
 
-            serde_json::to_vec(&result).ok()
+            serde_json::to_vec(&result).map_err(|e| e.to_string())
         } else {
             warn!(
                 "No schema found for kind '{}', cannot decode protobuf",
                 kind
             );
-            None
+            // `notRegisteredErr.Error()` (`runtime/error.go:68`); the apiserver
+            // scheme is named by its callsite, `legacyscheme/scheme.go:30`.
+            Err(format!(
+                "no kind \"{kind}\" is registered for version \"{api_version}\" in scheme \"pkg/api/legacyscheme/scheme.go:30\""
+            ))
         }
     }
 }
@@ -9064,6 +9085,11 @@ impl ProtoRegistry {
 /// `io.ErrUnexpectedEOF`, e.g. k8s.io/api/core/v1/generated.pb.go).
 fn len_exceeds(pos: usize, len: usize, total: usize) -> bool {
     pos.checked_add(len).is_none_or(|end| end > total)
+}
+
+/// [`read_varint`] with the generated decoder's error for a truncated varint.
+fn read_varint_err(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
+    read_varint(data, pos).ok_or_else(|| "unexpected EOF".to_string())
 }
 
 /// Read a varint from data starting at pos. Returns (value, new_pos).

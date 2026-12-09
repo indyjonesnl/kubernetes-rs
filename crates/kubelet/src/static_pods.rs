@@ -7,6 +7,7 @@
 
 use anyhow::{bail, Context, Result};
 use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::types::Phase;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -346,16 +347,21 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
         .filter(|p| !(is_mirror_pod(p) || static_names.contains(&p.metadata.name)))
         .cloned()
         .collect();
-    // The file-sourced pod carries no status of its own. Upstream seeds
-    // `generateAPIPodStatus` from the status manager, which is keyed by the
-    // static pod's UID translated to its mirror (`GetPodStatus`,
-    // pkg/kubelet/status/status_manager.go:418-423; `oldPodStatus`,
-    // pkg/kubelet/kubelet_pods.go:1903-1905), and only falls back to
-    // `pod.Status` when there is none. The translation exists only for a
-    // mirror that `IsMirrorPodOf` accepts (pkg/kubelet/pod/pod_manager.go:306),
-    // so a stale mirror of an older manifest never supplies status. The stored
-    // mirror is that record here (#5403); one being deleted is skipped, as
-    // `tryReconcileMirrorPods` replaces it (kubelet.go:3333).
+    // The file-sourced pod carries no status of its own, so after a restart
+    // every sync saw a Pending pod and never reported containers that were
+    // already running (#5403). Upstream's status manager takes the stored
+    // mirror's status as the previous status when it has none cached
+    // (`updateStatusInternal`, pkg/kubelet/status/status_manager.go:781-800),
+    // and `generateAPIPodStatus` starts from the previous status
+    // (pkg/kubelet/kubelet_pods.go:1903-1905), falling back to `pod.Status`
+    // only when there is none. The mirror must be one `IsMirrorPodOf` accepts
+    // (pkg/kubelet/pod/pod_manager.go:306); a mirror being deleted is skipped,
+    // as `tryReconcileMirrorPods` replaces it (kubelet.go:3333).
+    //
+    // A terminal phase is not inherited: upstream never assigns one to a
+    // static pod (`getPhase`, kubelet_pods.go:1841, and status_manager.go:784,
+    // TODO(#116484)), so the phase is recomputed from the runtime. The reason
+    // and message belong to that phase and go with it.
     for mut pod in static_pods {
         let seeded = storage_pods
             .iter()
@@ -365,8 +371,13 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
                     && is_mirror_pod_of(m, &pod)
             })
             .find_map(|m| m.status.clone());
-        if seeded.is_some() {
-            pod.status = seeded;
+        if let Some(mut status) = seeded {
+            if matches!(status.phase, Some(Phase::Succeeded | Phase::Failed)) {
+                status.phase = None;
+                status.reason = None;
+                status.message = None;
+            }
+            pod.status = Some(status);
         }
         merged.push(pod);
     }

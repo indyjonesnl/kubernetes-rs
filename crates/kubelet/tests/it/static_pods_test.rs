@@ -378,15 +378,37 @@ fn merge_ignores_mirror_with_deletion_timestamp() {
     assert_eq!(merged_phase(mirror, file_pod), None);
 }
 
-/// The matching incarnation keeps even a terminal status.
+/// A terminal phase is not inherited (upstream never assigns one to a static
+/// pod: kubelet_pods.go:1841, status_manager.go:784, TODO(#116484)): a
+/// restartPolicy=Always static pod whose mirror says Failed must be seen as
+/// not terminal so the sync restarts its containers. The rest of the mirror's
+/// status is kept as the previous status.
 #[test]
-fn merge_keeps_terminal_status_of_the_matching_mirror() {
+fn merge_does_not_inherit_a_terminal_phase_from_the_mirror() {
     use kubernetes_rs_common::types::Phase;
     let file_pod = static_pod("sch", ":v1");
-    assert_eq!(
-        merged_phase(mirror_with_phase(&file_pod, Phase::Succeeded), file_pod),
-        Some(Phase::Succeeded)
-    );
+    // restartPolicy unset means Always.
+    assert_eq!(file_pod.spec.as_ref().unwrap().restart_policy, None);
+    let mut mirror = mirror_with_phase(&file_pod, Phase::Failed);
+    {
+        let st = mirror.status.as_mut().unwrap();
+        st.reason = Some("Evicted".into());
+        st.message = Some("gone".into());
+        st.pod_ip = Some("10.0.0.7".into());
+    }
+    let merged = merge_node_pods(&[mirror], vec![file_pod], "node-1");
+    let st = merged
+        .iter()
+        .find(|p| p.metadata.name == "sch-node-1")
+        .unwrap()
+        .status
+        .as_ref()
+        .unwrap();
+    assert_eq!(st.phase, None);
+    assert_eq!(st.reason, None);
+    assert_eq!(st.message, None);
+    assert_eq!(st.pod_ip.as_deref(), Some("10.0.0.7"));
+    assert!(!kubernetes_rs_kubelet::kubelet::terminal_phase_requires_termination(&merged[0]));
 }
 
 /// The mirror's status wins over a status carried by the manifest; the

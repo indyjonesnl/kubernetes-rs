@@ -1755,6 +1755,31 @@ impl CriContainerRuntime {
                 container.name
             )
         })?;
+        // `getImageUser` + `verifyRunAsNonRoot` (`generateContainerConfig`,
+        // kuberuntime_container.go:350-358), then the image-user fallback for
+        // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here
+        // are `ErrCreateContainerConfig`, like the rest of the config build.
+        let image = cri
+            .image_status(&container.image, false)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
+        let (image_uid, image_username) = translate::image_user(image.as_ref());
+        translate::verify_run_as_non_root(pod, container, image_uid, &image_username).map_err(
+            |msg| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {msg}",
+                    container.name
+                )
+            },
+        )?;
+        if let Some(sc) = cfg.linux.as_mut().and_then(|l| l.security_context.as_mut()) {
+            translate::apply_image_user(sc, image_uid, &image_username);
+        }
         self.inject_service_env(&mut cfg);
         self.inject_service_links(pod, &mut cfg).await;
 

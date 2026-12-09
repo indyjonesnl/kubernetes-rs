@@ -94,6 +94,7 @@ fn cri_applied_resources(cri: &v1::ContainerStatus) -> (Option<i64>, Option<i64>
 fn container_status_resources(
     allocated: &Container,
     cri: &v1::ContainerStatus,
+    runtime_name: &str,
     old: Option<&ContainerStatus>,
 ) -> Option<ResourceRequirements> {
     let allocated_resources = allocated.resources.as_ref()?;
@@ -117,7 +118,7 @@ fn container_status_resources(
                     running: Some(ContainerStateRunning { .. }),
                     ..
                 })
-            ) && o.container_id.as_deref() == Some(cri.id.as_str())
+            ) && o.container_id == kube_container_id(runtime_name, &cri.id)
         })
         .and_then(|o| o.resources.as_ref());
 
@@ -314,7 +315,7 @@ fn non_empty(s: String) -> Option<String> {
 }
 
 /// Map the CRI runtime state into a kubernetes-rs [`ContainerState`].
-fn map_state(cri: &v1::ContainerStatus) -> ContainerState {
+fn map_state(cri: &v1::ContainerStatus, runtime_name: &str) -> ContainerState {
     match v1::ContainerState::try_from(cri.state).unwrap_or(v1::ContainerState::ContainerUnknown) {
         v1::ContainerState::ContainerCreated => ContainerState {
             waiting: Some(ContainerStateWaiting {
@@ -337,7 +338,7 @@ fn map_state(cri: &v1::ContainerStatus) -> ContainerState {
                 message: empty_to_none(&cri.message),
                 started_at: nanos_to_rfc3339(cri.started_at),
                 finished_at: nanos_to_rfc3339(cri.finished_at),
-                container_id: empty_to_none(&cri.id),
+                container_id: kube_container_id(runtime_name, &cri.id),
             }),
             ..Default::default()
         },
@@ -351,6 +352,20 @@ fn map_state(cri: &v1::ContainerStatus) -> ContainerState {
     }
 }
 
+/// `ContainerID.String()` (pkg/kubelet/container/runtime.go:262): the
+/// `<type>://<id>` form reported in `status.containerStatuses[].containerID`.
+/// `type` is the runtime name from the CRI `Version` RPC
+/// (`kubeGenericRuntimeManager.runtimeName`, kuberuntime_manager.go:303), set by
+/// `toKubeContainerStatus` (kuberuntime_container.go:719). An empty CRI id
+/// stays unset.
+pub fn kube_container_id(runtime_name: &str, cri_id: &str) -> Option<String> {
+    if cri_id.is_empty() {
+        None
+    } else {
+        Some(format!("{runtime_name}://{cri_id}"))
+    }
+}
+
 /// Translate a CRI [`ContainerStatus`](v1::ContainerStatus) into a kubernetes-rs
 /// one. `ready`/`started` reflect the runtime RUNNING state only; the kubelet
 /// applies probe results afterwards.
@@ -361,6 +376,7 @@ fn map_state(cri: &v1::ContainerStatus) -> ContainerState {
 /// `convertToAPIContainerStatuses` does (pkg/kubelet/kubelet_pods.go:2600-2605).
 pub fn map_container_status(
     cri: &v1::ContainerStatus,
+    runtime_name: &str,
     allocated: Option<&Container>,
     old: Option<&ContainerStatus>,
 ) -> ContainerStatus {
@@ -376,11 +392,11 @@ pub fn map_container_status(
         name,
         ready: running,
         restart_count,
-        state: Some(map_state(cri)),
+        state: Some(map_state(cri, runtime_name)),
         last_state: None,
         image: cri.image.as_ref().map(|i| i.image.clone()),
         image_id: empty_to_none(&cri.image_ref),
-        container_id: empty_to_none(&cri.id),
+        container_id: kube_container_id(runtime_name, &cri.id),
         started: Some(running),
         // `status.AllocatedResources = allocatedContainer.Resources.Requests`
         // (kubelet_pods.go:2604).
@@ -388,7 +404,7 @@ pub fn map_container_status(
             .and_then(|c| c.resources.as_ref())
             .and_then(|r| r.requests.clone()),
         allocated_resources_status: None,
-        resources: allocated.and_then(|c| container_status_resources(c, cri, old)),
+        resources: allocated.and_then(|c| container_status_resources(c, cri, runtime_name, old)),
         user: None,
         volume_mounts: None,
         stop_signal: None,

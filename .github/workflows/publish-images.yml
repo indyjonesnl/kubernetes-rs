@@ -30,9 +30,10 @@ name: Publish images
 # the Rust compile from ballooning to hours.
 #
 # Consumers:
-#   * node-conformance.yml + the per-target conformance-*.yml nightlies pull :main.
-#   * All consumers auto-fall back to a local compose build when the pull
-#     fails (ci/actions/bring-up-cluster / run-node-conformance.sh).
+#   * node-conformance.yml, the per-target conformance-*.yml and the vanilla-swap
+#     workflows pull sha-<github.sha> (ci/actions/bring-up-cluster /
+#     run-node-conformance.sh). A failed pull is a hard error: there is no
+#     fallback to a local build or to another tag.
 #
 # Intentionally NO paths filter: every main sha must get an image so the
 # immutable sha-tag history is complete and any past main build is runnable
@@ -109,16 +110,24 @@ jobs:
           set -euo pipefail
           start=$(date +%s)
           ref="${IMAGE_PREFIX}/binaries:sha-${GITHUB_SHA}-${{ matrix.arch }}"
-          docker buildx build \
-            -f services.Dockerfile --target binaries \
-            --platform "linux/${{ matrix.arch }}" \
-            --build-arg USE_SCCACHE=0 \
-            --build-arg "KUBERNETES_RS_GIT_SHA=${GITHUB_SHA}" \
-            --cache-from "type=gha,scope=binaries-${{ matrix.arch }}" \
-            --cache-to "type=gha,mode=max,scope=binaries-${{ matrix.arch }}" \
-            --tag "$ref" --push \
-            --metadata-file /tmp/binaries-meta.json .
-          digest=$(jq -er '."containerimage.digest"' /tmp/binaries-meta.json)
+          # sha-<sha>-<arch> tags are WRITE-ONCE: never move a published tag. If
+          # it already exists (re-run, or a dispatch for an already-published
+          # commit) reuse its digest instead of rebuilding and overwriting.
+          if existing=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2>/dev/null) && [ -n "$existing" ]; then
+            echo "::notice::$ref already published ($existing); reusing it, not rebuilding or overwriting"
+            digest=$existing
+          else
+            docker buildx build \
+              -f services.Dockerfile --target binaries \
+              --platform "linux/${{ matrix.arch }}" \
+              --build-arg USE_SCCACHE=0 \
+              --build-arg "KUBERNETES_RS_GIT_SHA=${GITHUB_SHA}" \
+              --cache-from "type=gha,scope=binaries-${{ matrix.arch }}" \
+              --cache-to "type=gha,mode=max,scope=binaries-${{ matrix.arch }}" \
+              --tag "$ref" --push \
+              --metadata-file /tmp/binaries-meta.json .
+            digest=$(jq -er '."containerimage.digest"' /tmp/binaries-meta.json)
+          fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           {
             echo "### binaries (${{ matrix.arch }})"
@@ -218,6 +227,13 @@ jobs:
             # after tests pass for this commit (see `promote`).
             tags=(-t "${repo}:${sha_tag}")
 
+            # sha-<sha> is WRITE-ONCE (the authoritative identity): if it already
+            # exists, never overwrite it; the existing digest stays the artifact.
+            if existing=$(docker buildx imagetools inspect "${repo}:${sha_tag}" --format '{{.Manifest.Digest}}' 2>/dev/null) && [ -n "$existing" ]; then
+              echo "::notice::${repo}:${sha_tag} already exists (${existing}); leaving it untouched"
+              continue
+            fi
+
             echo "== ${repo}: amd64=${amd} arm64=${arm} =="
             docker buildx imagetools create "${tags[@]}" \
               "${repo}@${amd}" \
@@ -256,12 +272,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          missing=0
           for i in $(seq 1 110); do
             row=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml \
                     --commit "$GITHUB_SHA" --event push --json status,conclusion,url \
                     --jq '.[0] // empty | [.status, .conclusion, .url] | @tsv')
             status=$(cut -f1 <<<"$row"); conclusion=$(cut -f2 <<<"$row")
             echo "[$i] test.yml: status=${status:-none} conclusion=${conclusion:-none}"
+            # No push-triggered test.yml run for this commit (skip-ci, a dispatch
+            # of this workflow for an older commit, a future path filter): fail
+            # early instead of polling for the full timeout. A run that merely
+            # has not been created yet gets a 10-minute grace period.
+            if [ -z "$status" ]; then
+              missing=$((missing + 1))
+              if [ "$missing" -ge 10 ]; then
+                echo "::error::no push-triggered test.yml run exists for $GITHUB_SHA; :main is NOT moved (sha-$GITHUB_SHA images remain published)."
+                exit 1
+              fi
+            fi
             if [ "$status" = completed ]; then
               if [ "$conclusion" = success ]; then exit 0; fi
               echo "::error::test.yml did not succeed for $GITHUB_SHA ($conclusion): $(cut -f3 <<<"$row"). :main is NOT moved; sha-$GITHUB_SHA images remain published."
@@ -273,8 +301,18 @@ jobs:
           exit 1
 
       - name: Move :main to the sha tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Never move the alias backwards: if main advanced while this run was
+          # publishing/waiting, a newer commit owns :main (its own promote job
+          # moves it once that commit's tests pass).
+          head=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main is now $head, not $GITHUB_SHA; leaving :main to the newer commit's promote job"
+            exit 0
+          fi
           for svc in rhino api-server scheduler controller-manager containerd kubelet kube-proxy; do
             repo="${IMAGE_PREFIX}/${svc}"
             docker buildx imagetools create -t "${repo}:main" "${repo}:sha-${GITHUB_SHA}"

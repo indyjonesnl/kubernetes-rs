@@ -45,8 +45,13 @@ can use it.
    `docker compose build` without the override still compiles locally.
 3. `merge` stitches the two architectures into `sha-<full-sha>` manifests. That tag is the
    **authoritative identity**. Every image has `org.opencontainers.image.revision=<full-sha>`.
+   `sha-` tags (and `binaries:sha-<sha>-<arch>`) are **write-once**: if one already exists,
+   the workflow reuses/keeps it and never overwrites it, so a re-run or a dispatch for an
+   already-published commit cannot change the artifact.
 4. `promote` moves the convenience alias `:main` only after `test.yml` succeeded on the same
-   commit. Nothing in CI uses `:main` to identify the code under test.
+   commit, and only while that commit is still the head of `main` (a stale run never moves
+   `:main` backwards; it fails early if no push-triggered test run exists). Nothing in CI
+   uses `:main` to identify the code under test.
 
 **Consumers** (`conformance-*`, `vanilla-swap-*`, `node-conformance`, via
 `ci/actions/bring-up-cluster`) default to `sha-<github.sha>`, verify the revision label of

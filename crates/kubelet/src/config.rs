@@ -498,12 +498,12 @@ pub struct KubeletConfiguration {
     /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
     /// `AlwaysVerify`. Defaults to `NeverVerifyPreloadedImages` when the gate is
     /// on (v1beta1/defaults.go:317-321).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
     pub image_pull_credentials_verification_policy: Option<String>,
 
     /// `preloadedImagesVerificationAllowlist` (types.go:176): images exempted
     /// from credential reverification under `NeverVerifyAllowlistedImages`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
     pub preloaded_images_verification_allowlist: Option<Vec<String>>,
 
     /// `failSwapOn` (v1beta1/types.go:645): fail to start if swap is enabled on

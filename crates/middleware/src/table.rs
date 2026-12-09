@@ -169,9 +169,16 @@ pub fn kinded_table(
     if let Some(columns) = printer_columns(kind) {
         table.column_definitions = columns;
     } else {
+        // `defaultTableConvertor` (apiserver registry/rest/table.go:76-93).
         table = table
-            .add_column("NAME", "string", "name", "Name of the resource", 0)
-            .add_column("AGE", "string", "", "Age of the resource", 0);
+            .add_column("Name", "string", "name", OBJECT_META_NAME_DOC, 0)
+            .add_column(
+                "Created At",
+                "date",
+                "",
+                OBJECT_META_CREATION_TIMESTAMP_DOC,
+                0,
+            );
     }
 
     for obj in objects {
@@ -182,15 +189,31 @@ pub fn kinded_table(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            vec![
-                serde_json::Value::String(name),
-                serde_json::Value::String(json_age(&obj)),
-            ]
+            let created = obj
+                .pointer("/metadata/creationTimestamp")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            vec![serde_json::Value::String(name), created]
         });
         table = table.add_row(cells, Some(obj));
     }
 
     table.with_metadata(resource_version, None, None)
+}
+
+/// Table for a list of typed resources of `kind`: serializes each item and
+/// renders it through [`kinded_table`], so the columns are upstream's printer
+/// for that kind (or the default convertor's when upstream has none).
+pub fn typed_table<T: Serialize>(
+    kind: &str,
+    items: Vec<T>,
+    resource_version: Option<String>,
+) -> Table {
+    let objects = items
+        .iter()
+        .map(|i| serde_json::to_value(i).unwrap_or(serde_json::Value::Null))
+        .collect();
+    kinded_table(kind, objects, resource_version)
 }
 
 /// Helper function to create a table for generic resources with just NAME and AGE
@@ -565,7 +588,10 @@ pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
                 0,
             ),
         ],
-        _ => return None,
+        "Event" => crate::printers_core::event_columns(),
+        // Everything else upstream's `AddHandlers` registers lives in
+        // `printers_core`; kinds with no printer return `None`.
+        other => return crate::printers_core::columns(other),
     };
     Some(cols)
 }
@@ -847,7 +873,8 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
                 Value::String(annotations),
             ]
         }
-        _ => return None,
+        "Event" => crate::printers_core::event_cells(obj),
+        other => return crate::printers_core::cells(other, obj, &name, &age),
     };
     Some(cells)
 }

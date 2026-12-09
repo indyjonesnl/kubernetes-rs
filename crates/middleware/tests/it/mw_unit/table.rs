@@ -181,8 +181,8 @@ mod tests {
 
     #[test]
     fn unknown_kind_has_no_printer() {
-        assert!(printer_columns("ConfigMap").is_none());
-        assert!(printer_row_cells("ConfigMap", &json!({})).is_none());
+        assert!(printer_columns("ClusterRole").is_none());
+        assert!(printer_row_cells("ClusterRole", &json!({})).is_none());
     }
 
     #[test]

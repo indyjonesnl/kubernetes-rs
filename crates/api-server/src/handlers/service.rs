@@ -382,10 +382,10 @@ pub async fn list(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
+        let table = crate::handlers::table::typed_table(
+            "Service",
             services,
             Some(resource_version.to_string()),
-            "Service",
         );
         return Ok(crate::audit::json_response(table).into_response());
     }
@@ -481,10 +481,10 @@ pub async fn list_all_services(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
+        let table = crate::handlers::table::typed_table(
+            "Service",
             services,
             Some(resource_version.to_string()),
-            "Service",
         );
         return Ok(crate::audit::json_response(table).into_response());
     }

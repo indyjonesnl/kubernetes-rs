@@ -39,4 +39,4 @@ jobs:
       # shell step. Do NOT try to map it here: a `${{ }}` expression cannot
       # produce an empty string via `A && '' || B` -- '' is falsy, so `||`
       # wins and the sentinel leaks through unmapped (#1760).
-      image-tag: ${{ github.event.inputs.image-tag || 'main' }}
+      image-tag: ${{ github.event.inputs.image-tag || format('sha-{0}', github.sha) }}

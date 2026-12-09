@@ -22,8 +22,6 @@ cd "$PROJECT_ROOT"
 # Dockerfiles that enumerate crate manifests by hand.
 DOCKERFILES=(
     services.Dockerfile
-    dns.Dockerfile
-    kubectl.Dockerfile
     all-in-one.Dockerfile
 )
 

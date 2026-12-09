@@ -33,5 +33,5 @@ jobs:
     uses: ./.github/workflows/vanilla-swap-module.yml
     with:
       module: api-server
-      image-tag: ${{ github.event.inputs.image-tag || 'main' }}
+      image-tag: ${{ github.event.inputs.image-tag || format('sha-{0}', github.sha) }}
       k8s-version: ${{ github.event.inputs.k8s-version || 'v1.35' }}

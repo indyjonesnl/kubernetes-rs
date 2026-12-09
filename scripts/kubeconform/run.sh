@@ -35,6 +35,11 @@ trap cleanup EXIT
 
 echo "::group::start $IMAGE"
 docker pull -q "$IMAGE"
+# Identity of what is under test: the schema source is whatever this tag points
+# to right now (:musl is a moving alias by design here: the point of this job is
+# "latest published image"), so log the exact digest and source commit.
+echo "image=$IMAGE digest=$(docker image inspect "$IMAGE" -f '{{ index .RepoDigests 0 }}')" \
+  "revision=$(docker image inspect "$IMAGE" -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
 docker run -d --name "$NAME" -p "127.0.0.1:$PORT:6443" "$IMAGE" \
   --skip-auth --disable-proxy --disable-dns --bind-address 0.0.0.0:6443 >/dev/null
 for _ in $(seq 1 60); do

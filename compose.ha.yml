@@ -139,6 +139,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
@@ -172,6 +177,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
@@ -205,6 +215,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"

@@ -121,6 +121,9 @@ async fn lease_candidate_watch_validates_list_options() {
     let bad = [
         "watch=true&sendInitialEvents=true&resourceVersion=0",
         "watch=true&resourceVersion=1&resourceVersionMatch=Exact",
+        // Non-canonical watch spellings are still a watch upstream.
+        "watch=&resourceVersion=1&resourceVersionMatch=Exact",
+        "watch=garbage&resourceVersion=1&resourceVersionMatch=Exact",
     ];
     let bases = [
         LCS.to_string(),
@@ -131,10 +134,28 @@ async fn lease_candidate_watch_validates_list_options() {
     for base in &bases {
         for q in bad {
             let (s, body) = api.get(&format!("{base}?{q}")).await;
-            assert!(
-                s == StatusCode::BAD_REQUEST || s == StatusCode::UNPROCESSABLE_ENTITY,
-                "{base}?{q} -> {s} {body}"
-            );
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{base}?{q} -> {body}");
         }
+    }
+}
+
+/// watch=0 / watch=false / watch=FALSE is a LIST: list validation applies
+/// (Exact with a resourceVersion is valid, sendInitialEvents is forbidden).
+#[tokio::test]
+#[serial_test::serial]
+async fn lease_candidate_watch_false_spellings_are_validated_as_a_list() {
+    let _gate = with_feature(Feature::CoordinatedLeaderElection, true);
+    let api = TestApiServer::new();
+    for w in ["0", "false", "FALSE"] {
+        let (s, body) = api
+            .get(&format!(
+                "{LCS}?watch={w}&resourceVersion=1&resourceVersionMatch=Exact"
+            ))
+            .await;
+        assert_ne!(s, StatusCode::UNPROCESSABLE_ENTITY, "watch={w}: {body}");
+        let (s, body) = api
+            .get(&format!("{LCS}?watch={w}&sendInitialEvents=true"))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "watch={w}: {body}");
     }
 }

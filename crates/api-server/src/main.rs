@@ -10,8 +10,8 @@ mod upstream_flags;
 // than recompiling them as a second copy of the crate.
 use kubernetes_rs_api_server::{
     admission, audit, bootstrap, flow_control, flow_control_filter, flow_control_stats_poller,
-    max_in_flight_filter, post_start_hooks, prometheus_client, registry, request_timeout, router,
-    state, zpages,
+    lifecycle, max_in_flight_filter, post_start_hooks, prometheus_client, registry,
+    request_timeout, router, state, zpages,
 };
 
 use anyhow::{Context, Result};
@@ -1207,6 +1207,14 @@ async fn main() -> Result<()> {
 
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
+    // `Config.ShutdownSendRetryAfter` / `ShutdownWatchTerminationGracePeriod`
+    // gate the retry-after / watch-termination filters in
+    // `DefaultBuildHandlerChain` (config.go:1072-1082); set before the chain
+    // is built.
+    lifecycle::configure(
+        args.shutdown_send_retry_after,
+        std::time::Duration::from_nanos(args.shutdown_watch_termination_grace_period.max(0) as u64),
+    );
     let app = router::build_router(state, console_path.as_deref());
     // server/config.go:1075:
     //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`

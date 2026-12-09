@@ -47,22 +47,26 @@ for pr in "$@"; do
     failing="${failing:+$failing, }commit-status:$cs_state"
   fi
 
-  # Latest review record: the last comment by the trusted account that carries a
-  # `<!-- pr-review:v1 ... -->` marker of ANY shape. That record is authoritative:
-  # it is then validated strictly. A malformed or unknown-verdict record
-  # invalidates the review state; it never falls back to an older valid record.
-  # Only the trusted account counts (the repository is public).
-  raw="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
-    --jq ".[] | select(.user.login == \"$trusted\") | .body" \
-    | grep -Eo '<!-- pr-review:v1 [^>]*-->' | tail -n 1 || true)"
+  # Latest review record: the last COMMENT by the trusted account that contains
+  # the literal prefix `<!-- pr-review:v1`, selected by that prefix alone (no
+  # structural parsing, so a malformed marker cannot be skipped) with comment
+  # boundaries preserved (one JSON string per comment). That comment is
+  # authoritative; its first line must then be exactly the strict marker that
+  # pr-review-comment.sh writes. Anything else is an INVALID record: it never
+  # falls back to an older valid one. Only the trusted account counts (the
+  # repository is public, anyone can comment).
+  last="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
+    --jq ".[] | select(.user.login == \"$trusted\") | select(.body | contains(\"<!-- pr-review:v1\")) | .body | @json" \
+    | tail -n 1 || true)"
   marker="" r_head="" r_verdict="" invalid=""
-  if [ -n "$raw" ]; then
-    if printf '%s' "$raw" | grep -Eq '^<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->$'; then
-      marker="$raw"
+  if [ -n "$last" ]; then
+    first_line="$(jq -r . <<<"$last" | head -n 1 | tr -d '\r')"
+    if printf '%s' "$first_line" | grep -Eq '^<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->$'; then
+      marker="$first_line"
       r_head="$(sed -n 's/.* head=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$marker")"
       r_verdict="$(sed -n 's/.* verdict=\(MERGEABLE\|NOT_MERGEABLE\) .*/\1/p' <<<"$marker")"
     else
-      invalid="$raw"
+      invalid="$first_line"
     fi
   fi
 

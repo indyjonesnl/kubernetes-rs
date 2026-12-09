@@ -59,10 +59,32 @@ static SCOPE_KINDS: std::sync::LazyLock<ScopeKinds> = std::sync::LazyLock::new(|
         .collect()
 });
 
-/// The kind the request's `RequestScope` serves, if it is a built-in
-/// resource request.
-pub fn request_scope_gvk(info: &Attributes) -> Option<kubernetes_rs_protobuf::DefaultGvk> {
+/// The `gvk` default the request's handler passes to `Serializer.Decode`, if it
+/// is a built-in resource request.
+///
+/// - DELETE and DELETE-collection decode `DeleteOptions` with
+///   `scope.MetaGroupVersion.WithKind("DeleteOptions")` (`handlers/delete.go:103`
+///   and `:280`; `MetaGroupVersion` is `metav1.SchemeGroupVersion`,
+///   `meta.k8s.io/v1`, `installer.go:683`).
+/// - POST (`create.go:116`) and PUT (`update.go:104`) use `scope.Kind`.
+/// - PATCH takes no default: its body is a patch document, not a decoded
+///   object (`patch.go`).
+pub fn request_scope_gvk(
+    method: &axum::http::Method,
+    info: &Attributes,
+) -> Option<kubernetes_rs_protobuf::DefaultGvk> {
+    use axum::http::Method;
     if !info.is_resource_request {
+        return None;
+    }
+    if *method == Method::DELETE {
+        return Some(kubernetes_rs_protobuf::DefaultGvk {
+            group: "meta.k8s.io".to_string(),
+            version: "v1".to_string(),
+            kind: "DeleteOptions".to_string(),
+        });
+    }
+    if !matches!(*method, Method::POST | Method::PUT) {
         return None;
     }
     let key = (
@@ -83,16 +105,16 @@ pub fn request_scope_gvk(info: &Attributes) -> Option<kubernetes_rs_protobuf::De
 /// Axum layer: hand the request scope's kind to
 /// [`kubernetes_rs_middleware::normalize_content_type_middleware`], which
 /// decodes the protobuf body with it as `Serializer.Decode`'s default `gvk`
-/// (`handlers/create.go:127`, `update.go`, `patch.go`). Mount it directly
+/// (`handlers/create.go:127`, `update.go:115`, `delete.go:103`). Mount it directly
 /// outside that middleware.
 pub async fn request_scope_gvk_middleware(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::Method;
-    if matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH) {
+    if matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE) {
         let info = request_info(req.method(), req.uri().path(), req.uri().query());
-        if let Some(gvk) = request_scope_gvk(&info) {
+        if let Some(gvk) = request_scope_gvk(req.method(), &info) {
             req.extensions_mut()
                 .insert(kubernetes_rs_middleware::RequestScopeGvk(gvk));
         }

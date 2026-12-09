@@ -416,3 +416,210 @@ fn known_field_malformed_encodings_are_rejected() {
     // The well-formed body still decodes.
     assert!(pod_with(&pod_raw()).is_ok());
 }
+
+// ---- DELETE bodies default to meta.k8s.io/v1 DeleteOptions
+// (handlers/delete.go:103 single, :280 collection).
+
+#[test]
+fn delete_options_with_empty_type_meta_decode_with_the_delete_default() {
+    let scope = DefaultGvk {
+        group: "meta.k8s.io".into(),
+        version: "v1".into(),
+        kind: "DeleteOptions".into(),
+    };
+    // DeleteOptions{gracePeriodSeconds: 7} (field 1, varint).
+    let raw = [0x08, 0x07];
+    let body = envelope("", "", &raw, &[]);
+    assert!(decode_k8s_protobuf_request_body(&body).is_err());
+    let json = decode_k8s_protobuf_request_body_with_default(&body, Some(&scope)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(v["kind"], "DeleteOptions");
+    assert_eq!(v["apiVersion"], "meta.k8s.io/v1");
+    assert_eq!(v["gracePeriodSeconds"], 7);
+}
+
+// ---- the special messages that bypass the schema decoder: IntOrString,
+// Quantity, Time/MicroTime (Timestamp) and RawExtension.
+
+fn ld(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![tag];
+    let mut n = body.len();
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            v.push(b);
+            break;
+        }
+        v.push(b | 0x80);
+    }
+    v.extend_from_slice(body);
+    v
+}
+
+/// Service{spec: {ports: [{targetPort: <ios>}]}}.
+fn service_with_target_port(ios: &[u8]) -> Result<Vec<u8>, String> {
+    let port = ld(0x22, ios);
+    let spec = ld(0x0a, &port);
+    let raw = ld(0x12, &spec);
+    decode_k8s_protobuf_request_body(&envelope("v1", "Service", &raw, &[]))
+}
+
+/// Deployment{spec: {strategy: {rollingUpdate: {maxUnavailable: <ios>}}}}.
+fn deployment_with_max_unavailable(ios: &[u8]) -> Result<Vec<u8>, String> {
+    let ru = ld(0x0a, ios);
+    let strategy = ld(0x12, &ru);
+    let spec = ld(0x22, &strategy);
+    let raw = ld(0x12, &spec);
+    decode_k8s_protobuf_request_body(&envelope("apps/v1", "Deployment", &raw, &[]))
+}
+
+/// Pod{spec: {containers: [{resources: {limits: {"cpu": <quantity>}}}]}}.
+fn pod_with_cpu_limit(quantity: &[u8]) -> Result<Vec<u8>, String> {
+    let mut entry = ld(0x0a, b"cpu");
+    entry.extend(ld(0x12, quantity));
+    let resources = ld(0x0a, &entry);
+    let container = ld(0x42, &resources);
+    let spec = ld(0x12, &container);
+    let raw = ld(0x12, &spec);
+    pod_with(&raw)
+}
+
+/// Pod{metadata: {creationTimestamp: <timestamp>}}.
+fn pod_with_creation_timestamp(ts: &[u8]) -> Result<Vec<u8>, String> {
+    let meta = ld(0x42, ts);
+    pod_with(&ld(0x0a, &meta))
+}
+
+fn ten_byte_overflow(tag: u8) -> Vec<u8> {
+    let mut v = vec![tag];
+    v.extend_from_slice(&[0xff; 10]);
+    v.push(0x01);
+    v
+}
+
+#[test]
+fn malformed_int_or_string_is_rejected_in_service_and_deployment() {
+    // field 1 (Type, varint) as length-delimited.
+    let wrong = [0x0a, 0x00];
+    for r in [
+        service_with_target_port(&wrong),
+        deployment_with_max_unavailable(&wrong),
+    ] {
+        assert_eq!(r, Err("proto: wrong wireType = 2 for field Type".into()));
+    }
+    // IntVal as fixed32, StrVal as varint.
+    assert_eq!(
+        service_with_target_port(&[0x15, 0, 0, 0, 0]),
+        Err("proto: wrong wireType = 5 for field IntVal".into())
+    );
+    assert_eq!(
+        deployment_with_max_unavailable(&[0x18, 0x01]),
+        Err("proto: wrong wireType = 0 for field StrVal".into())
+    );
+    // Truncated varint, overflow, bad length, illegal tag, end group.
+    assert_eq!(
+        service_with_target_port(&[0x10, 0x80]),
+        Err("unexpected EOF".into())
+    );
+    assert_eq!(
+        service_with_target_port(&ten_byte_overflow(0x10)),
+        Err("proto: integer overflow".into())
+    );
+    assert_eq!(
+        service_with_target_port(&[0x1a, 0x05, b'a']),
+        Err("unexpected EOF".into())
+    );
+    assert_eq!(
+        service_with_target_port(&[0x00, 0x00]),
+        Err("proto: IntOrString: illegal tag 0 (wire type 0)".into())
+    );
+    assert_eq!(
+        service_with_target_port(&[0x0c]),
+        Err("proto: IntOrString: wiretype end group for non-group".into())
+    );
+    // A well-formed one still decodes.
+    let ok = service_with_target_port(&[0x08, 0x01, 0x1a, 0x02, b'h', b'i']).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+    assert_eq!(v["spec"]["ports"][0]["targetPort"], "hi");
+}
+
+#[test]
+fn malformed_quantity_is_rejected_inside_a_pod() {
+    // The string field (1) as varint.
+    assert_eq!(
+        pod_with_cpu_limit(&[0x08, 0x01]),
+        Err("proto: wrong wireType = 0 for field String_".into())
+    );
+    // Truncated varint of an unknown field, then overflow, then bad length.
+    assert_eq!(
+        pod_with_cpu_limit(&[0x10, 0x80]),
+        Err("unexpected EOF".into())
+    );
+    assert_eq!(
+        pod_with_cpu_limit(&ten_byte_overflow(0x10)),
+        Err("proto: integer overflow".into())
+    );
+    assert_eq!(
+        pod_with_cpu_limit(&[0x0a, 0x05, b'1']),
+        Err("unexpected EOF".into())
+    );
+    assert_eq!(
+        pod_with_cpu_limit(&[0x00]),
+        Err("proto: Quantity: illegal tag 0 (wire type 0)".into())
+    );
+    let ok = pod_with_cpu_limit(&[0x0a, 0x04, b'1', b'0', b'0', b'm']).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+    assert_eq!(
+        v["spec"]["containers"][0]["resources"]["limits"]["cpu"],
+        "100m"
+    );
+}
+
+#[test]
+fn malformed_time_is_rejected_inside_a_pod() {
+    // Seconds (1) as length-delimited, Nanos (2) as fixed64.
+    assert_eq!(
+        pod_with_creation_timestamp(&[0x0a, 0x00]),
+        Err("proto: wrong wireType = 2 for field Seconds".into())
+    );
+    assert_eq!(
+        pod_with_creation_timestamp(&[0x11, 0, 0, 0, 0, 0, 0, 0, 0]),
+        Err("proto: wrong wireType = 1 for field Nanos".into())
+    );
+    assert_eq!(
+        pod_with_creation_timestamp(&[0x08, 0x80]),
+        Err("unexpected EOF".into())
+    );
+    assert_eq!(
+        pod_with_creation_timestamp(&ten_byte_overflow(0x08)),
+        Err("proto: integer overflow".into())
+    );
+    assert_eq!(
+        pod_with_creation_timestamp(&[0x00]),
+        Err("proto: Timestamp: illegal tag 0 (wire type 0)".into())
+    );
+    let ok = pod_with_creation_timestamp(&[0x08, 0x80, 0xa4, 0xfa, 0xd1, 0x06]).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+    assert!(v["metadata"]["creationTimestamp"].is_string());
+}
+
+#[test]
+fn malformed_raw_extension_is_rejected_in_a_controller_revision() {
+    let cr = |data: &[u8]| {
+        let raw = ld(0x12, data);
+        decode_k8s_protobuf_request_body(&envelope("apps/v1", "ControllerRevision", &raw, &[]))
+    };
+    assert_eq!(
+        cr(&[0x08, 0x01]),
+        Err("proto: wrong wireType = 0 for field Raw".into())
+    );
+    assert_eq!(cr(&[0x0a, 0x09, b'{']), Err("unexpected EOF".into()));
+    assert_eq!(
+        cr(&[0x00]),
+        Err("proto: RawExtension: illegal tag 0 (wire type 0)".into())
+    );
+    let ok = cr(&[0x0a, 0x07, b'{', b'"', b'a', b'"', b':', b'1', b'}']).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
+    assert_eq!(v["data"]["a"], 1);
+}

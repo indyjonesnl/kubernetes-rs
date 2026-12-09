@@ -229,6 +229,57 @@ fn valid_optional_port(port: &str) -> bool {
     }
 }
 
+/// Percent-decode an already validated string (`unescape`'s second loop).
+fn go_unescape_bytes(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            out.push(unhex(b[i + 1]).unwrap_or(0) << 4 | unhex(b[i + 2]).unwrap_or(0));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The `netip.ParseAddr` tail of `net/url.parseHost` (go1.25.9 url.go): the
+/// bracketed contents must parse as an address and `addr.Is4()` is rejected
+/// ("invalid IP-literal"). `ParseAddr` (netip.go) dispatches on the first of
+/// `.` (IPv4), `:` (IPv6) or `%` (missing address); `parseIPv6` splits the zone
+/// at the first `%` and requires it to be non-empty. `Is4()` is false for
+/// 4in6 (`::ffff:1.2.3.4`), which Go therefore accepts.
+fn go_check_ip_literal(addr: &[u8]) -> Result<(), String> {
+    let s = String::from_utf8_lossy(addr);
+    match s.bytes().find(|c| matches!(c, b'.' | b':' | b'%')) {
+        None => Err(format!(
+            "invalid host: ParseAddr({s:?}): unable to parse IP"
+        )),
+        Some(b'%') => Err(format!(
+            "invalid host: ParseAddr({s:?}): missing IPv6 address"
+        )),
+        // parseIPv4 either fails or yields an Is4 address, both rejected
+        Some(b'.') => Err("invalid IP-literal".to_string()),
+        Some(_) => {
+            let (ip, zone) = match s.split_once('%') {
+                Some((ip, z)) => (ip, Some(z)),
+                None => (&*s, None),
+            };
+            if zone == Some("") {
+                return Err(format!(
+                    "invalid host: ParseAddr({s:?}): zone must be a non-empty string"
+                ));
+            }
+            ip.parse::<std::net::Ipv6Addr>()
+                .map(|_| ())
+                .map_err(|e| format!("invalid host: ParseAddr({s:?}): {e}"))
+        }
+    }
+}
+
 /// `net/url.parseHost`: bracketed IPv6 literal with optional port, or
 /// `host[:port]` where the port must be numeric, then host escape checks.
 fn go_parse_host(host: &str) -> Result<(), String> {
@@ -240,13 +291,23 @@ fn go_parse_host(host: &str) -> Result<(), String> {
         if !valid_optional_port(colon_port) {
             return Err(format!("invalid port {colon_port:?} after host"));
         }
-        // parseHost: the zone (`%25...`) is unescaped with encodeZone
-        return match host[..i].find("%25") {
+        // parseHost: host and zone are unescaped separately (the zone with
+        // encodeZone), concatenated, then parsed with netip.ParseAddr.
+        let hostname = &host[1..i];
+        let unescaped = match hostname.find("%25") {
             Some(z) => {
-                go_unescape_check(&host[..z], true).and_then(|_| go_unescape_zone(&host[z..i]))
+                go_unescape_check(&hostname[..z], true)?;
+                go_unescape_zone(&hostname[z..])?;
+                let mut v = go_unescape_bytes(&hostname[..z]);
+                v.extend(go_unescape_bytes(&hostname[z..]));
+                v
             }
-            None => go_unescape_check(&host[..i], true),
+            None => {
+                go_unescape_check(hostname, true)?;
+                go_unescape_bytes(hostname)
+            }
         };
+        return go_check_ip_literal(&unescaped);
     }
     if let Some(i) = host.rfind(':') {
         let colon_port = &host[i..];
@@ -398,6 +459,33 @@ mod tests {
             "dns://[fe80::1%25eth%2F0]:4317", // escaped '/'
             "dns://[fe80::1%25eth%E90]:4317", // escaped non-ASCII byte
             "dns://[fe80::1%25eth%2]:4317",   // truncated escape
+        ] {
+            assert!(!validate_endpoint(bad, "e").is_empty(), "{bad}");
+        }
+    }
+
+    /// `net/url.parseHost` runs `netip.ParseAddr` on the bracketed host and
+    /// rejects only `addr.Is4()` (url.go "invalid IP-literal"). `Is4()` is false
+    /// for 4in6, so go1.25.9 ACCEPTS `[::ffff:192.168.1.1]` (the PR reviewer's
+    /// claim that it is rejected does not match the Go source).
+    #[test]
+    fn ipv6_literal_follows_go_parse_addr() {
+        for ok in [
+            "dns://[fe80::1%25eth0]:4317",
+            "dns://[fe80::1%25eth%200]:4317",
+            "dns://[::1]:4317",
+            "dns://[::ffff:192.168.1.1]:4317",
+        ] {
+            assert!(validate_endpoint(ok, "e").is_empty(), "{ok}");
+        }
+        for bad in [
+            "dns://[not-ipv6%25eth0]:4317",
+            "dns://[192.168.1.1]:4317",
+            "dns://[192.168.1.1%25eth0]:4317",
+            "dns://[fe80::1%25]:4317", // empty zone
+            "dns://[%25eth0]:4317",    // missing address
+            "dns://[]:4317",
+            "dns://[:::1]:4317",
         ] {
             assert!(!validate_endpoint(bad, "e").is_empty(), "{bad}");
         }

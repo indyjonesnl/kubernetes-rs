@@ -337,7 +337,31 @@ mod run_generator {
         assert!(apply_overrides(&pod, "{not json", "merge").is_err());
         // Empty overrides leave the object untouched.
         assert_eq!(apply_overrides(&pod, "", "bogus").unwrap(), pod);
-        // The object must keep a valid apiVersion.
-        assert!(apply_overrides(&pod, r#"{"apiVersion":null}"#, "merge").is_err());
+        // The result must still decode as a registered kind.
+        for bad in [
+            r#"{"apiVersion":null}"#,
+            r#"{"apiVersion":""}"#,
+            r#"{"apiVersion":"not-a-kubernetes-version"}"#,
+            r#"{"kind":null}"#,
+            r#"{"kind":"Nope"}"#,
+            r#"{"spec":{"containers":"x"}}"#,
+        ] {
+            assert!(apply_overrides(&pod, bad, "merge").is_err(), "{bad}");
+        }
+    }
+
+    /// json-patch.v4 `test` compares raw scalar bytes: an escaped spelling of
+    /// the same string is not equal, a byte-identical one is.
+    #[test]
+    fn run_overrides_json_patch_test_uses_raw_bytes() {
+        let pod = generate_pod(&base()).unwrap();
+        let add = r#"{"op":"add","path":"/spec/serviceAccountName","value":"a"}"#;
+        let ok =
+            format!(r#"[{add},{{"op":"test","path":"/spec/serviceAccountName","value":"a"}}]"#);
+        assert!(apply_overrides(&pod, &ok, "json").is_ok());
+        let escaped = format!(
+            r#"[{add},{{"op":"test","path":"/spec/serviceAccountName","value":"\u0061"}}]"#
+        );
+        assert!(apply_overrides(&pod, &escaped, "json").is_err());
     }
 }

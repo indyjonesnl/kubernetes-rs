@@ -493,6 +493,19 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_image_pulls: Option<i32>,
 
+    /// `imagePullCredentialsVerificationPolicy` (kubelet/apis/config/types.go:170,
+    /// KubeletEnsureSecretPulledImages gate): one of `NeverVerify`,
+    /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
+    /// `AlwaysVerify`. Defaults to `NeverVerifyPreloadedImages` when the gate is
+    /// on (v1beta1/defaults.go:317-321).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub image_pull_credentials_verification_policy: Option<String>,
+
+    /// `preloadedImagesVerificationAllowlist` (types.go:176): images exempted
+    /// from credential reverification under `NeverVerifyAllowlistedImages`.
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub preloaded_images_verification_allowlist: Option<Vec<String>>,
+
     /// `failSwapOn` (v1beta1/types.go:645): fail to start if swap is enabled on
     /// the node. Defaults to true (v1beta1/defaults.go:254-255).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -974,6 +987,8 @@ impl Default for KubeletConfiguration {
             pod_pids_limit: None,
             serialize_image_pulls: None,
             max_parallel_image_pulls: None,
+            image_pull_credentials_verification_policy: None,
+            preloaded_images_verification_allowlist: None,
             fail_swap_on: None,
             memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
@@ -1207,6 +1222,28 @@ impl KubeletConfiguration {
                 }
             }
             Err(_) => Self::default_max_container_restart_period(configured),
+        }
+    }
+
+    /// `imagePullCredentialsVerificationPolicy` with the gate-aware default
+    /// applied (v1beta1/defaults.go:317-321): `NeverVerifyPreloadedImages` when
+    /// `KubeletEnsureSecretPulledImages` is enabled and the field is empty;
+    /// otherwise the configured value (`None` when unset).
+    pub fn effective_image_pull_credentials_verification_policy(&self) -> Option<String> {
+        let configured = self
+            .image_pull_credentials_verification_policy
+            .clone()
+            .filter(|s| !s.is_empty());
+        let enabled = match self.local_gates() {
+            Ok(g) => g.enabled_by_name("KubeletEnsureSecretPulledImages"),
+            Err(_) => kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::KubeletEnsureSecretPulledImages,
+            ),
+        };
+        if enabled {
+            Some(configured.unwrap_or_else(|| "NeverVerifyPreloadedImages".to_string()))
+        } else {
+            configured
         }
     }
 
@@ -1614,6 +1651,42 @@ impl KubeletConfiguration {
             && self.max_parallel_image_pulls.is_some_and(|n| n > 1)
         {
             errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
+        }
+
+        // validation.go:294-317 (imagePullCredentialsVerificationPolicy).
+        let policy = self
+            .effective_image_pull_credentials_verification_policy()
+            .unwrap_or_default();
+        let allowlist: &[String] = self
+            .preloaded_images_verification_allowlist
+            .as_deref()
+            .unwrap_or(&[]);
+        if local_gates.enabled_by_name("KubeletEnsureSecretPulledImages") {
+            if crate::image_manager::image_pull_policies::ImagePullCredentialsVerificationPolicy::parse(&policy)
+                .is_err()
+            {
+                errs.push(format!(
+                    "invalid configuration: option {policy:?} specified for imagePullCredentialsVerificationPolicy. Valid options are \"NeverVerify\", \"NeverVerifyPreloadedImages\", \"NeverVerifyAllowlistedImages\" or \"AlwaysVerify\""
+                ));
+            }
+            if !allowlist.is_empty() && policy != "NeverVerifyAllowlistedImages" {
+                errs.push("invalid configuration: can't set `preloadedImagesVerificationAllowlist` if `imagePullCredentialsVertificationPolicy` is not \"NeverVerifyAllowlistedImages\"".to_string());
+            } else if let Err(e) =
+                crate::image_manager::image_pull_policies::validate_allowlist_images_patterns(
+                    allowlist,
+                )
+            {
+                errs.push(format!(
+                    "invalid configuration: invalid image pattern in `preloadedImagesVerificationAllowlist`: {e}"
+                ));
+            }
+        } else {
+            if !policy.is_empty() {
+                errs.push("invalid configuration: `imagePullCredentialsVerificationPolicy` must not be set if KubeletEnsureSecretPulledImages feature gate is not enabled".to_string());
+            }
+            if !allowlist.is_empty() {
+                errs.push("invalid configuration: `preloadedImagesVerificationAllowlist` must not be set if KubeletEnsureSecretPulledImages feature gate is not enabled".to_string());
+            }
         }
 
         // validation.go:157-162 (registerWithTaints).

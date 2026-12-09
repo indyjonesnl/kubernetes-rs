@@ -554,14 +554,70 @@ mod expose_extras {
     }
 
     #[test]
-    fn test_resolve_port_headless_allows_zero_ports() {
+    fn test_resolve_ports_headless_allows_zero_ports() {
         // expose.go:336-352
-        assert_eq!(resolve_port(None, &[], true).unwrap(), None);
-        assert!(resolve_port(None, &[], false)
-            .unwrap_err()
-            .to_string()
-            .contains("couldn't find port"));
-        assert_eq!(resolve_port(Some(8080), &[], true).unwrap(), Some(8080));
-        assert_eq!(resolve_port(None, &[80], false).unwrap(), Some(80));
+        assert_eq!(resolve_ports(None, &[], true).unwrap(), Vec::<i32>::new());
+        assert_eq!(
+            resolve_ports(None, &[], false).unwrap_err().to_string(),
+            "couldn't find port via --port flag or introspection"
+        );
+        assert_eq!(resolve_ports(Some(8080), &[], true).unwrap(), vec![8080]);
+        assert_eq!(resolve_ports(None, &[80], false).unwrap(), vec![80]);
+        // multiple introspected ports are all reused
+        assert_eq!(
+            resolve_ports(None, &[80, 443], false).unwrap(),
+            vec![80, 443]
+        );
+    }
+
+    #[test]
+    fn test_extract_ports_dedupes_and_reads_services() {
+        let pod = json!({"spec": {"containers": [
+            {"ports": [{"containerPort": 80}, {"containerPort": 80, "protocol": "UDP"}]},
+            {"ports": [{"containerPort": 80}]}
+        ]}});
+        assert_eq!(extract_ports(&pod), vec![80]);
+        let svc = json!({"kind": "Service", "spec": {"ports": [
+            {"port": 80, "targetPort": 8080}, {"port": 53, "protocol": "UDP"}]}});
+        assert_eq!(extract_ports(&svc), vec![80, 53]);
+        assert_eq!(extract_protocols(&svc)[&53], vec!["UDP".to_string()]);
+        assert_eq!(extract_protocols(&svc)[&80], vec!["TCP".to_string()]);
+    }
+
+    #[test]
+    fn test_build_service_ports_multi_names_and_protocols() {
+        // expose.go:456-522: port-N names, per-port protocol from the object
+        let pod = json!({"spec": {"containers": [{"ports": [
+            {"containerPort": 80}, {"containerPort": 53, "protocol": "UDP"}]}]}});
+        let ports = extract_ports(&pod);
+        let got = build_service_ports(&ports, "", &extract_protocols(&pod), None);
+        assert_eq!(
+            got,
+            vec![
+                json!({"name": "port-1", "port": 80, "protocol": "TCP", "targetPort": 80}),
+                json!({"name": "port-2", "port": 53, "protocol": "UDP", "targetPort": 53}),
+            ]
+        );
+        // --protocol stomps the object's protocols; --target-port is shared
+        let got = build_service_ports(&ports, "SCTP", &extract_protocols(&pod), Some(9000));
+        assert!(got
+            .iter()
+            .all(|p| p["protocol"] == "SCTP" && p["targetPort"] == 9000));
+        // a single port is unnamed
+        let got = build_service_ports(&[80], "", &BTreeMap::new(), None);
+        assert_eq!(
+            got,
+            vec![json!({"port": 80, "protocol": "TCP", "targetPort": 80})]
+        );
+    }
+
+    #[test]
+    fn test_build_service_ports_same_port_two_protocols() {
+        let mut m = BTreeMap::new();
+        m.insert(53, vec!["TCP".to_string(), "UDP".to_string()]);
+        let got = build_service_ports(&[53], "", &m, None);
+        assert_eq!(got[0]["name"], "port-1-tcp");
+        assert_eq!(got[1]["name"], "port-1-udp");
+        assert_eq!(got[1]["protocol"], "UDP");
     }
 }

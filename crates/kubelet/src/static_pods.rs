@@ -187,6 +187,26 @@ pub fn make_mirror_pod(static_pod: &Pod) -> Pod {
     mirror
 }
 
+/// `IsMirrorPodOf` (pkg/kubelet/pod/pod_manager.go:306-316): same namespace
+/// and name, and the mirror's `config.mirror` hash equals the static pod's
+/// `config.hash`.
+pub fn is_mirror_pod_of(mirror: &Pod, pod: &Pod) -> bool {
+    let ns = |p: &Pod| {
+        p.metadata
+            .namespace
+            .clone()
+            .unwrap_or_else(|| "default".into())
+    };
+    if mirror.metadata.name != pod.metadata.name || ns(mirror) != ns(pod) {
+        return false;
+    }
+    let annotation = |p: &Pod, key: &str| p.metadata.annotations.as_ref()?.get(key).cloned();
+    match annotation(mirror, CONFIG_MIRROR_ANNOTATION) {
+        Some(hash) => Some(hash) == annotation(pod, CONFIG_HASH_ANNOTATION),
+        None => false,
+    }
+}
+
 pub fn is_mirror_pod(pod: &Pod) -> bool {
     pod.metadata
         .annotations
@@ -330,33 +350,23 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
     // `generateAPIPodStatus` from the status manager, which is keyed by the
     // static pod's UID translated to its mirror (`GetPodStatus`,
     // pkg/kubelet/status/status_manager.go:418-423; `oldPodStatus`,
-    // pkg/kubelet/kubelet_pods.go:1903-1905). The stored mirror pod is that
-    // record here, so the static pod starts from the mirror's status;
-    // otherwise every sync sees a Pending pod and a restarted kubelet never
-    // reports its already-running containers (#5403).
-    let mirror_status: HashMap<(&str, &str), &kubernetes_rs_common::resources::PodStatus> =
-        storage_pods
-            .iter()
-            .filter(|p| is_mirror_pod(p))
-            .filter(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name))
-            .filter_map(|p| {
-                let status = p.status.as_ref()?;
-                Some((
-                    (
-                        p.metadata.namespace.as_deref().unwrap_or("default"),
-                        p.metadata.name.as_str(),
-                    ),
-                    status,
-                ))
-            })
-            .collect();
+    // pkg/kubelet/kubelet_pods.go:1903-1905), and only falls back to
+    // `pod.Status` when there is none. The translation exists only for a
+    // mirror that `IsMirrorPodOf` accepts (pkg/kubelet/pod/pod_manager.go:306),
+    // so a stale mirror of an older manifest never supplies status. The stored
+    // mirror is that record here (#5403); one being deleted is skipped, as
+    // `tryReconcileMirrorPods` replaces it (kubelet.go:3333).
     for mut pod in static_pods {
-        if pod.status.is_none() {
-            let key = (
-                pod.metadata.namespace.as_deref().unwrap_or("default"),
-                pod.metadata.name.as_str(),
-            );
-            pod.status = mirror_status.get(&key).map(|s| (*s).clone());
+        let seeded = storage_pods
+            .iter()
+            .filter(|m| {
+                m.metadata.deletion_timestamp.is_none()
+                    && m.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name)
+                    && is_mirror_pod_of(m, &pod)
+            })
+            .find_map(|m| m.status.clone());
+        if seeded.is_some() {
+            pod.status = seeded;
         }
         merged.push(pod);
     }

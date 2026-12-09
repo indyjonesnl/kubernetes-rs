@@ -40,8 +40,11 @@ use kubernetes_rs_storage::Storage;
 /// with resourceVersionMatch=NotOlderThan.
 pub fn validate_list_options(params: &HashMap<String, String>) -> Vec<FieldError> {
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
-    let flag = |v: &str| matches!(v, "true" | "1" | "True" | "TRUE" | "t" | "T");
-    let watch = flag(get("watch"));
+    // `Convert_Slice_string_To_bool` (apimachinery runtime/conversion.go:79-95),
+    // the conversion ListOptions applies to watch and sendInitialEvents: only
+    // "0" and "false" (any case) are false; "" and "garbage" are true.
+    let flag = kubernetes_rs_common::query::k8s_query_bool;
+    let watch = params.get("watch").is_some_and(|v| flag(v));
     let rv = get("resourceVersion");
     let mut matched = get("resourceVersionMatch");
     let mut send_initial = params.get("sendInitialEvents").map(|v| flag(v));
@@ -258,4 +261,51 @@ pub async fn list_resource_version<T: serde::Serialize>(
         );
     }
     crate::handlers::list_collection_resource_version(storage, items).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(q: &[(&str, &str)]) -> Vec<FieldError> {
+        let m: HashMap<String, String> = q
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        validate_list_options(&m)
+    }
+
+    /// Any value but "0"/"false" is a watch, so watch validation applies.
+    #[test]
+    fn watch_is_parsed_like_convert_slice_string_to_bool() {
+        for w in ["", "garbage", "1", "t", "yes", "true"] {
+            assert!(
+                !opts(&[
+                    ("watch", w),
+                    ("resourceVersion", "1"),
+                    ("resourceVersionMatch", "Exact")
+                ])
+                .is_empty(),
+                "watch={w:?} must be validated as a watch"
+            );
+        }
+    }
+
+    /// "0" and "false" (any case) are a list: Exact with a version is valid.
+    #[test]
+    fn watch_false_spellings_are_a_list() {
+        for w in ["0", "false", "FALSE", "False"] {
+            assert!(
+                opts(&[
+                    ("watch", w),
+                    ("resourceVersion", "1"),
+                    ("resourceVersionMatch", "Exact")
+                ])
+                .is_empty(),
+                "watch={w:?} must be validated as a list"
+            );
+        }
+        // List validation: sendInitialEvents is forbidden.
+        assert!(!opts(&[("watch", "FALSE"), ("sendInitialEvents", "true")]).is_empty());
+    }
 }

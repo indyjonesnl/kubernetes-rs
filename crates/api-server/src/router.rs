@@ -2241,6 +2241,31 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         // Coordination v1 API - Leases (namespace-scoped)
         .route(
+            "/apis/coordination.k8s.io/v1beta1/namespaces/:namespace/leasecandidates",
+            get(handlers::leasecandidate::list)
+                .post(handlers::leasecandidate::create)
+                .delete(handlers::leasecandidate::deletecollection_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/namespaces/:namespace/leasecandidates/:name",
+            get(handlers::leasecandidate::get)
+                .put(handlers::leasecandidate::update)
+                .patch(handlers::leasecandidate::patch)
+                .delete(handlers::leasecandidate::delete_leasecandidate),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/leasecandidates",
+            get(handlers::leasecandidate::list_all_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/watch/namespaces/:namespace/leasecandidates",
+            get(handlers::leasecandidate::watch_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/watch/leasecandidates",
+            get(handlers::leasecandidate::watch_all_leasecandidates),
+        )
+        .route(
             "/apis/coordination.k8s.io/v1/namespaces/:namespace/leases",
             get(handlers::lease::list).post(handlers::lease::create).delete(handlers::lease::deletecollection_leases),
         )

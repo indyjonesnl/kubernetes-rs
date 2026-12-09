@@ -117,6 +117,10 @@ jobs:
           prefix-key: "v1-rust"
           shared-key: "checks-clippy"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Never touch ~/.cargo/bin: the persistent ARM64 runner keeps rustup,
+          # nextest and sccache there, and the post-step cleanup deleted them
+          # (every later job: "cargo: command not found").
+          cache-bin: "false"
 
       - name: cargo clippy (hard gate, all targets)
         # `-- -D warnings` converts every clippy lint into a build error
@@ -187,6 +191,10 @@ jobs:
           prefix-key: "v1-rust"
           shared-key: "checks-nextest"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Never touch ~/.cargo/bin: the persistent ARM64 runner keeps rustup,
+          # nextest and sccache there, and the post-step cleanup deleted them
+          # (every later job: "cargo: command not found").
+          cache-bin: "false"
 
       - name: cargo nextest run
         # Runs the whole workspace with the `sqlite` feature ON (a superset of

@@ -260,6 +260,35 @@ struct Args {
     )]
     request_timeout: std::time::Duration,
 
+    /// `--shutdown-delay-duration` (server/options/server_run_options.go:387,
+    /// default 0 from `NewConfig`, config.go:449): the time to keep serving
+    /// normally (with `/readyz` failing) after termination starts. A Go
+    /// duration in nanoseconds; negative values are rejected by
+    /// [`validate_shutdown_options`] as upstream `Validate` does.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_delay_duration: i64,
+
+    /// `--shutdown-send-retry-after` (server_run_options.go:392): keep listening
+    /// until in-flight non-long-running requests drain, rejecting new ones with
+    /// `Retry-After` and `Connection: close`.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    shutdown_send_retry_after: bool,
+
+    /// `--shutdown-watch-termination-grace-period` (server_run_options.go:397):
+    /// the maximum time to wait for active watches to drain during shutdown.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_watch_termination_grace_period: i64,
+
     /// `--max-requests-inflight` (server/config.go:443): the limit on
     /// concurrent read-only requests when APF is off (`WithMaxInFlightLimit`),
     /// and with `--max-mutating-requests-inflight` the server concurrency limit
@@ -632,6 +661,25 @@ fn spawn_audit_shutdown(
     });
 }
 
+/// `ServerRunOptions.Validate` for the shutdown options
+/// (server/options/server_run_options.go:220-226).
+fn validate_shutdown_options(args: &Args) -> Result<()> {
+    let mut errs = Vec::new();
+    if args.shutdown_delay_duration < 0 {
+        errs.push("--shutdown-delay-duration can not be negative value");
+    }
+    if args.shutdown_watch_termination_grace_period < 0 {
+        errs.push(
+            "shutdown-watch-termination-grace-period, if provided, can not be a negative value",
+        );
+    }
+    match errs.as_slice() {
+        [] => Ok(()),
+        [e] => anyhow::bail!("{e}"),
+        many => anyhow::bail!("[{}]", many.join(", ")),
+    }
+}
+
 /// Apply `--emulated-version`, `--min-compatibility-version` and
 /// `--feature-gates`: `ComponentGlobalsRegistry.Set()` then `Validate()`
 /// (cmd/kube-apiserver/app/server.go:84-87; staging/src/k8s.io/component-base/compatibility/registry.go:344-451).
@@ -668,6 +716,7 @@ async fn main() -> Result<()> {
         eprintln!("{msg}");
     }
     args.upstream.validate()?;
+    validate_shutdown_options(&args)?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.
     if let Some(policy) = args.upstream.tls_policy().map_err(|e| anyhow::anyhow!(e))? {
@@ -1317,6 +1366,49 @@ fn tune_http2(
 mod tests {
     use super::*;
     use kubernetes_rs_common::feature_gates::{self, Feature};
+
+    /// Shutdown flags (server_run_options.go:387-399): defaults, parsing and
+    /// `Validate`.
+    #[test]
+    fn shutdown_flags() {
+        let a = |extra: &[&str]| {
+            let mut v = vec!["api-server"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v).unwrap()
+        };
+        let d = a(&[]);
+        assert_eq!(d.shutdown_delay_duration, 0);
+        assert!(!d.shutdown_send_retry_after);
+        assert_eq!(d.shutdown_watch_termination_grace_period, 0);
+        assert!(validate_shutdown_options(&d).is_ok());
+        let s = a(&[
+            "--shutdown-delay-duration=70s",
+            "--shutdown-send-retry-after",
+            "--shutdown-watch-termination-grace-period=1m",
+        ]);
+        assert_eq!(s.shutdown_delay_duration, 70_000_000_000);
+        assert!(s.shutdown_send_retry_after);
+        assert_eq!(s.shutdown_watch_termination_grace_period, 60_000_000_000);
+        assert!(!a(&["--shutdown-send-retry-after=false"]).shutdown_send_retry_after);
+        assert!(a(&["--shutdown-send-retry-after=true"]).shutdown_send_retry_after);
+        // pflag gives a bool NoOptDefVal "true", so `--flag false` leaves
+        // `false` as a positional; the separated form must be rejected.
+        assert!(
+            Args::try_parse_from(["api-server", "--shutdown-send-retry-after", "false"]).is_err()
+        );
+        let e = validate_shutdown_options(&a(&["--shutdown-delay-duration=-1s"])).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--shutdown-delay-duration can not be negative value"
+        );
+        let e = validate_shutdown_options(&a(&[
+            "--shutdown-delay-duration=-1s",
+            "--shutdown-watch-termination-grace-period=-2s",
+        ]))
+        .unwrap_err();
+        assert!(e.to_string().starts_with("[--shutdown-delay-duration"));
+        assert!(Args::try_parse_from(["api-server", "--shutdown-delay-duration=abc"]).is_err());
+    }
 
     /// `--etcd-compaction-interval` (server/options/etcd.go:193): default
     /// `DefaultCompactInterval` (5m), a Go duration, `0` disables.

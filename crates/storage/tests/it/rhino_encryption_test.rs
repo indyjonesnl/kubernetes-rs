@@ -370,3 +370,35 @@ async fn undecodable_plaintext_fails_the_update_instead_of_overwriting() {
         "corrupt object was overwritten"
     );
 }
+
+/// Upstream `getState` (etcd3/store.go:1003-1046) decodes every non-nil kv,
+/// including one with an empty value, and aborts on failure. An empty live value
+/// must fail the update and stay untouched, not look like "no such key".
+#[tokio::test]
+async fn empty_stored_value_fails_the_update_instead_of_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let rs = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    rs.create::<Value>(skey, &secret()).await.unwrap();
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE kine SET value = x'' WHERE name = ? AND deleted = 0")
+        .bind(skey)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(raw_value(&db, skey).await.is_empty());
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(rs);
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert!(
+        raw_value(&db, skey).await.is_empty(),
+        "empty object was overwritten"
+    );
+}

@@ -295,15 +295,20 @@ mod backend {
                 self.inner.get(key, "", 0, 0, false)
             })
             .await?;
+            // `getState` (etcd3/store.go:1003-1046) transforms and decodes every
+            // non-nil kv, an empty value included, and aborts on failure. Rhino's
+            // `get` never returns deleted rows (`include_deleted = false`), so an
+            // empty value here is a live, undecodable object, not a tombstone; only
+            // an absent key (`None`) means "no such key".
             match read {
-                (_, Some(kv)) if !kv.value.is_empty() => {
+                (_, Some(kv)) => {
                     let (out, stale) =
                         self.handle.from_storage(&kv.key, &kv.value).map_err(|e| {
                             BackendError::Internal(format!("failed to decode {}: {e}", kv.key))
                         })?;
                     Ok(Some((out, stale, kv.mod_revision)))
                 }
-                _ => Ok(None),
+                (_, None) => Ok(None),
             }
         }
 

@@ -2,6 +2,9 @@ use anyhow::{Context, Result};
 use std::process::Command;
 use tracing::{debug, error, info, warn};
 
+/// `kubeExternalServicesChain` (pkg/proxy/iptables/proxier.go:59).
+const KUBE_EXTERNAL_SERVICES_CHAIN: &str = "KUBE-EXTERNAL-SERVICES";
+
 /// Directories searched after `$PATH`. Upstream kube-proxy execs bare command
 /// names (`cmdIPTables = "iptables"`, `cmdIPTablesRestore = "iptables-restore"`,
 /// pkg/util/iptables/iptables.go:142-144) and lets the OS resolve them via
@@ -2921,13 +2924,13 @@ impl IptablesManager {
         rules.string()
     }
 
-    /// `KUBE-EXTERNAL-SERVICES` (iptables/proxier.go:59), under this manager's
-    /// chain prefix.
+    /// `kubeExternalServicesChain` = `KUBE-EXTERNAL-SERVICES`
+    /// (pkg/proxy/iptables/proxier.go:59). Always the upstream name, never
+    /// derived from this manager's prefix: `KUBERNETES_RS-EXTERNAL-SERVICES`
+    /// is 31 characters and xtables rejects chain names over 28
+    /// ("Invalid target name ... (28 chars max)").
     fn external_services_chain(&self) -> String {
-        match self.services_chain.strip_suffix("-SERVICES") {
-            Some(prefix) => format!("{prefix}-EXTERNAL-SERVICES"),
-            None => format!("{}-EXTERNAL", self.services_chain),
-        }
+        KUBE_EXTERNAL_SERVICES_CHAIN.to_string()
     }
 
     /// Atomically apply the `filter` rules of [`Self::build_filter_rules`]
@@ -3460,6 +3463,30 @@ fn sibling_binary_name(path: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// xtables `XT_EXTENSION_MAXNAMELEN - 1`: the longest chain/target name.
+    const MAX_CHAIN_NAME_LEN: usize = 28;
+
+    /// Regression: `KUBERNETES_RS-EXTERNAL-SERVICES` (31 chars) made kube-proxy
+    /// exit at startup with "Invalid target name (28 chars max)" (#5383).
+    #[test]
+    fn every_chain_name_fits_the_xtables_limit() {
+        let m = IptablesManager::for_testing(true);
+        for chain in [
+            m.services_chain.clone(),
+            m.nodeports_chain.clone(),
+            m.external_services_chain(),
+            m.hostports_chain.clone(),
+            crate::node_net::MASQ_CHAIN.to_string(),
+        ] {
+            assert!(
+                chain.len() <= MAX_CHAIN_NAME_LEN,
+                "chain {chain} is {} chars (max {MAX_CHAIN_NAME_LEN})",
+                chain.len()
+            );
+        }
+        assert_eq!(m.external_services_chain(), "KUBE-EXTERNAL-SERVICES");
+    }
+
     use super::*;
 
     /// iptables.go:279-288: exit status 4 (resource problem / lock) is not a

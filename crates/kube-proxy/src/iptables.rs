@@ -2830,6 +2830,48 @@ impl IptablesManager {
         }
     }
 
+    /// `RestoreAll` of the `filter` and `nat` tables in ONE `iptables-restore`
+    /// (pkg/proxy/iptables/proxier.go:1478-1505): the filter table first, then
+    /// nat, in a single input. Two separate restores let a nat success followed
+    /// by a filter failure leave a new `KUBE-FW-*` chain without its
+    /// `KUBE-PROXY-FIREWALL` DROP rule, i.e. a `loadBalancerSourceRanges`
+    /// policy that admits traffic it should reject. Each table is still
+    /// committed on its own by iptables-restore, so as upstream this narrows
+    /// the window rather than making the two tables atomic together.
+    pub fn apply_all_rules_atomic(&self, nat_rules: &str, filter_rules: &str) -> Result<()> {
+        debug!(
+            "Applying {} bytes of NAT and {} bytes of filter rules via one iptables-restore",
+            nat_rules.len(),
+            filter_rules.len()
+        );
+        let old_sep_chains = {
+            let mut guard = self.sep_chains.lock().unwrap();
+            std::mem::take(&mut *guard)
+        };
+        if let Err(e) = self.restore_noflush(&combine_restore_input(filter_rules, nat_rules)) {
+            // The old chains are still referenced by the live rules: keep
+            // them for the next successful restore.
+            self.sep_chains.lock().unwrap().extend(old_sep_chains);
+            return Err(e);
+        }
+        self.cleanup_after_nat_restore(&old_sep_chains, nat_rules);
+        Ok(())
+    }
+
+    /// Delete the SEP and service chains the just-restored nat rules no longer
+    /// reference (they are unreferenced only after a successful restore).
+    fn cleanup_after_nat_restore(&self, old_sep_chains: &[String], nat_rules: &str) {
+        for chain in old_sep_chains {
+            let _ = Command::new(&self.iptables_cmd)
+                .args(["-t", "nat", "-F", chain.as_str()])
+                .output();
+            let _ = Command::new(&self.iptables_cmd)
+                .args(["-t", "nat", "-X", chain.as_str()])
+                .output();
+        }
+        self.delete_stale_service_chains(nat_rules);
+    }
+
     /// Atomically apply NAT rules using iptables-restore --noflush.
     /// This replaces our chain rules without any gap.
     pub fn apply_nat_rules_atomic(&self, rules: &str) -> Result<()> {
@@ -2854,16 +2896,7 @@ impl IptablesManager {
 
         // Clean up old SEP chains AFTER successful restore.
         // These chains are no longer referenced by the new rules.
-        for chain in &old_sep_chains {
-            let _ = Command::new(&self.iptables_cmd)
-                .args(["-t", "nat", "-F", chain.as_str()])
-                .output();
-            let _ = Command::new(&self.iptables_cmd)
-                .args(["-t", "nat", "-X", chain.as_str()])
-                .output();
-        }
-
-        self.delete_stale_service_chains(rules);
+        self.cleanup_after_nat_restore(&old_sep_chains, rules);
 
         Ok(())
     }
@@ -3003,6 +3036,15 @@ fn is_not_found_error(stderr: &str) -> bool {
 
 /// `kubeProxyCanaryChain` (pkg/proxy/iptables/proxier.go).
 const KUBE_PROXY_CANARY_CHAIN: &str = "KUBE-PROXY-CANARY";
+
+/// The single `iptables-restore` input of `syncProxyRules`: the `*filter`
+/// block, then the `*nat` block (proxier.go:1478-1487).
+pub(crate) fn combine_restore_input(filter_rules: &str, nat_rules: &str) -> String {
+    let mut out = String::with_capacity(filter_rules.len() + nat_rules.len());
+    out.push_str(filter_rules);
+    out.push_str(nat_rules);
+    out
+}
 
 /// Jumps upstream's `iptablesJumpChains` installs (proxier.go:379-387), as
 /// `(table, source chain, destination chain)`.

@@ -8,6 +8,7 @@ pub mod healthz;
 pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
+pub mod ratelimited_waitgroup;
 pub mod request_header;
 pub mod request_timeout;
 pub mod response;

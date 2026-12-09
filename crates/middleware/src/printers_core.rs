@@ -12,9 +12,8 @@
 //! has. Cells are computed from the serialized object, defensively, so a
 //! partially-populated object still renders.
 //!
-//! Deliberate gaps (tracked in the PR): column descriptions for fields whose
-//! upstream text is a generated swagger doc are shortened, and quantities are
-//! passed through as stored instead of being re-canonicalised.
+//! Deliberate gap (tracked in #5418): column descriptions for fields whose
+//! upstream text is a generated swagger doc are shortened.
 
 use crate::table::{
     humanize_age, ColumnDefinition, OBJECT_META_CREATION_TIMESTAMP_DOC, OBJECT_META_NAME_DOC,
@@ -1061,6 +1060,13 @@ fn qty(v: Option<&Value>) -> Option<String> {
     }
 }
 
+/// A resource.Quantity rendered as upstream's `Quantity.String()`: parsed and
+/// re-canonicalised (`1024Mi` -> `1Gi`, `1000m` -> `1`). An unparsable value is
+/// returned unchanged.
+fn quantity(v: Option<&Value>) -> Option<String> {
+    qty(v).map(|s| kubernetes_rs_common::quantity::wire::canonicalize(&s))
+}
+
 /// `helper.GetAccessModesAsString` (helpers.go:316).
 fn access_modes(modes: &[Value]) -> String {
     let has = |m: &str| modes.iter().any(|v| v.as_str() == Some(m));
@@ -1326,26 +1332,26 @@ fn format_hpa_metrics(obj: &Value) -> String {
                 };
                 let target = spec.get(key).and_then(|v| v.get("target"));
                 let cur = st.and_then(|x| x.get(key)).and_then(|v| v.get("current"));
-                if let Some(avg) = qty(target.and_then(|t| t.get("averageValue"))) {
+                if let Some(avg) = quantity(target.and_then(|t| t.get("averageValue"))) {
                     let current =
-                        qty(cur.and_then(|c| c.get("averageValue"))).unwrap_or_else(unknown);
+                        quantity(cur.and_then(|c| c.get("averageValue"))).unwrap_or_else(unknown);
                     format!("{current}/{avg} (avg)")
                 } else {
                     let current = if cur.is_some() {
-                        qty(cur.and_then(|c| c.get("value"))).unwrap_or_else(nil)
+                        quantity(cur.and_then(|c| c.get("value"))).unwrap_or_else(nil)
                     } else {
                         unknown()
                     };
-                    let tv = qty(target.and_then(|t| t.get("value"))).unwrap_or_else(nil);
+                    let tv = quantity(target.and_then(|t| t.get("value"))).unwrap_or_else(nil);
                     format!("{current}/{tv}")
                 }
             }
             "Pods" => {
                 let current = match st.and_then(|x| x.get("pods")) {
-                    Some(p) => qty(p.pointer("/current/averageValue")).unwrap_or_else(nil),
+                    Some(p) => quantity(p.pointer("/current/averageValue")).unwrap_or_else(nil),
                     None => unknown(),
                 };
-                let tv = qty(spec.pointer("/pods/target/averageValue")).unwrap_or_else(nil);
+                let tv = quantity(spec.pointer("/pods/target/averageValue")).unwrap_or_else(nil);
                 format!("{current}/{tv}")
             }
             t @ ("Resource" | "ContainerResource") => {
@@ -1357,9 +1363,9 @@ fn format_hpa_metrics(obj: &Value) -> String {
                 let name = text(spec, &format!("/{key}/name"));
                 let target = spec.get(key).and_then(|v| v.get("target"));
                 let cur = st.and_then(|x| x.get(key));
-                if let Some(avg) = qty(target.and_then(|t| t.get("averageValue"))) {
+                if let Some(avg) = quantity(target.and_then(|t| t.get("averageValue"))) {
                     let current = match cur {
-                        Some(c) => qty(c.pointer("/current/averageValue")).unwrap_or_else(nil),
+                        Some(c) => quantity(c.pointer("/current/averageValue")).unwrap_or_else(nil),
                         None => unknown(),
                     };
                     format!("{name}: {current}/{avg}")
@@ -1710,7 +1716,7 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
             };
             vec![
                 s(name),
-                s(qty(at(obj, "/spec/capacity/storage")).unwrap_or_else(|| "0".into())),
+                s(quantity(at(obj, "/spec/capacity/storage")).unwrap_or_else(|| "0".into())),
                 s(access_modes(arr(obj, "/spec/accessModes"))),
                 s(text(obj, "/spec/persistentVolumeReclaimPolicy")),
                 s(phase),
@@ -1733,7 +1739,7 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
                 (String::new(), String::new())
             } else {
                 (
-                    qty(at(obj, "/status/capacity/storage")).unwrap_or_else(|| "0".into()),
+                    quantity(at(obj, "/status/capacity/storage")).unwrap_or_else(|| "0".into()),
                     access_modes(arr(obj, "/status/accessModes")),
                 )
             };
@@ -1824,7 +1830,7 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
         "CSIStorageCapacity" => vec![
             s(name),
             s(text(obj, "/storageClassName")),
-            s(qty(at(obj, "/capacity")).unwrap_or_else(|| "<unset>".into())),
+            s(quantity(at(obj, "/capacity")).unwrap_or_else(|| "<unset>".into())),
         ],
         "Lease" => vec![s(name), s(text(obj, "/spec/holderIdentity")), s(age)],
         "HorizontalPodAutoscaler" => vec![
@@ -1890,8 +1896,9 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
             resources.sort();
             let (mut request, mut limit) = (Vec::new(), Vec::new());
             for r in resources {
-                let used = qty(at(obj, &format!("/status/used/{r}"))).unwrap_or_else(|| "0".into());
-                let hard = qty(at(obj, &format!("/status/hard/{r}"))).unwrap_or_default();
+                let used =
+                    quantity(at(obj, &format!("/status/used/{r}"))).unwrap_or_else(|| "0".into());
+                let hard = quantity(at(obj, &format!("/status/hard/{r}"))).unwrap_or_default();
                 let line = format!("{r}: {used}/{hard}");
                 if r.split('.').next() == Some("limits") && r.contains('.') {
                     limit.push(line);

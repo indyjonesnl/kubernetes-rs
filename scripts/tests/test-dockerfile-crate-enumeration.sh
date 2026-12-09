@@ -61,6 +61,52 @@ for df in "${DOCKERFILES[@]}"; do
     fi
 done
 
+
+# ---- Dummy-source targets must match each crate's real [lib]/[[bin]] ----
+# services.Dockerfile's Pass 1 creates dummy lib.rs / main.rs per crate. A crate
+# built with `--bin X` that declares BOTH a [lib] and a [[bin]] needs both dummy
+# files, or cargo fails with "couldn't find file crates/<c>/src/lib.rs" (hit when
+# kubectl moved into the shared builder). Compare the Dockerfile's three loops
+# with `cargo metadata`, for every crate that has a [[bin]] we build there.
+if command -v cargo >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    if ! python3 - <<'PY'
+import json, re, subprocess, sys
+meta = json.loads(subprocess.check_output(
+    ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
+    stderr=subprocess.DEVNULL))
+kinds = {}
+for p in meta["packages"]:
+    d = p["manifest_path"].split("/crates/")[-1].split("/")[0]
+    k = set()
+    for t in p["targets"]:
+        if "lib" in t["kind"] or "proc-macro" in t["kind"]: k.add("lib")
+        if "bin" in t["kind"]: k.add("bin")
+    kinds[d] = k
+df = open("services.Dockerfile").read()
+blk = df[df.index("CRATE-ENUMERATION (2/3)"):df.index("Dummy bench files")]
+dummy = {}
+for m in re.finditer(r"for c in ([^;]+); do \\\n((?:.*\n)*?)\s*done", blk):
+    body = m.group(2)
+    have = set()
+    if "lib.rs" in body: have.add("lib")
+    if "main.rs" in body: have.add("bin")
+    for c in m.group(1).split():
+        dummy[c] = have
+bad = []
+for c, have in sorted(dummy.items()):
+    want = kinds.get(c)
+    if want is not None and have != want:
+        bad.append(f"crates/{c}: Dockerfile creates {sorted(have)}, Cargo.toml declares {sorted(want)}")
+if bad:
+    print("FAIL: services.Dockerfile dummy sources do not match crate targets:", file=sys.stderr)
+    print("\n".join("    " + b for b in bad), file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+        fail=1
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "test-dockerfile-crate-enumeration: FAILED" >&2
     exit 1

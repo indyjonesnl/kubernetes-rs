@@ -2826,4 +2826,199 @@ mod tests {
         )
         .is_err());
     }
+
+    // ---- image user: ports of upstream `TestGetImageUser` / `TestVerifyRunAsNonRoot`
+    // (pkg/kubelet/kuberuntime/helpers_test.go, security_context_others_test.go) ----
+
+    fn image(uid: Option<i64>, username: &str) -> v1::Image {
+        v1::Image {
+            uid: uid.map(|value| v1::Int64Value { value }),
+            username: username.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn image_user_matches_get_image_user() {
+        // "image without username and uid" => (0, "").
+        assert_eq!(image_user(Some(&image(None, ""))), (Some(0), String::new()));
+        // No image status at all is also root.
+        assert_eq!(image_user(None), (Some(0), String::new()));
+        // "image with username and no uid" => (nil, username).
+        assert_eq!(
+            image_user(Some(&image(None, "testUser"))),
+            (None, "testUser".to_string())
+        );
+        // "image with uid" => (uid, ""), the uid wins over the username.
+        assert_eq!(
+            image_user(Some(&image(Some(2), "whatever"))),
+            (Some(2), String::new())
+        );
+    }
+
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn verify_run_as_non_root_matches_upstream_table() {
+        use kubernetes_rs_common::resources::SecurityContext;
+        let mut pod = pod_with(PodSpec::default());
+        pod.metadata.name = "bar".to_string();
+        pod.metadata.namespace = Some("new".to_string());
+        let sc = |non_root: Option<bool>, user: Option<i64>| SecurityContext {
+            run_as_non_root: non_root,
+            run_as_user: user,
+            ..Default::default()
+        };
+        let max = i32::MAX as i64;
+        // (desc, security context, image uid, image username, fails)
+        let cases: Vec<(&str, Option<SecurityContext>, Option<i64>, &str, bool)> = vec![
+            ("no security context", None, Some(0), "", false),
+            (
+                "non-root runAsUser",
+                Some(sc(Some(true), Some(1000))),
+                None,
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot unset",
+                Some(sc(None, Some(0))),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot false, image root",
+                Some(sc(Some(false), None)),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot false, runAsUser root",
+                Some(sc(Some(false), Some(0))),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "container runAsUser root",
+                Some(sc(Some(true), Some(0))),
+                Some(0),
+                "",
+                true,
+            ),
+            (
+                "image user root",
+                Some(sc(Some(true), None)),
+                Some(0),
+                "",
+                true,
+            ),
+            (
+                "image username set",
+                Some(sc(Some(true), None)),
+                None,
+                "test",
+                true,
+            ),
+            (
+                "image user non-root",
+                Some(sc(Some(true), None)),
+                Some(1000),
+                "",
+                false,
+            ),
+            (
+                "no container or image user",
+                Some(sc(Some(true), None)),
+                None,
+                "",
+                false,
+            ),
+            (
+                "image user invalid",
+                Some(sc(Some(true), None)),
+                Some(2147483648),
+                "",
+                true,
+            ),
+            (
+                "image user negative",
+                Some(sc(Some(true), None)),
+                Some(-1000),
+                "",
+                true,
+            ),
+            (
+                "image user MaxInt32",
+                Some(sc(Some(true), None)),
+                Some(max),
+                "",
+                false,
+            ),
+        ];
+        for (desc, security_context, uid, username, fail) in cases {
+            let container = Container {
+                name: "foo".to_string(),
+                image: "busybox".to_string(),
+                security_context,
+                ..Default::default()
+            };
+            let got = verify_run_as_non_root(&pod, &container, uid, username);
+            assert_eq!(got.is_err(), fail, "{desc}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn verify_run_as_non_root_inherits_the_pod_security_context() {
+        use kubernetes_rs_common::resources::pod::PodSecurityContext;
+        let pod = pod_with(PodSpec {
+            security_context: Some(PodSecurityContext {
+                run_as_non_root: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let container = Container {
+            name: "c".to_string(),
+            ..Default::default()
+        };
+        // DetermineEffectiveSecurityContext: the pod's runAsNonRoot applies.
+        let err = verify_run_as_non_root(&pod, &container, Some(0), "").unwrap_err();
+        assert!(err.contains("image will run as root"), "{err}");
+        assert!(
+            err.contains("(pod: \"web_prod(uid-123)\", container: c)"),
+            "{err}"
+        );
+        assert!(verify_run_as_non_root(&pod, &container, Some(1000), "").is_ok());
+    }
+
+    #[test]
+    fn apply_image_user_fills_run_as_user_only_when_unset() {
+        // The issue: runAsGroup without runAsUser must not reach containerd
+        // without a uid.
+        let mut sc = v1::LinuxContainerSecurityContext {
+            run_as_group: Some(v1::Int64Value { value: 0 }),
+            ..Default::default()
+        };
+        apply_image_user(&mut sc, Some(0), "");
+        assert_eq!(sc.run_as_user.as_ref().map(|u| u.value), Some(0));
+        assert_eq!(sc.run_as_group.as_ref().map(|g| g.value), Some(0));
+        assert_eq!(sc.run_as_username, "");
+
+        // A named image user is passed as RunAsUsername with no uid.
+        let mut sc = v1::LinuxContainerSecurityContext::default();
+        apply_image_user(&mut sc, None, "nginx");
+        assert!(sc.run_as_user.is_none());
+        assert_eq!(sc.run_as_username, "nginx");
+
+        // An explicit runAsUser is left alone, and so is the username.
+        let mut sc = v1::LinuxContainerSecurityContext {
+            run_as_user: Some(v1::Int64Value { value: 1000 }),
+            ..Default::default()
+        };
+        apply_image_user(&mut sc, Some(5), "nginx");
+        assert_eq!(sc.run_as_user.as_ref().map(|u| u.value), Some(1000));
+        assert_eq!(sc.run_as_username, "");
+    }
 }

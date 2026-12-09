@@ -4968,6 +4968,35 @@ mod sync_pod_fake_cri_tests {
 
     #[test]
     #[serial_test::serial]
+    fn static_pod_with_a_failed_mirror_in_storage_is_still_started() {
+        // #5403: a static pod's storage key is its mirror. A terminal phase
+        // left on the mirror is not a concurrent terminal transition: upstream
+        // never gives a static pod a terminal phase (`getPhase`,
+        // kubelet_pods.go:1841, TODO(#116484)), so the stale-read guard must
+        // not stop a restartPolicy=Always static pod from starting.
+        run(|| async {
+            let t = new_test_kubelet().await;
+            let mut p = pod("kube-system", "sch-node-test", "uid-1");
+            p.metadata.annotations = Some(
+                [(
+                    "kubernetes.io/config.source".to_string(),
+                    "file".to_string(),
+                )]
+                .into(),
+            );
+            let mut mirror = p.clone();
+            mirror.status = Some(kubernetes_rs_common::resources::PodStatus {
+                phase: Some(kubernetes_rs_common::types::Phase::Failed),
+                ..Default::default()
+            });
+            store(&t, &mirror).await;
+            t.kubelet.sync_pod(&p).await.unwrap();
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 1, "{:?}", t.fake.called());
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn concurrent_same_name_sync_pod_skips_the_loser() {
         // Two syncs of the same pod race: the lock holder drives the CRI, the
         // other is skipped (Ok, no CRI traffic) instead of issuing a duplicate

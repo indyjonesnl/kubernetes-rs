@@ -241,6 +241,32 @@ async fn unchanged_manifest_does_not_clobber_mirror_status() {
     );
 }
 
+/// A mirror with a terminal phase is replaced: upstream never gives a static
+/// pod one (kubelet_pods.go:1841, TODO(#116484)) and the storage-side
+/// terminal-phase guards would keep refusing the pod's real status (#5403).
+#[tokio::test]
+async fn recreates_mirror_that_has_a_terminal_phase() {
+    use kubernetes_rs_common::types::Phase;
+    let storage = MemoryStorage::new();
+    let desired = vec![static_pod("sch", ":v1")];
+    reconcile_mirror_pods(&storage, "node-1", &desired)
+        .await
+        .unwrap();
+    let key = build_key("pods", Some("kube-system"), "sch-node-1");
+    let mut mirror: kubernetes_rs_common::resources::Pod = storage.get(&key).await.unwrap();
+    mirror.status = Some(kubernetes_rs_common::resources::PodStatus {
+        phase: Some(Phase::Failed),
+        ..Default::default()
+    });
+    storage.update(&key, &mirror).await.unwrap();
+
+    reconcile_mirror_pods(&storage, "node-1", &desired)
+        .await
+        .unwrap();
+    let mirror: kubernetes_rs_common::resources::Pod = storage.get(&key).await.unwrap();
+    assert_eq!(mirror.status.as_ref().and_then(|s| s.phase.clone()), None);
+}
+
 #[tokio::test]
 async fn deletes_stale_mirror_when_manifest_removed() {
     let storage = MemoryStorage::new();

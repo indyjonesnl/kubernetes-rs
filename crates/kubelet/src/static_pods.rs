@@ -291,7 +291,17 @@ pub async fn reconcile_mirror_pods<S: Storage>(
                 // `mirrorPod.DeletionTimestamp != nil || !IsMirrorPodOf(..)` ->
                 // delete the mirror (grace 0, mirror_client.go:133-134), then
                 // recreate it. A client-deleted mirror must not stay Terminating.
-                if have != want_hash || existing.metadata.deletion_timestamp.is_some() {
+                //
+                // A mirror with a terminal phase is not right either: upstream
+                // never assigns one to a static pod (`getPhase`,
+                // kubelet_pods.go:1841; status_manager.go:784, TODO(#116484)),
+                // and the storage-side terminal-phase guards would otherwise
+                // keep refusing the static pod's real status (#5403).
+                let terminal = matches!(
+                    existing.status.as_ref().and_then(|s| s.phase.as_ref()),
+                    Some(Phase::Succeeded | Phase::Failed)
+                );
+                if have != want_hash || existing.metadata.deletion_timestamp.is_some() || terminal {
                     // manifest changed or mirror deleted: recreate it
                     let _ = storage.delete(&key).await;
                     storage.create(&key, &make_mirror_pod(pod)).await?;

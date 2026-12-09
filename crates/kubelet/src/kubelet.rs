@@ -4439,7 +4439,13 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             if let Ok(fresh) = self.storage.get::<Pod>(&key).await {
                 let fresh_phase = fresh.status.as_ref().and_then(|s| s.phase.as_ref());
-                if phase_is_terminal(fresh_phase) && !phase_is_terminal(Some(current_phase)) {
+                // A static pod is never terminal upstream (`getPhase`,
+                // kubelet_pods.go:1841, TODO(#116484)): the terminal phase on
+                // its mirror is not a concurrent transition (#5403).
+                if phase_is_terminal(fresh_phase)
+                    && !phase_is_terminal(Some(current_phase))
+                    && !crate::lifecycle_predicate::is_static_pod(pod)
+                {
                     warn!(
                         "Pod {}/{} became terminal while syncing (was {:?}, storage now {:?}) — \
                          skipping container operations",

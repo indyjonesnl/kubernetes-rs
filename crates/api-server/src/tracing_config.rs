@@ -283,32 +283,42 @@ fn go_check_ip_literal(addr: &[u8]) -> Result<(), String> {
 /// `net/url.parseHost`: bracketed IPv6 literal with optional port, or
 /// `host[:port]` where the port must be numeric, then host escape checks.
 fn go_parse_host(host: &str) -> Result<(), String> {
-    if host.starts_with('[') {
-        let Some(i) = host.rfind(']') else {
-            return Err("missing ']' in host".to_string());
-        };
-        let colon_port = &host[i + 1..];
-        if !valid_optional_port(colon_port) {
-            return Err(format!("invalid port {colon_port:?} after host"));
-        }
-        // parseHost: host and zone are unescaped separately (the zone with
-        // encodeZone), concatenated, then parsed with netip.ParseAddr.
-        let hostname = &host[1..i];
-        let unescaped = match hostname.find("%25") {
-            Some(z) => {
-                go_unescape_check(&hostname[..z], true)?;
-                go_unescape_zone(&hostname[z..])?;
-                let mut v = go_unescape_bytes(&hostname[..z]);
-                v.extend(go_unescape_bytes(&hostname[z..]));
-                v
-            }
-            None => {
-                go_unescape_check(hostname, true)?;
-                go_unescape_bytes(hostname)
-            }
-        };
-        return go_check_ip_literal(&unescaped);
+    // parseHost: `LastIndex(host, "[")`: > 0 is "invalid IP-literal"; == 0
+    // takes the bracketed path; absent falls through to the host:port path.
+    match host.rfind('[') {
+        Some(o) if o > 0 => return Err("invalid IP-literal".to_string()),
+        Some(_) => {}
+        None => return go_parse_plain_host(host),
     }
+    let Some(i) = host.rfind(']') else {
+        return Err("missing ']' in host".to_string());
+    };
+    let colon_port = &host[i + 1..];
+    if !valid_optional_port(colon_port) {
+        return Err(format!("invalid port {colon_port:?} after host"));
+    }
+    // parseHost: host and zone are unescaped separately (the zone with
+    // encodeZone), concatenated, then parsed with netip.ParseAddr.
+    let hostname = &host[1..i];
+    let unescaped = match hostname.find("%25") {
+        Some(z) => {
+            go_unescape_check(&hostname[..z], true)?;
+            go_unescape_zone(&hostname[z..])?;
+            let mut v = go_unescape_bytes(&hostname[..z]);
+            v.extend(go_unescape_bytes(&hostname[z..]));
+            v
+        }
+        None => {
+            go_unescape_check(hostname, true)?;
+            go_unescape_bytes(hostname)
+        }
+    };
+    go_check_ip_literal(&unescaped)
+}
+
+/// `parseHost` when the host contains no `[`: optional numeric `:port`, then
+/// `unescape(host, encodeHost)` (which allows a stray `]`).
+fn go_parse_plain_host(host: &str) -> Result<(), String> {
     if let Some(i) = host.rfind(':') {
         let colon_port = &host[i..];
         if !valid_optional_port(colon_port) {
@@ -488,6 +498,24 @@ mod tests {
             "dns://[:::1]:4317",
         ] {
             assert!(!validate_endpoint(bad, "e").is_empty(), "{bad}");
+        }
+    }
+
+    /// `parseHost`: `LastIndex(host, "[") > 0` is "invalid IP-literal".
+    #[test]
+    fn misplaced_brackets_follow_go_parse_host() {
+        for bad in [
+            "dns://foo[bar]:4317",
+            "dns://foo[::1]:4317",
+            "dns://[::1][::1]:4317",
+            "dns://[::1]x[:4317",
+            "dns://[:4317", // missing ']'
+        ] {
+            assert!(!validate_endpoint(bad, "e").is_empty(), "{bad}");
+        }
+        // no '[': stray ']' passes encodeHost escaping like Go
+        for ok in ["dns://foo]bar:4317", "dns://]:4317"] {
+            assert!(validate_endpoint(ok, "e").is_empty(), "{ok}");
         }
     }
 

@@ -623,3 +623,112 @@ fn malformed_raw_extension_is_rejected_in_a_controller_revision() {
     let v: serde_json::Value = serde_json::from_slice(&ok).unwrap();
     assert_eq!(v["data"]["a"], 1);
 }
+
+// ---- an empty DELETE body is not decoded (handlers/delete.go:95 single,
+// :272 collection: `if len(body) > 0`), through the real middleware.
+
+mod through_router {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use http_body_util::BodyExt;
+    use kubernetes_rs_middleware::{normalize_content_type_middleware, RequestScopeGvk};
+    use tower::ServiceExt;
+
+    const PB: &str = "application/vnd.kubernetes.protobuf";
+
+    /// Echoes `<content-type>|<body>` of what the handler sees.
+    async fn send(
+        method: Method,
+        uri: &str,
+        body: Vec<u8>,
+        scope: Option<DefaultGvk>,
+    ) -> (StatusCode, String) {
+        let app = Router::new()
+            .route(
+                "/*rest",
+                any(|req: Request<Body>| async move {
+                    let ct = req
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let b = req.into_body().collect().await.unwrap().to_bytes();
+                    format!("{ct}|{}", String::from_utf8_lossy(&b))
+                }),
+            )
+            .layer(axum::middleware::from_fn(normalize_content_type_middleware))
+            .layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: axum::middleware::Next| {
+                    let scope = scope.clone();
+                    async move {
+                        if let Some(s) = scope {
+                            req.extensions_mut().insert(RequestScopeGvk(s));
+                        }
+                        next.run(req).await
+                    }
+                },
+            ));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", PB)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let b = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn delete_scope() -> Option<DefaultGvk> {
+        Some(DefaultGvk {
+            group: "meta.k8s.io".into(),
+            version: "v1".into(),
+            kind: "DeleteOptions".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn empty_delete_body_is_not_decoded() {
+        // Single and collection DELETE, protobuf Content-Type, no body.
+        for uri in ["/api/v1/namespaces/x/pods/p", "/api/v1/namespaces/x/pods"] {
+            let (status, body) = send(Method::DELETE, uri, Vec::new(), delete_scope()).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body, "application/json|", "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_empty_delete_body_gets_the_delete_options_default() {
+        let env = envelope("", "", &[0x08, 0x07], &[]);
+        let (status, body) = send(
+            Method::DELETE,
+            "/api/v1/namespaces/x/pods/p",
+            env,
+            delete_scope(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let json = body.strip_prefix("application/json|").expect(&body);
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v["kind"], "DeleteOptions");
+        assert_eq!(v["gracePeriodSeconds"], 7);
+    }
+
+    #[tokio::test]
+    async fn empty_post_and_put_bodies_are_still_rejected() {
+        for m in [Method::POST, Method::PUT] {
+            let (status, body) = send(m, "/api/v1/namespaces/x/pods", Vec::new(), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.contains("empty data"), "{body}");
+        }
+    }
+}

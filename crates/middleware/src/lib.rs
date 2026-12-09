@@ -1607,13 +1607,21 @@ pub async fn normalize_content_type_middleware(
                 Err(resp) => return Err(resp),
             };
 
-            // `errors.NewBadRequest(err.Error())` (handlers/create.go:105).
-            let json_body = match decode_k8s_protobuf_request_body_with_default(
-                &body_bytes,
-                scope_gvk.as_ref().map(|g| &g.0),
-            ) {
-                Ok(b) => b,
-                Err(msg) => return Err(bad_request(&msg)),
+            // DELETE decodes its `DeleteOptions` only `if len(body) > 0`
+            // (handlers/delete.go:95 single, :272 collection): an empty body is
+            // valid and leaves the options at their zero value. POST / PUT
+            // decode regardless, so an empty body stays "empty data" there.
+            let json_body = if parts.method == axum::http::Method::DELETE && body_bytes.is_empty() {
+                Vec::new()
+            } else {
+                // `errors.NewBadRequest(err.Error())` (handlers/create.go:105).
+                match decode_k8s_protobuf_request_body_with_default(
+                    &body_bytes,
+                    scope_gvk.as_ref().map(|g| &g.0),
+                ) {
+                    Ok(b) => b,
+                    Err(msg) => return Err(bad_request(&msg)),
+                }
             };
 
             let mut new_request = Request::from_parts(parts, axum::body::Body::from(json_body));
@@ -2763,8 +2771,10 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
 /// The request scope's kind (`RequestScope.Kind`, `fqKindToRegister` in
 /// `installer.go`), inserted as a request extension by the layer in front of
 /// [`normalize_content_type_middleware`]. It is the `gvk` default upstream's
-/// create / update / patch handlers pass to `Serializer.Decode`
-/// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`).
+/// create / update / delete handlers pass to `Serializer.Decode`
+/// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`;
+/// for DELETE the scope's `meta.k8s.io/v1 DeleteOptions`, `delete.go:103`).
+/// PATCH has none: its body is a patch document, not a decoded object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestScopeGvk(pub kubernetes_rs_protobuf::DefaultGvk);
 

@@ -8944,7 +8944,8 @@ impl ProtoRegistry {
     /// [`Self::try_decode_k8s_resource`] with the `gvk` argument of
     /// `Serializer.Decode`: the request scope's kind
     /// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`,
-    /// likewise `update.go`, `patch.go`), applied by `copyKindDefaults` to an
+    /// likewise `update.go:115` and, with `DeleteOptions`, `delete.go:103`),
+    /// applied by `copyKindDefaults` to an
     /// envelope whose `TypeMeta` is empty before the missing Kind/Version checks.
     pub fn try_decode_k8s_resource_with_default(
         &self,

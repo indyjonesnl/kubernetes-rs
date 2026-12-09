@@ -79,6 +79,12 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub token_auth_file: Option<String>,
 
+    /// `--tracing-config-file` (options/tracing.go:60): apiserver tracing
+    /// configuration. Read and validated at startup
+    /// ([`crate::tracing_config`]); span export is not implemented.
+    #[arg(long)]
+    pub tracing_config_file: Option<String>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -226,6 +232,10 @@ impl UpstreamCompatArgs {
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
+        }
+        if let Some(f) = &self.tracing_config_file {
+            kubernetes_rs_api_server::tracing_config::validate_tracing_config_file(f)
+                .map_err(|e| anyhow::anyhow!(e))?;
         }
         // server_run_options.go:208 `Validate`.
         if let Some(c) = self.goaway_chance {

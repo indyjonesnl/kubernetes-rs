@@ -35,10 +35,13 @@ pub type EquivFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait EquivalenceProvider: Send + Sync {
     /// Other served versions of the same group/resource (never `resource`
     /// itself), each with its kind. `resource` carries no subresource.
+    /// Upstream's mapper is in memory and cannot fail; ours reads
+    /// CustomResourceDefinitions from storage, and a storage error is not
+    /// "no equivalents" (the caller turns it into an internal error).
     fn equivalents<'a>(
         &'a self,
         resource: &'a GroupVersionResource,
-    ) -> EquivFuture<'a, Vec<(GroupVersionResource, GroupVersionKind)>>;
+    ) -> EquivFuture<'a, Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>>;
 
     /// Convert `object` to `to`'s version.
     fn convert<'a>(
@@ -83,31 +86,44 @@ pub struct EquivalentMatch {
     pub gvr: GroupVersionResource,
 }
 
+/// Whether `matchPolicy` allows equivalent matching. It defaults to
+/// Equivalent in admissionregistration/v1.
+pub fn policy_is_equivalent(match_policy: Option<&MatchPolicy>) -> bool {
+    !matches!(match_policy, Some(MatchPolicy::Exact))
+}
+
+/// The request's GVR without its subresource, the key `equivalents` takes.
+pub fn base_resource(gvr: &GroupVersionResource) -> GroupVersionResource {
+    GroupVersionResource {
+        group: gvr.group.clone(),
+        version: gvr.version.clone(),
+        resource: gvr
+            .resource
+            .split_once('/')
+            .map_or(gvr.resource.as_str(), |(r, _)| r)
+            .to_string(),
+    }
+}
+
 /// The `matchPolicy: Equivalent` half of `ShouldCallHook`: only called after
-/// the exact match failed. `None` when the policy is `Exact` or no equivalent
-/// matches a rule.
-pub async fn match_equivalent(
-    provider: &dyn EquivalenceProvider,
+/// the exact match failed, with the provider's `equivalents` for the request
+/// (looked up once per request by the caller). `None` when the policy is
+/// `Exact` or no equivalent matches a rule.
+pub fn match_equivalent(
+    equivalents: &[(GroupVersionResource, GroupVersionKind)],
     rules: &[RuleWithOperations],
     match_policy: Option<&MatchPolicy>,
     operation: &Operation,
     gvr: &GroupVersionResource,
     namespace: Option<&str>,
 ) -> Option<EquivalentMatch> {
-    // `matchPolicy` defaults to Equivalent in admissionregistration/v1.
-    if matches!(match_policy, Some(MatchPolicy::Exact)) {
+    if !policy_is_equivalent(match_policy) {
         return None;
     }
-    let (resource, subresource) = gvr.resource.split_once('/').unwrap_or((&gvr.resource, ""));
-    let base = GroupVersionResource {
-        group: gvr.group.clone(),
-        version: gvr.version.clone(),
-        resource: resource.to_string(),
-    };
-    let equivalents = provider.equivalents(&base).await;
+    let subresource = gvr.resource.split_once('/').map_or("", |(_, s)| s);
     // OuterLoop: for each rule, each equivalent resource.
     for rule in rules {
-        for (egvr, egvk) in &equivalents {
+        for (egvr, egvk) in equivalents {
             let attr = RuleAttributes {
                 group: egvr.group.clone(),
                 version: egvr.version.clone(),
@@ -146,7 +162,8 @@ mod tests {
         fn equivalents<'a>(
             &'a self,
             r: &'a GroupVersionResource,
-        ) -> EquivFuture<'a, Vec<(GroupVersionResource, GroupVersionKind)>> {
+        ) -> EquivFuture<'a, Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>>
+        {
             let out = ["v1", "v2"]
                 .iter()
                 .filter(|v| **v != r.version)
@@ -165,7 +182,7 @@ mod tests {
                     )
                 })
                 .collect();
-            Box::pin(async move { out })
+            Box::pin(async move { Ok(out) })
         }
         fn convert<'a>(
             &'a self,
@@ -196,10 +213,20 @@ mod tests {
         }
     }
 
+    async fn m(
+        rules: &[RuleWithOperations],
+        policy: Option<&MatchPolicy>,
+        op: &Operation,
+        g: &GroupVersionResource,
+        ns: Option<&str>,
+    ) -> Option<EquivalentMatch> {
+        let eqs = Fake.equivalents(&base_resource(g)).await.unwrap();
+        match_equivalent(&eqs, rules, policy, op, g, ns)
+    }
+
     #[tokio::test]
     async fn equivalent_version_matches_and_reports_kind() {
-        let m = match_equivalent(
-            &Fake,
+        let m = m(
             &[rule("v2", "widgets")],
             Some(&MatchPolicy::Equivalent),
             &Operation::Create,
@@ -217,8 +244,7 @@ mod tests {
 
     #[tokio::test]
     async fn default_policy_is_equivalent() {
-        assert!(match_equivalent(
-            &Fake,
+        assert!(m(
             &[rule("v2", "widgets")],
             None,
             &Operation::Create,
@@ -231,8 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_policy_never_matches_equivalents() {
-        assert!(match_equivalent(
-            &Fake,
+        assert!(m(
             &[rule("v2", "widgets")],
             Some(&MatchPolicy::Exact),
             &Operation::Create,
@@ -245,8 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn subresource_is_kept_on_the_equivalent() {
-        let m = match_equivalent(
-            &Fake,
+        let r = m(
             &[rule("v2", "widgets/status")],
             None,
             &Operation::Update,
@@ -255,10 +279,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(m.gvr.resource, "widgets/status");
+        assert_eq!(r.gvr.resource, "widgets/status");
         // A rule for the bare resource must not match the subresource.
-        assert!(match_equivalent(
-            &Fake,
+        assert!(m(
             &[rule("v2", "widgets")],
             None,
             &Operation::Update,
@@ -267,5 +290,13 @@ mod tests {
         )
         .await
         .is_none());
+    }
+
+    #[test]
+    fn base_resource_drops_the_subresource() {
+        assert_eq!(
+            base_resource(&gvr("v1", "widgets/status")),
+            gvr("v1", "widgets")
+        );
     }
 }

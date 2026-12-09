@@ -376,11 +376,13 @@ pub struct CrdEquivalence<S: Storage> {
 }
 
 impl<S: Storage + 'static> CrdEquivalence<S> {
-    async fn crds(&self) -> Vec<CustomResourceDefinition> {
+    /// A storage error is an error, not an empty CRD list: it must not turn
+    /// into "no equivalents" and silently skip a webhook.
+    async fn crds(&self) -> std::result::Result<Vec<CustomResourceDefinition>, String> {
         self.storage
             .list::<CustomResourceDefinition>("/registry/customresourcedefinitions/")
             .await
-            .unwrap_or_default()
+            .map_err(|e| format!("unable to list CustomResourceDefinitions: {e}"))
     }
 }
 
@@ -392,22 +394,26 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
         r: &'a kubernetes_rs_common::admission::GroupVersionResource,
     ) -> kubernetes_rs_admission_webhook::equivalent::EquivFuture<
         'a,
-        Vec<(
-            kubernetes_rs_common::admission::GroupVersionResource,
-            kubernetes_rs_common::admission::GroupVersionKind,
-        )>,
+        std::result::Result<
+            Vec<(
+                kubernetes_rs_common::admission::GroupVersionResource,
+                kubernetes_rs_common::admission::GroupVersionKind,
+            )>,
+            String,
+        >,
     > {
         use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
         Box::pin(async move {
             let Some(crd) = self
                 .crds()
-                .await
+                .await?
                 .into_iter()
                 .find(|c| c.spec.group == r.group && c.spec.names.plural == r.resource)
             else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
-            crd.spec
+            Ok(crd
+                .spec
                 .versions
                 .iter()
                 .filter(|v| v.served && v.name != r.version)
@@ -425,7 +431,7 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
                         },
                     )
                 })
-                .collect()
+                .collect())
         })
     }
 
@@ -440,7 +446,7 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
         Box::pin(async move {
             let crd = self
                 .crds()
-                .await
+                .await?
                 .into_iter()
                 .find(|c| c.spec.group == to.group && c.spec.names.kind == to.kind)
                 .ok_or_else(|| format!("unable to convert to {}: unknown kind", to.kind))?;

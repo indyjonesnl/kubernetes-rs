@@ -151,6 +151,25 @@ mod tests {
         assert_eq!(parse_cpu_millicores("1500u"), Some(2));
     }
 
+    /// Port of Kubernetes kuberuntime `TestPodAnnotations` (labels_test.go:225): pod
+    /// annotations are passed through to the sandbox config unchanged.
+    #[test]
+    fn sandbox_passes_pod_annotations_through() {
+        let mut pod = pod_with(PodSpec::default());
+        pod.metadata.annotations = Some(HashMap::from([
+            ("foo".to_string(), "bar".to_string()),
+            (
+                "k8s.v1.cni.cncf.io/networks".to_string(),
+                "net1".to_string(),
+            ),
+        ]));
+        let cfg = sandbox_config(&pod, "/var/log/pods/web");
+        assert_eq!(cfg.annotations, pod.metadata.annotations.clone().unwrap());
+
+        pod.metadata.annotations = None;
+        assert!(sandbox_config(&pod, "/log").annotations.is_empty());
+    }
+
     #[test]
     fn sandbox_carries_metadata_and_labels() {
         let pod = pod_with(PodSpec {

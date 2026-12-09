@@ -46,8 +46,8 @@ pub struct ApiServerLifecycle {
     pub watch_requests: Arc<SafeWaitGroup>,
     /// `Config.ShutdownSendRetryAfter` (default false).
     shutdown_send_retry_after: AtomicBool,
-    /// `Config.ShutdownWatchTerminationGracePeriod` in ms (default 0).
-    watch_termination_grace_period_ms: AtomicU64,
+    /// `Config.ShutdownWatchTerminationGracePeriod` in ns, as Go's Duration (default 0).
+    watch_termination_grace_period_ns: AtomicU64,
 }
 
 /// `apirequest.ServerShutdownSignal` over `lifecycleSignals.ShuttingDown()`.
@@ -97,7 +97,7 @@ impl ApiServerLifecycle {
             non_long_running_requests: Arc::new(SafeWaitGroup::new()),
             watch_requests: Arc::new(SafeWaitGroup::new()),
             shutdown_send_retry_after: AtomicBool::new(false),
-            watch_termination_grace_period_ms: AtomicU64::new(0),
+            watch_termination_grace_period_ns: AtomicU64::new(0),
         }
     }
 
@@ -109,7 +109,7 @@ impl ApiServerLifecycle {
     /// `Config.ShutdownWatchTerminationGracePeriod > 0`
     /// (`DefaultBuildHandlerChain`, config.go:1072).
     pub fn watch_termination_enabled(&self) -> bool {
-        self.watch_termination_grace_period_ms
+        self.watch_termination_grace_period_ns
             .load(Ordering::Relaxed)
             > 0
     }
@@ -117,8 +117,10 @@ impl ApiServerLifecycle {
     fn configure(&self, send_retry_after: bool, watch_termination_grace_period: Duration) {
         self.shutdown_send_retry_after
             .store(send_retry_after, Ordering::Relaxed);
-        self.watch_termination_grace_period_ms.store(
-            watch_termination_grace_period.as_millis() as u64,
+        self.watch_termination_grace_period_ns.store(
+            watch_termination_grace_period
+                .as_nanos()
+                .min(u64::MAX as u128) as u64,
             Ordering::Relaxed,
         );
     }
@@ -304,6 +306,19 @@ mod tests {
         l.configure(false, Duration::from_secs(1));
         assert!(!l.send_retry_after());
         assert!(l.watch_termination_enabled());
+    }
+
+    /// `ShutdownWatchTerminationGracePeriod > 0` has nanosecond precision
+    /// (Go `time.Duration`): 1ns and 500us enable the filter, 0 does not.
+    #[test]
+    fn sub_millisecond_grace_period_enables_watch_termination() {
+        let l = ApiServerLifecycle::new();
+        l.configure(false, Duration::from_nanos(1));
+        assert!(l.watch_termination_enabled());
+        l.configure(false, Duration::from_micros(500));
+        assert!(l.watch_termination_enabled());
+        l.configure(false, Duration::ZERO);
+        assert!(!l.watch_termination_enabled());
     }
 
     /// Upstream installs WithRetryAfter only with `ShutdownSendRetryAfter`:

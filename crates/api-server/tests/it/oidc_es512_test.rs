@@ -479,3 +479,44 @@ async fn es512_jose_header_kid_crit_and_b64_follow_go_jose() {
         .unwrap()
         .is_some());
 }
+
+// go-oidc verify.go:251-262: Google's legacy no-scheme issuer is accepted, but
+// only when the verifier's issuer is https://accounts.google.com.
+#[tokio::test]
+async fn es512_google_legacy_issuer_is_accepted_only_for_google() {
+    let kp = keypair();
+    let algs = vec!["ES512".to_string()];
+    let google = OidcOptions::from_flags(
+        "https://accounts.google.com",
+        AUD,
+        "sub",
+        "-",
+        "",
+        "",
+        "",
+        &algs,
+        &[],
+    )
+    .unwrap();
+    let a = OidcAuthenticator::new(google, Arc::new(P521Keys(vec![jwk(&kp, "k1")])));
+    for iss in ["accounts.google.com", "https://accounts.google.com"] {
+        let mut c = claims();
+        c["iss"] = json!(iss);
+        assert!(
+            a.authenticate_token(&sign(&kp, "k1", &c))
+                .await
+                .unwrap()
+                .is_some(),
+            "{iss}"
+        );
+    }
+    // A non-Google verifier never accepts it.
+    let other = authn(&kp, &["ES512"]);
+    let mut c = claims();
+    c["iss"] = json!("accounts.google.com");
+    // (another issuer's token is "not ours" -> `Ok(None)`, or an error)
+    assert!(!matches!(
+        other.authenticate_token(&sign(&kp, "k1", &c)).await,
+        Ok(Some(_))
+    ));
+}

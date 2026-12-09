@@ -94,6 +94,11 @@ pub async fn create_token_request(
         );
         kubernetes_rs_common::Error::InvalidResource(format!("failed to decode: {}", e))
     })?;
+    // SetDefaults_TokenRequestSpec (authentication/v1/defaults.go:28): scheme
+    // defaulting runs inside the decoder (create.go:~150), i.e. before
+    // `audit.LogRequestObject` (create.go:161), so the audited and echoed
+    // spec both carry `expirationSeconds: 3600`.
+    kubernetes_rs_common::defaults::default_token_request_spec(&mut token_request.spec);
     // create.go:161: `audit.LogRequestObject`, once the body is decoded; the
     // TokenRequest is the `serviceaccounts/token` subresource's object.
     crate::audit::log_request_object(&token_request, ("", "v1", "serviceaccounts"), Some("token"));
@@ -124,10 +129,6 @@ pub async fn create_token_request(
         &service_account_name,
     );
     let sa: kubernetes_rs_common::resources::ServiceAccount = state.storage.get(&sa_key).await?;
-
-    // SetDefaults_TokenRequestSpec (authentication/v1/defaults.go:28): runs at
-    // decode upstream, so the echoed spec carries `expirationSeconds: 3600`.
-    kubernetes_rs_common::defaults::default_token_request_spec(&mut token_request.spec);
 
     // Calculate expiration time
     let expiration_seconds = token_request.spec.expiration_seconds.unwrap_or(3600);

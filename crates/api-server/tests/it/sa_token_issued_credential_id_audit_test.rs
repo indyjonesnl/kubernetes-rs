@@ -20,17 +20,30 @@ impl AuditBackend for Capture {
     }
 }
 
+/// `install_audit` keeps the first config per process, so both tests share
+/// one capture sink. Request level also records the request object.
+fn install() -> Arc<Capture> {
+    static CAP: std::sync::OnceLock<Arc<Capture>> = std::sync::OnceLock::new();
+    CAP.get_or_init(|| {
+        let cap = Arc::new(Capture(Default::default()));
+        kubernetes_rs_api_server::audit::install_audit(
+            kubernetes_rs_api_server::audit::AuditConfig {
+                policy: kubernetes_rs_api_server::audit::Policy::from_yaml(
+                    "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Request\n",
+                )
+                .unwrap(),
+                sink: cap.clone(),
+            },
+        );
+        cap
+    })
+    .clone()
+}
+
 #[tokio::test]
 async fn token_request_audits_the_issued_credential_id() {
     use base64::Engine;
-    let cap = Arc::new(Capture(Default::default()));
-    kubernetes_rs_api_server::audit::install_audit(kubernetes_rs_api_server::audit::AuditConfig {
-        policy: kubernetes_rs_api_server::audit::Policy::from_yaml(
-            "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n",
-        )
-        .unwrap(),
-        sink: cap.clone(),
-    });
+    let cap = install();
     let api = TestApiServer::new();
     let (status, created) = api
         .post(
@@ -70,4 +83,38 @@ async fn token_request_audits_the_issued_credential_id() {
             .map(String::as_str),
         Some(format!("JTI={jti}").as_str())
     );
+}
+
+/// Scheme defaults run in the decoder, before `audit.LogRequestObject`
+/// (`handlers/create.go:161`), so an omitted `spec.expirationSeconds` is
+/// audited as 3600 (`SetDefaults_TokenRequestSpec`, authentication/v1/defaults.go:28).
+#[tokio::test]
+async fn token_request_audits_the_defaulted_spec() {
+    let cap = install();
+    let api = TestApiServer::new();
+    let (status, created) = api
+        .post(
+            "/api/v1/namespaces/default/serviceaccounts",
+            &json!({"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "sa2"}}),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 201, "{created}");
+
+    let path = "/api/v1/namespaces/default/serviceaccounts/sa2/token";
+    let (status, body) = api
+        .post(
+            path,
+            &json!({"apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest",
+                    "metadata": {}, "spec": {"audiences": ["x"]}}),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+
+    let events = cap.0.lock().await;
+    let ev = events
+        .iter()
+        .find(|e| e.request_uri == path && e.stage == AuditStage::ResponseComplete)
+        .expect("ResponseComplete event");
+    let ro = ev.request_object.as_ref().expect("request object");
+    assert_eq!(ro["spec"]["expirationSeconds"], 3600, "{ro}");
 }

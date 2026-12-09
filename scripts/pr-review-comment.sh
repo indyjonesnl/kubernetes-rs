@@ -37,16 +37,33 @@ if ! printf '%s' "$head" | grep -Eq '^[0-9a-f]{40}$'; then
   echo "reviewed-head-sha must be the full 40-hex sha: $head" >&2
   exit 2
 fi
-case "$job" in *[!0-9a-f]* | '') echo "job id must be the hex job id: $job" >&2; exit 2 ;; esac
+# pr-reviewer job ids are 12 lowercase hex characters.
+if ! printf '%s' "$job" | grep -Eq '^[0-9a-f]{12}$'; then
+  echo "job id must be the 12-hex job id: $job" >&2
+  exit 2
+fi
 [ -s "$body_file" ] || { echo "review body file is empty or missing: $body_file" >&2; exit 2; }
 
-# Private ChatGPT thread/project links must not reach a public comment.
-if grep -Eq 'chatgpt\.com/(g|c|share)/' "$body_file"; then
-  echo "refusing: the review body contains a ChatGPT thread URL; remove it first" >&2
+# The reviewer's citation links carry a tracking parameter; drop it (either
+# position), then refuse ANY remaining mention of the chatgpt.com domain
+# (any path, any case, with or without www): the repository is public and the
+# thread lives in the owner's private ChatGPT account. A review body is public
+# text: also check it for credentials, tokens and private URLs before posting.
+cleaned="$(mktemp)"
+comment="$(mktemp)"
+trap 'rm -f "$cleaned" "$comment"' EXIT
+sed -E 's/[?&]utm_source=chatgpt\.com//g' "$body_file" >"$cleaned"
+if grep -Eiq '(^|[^[:alnum:].-])([[:alnum:]-]+\.)*chatgpt\.com([/:?#]|[^[:alnum:].-]|$)' "$cleaned"; then
+  echo "refusing: the review body mentions chatgpt.com; remove it first" >&2
   exit 2
 fi
 
-current="$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)"
+pull="$(gh api "repos/$repo/pulls/$pr")"
+if [ "$(jq -r .state <<<"$pull")" != "open" ]; then
+  echo "refusing: PR #$pr is not open; no review record is posted to a closed or merged PR" >&2
+  exit 2
+fi
+current="$(jq -r .head.sha <<<"$pull")"
 if [ "$current" = "$head" ]; then
   note="current head"
 else
@@ -54,16 +71,13 @@ else
   echo "warning: review is of ${head:0:9} but the PR head is ${current:0:9}; posting marked stale" >&2
 fi
 
-comment="$(mktemp)"
-trap 'rm -f "$comment"' EXIT
 {
   echo "<!-- pr-review:v1 head=$head verdict=$verdict job=$job -->"
   echo "**ChatGPT review** (pr-reviewer MCP) of \`${head:0:9}\` (${note}): **${verdict/_/ }**"
   echo
   echo "<details><summary>Full review</summary>"
   echo
-  # The reviewer's citation links carry a tracking parameter; drop it.
-  sed 's/?utm_source=chatgpt\.com//g' "$body_file"
+  cat "$cleaned"
   echo
   echo "</details>"
 } >"$comment"

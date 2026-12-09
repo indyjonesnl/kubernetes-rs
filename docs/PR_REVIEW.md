@@ -4,9 +4,16 @@ How a pull request gets from "open" to "merged" in `indyjonesnl/kubernetes-rs`.
 Every PR lands through this loop; nothing is pushed to `main` directly.
 
 The loop is built to survive a reset (machine shutdown, lost session, new
-agent). **GitHub is the only source of truth**: every review is recorded as a PR
-comment, so any session can rebuild a PR's state from the PR itself. Nothing
-that matters lives only in a ChatGPT thread, an MCP job list or a conversation.
+agent). **GitHub is the only source of truth for review state**: every review is
+recorded as a PR comment, so any session can rebuild a PR's state from the PR
+itself. Nothing that matters lives only in a ChatGPT thread, an MCP job list or a
+conversation. (The reviewer's thread is still useful as optional context for a
+re-review, and stays in the session; it is never a record.)
+
+The scripts need `bash`, `gh` (authenticated), `jq`, `grep` and `sed`. They use
+the REST API, never GraphQL (`gh pr view` times out on this repo). An API error
+or rate limit makes the script fail (`set -e`): re-run it; never treat a failed
+or partial read as "no checks, no reviews".
 
 Start any session with:
 
@@ -88,8 +95,14 @@ bash scripts/pr-review-comment.sh <pr> <reviewed-head-sha-40-hex> \
 The comment starts with a marker that `pr-review-state.sh` parses:
 
 ```text
-<!-- pr-review:v1 head=<sha> verdict=<MERGEABLE|NOT_MERGEABLE> job=<id> -->
+<!-- pr-review:v1 head=<40 lowercase hex> verdict=<MERGEABLE|NOT_MERGEABLE> job=<12 lowercase hex> -->
 ```
+
+`pr-review-state.sh` only trusts a marker that matches this format exactly and
+was posted by the trusted account (`PR_REVIEW_TRUSTED_LOGIN`, default
+`indyjonesnl`). The repository is public, so a marker in anyone else's comment,
+or with an unknown verdict, is ignored (a PR then shows "no review" or "INVALID
+review record"). Only a validated `MERGEABLE` marker for the current head counts.
 
 followed by a one-line summary and the full review in a collapsed block. Rules:
 
@@ -101,13 +114,18 @@ followed by a one-line summary and the full review in a collapsed block. Rules:
 - **Never link the ChatGPT thread** (see below).
 - If a review fails or is lost, request it again. A missing comment means "no
   review", whatever the MCP job list says.
+- The script refuses a closed or merged PR (no review records on finished PRs).
+- A review body is posted to a public repository. Check it for credentials,
+  tokens and private URLs first; the script only guards the ChatGPT domain.
 
 ## Never link the ChatGPT thread
 
 This repository is public. A ChatGPT thread or project URL
-(`chatgpt.com/g/...`, `chatgpt.com/c/...`) belongs to the owner's private
+(`chatgpt.com/g/...`, `chatgpt.com/c/...`, any `chatgpt.com` URL, any case, with
+or without `www`) belongs to the owner's private
 account and must not appear in a PR comment, PR body, commit message, doc or
-issue. `scripts/pr-review-comment.sh` refuses a body containing one and never
+issue. `scripts/pr-review-comment.sh` strips the reviewer's `utm_source=chatgpt.com`
+tracking parameter, then refuses a body that still mentions the domain, and never
 writes the thread itself, so use the script rather than `gh pr comment`.
 `thread_url` is only an argument to `request_review`; keep it in the session.
 GitHub edit history keeps old comment text, so a URL that slips through is
@@ -158,9 +176,11 @@ Merge only when **all** of these hold, on the same head sha:
 
 1. The latest recorded review comment says `MERGEABLE` and names the PR's
    current head (`pr-review-state.sh` shows `review: MERGEABLE, current`).
-2. Every CI check on that head is green. Required: `Verify formatting with cargo
-   fmt`, `cargo clippy`, `cargo nextest`.
-3. The base is `main` and `mergeable_state` is `clean`.
+2. Every CI check run on that head (all pages) and the combined commit status is
+   green. Pending, failed, errored or missing counts as not ready. Required:
+   `Verify formatting with cargo fmt`, `cargo clippy`, `cargo nextest`.
+3. The base is `main` and `mergeable_state` is exactly `clean`. `unstable` is
+   usually the moment the last check finishes: wait and re-run, do not merge.
 4. Any non-blocking findings the reviewer left are handled (fixed, or answered
    in a comment, or tracked).
 

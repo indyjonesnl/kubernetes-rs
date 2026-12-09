@@ -12,6 +12,9 @@
 set -euo pipefail
 
 repo="${PR_REVIEW_REPO:-indyjonesnl/kubernetes-rs}"
+# Only review markers written by this account count: the repository is public and
+# anyone can comment. pr-review-comment.sh posts through the owner's gh login.
+trusted="${PR_REVIEW_TRUSTED_LOGIN:-indyjonesnl}"
 [ "$#" -ge 1 ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 all_ready=0
@@ -31,19 +34,30 @@ for pr in "$@"; do
   if [ "$merged" = "true" ]; then echo "   MERGED"; echo; continue; fi
   if [ "$state" != "open" ]; then echo "   $state (not merged)"; echo; all_ready=1; continue; fi
 
-  # CI on the exact head: every check run and commit status must be green.
-  checks="$(gh api "repos/$repo/commits/$head/check-runs?per_page=100" \
-    --jq '[.check_runs[] | {n: .name, c: (.conclusion // .status)}]')"
+  # CI on the exact head: every check run (all pages) and the combined commit
+  # status must be green. A missing/pending/failed/errored one is "not ready".
+  checks="$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
+    --jq '.check_runs[] | {n: .name, c: (.conclusion // .status)}' | jq -s '.')"
   failing="$(jq -r '[.[] | select(.c != "success" and .c != "skipped" and .c != "neutral")] | map("\(.n):\(.c)") | join(", ")' <<<"$checks")"
   total="$(jq 'length' <<<"$checks")"
+  cstatus="$(gh api "repos/$repo/commits/$head/status")"
+  cs_state="$(jq -r .state <<<"$cstatus")"
+  cs_total="$(jq -r .total_count <<<"$cstatus")"
+  if [ "$cs_total" != "0" ] && [ "$cs_state" != "success" ]; then
+    failing="${failing:+$failing, }commit-status:$cs_state"
+  fi
 
-  # Latest recorded review marker (comments are oldest-first).
+  # Latest recorded review marker (comments are oldest-first). Only comments by
+  # the trusted account count, and the marker must match the strict format
+  # exactly; anything else is ignored (a forged or malformed marker is no review).
   marker="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
-    --jq '.[] | .body' | grep -o '<!-- pr-review:v1 [^>]*-->' | tail -n 1 || true)"
+    --jq ".[] | select(.user.login == \"$trusted\") | .body" \
+    | grep -Eo '<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->' \
+    | tail -n 1 || true)"
   r_head="" r_verdict=""
   if [ -n "$marker" ]; then
-    r_head="$(sed -n 's/.*head=\([0-9a-f]*\).*/\1/p' <<<"$marker")"
-    r_verdict="$(sed -n 's/.*verdict=\([A-Z_]*\).*/\1/p' <<<"$marker")"
+    r_head="$(sed -n 's/.* head=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$marker")"
+    r_verdict="$(sed -n 's/.* verdict=\(MERGEABLE\|NOT_MERGEABLE\) .*/\1/p' <<<"$marker")"
   fi
 
   echo "   head $head  base $base  mergeable_state $mstate"
@@ -67,8 +81,12 @@ for pr in "$@"; do
     next="REQUEST REVIEW of ${head:0:9} (none recorded for this head)"
   elif [ "$r_verdict" = "NOT_MERGEABLE" ]; then
     next="FIX FINDINGS in the latest review comment, push, then re-request review"
-  elif [ "$mstate" != "clean" ] && [ "$mstate" != "unstable" ] && [ "$mstate" != "has_hooks" ]; then
-    next="mergeable_state is '$mstate': wait for GitHub to compute it, then re-run"
+  elif [ "$r_verdict" != "MERGEABLE" ]; then
+    next="INVALID review record (verdict '${r_verdict:-none}'): request a new review"
+  elif [ "$mstate" != "clean" ]; then
+    # Only exactly "clean" authorises a merge; "unstable" is usually the moment
+    # the last check finishes: wait and re-run.
+    next="mergeable_state is '$mstate', not 'clean': wait for GitHub to compute it, then re-run"
   else
     next="READY TO MERGE: gh pr merge $pr --repo $repo --squash --match-head-commit $head"
     all_ready=$((all_ready))

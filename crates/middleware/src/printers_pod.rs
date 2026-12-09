@@ -253,11 +253,8 @@ pub fn cells(pod: &Value, name: &str, age: &str) -> Vec<Value> {
             v.to_string()
         }
     };
-    let pod_ip = pod
-        .pointer("/status/podIPs/0/ip")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| text(pod, "/status/podIP"));
+    // printPod reads only `PodIPs[0]`; it does not fall back to `PodIP`.
+    let pod_ip = text(pod, "/status/podIPs/0/ip");
 
     let gates = arr(pod, "/spec/readinessGates");
     let readiness_gates = if gates.is_empty() {

@@ -149,3 +149,13 @@ fn readiness_gates_and_ips() {
         ("10.1.1.1", "n", "1/2")
     );
 }
+
+#[test]
+fn ip_comes_from_pod_ips_only() {
+    // No podIPs entry: `<none>`, even when the legacy podIP is set.
+    let c = cells(pod(
+        json!({}),
+        json!({"phase": "Running", "podIP": "10.9.9.9"}),
+    ));
+    assert_eq!(c[5], "<none>");
+}

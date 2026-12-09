@@ -91,7 +91,7 @@ mod tests {
             "spec": {"nodeName": "node-1", "containers": [{"name": "a"}, {"name": "b"}]},
             "status": {
                 "phase": "Running",
-                "podIP": "172.18.0.9",
+                "podIPs": [{"ip": "172.18.0.9"}],
                 "containerStatuses": [
                     {"ready": true, "restartCount": 2, "state": {"running": {}}},
                     {"ready": false, "restartCount": 1}

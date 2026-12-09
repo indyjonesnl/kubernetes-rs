@@ -25,6 +25,10 @@ pub struct RunPodParams {
     pub requests: String,
     pub limits: String,
     pub serviceaccount: String,
+    /// `--overrides` (`OverrideOptions.Overrides`); empty means none.
+    pub overrides: String,
+    /// `--override-type`; empty means the default, `merge`.
+    pub override_type: String,
     /// `--command`: use the extra args as `command` instead of `args`.
     pub command: bool,
     pub args: Vec<String>,
@@ -208,6 +212,36 @@ pub fn validate_run(p: &RunPodParams) -> Result<String> {
     Ok(restart)
 }
 
+/// `Overrider.Apply` (`staging/src/k8s.io/kubectl/pkg/cmd/util/override_options.go`)
+/// over `Merge` / `StrategicMerge` / `JSONPatch` (`cmd/util/helpers.go:572-632`):
+/// the generated object is patched with the `--overrides` fragment using the
+/// `--override-type` method (default `merge`, RFC 7396). The result must still
+/// be an object, as upstream's decode would otherwise fail ("Requires that the
+/// object supply a valid apiVersion field").
+pub fn apply_overrides(obj: &Value, overrides: &str, override_type: &str) -> Result<Value> {
+    use kubernetes_rs_common::patch::{apply_patch, PatchType};
+    if overrides.is_empty() {
+        return Ok(obj.clone());
+    }
+    let patch_type = match if override_type.is_empty() {
+        "merge"
+    } else {
+        override_type
+    } {
+        "json" => PatchType::JsonPatch,
+        "merge" => PatchType::JsonMergePatch,
+        "strategic" => PatchType::StrategicMergePatch,
+        other => anyhow::bail!("invalid override type: {}", other),
+    };
+    let fragment: Value =
+        serde_json::from_str(overrides).map_err(|e| anyhow::anyhow!("invalid --overrides: {e}"))?;
+    let patched = apply_patch(obj, &fragment, patch_type).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !patched.is_object() || patched.get("apiVersion").and_then(Value::as_str).is_none() {
+        anyhow::bail!("--overrides must leave the object with a valid apiVersion field");
+    }
+    Ok(patched)
+}
+
 pub async fn execute(
     client: &ApiClient,
     namespace: &str,
@@ -217,7 +251,9 @@ pub async fn execute(
     let restart = validate_run(&params)?;
     params.restart = restart;
     let name = params.name.clone();
-    let mut pod = generate_pod(&params)?;
+    let generated = generate_pod(&params)?;
+    // createGeneratedObject: overrides are applied to the generated object.
+    let mut pod = apply_overrides(&generated, &params.overrides, &params.override_type)?;
     pod["metadata"]["namespace"] = json!(namespace);
 
     // Handle dry-run

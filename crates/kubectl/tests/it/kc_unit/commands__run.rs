@@ -276,4 +276,68 @@ mod run_generator {
             "Invalid argument syntax cpu, expected <resource>=<value>"
         );
     }
+
+    /// `--overrides` sets what the CLI has no flag for (resources,
+    /// serviceAccountName), per `Overrider.Apply`.
+    #[test]
+    fn run_overrides_merge_is_the_default() {
+        let pod = generate_pod(&base()).unwrap();
+        let out = apply_overrides(
+            &pod,
+            r#"{"apiVersion":"v1","spec":{"serviceAccountName":"build","hostNetwork":true}}"#,
+            "",
+        )
+        .unwrap();
+        assert_eq!(out["spec"]["serviceAccountName"], "build");
+        assert_eq!(out["spec"]["hostNetwork"], true);
+        // RFC 7396: the containers array is replaced wholesale.
+        let out = apply_overrides(
+            &pod,
+            r#"{"spec":{"containers":[{"name":"x","image":"y"}]}}"#,
+            "merge",
+        )
+        .unwrap();
+        assert_eq!(out["spec"]["containers"].as_array().unwrap().len(), 1);
+        assert_eq!(out["spec"]["containers"][0]["name"], "x");
+    }
+
+    #[test]
+    fn run_overrides_strategic_merges_containers_by_name() {
+        let pod = generate_pod(&base()).unwrap();
+        let cname = pod["spec"]["containers"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let frag = format!(
+            r#"{{"spec":{{"containers":[{{"name":"{cname}","resources":{{"limits":{{"cpu":"1"}}}}}}]}}}}"#
+        );
+        let out = apply_overrides(&pod, &frag, "strategic").unwrap();
+        let c = &out["spec"]["containers"][0];
+        assert_eq!(c["resources"]["limits"]["cpu"], "1");
+        // The generated image survives a strategic merge.
+        assert_eq!(c["image"], pod["spec"]["containers"][0]["image"]);
+    }
+
+    #[test]
+    fn run_overrides_json_patch_and_errors() {
+        let pod = generate_pod(&base()).unwrap();
+        let out = apply_overrides(
+            &pod,
+            r#"[{"op":"add","path":"/spec/serviceAccountName","value":"sa"}]"#,
+            "json",
+        )
+        .unwrap();
+        assert_eq!(out["spec"]["serviceAccountName"], "sa");
+        assert_eq!(
+            apply_overrides(&pod, "{}", "bogus")
+                .unwrap_err()
+                .to_string(),
+            "invalid override type: bogus"
+        );
+        assert!(apply_overrides(&pod, "{not json", "merge").is_err());
+        // Empty overrides leave the object untouched.
+        assert_eq!(apply_overrides(&pod, "", "bogus").unwrap(), pod);
+        // The object must keep a valid apiVersion.
+        assert!(apply_overrides(&pod, r#"{"apiVersion":null}"#, "merge").is_err());
+    }
 }

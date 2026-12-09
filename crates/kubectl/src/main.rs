@@ -290,6 +290,14 @@ enum Commands {
         #[arg(long)]
         privileged: bool,
 
+        /// An inline JSON override for the generated object. If this is non-empty, it is used to override the generated object. Requires that the object supply a valid apiVersion field.
+        #[arg(long, default_value = "")]
+        overrides: String,
+
+        /// The method used to override the generated object: json, merge, or strategic.
+        #[arg(long, default_value = "merge")]
+        override_type: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -1594,6 +1602,8 @@ async fn main() -> Result<()> {
             annotations,
             image_pull_policy,
             privileged,
+            overrides,
+            override_type,
             extra_args,
         } => {
             commands::run::execute(
@@ -1609,6 +1619,8 @@ async fn main() -> Result<()> {
                     restart,
                     image_pull_policy,
                     privileged,
+                    overrides,
+                    override_type,
                     command,
                     args: extra_args,
                     ..Default::default()

@@ -377,53 +377,7 @@ fn col(
 /// with `priority: 1` are the wide columns kubectl only shows under `-o wide`.
 pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
     let cols = match normalize_kind(kind) {
-        "Pod" => vec![
-            col(
-                "NAME",
-                "string",
-                "name",
-                "Name must be unique within a namespace",
-                0,
-            ),
-            col(
-                "READY",
-                "string",
-                "",
-                "The aggregate readiness state of this pod for accepting traffic",
-                0,
-            ),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The aggregate state of the containers in this pod",
-                0,
-            ),
-            col(
-                "RESTARTS",
-                "integer",
-                "",
-                "The number of times the containers in this pod have been restarted",
-                0,
-            ),
-            col("AGE", "string", "", "Age of the pod", 0),
-            col("IP", "string", "", "The IP address assigned to the pod", 1),
-            col("NODE", "string", "", "The node this pod is running on", 1),
-            col(
-                "NOMINATED NODE",
-                "string",
-                "",
-                "The node nominated for preemption to schedule this pod",
-                1,
-            ),
-            col(
-                "READINESS GATES",
-                "string",
-                "",
-                "The readiness gate status for the pod",
-                1,
-            ),
-        ],
+        "Pod" => crate::printers_pod::columns(),
         "Node" => vec![
             col("NAME", "string", "name", "Name of the node", 0),
             col(
@@ -626,46 +580,7 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     };
 
     let cells = match normalize_kind(kind) {
-        "Pod" => {
-            let status = obj.get("status");
-            let phase = status
-                .and_then(|s| s.get("phase"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let container_statuses = status
-                .and_then(|s| s.get("containerStatuses"))
-                .and_then(|v| v.as_array());
-            let ready = container_statuses
-                .map(|cs| {
-                    cs.iter()
-                        .filter(|c| c.get("ready").and_then(|v| v.as_bool()).unwrap_or(false))
-                        .count()
-                })
-                .unwrap_or(0);
-            let total = container_statuses.map(|cs| cs.len()).unwrap_or(0);
-            let restarts: i64 = container_statuses
-                .map(|cs| {
-                    cs.iter()
-                        .map(|c| c.get("restartCount").and_then(|v| v.as_i64()).unwrap_or(0))
-                        .sum()
-                })
-                .unwrap_or(0);
-            let ip = str_at(obj, &["status", "podIP"]).unwrap_or_else(|| "<none>".to_string());
-            let node = str_at(obj, &["spec", "nodeName"]).unwrap_or_else(|| "<none>".to_string());
-            let nominated = str_at(obj, &["status", "nominatedNodeName"])
-                .unwrap_or_else(|| "<none>".to_string());
-            vec![
-                Value::String(name),
-                Value::String(format!("{}/{}", ready, total)),
-                Value::String(phase.to_string()),
-                Value::Number(restarts.into()),
-                Value::String(age),
-                Value::String(ip),
-                Value::String(node),
-                Value::String(nominated),
-                Value::String("<none>".to_string()),
-            ]
-        }
+        "Pod" => crate::printers_pod::cells(obj, &name, &age),
         "Node" => {
             let status = obj.get("status");
             let ready = status

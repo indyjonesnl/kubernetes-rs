@@ -173,6 +173,15 @@ fn unhex(c: u8) -> Option<u8> {
 /// escapes of ASCII other than `%25` are rejected and raw characters that
 /// `shouldEscape(c, encodeHost)` flags are invalid.
 fn go_unescape_check(s: &str, host: bool) -> Result<(), String> {
+    go_unescape_mode(s, host, false)
+}
+
+/// `net/url.unescape` with `mode == encodeZone` (IPv6 zone identifier).
+fn go_unescape_zone(s: &str) -> Result<(), String> {
+    go_unescape_mode(s, false, true)
+}
+
+fn go_unescape_mode(s: &str, host: bool, zone: bool) -> Result<(), String> {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -186,9 +195,20 @@ fn go_unescape_check(s: &str, host: bool) -> Result<(), String> {
                 if host && unhex(b[i + 1]).is_some_and(|h| h < 8) && &s[i + 1..i + 3] != "25" {
                     return Err(format!("invalid URL escape {:?}", &s[i..i + 3]));
                 }
+                if zone && &s[i + 1..i + 3] != "25" {
+                    // `unescape` mode == encodeZone: an escaped byte must be
+                    // `%25`, a space (Windows), or a byte that is valid
+                    // unescaped in a host (`!shouldEscape(v, encodeHost)`).
+                    let v = unhex(b[i + 1]).unwrap_or(0) << 4 | unhex(b[i + 2]).unwrap_or(0);
+                    if v != b' ' && !(v < 0x80 && host_char_ok(v)) {
+                        return Err(format!("invalid URL escape {:?}", &s[i..i + 3]));
+                    }
+                }
                 i += 3;
             }
-            c if host && c < 0x80 && !host_char_ok(c) => {
+            // `shouldEscape(c, encodeHost)` and `(c, encodeZone)` flag the same
+            // raw bytes, so a raw space in a zone is an InvalidHostError.
+            c if (host || zone) && c < 0x80 && !host_char_ok(c) => {
                 return Err(format!("invalid character {:?} in host name", c as char));
             }
             _ => i += 1,
@@ -220,10 +240,11 @@ fn go_parse_host(host: &str) -> Result<(), String> {
         if !valid_optional_port(colon_port) {
             return Err(format!("invalid port {colon_port:?} after host"));
         }
-        // a zone (`%25...`) is unescaped, not host-checked
+        // parseHost: the zone (`%25...`) is unescaped with encodeZone
         return match host[..i].find("%25") {
-            Some(z) => go_unescape_check(&host[..z], true)
-                .and_then(|_| go_unescape_check(&host[z..i], false)),
+            Some(z) => {
+                go_unescape_check(&host[..z], true).and_then(|_| go_unescape_zone(&host[z..i]))
+            }
             None => go_unescape_check(&host[..i], true),
         };
     }
@@ -357,6 +378,30 @@ pub fn load_tracing_config(path: &str) -> Result<TracingConfiguration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `net/url.parseHost` + `unescape(encodeZone)` for IPv6 zone identifiers.
+    #[test]
+    fn ipv6_zone_follows_go_encode_zone() {
+        for ok in [
+            "dns://[fe80::1%25eth0]:4317",
+            "dns://[fe80::1%25eth%250]:4317",
+            "dns://[fe80::1%25eth%200]:4317", // escaped space allowed (Windows)
+            "dns://[fe80::1%25eth%2D0]:4317", // escaped '-' is a valid host byte
+        ] {
+            assert!(validate_endpoint(ok, "e").is_empty(), "{ok}");
+        }
+        for bad in [
+            "dns://[fe80::1%25eth 0]:4317",   // raw space
+            "dns://[fe80::1%25eth\\0]:4317",  // raw backslash
+            "dns://[fe80::1%25eth%000]:4317", // escaped NUL
+            "dns://[fe80::1%25eth%0A0]:4317", // escaped newline
+            "dns://[fe80::1%25eth%2F0]:4317", // escaped '/'
+            "dns://[fe80::1%25eth%E90]:4317", // escaped non-ASCII byte
+            "dns://[fe80::1%25eth%2]:4317",   // truncated escape
+        ] {
+            assert!(!validate_endpoint(bad, "e").is_empty(), "{bad}");
+        }
+    }
 
     fn cfg(endpoint: Option<&str>, rate: Option<i32>) -> TracingConfiguration {
         TracingConfiguration {

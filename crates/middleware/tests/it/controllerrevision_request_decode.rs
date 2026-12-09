@@ -242,3 +242,49 @@ fn undecodable_body_reports_the_underlying_decode_error() {
     let err = unk(&[0x0a, 0x04, 0x0a, 0x02, b'v', b'1']).unwrap_err();
     assert!(err.starts_with("Object 'Kind' is missing in '"), "{err}");
 }
+
+fn envelope(api_version: &str, kind: &str, raw: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut tm = vec![0x0a, api_version.len() as u8];
+    tm.extend_from_slice(api_version.as_bytes());
+    tm.extend_from_slice(&[0x12, kind.len() as u8]);
+    tm.extend_from_slice(kind.as_bytes());
+    let mut b = b"k8s\0".to_vec();
+    b.extend_from_slice(&[0x0a, tm.len() as u8]);
+    b.extend_from_slice(&tm);
+    if !raw.is_empty() {
+        b.extend_from_slice(&[0x12, raw.len() as u8]);
+        b.extend_from_slice(raw);
+    }
+    b.extend_from_slice(extra);
+    b
+}
+
+const POD_JSON: &[u8] = br#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"x"}}"#;
+
+#[test]
+fn json_embedded_in_an_unknown_field_is_not_the_resource() {
+    // Valid Unknown (no Raw) plus unknown field 5 carrying Pod JSON: Go skips
+    // field 5 and decodes an empty Raw; the JSON must never be hoisted.
+    let mut extra = vec![0x2a, POD_JSON.len() as u8];
+    extra.extend_from_slice(POD_JSON);
+    let out = decode_k8s_protobuf_request_body(&envelope("v1", "NoSuchKind", &[], &extra));
+    assert!(out.is_err(), "got {:?}", out.map(String::from_utf8));
+    // Same with a registered kind: the result may only come from native Raw
+    // (empty => zero Pod), never from the embedded JSON.
+    if let Ok(json) = decode_k8s_protobuf_request_body(&envelope("v1", "Pod", &[], &extra)) {
+        let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert!(v.pointer("/metadata/name").is_none(), "{v}");
+    }
+}
+
+#[test]
+fn json_in_unknown_raw_is_not_a_decoded_resource() {
+    // `unmarshalToObject` expects native protobuf in Raw. For a registered
+    // kind the JSON bytes must not come back verbatim.
+    if let Ok(json) = decode_k8s_protobuf_request_body(&envelope("v1", "Pod", POD_JSON, &[])) {
+        assert_ne!(json, POD_JSON.to_vec(), "JSON Raw must not bypass decoding");
+    }
+    // For an unregistered kind there is nothing to decode it with.
+    let out = decode_k8s_protobuf_request_body(&envelope("v1", "NoSuchKind", POD_JSON, &[]));
+    assert!(out.is_err(), "got {:?}", out.map(String::from_utf8));
+}

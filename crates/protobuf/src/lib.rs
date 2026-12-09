@@ -9015,6 +9015,13 @@ impl ProtoRegistry {
             }
         }
 
+        // DEVIATION: upstream runs `copyKindDefaults(&actual, gvk)` with the
+        // request scope's GVK (`handlers/create.go:127`) before this check, so a
+        // body with an empty kind/apiVersion decodes as the scope kind. The
+        // middleware decodes before routing and has no scope GVK, so such a
+        // body is rejected. Real clients always encode TypeMeta (client-go's
+        // `WithVersionEncoder` sets the GVK on every encode), so only
+        // hand-crafted envelopes differ; tracked as a follow-up.
         // `Serializer.Decode`: `unk.TypeMeta` is formatted with `%#v`.
         let type_meta = format!("runtime.TypeMeta{{APIVersion:{api_version:?}, Kind:{kind:?}}}");
         if kind.is_empty() {
@@ -9029,11 +9036,9 @@ impl ProtoRegistry {
         // error (Go's `Unknown.Raw` is nil for it and decodes to the zero value).
         let raw = raw_bytes.unwrap_or(&[]);
 
-        // Check if raw is already JSON
-        if !raw.is_empty() && (raw[0] == b'{' || raw[0] == b'[') {
-            return Ok(raw.to_vec());
-        }
-
+        // No JSON passthrough: `Serializer.Decode` hands `unk.Raw` to the
+        // resource's generated `Unmarshal` (`unmarshalToObject`), which expects
+        // the native protobuf encoding.
         // Look up the schema. Prefer a group-qualified key
         // (`<apiVersion>.<kind>`, e.g. `events.k8s.io/v1.Event`) so kinds that
         // collide on bare name but differ across groups — most notably

@@ -402,10 +402,20 @@ pub fn set_webhook_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAu
 
 /// An error is logged and fails closed (a 401), like every other token
 /// authenticator error here.
-async fn authenticate_webhook_token(token: &str) -> Option<UserInfo> {
+///
+/// `api_audiences` is `authenticator.AudiencesFrom(ctx)` (`WithAuthentication`
+/// sets it from `--api-audiences`); the response audiences are returned too, as
+/// the filter's `audiencesAreAcceptable` check reads them.
+async fn authenticate_webhook_token(
+    token: &str,
+    api_audiences: &[String],
+) -> Option<(UserInfo, Vec<String>)> {
     let a = WEBHOOK_TOKEN_AUTHENTICATOR.get()?;
-    match a.authenticate_token(token).await {
-        Ok(r) => r.map(|r| r.user),
+    match a
+        .authenticate_token_with_audiences(token, api_audiences)
+        .await
+    {
+        Ok(r) => r.map(|r| (r.user, r.audiences)),
         Err(e) => {
             warn!("webhook token authenticator error: {e}");
             None
@@ -1383,8 +1393,9 @@ pub async fn auth_middleware(
         }
         // Webhook token (`config.WebhookTokenAuthnConfigFile`, config.go:195):
         // last token authenticator in the chain.
-        else if let Some(user) = authenticate_webhook_token(token).await {
+        else if let Some((user, auds)) = authenticate_webhook_token(token, &api_audiences).await {
             debug!("Authenticated user (webhook token): {}", user.username);
+            matched_audiences = auds;
             add_authenticated_group(user)
         }
         // Invalid token

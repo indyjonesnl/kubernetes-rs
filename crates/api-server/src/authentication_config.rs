@@ -247,41 +247,62 @@ fn duplicate(path: &str, value: &str) -> String {
     format!("{path}: Duplicate value: {value:?}")
 }
 
-/// `validateURL` (validation.go:158-184).
-fn validate_url(url: &str, path: &str) -> Vec<String> {
+/// `validateURL` (validation.go:158-184). `disallowed` is the
+/// `disallowedIssuers` set (the `--service-account-issuer` values); the
+/// discovery URL is validated against none.
+fn validate_url(url: &str, path: &str, disallowed: &[String]) -> Vec<String> {
     let mut errs = vec![];
-    let (scheme, rest) = match url.split_once("://") {
-        Some((s, r)) => (s, r),
-        None => {
-            // `url.Parse` accepts scheme-less strings; the scheme check reports it.
-            errs.push(invalid(path, url, "URL scheme must be https"));
+    if disallowed.iter().any(|d| d == url) {
+        // `sets.List` is sorted and `%s` of a `[]string` prints `[a b]`.
+        let mut list: Vec<&str> = disallowed.iter().map(String::as_str).collect();
+        list.sort_unstable();
+        list.dedup();
+        errs.push(invalid(
+            path,
+            url,
+            &format!(
+                "URL must not overlap with disallowed issuers: [{}]",
+                list.join(" ")
+            ),
+        ));
+    }
+    let u = match crate::tracing_config::go_url_parse(url) {
+        Ok(u) => u,
+        Err(e) => {
+            errs.push(invalid(path, url, &e));
             return errs;
         }
     };
-    if scheme != "https" {
+    if u.scheme != "https" {
         errs.push(invalid(path, url, "URL scheme must be https"));
     }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    if u.has_user {
         errs.push(invalid(
             path,
             url,
             "URL must not contain a username or password",
         ));
     }
-    let after_authority = &rest[authority.len()..];
-    let before_fragment = after_authority.split('#').next().unwrap_or("");
-    if let Some((_, q)) = before_fragment.split_once('?') {
-        if !q.is_empty() {
-            errs.push(invalid(path, url, "URL must not contain a query"));
-        }
+    if !u.raw_query.is_empty() {
+        errs.push(invalid(path, url, "URL must not contain a query"));
     }
-    if let Some((_, f)) = after_authority.split_once('#') {
-        if !f.is_empty() {
-            errs.push(invalid(path, url, "URL must not contain a fragment"));
-        }
+    if !u.fragment.is_empty() {
+        errs.push(invalid(path, url, "URL must not contain a fragment"));
     }
     errs
+}
+
+/// `validateCertificateAuthority` (validation.go:220-232):
+/// `cert.NewPoolFromBytes` must accept the PEM bundle. The value is never
+/// echoed (`<omitted>`).
+fn validate_certificate_authority(ca: &str, path: &str) -> Vec<String> {
+    if ca.is_empty() {
+        return vec![];
+    }
+    match kubernetes_rs_common::clusterauthenticationtrust::parse_certs_pem(ca) {
+        Ok(_) => vec![],
+        Err(e) => vec![invalid(path, "<omitted>", &e)],
+    }
 }
 
 fn is_kubernetes_domain_prefix(key: &str) -> bool {
@@ -326,7 +347,13 @@ fn validate_prefixed(
 /// expressions are checked structurally (claim vs expression, duplicates,
 /// required fields) but not compiled, and `claimMappings.extra` is left to the
 /// CEL slice.
-pub fn validate_authentication_configuration(c: &AuthenticationConfiguration) -> Vec<String> {
+///
+/// `disallowed_issuers` is `serviceAccountIssuers` (`--service-account-issuer`):
+/// a JWT issuer URL equal to one of them is rejected.
+pub fn validate_authentication_configuration(
+    c: &AuthenticationConfiguration,
+    disallowed_issuers: &[String],
+) -> Vec<String> {
     let mut errs = vec![];
     if c.jwt.len() > 64 {
         errs.push(format!(
@@ -339,7 +366,7 @@ pub fn validate_authentication_configuration(c: &AuthenticationConfiguration) ->
     let mut seen_discovery: Vec<&str> = vec![];
     for (i, a) in c.jwt.iter().enumerate() {
         let p = format!("jwt[{i}]");
-        errs.extend(validate_jwt_authenticator(a, &p));
+        errs.extend(validate_jwt_authenticator(a, &p, disallowed_issuers));
         if seen_issuers.contains(&a.issuer.url.as_str()) {
             errs.push(duplicate(&format!("{p}.issuer.url"), &a.issuer.url));
         }
@@ -363,7 +390,11 @@ pub fn validate_authentication_configuration(c: &AuthenticationConfiguration) ->
 }
 
 /// `validateJWTAuthenticator` (validation.go:99-116).
-fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
+fn validate_jwt_authenticator(
+    a: &JwtAuthenticator,
+    p: &str,
+    disallowed_issuers: &[String],
+) -> Vec<String> {
     let mut errs = vec![];
     // validateIssuer (:118)
     let ip = format!("{p}.issuer");
@@ -371,14 +402,18 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
     if iss.url.is_empty() {
         errs.push(required(&format!("{ip}.url"), ""));
     } else {
-        errs.extend(validate_url(&iss.url, &format!("{ip}.url")));
+        errs.extend(validate_url(
+            &iss.url,
+            &format!("{ip}.url"),
+            disallowed_issuers,
+        ));
     }
     if let Some(d) = iss.discovery_url.as_deref().filter(|d| !d.is_empty()) {
         let dp = format!("{ip}.discoveryURL");
         if !iss.url.is_empty() && iss.url.trim_end_matches('/') == d.trim_end_matches('/') {
             errs.push(invalid(&dp, d, "discoveryURL must be different from URL"));
         }
-        errs.extend(validate_url(d, &dp));
+        errs.extend(validate_url(d, &dp, &[]));
     }
     // validateAudiences (:186)
     let ap = format!("{ip}.audiences");
@@ -412,6 +447,11 @@ fn validate_jwt_authenticator(a: &JwtAuthenticator, p: &str) -> Vec<String> {
             ));
         }
     }
+    // validateCertificateAuthority (:220)
+    errs.extend(validate_certificate_authority(
+        &iss.certificate_authority,
+        &format!("{ip}.certificateAuthority"),
+    ));
     // validateEgressSelector (:234)
     let es = iss.egress_selector_type.as_str();
     if !es.is_empty() && es != "controlplane" && es != "cluster" {

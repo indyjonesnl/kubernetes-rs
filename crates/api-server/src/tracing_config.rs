@@ -154,7 +154,7 @@ fn validate_endpoint(endpoint: &str, path: &str) -> Vec<String> {
         format!("dns://{endpoint}")
     };
     let scheme = match go_url_parse(&endpoint) {
-        Ok(s) => s,
+        Ok(u) => u.scheme,
         Err(e) => return vec![format!("{path}: Invalid value: {endpoint:?}: {e}")],
     };
     match scheme.as_str() {
@@ -328,11 +328,23 @@ fn go_parse_plain_host(host: &str) -> Result<(), String> {
     go_unescape_check(host, true)
 }
 
+/// The parts of a `net/url.URL` that callers of `url.Parse` observe here:
+/// `Scheme`, whether `User != nil`, `RawQuery` and the (unescaped, only its
+/// emptiness is meaningful) `Fragment`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoUrl {
+    pub scheme: String,
+    pub has_user: bool,
+    pub raw_query: String,
+    pub fragment: String,
+}
+
 /// `net/url.Parse` (url.go `parse`, `viaRequest=false`) reduced to what
-/// `validateEndpoint` observes: the lowercased scheme, and every error `Parse`
-/// can return (`parse "<url>": <reason>`). Path, query and fragment contents
-/// are only checked for the errors Go raises (bad `%` escapes, control bytes).
-fn go_url_parse(raw: &str) -> Result<String, String> {
+/// `validateEndpoint` and `validateURL` observe (see [`GoUrl`]), and every
+/// error `Parse` can return (`parse "<url>": <reason>`). Path, query and
+/// fragment contents are only checked for the errors Go raises (bad `%`
+/// escapes, control bytes).
+pub fn go_url_parse(raw: &str) -> Result<GoUrl, String> {
     let wrap = |e: String| format!("parse {raw:?}: {e}");
     if raw.bytes().any(|c| c < 0x20 || c == 0x7f) {
         return Err(wrap(
@@ -366,11 +378,19 @@ fn go_url_parse(raw: &str) -> Result<String, String> {
         }
     }
     let scheme = scheme.to_ascii_lowercase();
-    let check = || -> Result<(), String> {
+    let mut raw_query = String::new();
+    let mut has_user = false;
+    let mut check = || -> Result<(), String> {
         let rest = if rest.ends_with('?') && rest.matches('?').count() == 1 {
             &rest[..rest.len() - 1]
         } else {
-            rest.split_once('?').map_or(rest, |(r, _)| r)
+            match rest.split_once('?') {
+                Some((r, q)) => {
+                    raw_query = q.to_string();
+                    r
+                }
+                None => rest,
+            }
         };
         if !rest.starts_with('/') {
             if !scheme.is_empty() {
@@ -396,6 +416,7 @@ fn go_url_parse(raw: &str) -> Result<String, String> {
                         return Err("net/url: invalid userinfo".to_string());
                     }
                     go_unescape_check(ui, false)?;
+                    has_user = true;
                     &authority[i + 1..]
                 }
                 None => authority,
@@ -408,7 +429,12 @@ fn go_url_parse(raw: &str) -> Result<String, String> {
     if let Some(f) = frag {
         go_unescape_check(f, false).map_err(wrap)?;
     }
-    Ok(scheme)
+    Ok(GoUrl {
+        scheme,
+        has_user,
+        raw_query,
+        fragment: frag.unwrap_or("").to_string(),
+    })
 }
 
 /// `TracingOptions.Validate` (tracing.go:136): the file must exist.

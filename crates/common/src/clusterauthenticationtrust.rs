@@ -89,20 +89,29 @@ fn combine_unique_string_slices(
     ret
 }
 
-/// `cert.ParseCertsPEM`: every `CERTIFICATE` block, as DER. At least one is
-/// required.
-fn parse_certs_pem(bundle: &str) -> Result<Vec<Vec<u8>>, String> {
-    let blocks = pem::parse_many(bundle).map_err(|e| e.to_string())?;
-    let certs: Vec<Vec<u8>> = blocks
-        .into_iter()
-        .filter(|b| b.tag() == "CERTIFICATE")
-        .map(|b| b.into_contents())
-        .collect();
+/// `cert.ParseCertsPEM` (client-go `util/cert/pem.go`): every `CERTIFICATE`
+/// block without extra headers, as DER. At least one is required.
+///
+/// Go's `pem.Decode` skips text that is not a well-formed PEM block and keeps
+/// scanning, so each `-----BEGIN ` section is decoded on its own and a
+/// malformed one is ignored; a block that decodes but is not a parseable
+/// certificate is an error (`x509.ParseCertificate`).
+pub fn parse_certs_pem(bundle: &str) -> Result<Vec<Vec<u8>>, String> {
+    let mut certs: Vec<Vec<u8>> = Vec::new();
+    for (i, _) in bundle.match_indices("-----BEGIN ") {
+        let Ok(block) = pem::parse(&bundle[i..]) else {
+            continue;
+        };
+        if block.tag() != "CERTIFICATE" || block.headers().iter().next().is_some() {
+            continue;
+        }
+        let der = block.into_contents();
+        x509_parser::parse_x509_certificate(&der)
+            .map_err(|_| "x509: malformed certificate".to_string())?;
+        certs.push(der);
+    }
     if certs.is_empty() {
         return Err("data does not contain any valid RSA or ECDSA certificates".to_string());
-    }
-    for der in &certs {
-        x509_parser::parse_x509_certificate(der).map_err(|e| e.to_string())?;
     }
     Ok(certs)
 }

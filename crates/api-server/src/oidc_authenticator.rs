@@ -461,6 +461,7 @@ impl TokenAuthenticator for OidcAuthenticator {
         }
 
         Ok(Some(Response {
+            audiences: Vec::new(),
             user: UserInfo {
                 username,
                 uid,

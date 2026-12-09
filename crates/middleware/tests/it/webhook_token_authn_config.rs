@@ -59,6 +59,7 @@ async fn posts_tokenreview_to_kubeconfig_url_and_maps_user() {
         "v1beta1",
         Duration::from_secs(60),
         Backoff::default_auth_webhook(),
+        Vec::new(),
     )
     .unwrap();
 
@@ -89,6 +90,7 @@ async fn rejects_unsupported_version() {
         "v2",
         Duration::from_secs(1),
         Backoff::default_auth_webhook(),
+        Vec::new(),
     )
     .err()
     .unwrap();

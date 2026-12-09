@@ -709,8 +709,17 @@ async fn main() -> Result<()> {
     args.upstream.apply_allow_privileged();
     // `--authentication-token-webhook-config-file` (config.go:195).
     args.upstream.apply_oidc_authenticator()?;
-    args.upstream.apply_authentication_config()?;
-    args.upstream.apply_webhook_token_authenticator()?;
+    args.upstream
+        .apply_authentication_config(&args.service_account.service_account_issuer)?;
+    // `ToAuthenticationConfig` (authentication.go:616-620): `--api-audiences`,
+    // defaulting to the service account issuers.
+    let api_audiences = if args.service_account.api_audiences.is_empty() {
+        args.service_account.service_account_issuer.clone()
+    } else {
+        args.service_account.api_audiences.clone()
+    };
+    args.upstream
+        .apply_webhook_token_authenticator(&api_audiences)?;
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,

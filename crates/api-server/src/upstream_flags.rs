@@ -377,12 +377,13 @@ impl UpstreamCompatArgs {
             || !self.oidc_required_claim.is_empty()
     }
 
-    /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`)
+    /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
+    /// with `--service-account-issuer` as the disallowed issuers)
     /// and install one JWT authenticator per `jwt` entry. Features not
     /// implemented yet (CEL expressions, `extra`, `uid.expression`,
     /// `discoveryURL`, egress selector, `anonymous`) are startup errors rather
     /// than silently ignored.
-    pub fn apply_authentication_config(&self) -> Result<()> {
+    pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
         use kubernetes_rs_api_server::authentication_config as ac;
         use kubernetes_rs_api_server::oidc_authenticator as oidc;
         let Some(path) = &self.authentication_config else {
@@ -392,7 +393,7 @@ impl UpstreamCompatArgs {
             bail!("authentication-config file and oidc-* flags are mutually exclusive");
         }
         let (cfg, _) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
-        let errs = ac::validate_authentication_configuration(&cfg);
+        let errs = ac::validate_authentication_configuration(&cfg, service_account_issuers);
         if !errs.is_empty() {
             bail!("invalid authentication config: {}", errs.join(", "));
         }
@@ -480,7 +481,7 @@ impl UpstreamCompatArgs {
     /// 402-416): with `--authentication-token-webhook-config-file`, install
     /// the cached webhook token authenticator in the chain. `Ok` and does
     /// nothing when the flag is unset.
-    pub fn apply_webhook_token_authenticator(&self) -> Result<()> {
+    pub fn apply_webhook_token_authenticator(&self, api_audiences: &[String]) -> Result<()> {
         if self.authentication_token_webhook_config_file.is_empty() {
             return Ok(());
         }
@@ -491,6 +492,8 @@ impl UpstreamCompatArgs {
                 self.authentication_token_webhook_cache_ttl,
                 // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
                 kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
+                // `config.APIAudiences` (config.go:404-410), the webhook's `implicitAuds`.
+                api_audiences.to_vec(),
             )
             .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
         kubernetes_rs_middleware::set_webhook_token_authenticator(auth);
@@ -1215,7 +1218,7 @@ mod tests {
             std::time::Duration::from_secs(120)
         );
         // unset: nothing installed, no error
-        assert!(a.apply_webhook_token_authenticator().is_ok());
+        assert!(a.apply_webhook_token_authenticator(&[]).is_ok());
         let dir = std::env::temp_dir().join(format!("wh-kc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let kc = dir.join("kc");
@@ -1234,7 +1237,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = bad.apply_webhook_token_authenticator().unwrap_err();
+        let e = bad.apply_webhook_token_authenticator(&[]).unwrap_err();
         assert!(
             e.to_string()
                 .contains("unsupported authentication webhook version"),
@@ -1260,7 +1263,7 @@ mod tests {
     #[test]
     fn authentication_config_flag_rules() {
         let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
-        assert!(a.apply_authentication_config().is_ok());
+        assert!(a.apply_authentication_config(&[]).is_ok());
         let a = Args::try_parse_from([
             "api-server",
             "--authentication-config=/nonexistent",
@@ -1268,7 +1271,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config().unwrap_err();
+        let e = a.apply_authentication_config(&[]).unwrap_err();
         assert!(e.to_string().contains("mutually exclusive"), "{e}");
         let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1284,7 +1287,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config().unwrap_err();
+        let e = a.apply_authentication_config(&[]).unwrap_err();
         assert!(e.to_string().contains("CEL claim mapping"), "{e}");
     }
 

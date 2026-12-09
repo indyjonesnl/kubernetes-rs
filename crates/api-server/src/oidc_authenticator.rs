@@ -15,10 +15,10 @@
 //! `RemoteKeySet`, fetched lazily and re-fetched when a token names an
 //! unknown `kid`.
 //!
-//! Not in this slice (tracked in the follow-up issue): CEL claim mappings and
-//! validation rules, `--authentication-config`, distributed claims, the
-//! authenticator health check and metrics, UID/extra mappings, ES512 (not
-//! supported by the JWT library).
+//! ES512 (ECDSA P-521 with SHA-512, in `AllValidSigningAlgorithms`) is
+//! verified here with aws-lc-rs because jsonwebtoken 9 has neither the
+//! algorithm nor the P-521 curve in its JWK types: P-521 keys are kept out of
+//! the `JwkSet` and served through [`KeySource::p521_keys`].
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -67,6 +67,8 @@ pub struct OidcOptions {
     pub uid_claim: String,
     pub ca_pem: Option<Vec<u8>>,
     pub signing_algs: Vec<Algorithm>,
+    /// ES512 is in the allow list (jsonwebtoken cannot represent it).
+    pub es512: bool,
     pub cel: CelMappings,
     pub required_claims: BTreeMap<String, String>,
 }
@@ -102,8 +104,13 @@ impl OidcOptions {
             Some(std::fs::read(ca_file).map_err(|e| format!("{e}"))?)
         };
         let mut algs = vec![];
+        let mut es512 = false;
         for a in signing_algs {
-            algs.push(parse_algorithm(a)?);
+            if a == "ES512" {
+                es512 = true;
+            } else {
+                algs.push(parse_algorithm(a)?);
+            }
         }
         let mut req = BTreeMap::new();
         for kv in required_claims {
@@ -123,6 +130,7 @@ impl OidcOptions {
             uid_claim: String::new(),
             ca_pem,
             signing_algs: algs,
+            es512,
             cel: CelMappings::default(),
             required_claims: req,
         })
@@ -134,7 +142,7 @@ impl OidcOptions {
     /// only; CEL expressions are rejected before this is called). Signing
     /// algorithms: with a config file every known algorithm is allowed
     /// (`ret.OIDCSigningAlgs = oidc.AllValidSigningAlgorithms()`,
-    /// authentication.go:526-529), minus the ones this build cannot verify.
+    /// authentication.go:526-529).
     pub fn from_jwt_authenticator(
         j: &crate::authentication_config::JwtAuthenticator,
     ) -> Result<Self, String> {
@@ -181,6 +189,7 @@ impl OidcOptions {
                 Some(j.issuer.certificate_authority.clone().into_bytes())
             },
             signing_algs,
+            es512: true,
             cel,
             required_claims,
         })
@@ -197,7 +206,6 @@ fn parse_algorithm(s: &str) -> Result<Algorithm, String> {
         "PS256" => Algorithm::PS256,
         "PS384" => Algorithm::PS384,
         "PS512" => Algorithm::PS512,
-        "ES512" => return Err("--oidc-signing-algs ES512 is not supported by this build".into()),
         other => {
             return Err(format!(
                 "--oidc-signing-algs: unsupported signing algorithm {other:?}, allowed: {}",
@@ -212,6 +220,12 @@ fn parse_algorithm(s: &str) -> Result<Algorithm, String> {
 pub trait KeySource: Send + Sync {
     /// The current key set. `refresh` forces a re-fetch (unknown `kid`).
     async fn keys(&self, refresh: bool) -> Result<JwkSet, String>;
+
+    /// The raw JWKs of curve P-521 (ES512), which jsonwebtoken's `Jwk` cannot
+    /// represent. Empty for sources that have none.
+    async fn p521_keys(&self, _refresh: bool) -> Result<Vec<Value>, String> {
+        Ok(vec![])
+    }
 }
 
 /// A fixed key set (used by tests and static deployments).
@@ -228,7 +242,31 @@ impl KeySource for StaticKeys {
 pub struct DiscoveryKeys {
     issuer: String,
     client: reqwest::Client,
-    cache: Mutex<Option<(JwkSet, Instant)>>,
+    cache: Mutex<Option<(Keys, Instant)>>,
+}
+
+/// A fetched JWKS split into what jsonwebtoken can verify and the P-521 keys.
+#[derive(Clone)]
+struct Keys {
+    set: JwkSet,
+    p521: Vec<Value>,
+}
+
+/// Split a JWKS document: P-521 keys are kept raw, every other key that
+/// jsonwebtoken understands goes into the `JwkSet`; unknown key types are
+/// skipped like go-jose skips keys it cannot use (one unusable key must not
+/// hide the provider's other keys).
+fn split_jwks(doc: &Value) -> Keys {
+    let mut set = JwkSet { keys: vec![] };
+    let mut p521 = vec![];
+    for k in doc["keys"].as_array().into_iter().flatten() {
+        if k["kty"] == "EC" && k["crv"] == "P-521" {
+            p521.push(k.clone());
+        } else if let Ok(j) = serde_json::from_value::<jsonwebtoken::jwk::Jwk>(k.clone()) {
+            set.keys.push(j);
+        }
+    }
+    Keys { set, p521 }
 }
 
 /// Minimum spacing between forced re-fetches, so unknown-`kid` tokens cannot
@@ -252,7 +290,7 @@ impl DiscoveryKeys {
         })
     }
 
-    async fn fetch(&self) -> Result<JwkSet, String> {
+    async fn fetch(&self) -> Result<Keys, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.issuer.trim_end_matches('/')
@@ -278,30 +316,40 @@ impl DiscoveryKeys {
         let jwks_uri = doc["jwks_uri"]
             .as_str()
             .ok_or("oidc: discovery document has no jwks_uri")?;
-        self.client
+        let doc = self
+            .client
             .get(jwks_uri)
             .send()
             .await
             .and_then(|r| r.error_for_status())
             .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?
-            .json::<JwkSet>()
+            .json::<Value>()
             .await
-            .map_err(|e| format!("oidc: failed to decode keys: {e}"))
+            .map_err(|e| format!("oidc: failed to decode keys: {e}"))?;
+        Ok(split_jwks(&doc))
+    }
+
+    async fn cached(&self, refresh: bool) -> Result<Keys, String> {
+        let mut cache = self.cache.lock().await;
+        if let Some((keys, at)) = cache.as_ref() {
+            if !refresh || at.elapsed() < MIN_REFRESH {
+                return Ok(keys.clone());
+            }
+        }
+        let keys = self.fetch().await?;
+        *cache = Some((keys.clone(), Instant::now()));
+        Ok(keys)
     }
 }
 
 #[async_trait]
 impl KeySource for DiscoveryKeys {
     async fn keys(&self, refresh: bool) -> Result<JwkSet, String> {
-        let mut cache = self.cache.lock().await;
-        if let Some((set, at)) = cache.as_ref() {
-            if !refresh || at.elapsed() < MIN_REFRESH {
-                return Ok(set.clone());
-            }
-        }
-        let set = self.fetch().await?;
-        *cache = Some((set.clone(), Instant::now()));
-        Ok(set)
+        Ok(self.cached(refresh).await?.set)
+    }
+
+    async fn p521_keys(&self, refresh: bool) -> Result<Vec<Value>, String> {
+        Ok(self.cached(refresh).await?.p521)
     }
 }
 
@@ -395,7 +443,138 @@ impl OidcAuthenticator {
         Ok(())
     }
 
+    /// ES512 (ECDSA P-521 / SHA-512, raw `r || s`): the signature is checked
+    /// with aws-lc-rs and the claims (`iss`, `aud`, `exp` with no leeway, `nbf`
+    /// with a one minute leeway) as go-oidc's `idTokenVerifier.Verify` does
+    /// (go-oidc verify.go; the keys are tried as `remoteKeySet.verify` does).
+    async fn verify_es512(&self, token: &str, header: &Value) -> Result<Value, String> {
+        if !self.opts.es512 {
+            return Err(format!(
+                "oidc: id token signed with unsupported algorithm, expected {:?} got \"ES512\"",
+                self.opts.signing_algs
+            ));
+        }
+        let parts: Vec<&str> = token.split('.').collect();
+        if parts.len() != 3 {
+            return Err("oidc: malformed jwt".into());
+        }
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let sig = b64
+            .decode(parts[2])
+            .map_err(|e| format!("oidc: invalid signature encoding: {e}"))?;
+        // go-jose `sanitized` (shared.go:388-395): `kid` must be a string, a
+        // non-string fails the parse ("oidc: malformed jwt: ...").
+        let kid = match header.get("kid") {
+            None => None,
+            Some(Value::String(k)) => Some(k.as_str()),
+            Some(other) => {
+                return Err(format!(
+                    "oidc: malformed jwt: go-jose/go-jose: failed to unmarshal key ID: {other}"
+                ))
+            }
+        };
+        // go-jose `Verify` (signing.go:362-370): `crit` must be a `[]string`
+        // and every name must be a supported extension (only `b64`, shared.go:
+        // 164); otherwise the signature does not verify (ErrCryptoFailure).
+        if let Some(crit) = header.get("crit") {
+            let names = crit
+                .as_array()
+                .map(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>());
+            if !matches!(&names, Some(Some(n)) if n.iter().all(|n| *n == "b64")) {
+                return Err("failed to verify signature: invalid signature".to_string());
+            }
+        }
+        // `computeAuthData` (jws.go:120-134): `b64:false` signs the raw payload
+        // bytes instead of their base64url form; a non-bool `b64` is ignored.
+        let unencoded_payload = header.get("b64") == Some(&Value::Bool(false));
+        let payload_bytes = b64
+            .decode(parts[1])
+            .map_err(|e| format!("oidc: invalid payload encoding: {e}"))?;
+        let mut signing_input = format!("{}.", parts[0]).into_bytes();
+        if unencoded_payload {
+            signing_input.extend_from_slice(&payload_bytes);
+        } else {
+            signing_input.extend_from_slice(parts[1].as_bytes());
+        }
+        // `remoteKeySet.verify` (go-oidc jwks.go:104-140): every cached key
+        // with `keyID == "" || key.KeyID == keyID` is tried (a token without
+        // `kid` tries all keys, duplicate key IDs all match); when none
+        // verifies the JWKS is fetched again and the keys tried once more.
+        let kid = kid.filter(|k| !k.is_empty());
+        let verifies = |keys: &[Value]| {
+            keys.iter()
+                .filter(|k| kid.is_none_or(|kid| k["kid"] == kid))
+                .any(|k| verify_p521(k, &signing_input, &sig))
+        };
+        if !verifies(&self.keys.p521_keys(false).await?)
+            && !verifies(&self.keys.p521_keys(true).await?)
+        {
+            return Err("failed to verify signature: invalid signature".to_string());
+        }
+
+        let claims: Value = serde_json::from_slice(
+            &b64.decode(parts[1])
+                .map_err(|e| format!("oidc: invalid payload encoding: {e}"))?,
+        )
+        .map_err(|e| format!("oidc: failed to unmarshal claims: {e}"))?;
+        if claims["iss"].as_str() != Some(self.opts.issuer_url.as_str()) {
+            return Err(format!(
+                "oidc: id token issued by a different provider, expected {:?} got {:?}",
+                self.opts.issuer_url,
+                claims["iss"].as_str().unwrap_or("")
+            ));
+        }
+        // go-oidc `audience.UnmarshalJSON` (oidc.go:408-422): a string, else a
+        // `[]string`; an array with any non-string element fails unmarshalling.
+        let aud_ok = match &claims["aud"] {
+            Value::String(a) => self.opts.audiences.contains(a),
+            Value::Array(a) => {
+                if a.iter().any(|v| !v.is_string()) {
+                    return Err("oidc: failed to unmarshal claims: json: cannot unmarshal \
+                                non-string into Go struct field of type []string (aud)"
+                        .to_string());
+                }
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .any(|a| self.opts.audiences.iter().any(|w| w == a))
+            }
+            _ => false,
+        };
+        if !aud_ok {
+            return Err(format!(
+                "oidc: expected audience in {:?}",
+                self.opts.audiences
+            ));
+        }
+        // A missing `exp` is the zero time in go-oidc (so expired); a present
+        // but mistyped one fails claim parsing (`jsonTime.UnmarshalJSON`).
+        let exp = json_time(&claims, "exp", false)?.unwrap_or(0);
+        // `IssuedAt jsonTime` (oidc.go:373) is unmarshalled but never checked:
+        // a mistyped or null `iat` fails claim parsing, a valid one is ignored.
+        json_time(&claims, "iat", false)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if now >= exp {
+            return Err("oidc: token is expired".into());
+        }
+        check_not_before(&claims, now)?;
+        Ok(claims)
+    }
+
     async fn verify(&self, token: &str) -> Result<Value, String> {
+        // jsonwebtoken's header parser rejects `ES512`, so look at it first.
+        let raw_header = token.split('.').next().and_then(|h| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(h)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        });
+        if raw_header.as_ref().and_then(|h| h["alg"].as_str()) == Some("ES512") {
+            return self
+                .verify_es512(token, raw_header.as_ref().unwrap_or(&Value::Null))
+                .await;
+        }
         let header = jsonwebtoken::decode_header(token).map_err(|e| format!("{e}"))?;
         if !self.opts.signing_algs.contains(&header.alg) {
             return Err(format!(
@@ -425,22 +604,152 @@ impl OidcAuthenticator {
         })?;
         let key = DecodingKey::from_jwk(&jwk).map_err(|e| format!("{e}"))?;
         let mut v = Validation::new(header.alg);
-        // go-oidc verifies issuer, audience (any of the token's), expiry and the
-        // signature; it does not check `nbf` and applies no leeway.
+        // go-oidc verifies issuer, audience (any of the token's), expiry (no
+        // leeway) and the signature, then `nbf` with a one minute leeway
+        // (`check_not_before`, go-oidc verify.go); jsonwebtoken's own leeway
+        // would also apply to `exp`, so `nbf` is checked separately.
         v.set_issuer(&[self.opts.issuer_url.as_str()]);
         v.set_audience(&self.opts.audiences);
         v.leeway = 0;
         v.validate_nbf = false;
         v.set_required_spec_claims(&["exp", "iss", "aud"]);
-        jsonwebtoken::decode::<Value>(token, &key, &v)
+        let claims = jsonwebtoken::decode::<Value>(token, &key, &v)
             .map(|d| d.claims)
             .map_err(|e| match e.kind() {
                 jsonwebtoken::errors::ErrorKind::InvalidAudience => {
                     format!("oidc: expected audience in {:?}", self.opts.audiences)
                 }
                 _ => format!("{e}"),
-            })
+            })?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        check_not_before(&claims, now)?;
+        Ok(claims)
     }
+}
+
+/// go-oidc `idTokenVerifier.Verify` (verify.go:288-294): "If nbf claim is
+/// provided in token, ensure that it is indeed in the past", with a leeway of
+/// one minute.
+fn check_not_before(claims: &Value, now: i64) -> Result<(), String> {
+    const LEEWAY_SECS: i64 = 60;
+    let Some(nbf) = json_time(claims, "nbf", true)? else {
+        return Ok(());
+    };
+    if now + LEEWAY_SECS < nbf {
+        let fmt = |t: i64| {
+            chrono::DateTime::from_timestamp(t, 0).map_or_else(|| t.to_string(), |d| d.to_rfc3339())
+        };
+        return Err(format!(
+            "oidc: current time {} before the nbf (not before) time: {}",
+            fmt(now),
+            fmt(nbf)
+        ));
+    }
+    Ok(())
+}
+
+/// go-oidc `jsonTime.UnmarshalJSON` (oidc.go:426-444): a numeric claim parsed
+/// as `json.Number` (int64, else float64 truncated like `int64(f)`); absent is
+/// `None`; any other JSON type fails claim parsing. `null` depends on the Go
+/// field type: `nbf` is `*jsonTime` (oidc.go:374), so `null` is a nil pointer
+/// and `UnmarshalJSON` never runs (`null_is_absent`); `exp`/`iat` are value
+/// `jsonTime`s, so `null` reaches `UnmarshalJSON`, leaves `json.Number` empty
+/// and `Int64`/`Float64` both fail.
+fn json_time(claims: &Value, name: &str, null_is_absent: bool) -> Result<Option<i64>, String> {
+    let bad = |what: &str| {
+        format!(
+            "oidc: failed to unmarshal claims: json: cannot unmarshal {what} into Go struct field \
+             of type oidc.jsonTime ({name})"
+        )
+    };
+    match claims.get(name) {
+        None => Ok(None),
+        Some(Value::Null) if null_is_absent => Ok(None),
+        Some(Value::Null) => Err(bad("null")),
+        Some(Value::Number(n)) => Ok(Some(
+            n.as_i64()
+                .unwrap_or_else(|| n.as_f64().unwrap_or(0.0) as i64),
+        )),
+        // json.Number also accepts a quoted number literal, but only one that
+        // is valid JSON number syntax (decode.go:954 `isValidNumber`).
+        Some(Value::String(t)) if is_valid_json_number(t) => {
+            // int64 first, else float64 truncated like `int64(f)`; an
+            // overflowing literal is a `strconv.ParseFloat` range error.
+            match (t.parse::<i64>(), t.parse::<f64>()) {
+                (Ok(i), _) => Ok(Some(i)),
+                (_, Ok(f)) if f.is_finite() => Ok(Some(f as i64)),
+                _ => Err(bad("number")),
+            }
+        }
+        Some(Value::String(_)) => Err(bad("string")),
+        Some(Value::Bool(_)) => Err(bad("bool")),
+        Some(Value::Array(_)) => Err(bad("array")),
+        Some(Value::Object(_)) => Err(bad("object")),
+    }
+}
+
+/// Go `encoding/json` `isValidNumber` (encode.go:616): the JSON number grammar
+/// of RFC 7159 section 6, which Rust's `parse::<i64>()`/`parse::<f64>()` do not
+/// share (they accept `+1`, `01`, `1.`).
+fn is_valid_json_number(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    if b.first() == Some(&b'-') {
+        i += 1;
+    }
+    match b.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => {
+            i += 1;
+            while matches!(b.get(i), Some(b'0'..=b'9')) {
+                i += 1;
+            }
+        }
+        _ => return false,
+    }
+    // `.` followed by one or more digits.
+    if b.get(i) == Some(&b'.') && matches!(b.get(i + 1), Some(b'0'..=b'9')) {
+        i += 2;
+        while matches!(b.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+    }
+    // `e`/`E`, an optional sign, then one or more digits.
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if !matches!(b.get(i), Some(b'0'..=b'9')) {
+            return false;
+        }
+        while matches!(b.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+    }
+    i == b.len()
+}
+
+/// `jws.Verify(&key)` for one P-521 JWK: an uncompressed SEC1 point from the
+/// key's `x` / `y`; a key that cannot be used fails verification.
+fn verify_p521(jwk: &Value, signing_input: &[u8], sig: &[u8]) -> bool {
+    use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P521_SHA512_FIXED};
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let coord = |name: &str| -> Option<Vec<u8>> {
+        let v = b64.decode(jwk[name].as_str()?).ok()?;
+        (v.len() == 66).then_some(v)
+    };
+    let (Some(x), Some(y)) = (coord("x"), coord("y")) else {
+        return false;
+    };
+    let mut point = vec![0x04];
+    point.extend(x);
+    point.extend(y);
+    UnparsedPublicKey::new(&ECDSA_P521_SHA512_FIXED, &point)
+        .verify(signing_input, sig)
+        .is_ok()
 }
 
 /// `untrustedIssuer` (oidc.go:610-636): the unverified `iss` claim.

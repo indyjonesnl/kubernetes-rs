@@ -1606,9 +1606,12 @@ async fn main() -> Result<()> {
             override_type,
             extra_args,
         } => {
+            // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
+            let enforce_namespace = namespace.is_some() || cli.config_flags.namespace.is_some();
             commands::run::execute(
                 &client,
                 namespace.as_deref().unwrap_or(&default_namespace),
+                enforce_namespace,
                 commands::run::RunPodParams {
                     name,
                     image,

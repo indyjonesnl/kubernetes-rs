@@ -266,6 +266,7 @@ pub fn apply_overrides(obj: &Value, overrides: &str, override_type: &str) -> Res
 pub async fn execute(
     client: &ApiClient,
     namespace: &str,
+    enforce_namespace: bool,
     mut params: RunPodParams,
     dry_run: Option<&str>,
 ) -> Result<()> {
@@ -275,11 +276,17 @@ pub async fn execute(
     let generated = generate_pod(&params)?;
     // createGeneratedObject: overrides are applied to the generated object.
     let mut pod = apply_overrides(&generated, &params.overrides, &params.override_type)?;
-    pod["metadata"]["namespace"] = json!(namespace);
 
     // Handle dry-run
     if let Some(dr) = dry_run {
         if dr == "client" {
+            // `createGeneratedObject` (run.go:645-649): the client dry-run sets
+            // the namespace only when `o.EnforceNamespace`. A created object is
+            // sent as generated/overridden: the namespace only picks the URL
+            // (`Helper.Create(o.Namespace, false, obj)`).
+            if enforce_namespace {
+                pod["metadata"]["namespace"] = json!(namespace);
+            }
             // Just print the resource
             let yaml = serde_yaml::to_string(&pod)?;
             print!("{}", yaml);

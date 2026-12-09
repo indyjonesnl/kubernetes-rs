@@ -4949,7 +4949,15 @@ mod sync_pod_fake_cri_tests {
             assert_eq!(statuses.len(), 1);
             assert_eq!(statuses[0].name, "app");
             assert!(statuses[0].ready);
-            assert!(statuses[0].container_id.is_some());
+            // `ContainerID.String()` = `<runtimeName>://<id>`, the runtime name
+            // coming from the CRI Version RPC (the fake answers `fakeRuntime`,
+            // like upstream's FakeRuntimeService). A bare id makes
+            // `kubectl logs` fail with "invalid container ID" (#5405).
+            let cid = statuses[0].container_id.as_deref().expect("containerID");
+            assert!(
+                cid.starts_with("fakeRuntime://") && cid.len() > "fakeRuntime://".len(),
+                "containerID must be <runtime>://<id>, got {cid:?}"
+            );
             assert!(
                 count(&t.fake, "ContainerStatus") >= 1,
                 "{:?}",

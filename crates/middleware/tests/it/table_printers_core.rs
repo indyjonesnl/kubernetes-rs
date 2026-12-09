@@ -498,7 +498,10 @@ fn csr_flowschema_claim_and_friends() {
     assert_eq!(cells("ValidatingAdmissionPolicyBinding", bind)[2], "*/x");
 
     let ip = json!({"metadata": {"name": "10.0.0.1"}, "spec": {"parentRef": {"group": "", "resource": "services", "namespace": "d", "name": "s"}}});
-    assert_eq!(cells("IPAddress", ip)[1], "services/d/s");
+    let ip_cells = cells("IPAddress", ip);
+    assert_eq!(ip_cells[1], "services/d/s");
+    // printIPAddress emits a third (Age) cell.
+    assert_eq!(ip_cells.len(), 3);
 
     let pl = json!({"metadata": {"name": "p"}, "spec": {"type": "Exempt"}});
     let c = cells("PriorityLevelConfiguration", pl);

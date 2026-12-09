@@ -2130,7 +2130,10 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
             } else {
                 "<none>".into()
             };
-            vec![s(name), s(parent)]
+            // printIPAddress (printers.go:3106-3127) appends name, parentRef AND
+            // age, although ipAddressColumnDefinitions (:724-727) lists only the
+            // first two columns. Ported as-is.
+            vec![s(name), s(parent), s(age)]
         }
         "DeviceClass" | "ResourceClaimTemplate" | "Workload" => vec![s(name), s(age)],
         "ResourceClaim" => {

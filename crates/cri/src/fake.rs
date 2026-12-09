@@ -351,6 +351,22 @@ macro_rules! fake_runtime_service {
 
 fake_runtime_service! {
     handlers {
+    /// `FakeRuntimeService.Version` (staging/src/k8s.io/cri-api/pkg/apis/testing/
+    /// fake_runtime_service.go:173): `FakeVersion` = "0.1.0" for the version
+    /// fields and `FakeRuntimeName` = "fakeRuntime", so container ids read
+    /// `fakeRuntime://<id>`.
+    async fn version(
+        &self,
+        _request: Request<v1::VersionRequest>,
+    ) -> Result<Response<v1::VersionResponse>, Status> {
+        Ok(Response::new(v1::VersionResponse {
+            version: "0.1.0".to_string(),
+            runtime_name: "fakeRuntime".to_string(),
+            runtime_version: "0.1.0".to_string(),
+            runtime_api_version: "0.1.0".to_string(),
+        }))
+    }
+
     async fn list_containers(
         &self,
         request: Request<v1::ListContainersRequest>,
@@ -724,7 +740,6 @@ fake_runtime_service! {
         }
     }
     stubs {
-        version: VersionRequest => VersionResponse,
         update_container_resources: UpdateContainerResourcesRequest => UpdateContainerResourcesResponse,
         exec: ExecRequest => ExecResponse,
         attach: AttachRequest => AttachResponse,

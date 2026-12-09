@@ -547,6 +547,12 @@ pub struct CriContainerRuntime {
     /// `imageManager.backOff` + `prevPullErrMsg` (`image_manager.go`), shared
     /// across clones so every pod sync sees the same back-off state.
     pub pull_back_off: Arc<crate::image_manager::PullBackOff>,
+    /// `kubeGenericRuntimeManager.runtimeName` (kuberuntime_manager.go:303): the
+    /// CRI `Version` RPC's `runtime_name`, the `<type>` of every reported
+    /// container id (`containerd://<id>`). Upstream reads it once while building
+    /// the manager; here the first status mapping resolves it. `Arc` so clones
+    /// share the value.
+    pub runtime_name: Arc<tokio::sync::OnceCell<String>>,
     /// `imageManager.imagePullManager` (`image_manager.go`): credential
     /// verification for already-present images
     /// (`KubeletEnsureSecretPulledImages`). `None` is upstream's
@@ -584,6 +590,7 @@ impl CriContainerRuntime {
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
             node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
+            runtime_name: Arc::new(tokio::sync::OnceCell::new()),
             image_pull_manager: None,
         })
     }
@@ -592,6 +599,18 @@ impl CriContainerRuntime {
     /// speak to the runtime directly, such as the image GC manager.
     pub fn cri_client(&self) -> CriClient {
         self.cri.clone()
+    }
+
+    /// The runtime name from the CRI `Version` RPC, fetched once and cached
+    /// (`kubeGenericRuntimeManager.runtimeName`).
+    async fn runtime_name(&self) -> Result<&str> {
+        self.runtime_name
+            .get_or_try_init(|| async {
+                let mut cri = self.cri.clone();
+                Ok(cri.version().await?.runtime_name)
+            })
+            .await
+            .map(String::as_str)
     }
 
     /// Query the CRI runtime's identity (Version RPC) and format it as the
@@ -1736,6 +1755,31 @@ impl CriContainerRuntime {
                 container.name
             )
         })?;
+        // `getImageUser` + `verifyRunAsNonRoot` (`generateContainerConfig`,
+        // kuberuntime_container.go:350-358), then the image-user fallback for
+        // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here
+        // are `ErrCreateContainerConfig`, like the rest of the config build.
+        let image = cri
+            .image_status(&container.image, false)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
+        let (image_uid, image_username) = translate::image_user(image.as_ref());
+        translate::verify_run_as_non_root(pod, container, image_uid, &image_username).map_err(
+            |msg| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {msg}",
+                    container.name
+                )
+            },
+        )?;
+        if let Some(sc) = cfg.linux.as_mut().and_then(|l| l.security_context.as_mut()) {
+            translate::apply_image_user(sc, image_uid, &image_username);
+        }
         self.inject_service_env(&mut cfg);
         self.inject_service_links(pod, &mut cfg).await;
 
@@ -2377,6 +2421,7 @@ impl CriContainerRuntime {
             }
         }
 
+        let runtime_name = self.runtime_name().await?;
         let mut out = Vec::with_capacity(names.len());
         for name in names {
             match by_name.get(name) {
@@ -2392,7 +2437,7 @@ impl CriContainerRuntime {
                     let mut mapped = full
                         .status
                         .as_ref()
-                        .map(|s| status::map_container_status(s, allocated, old))
+                        .map(|s| status::map_container_status(s, runtime_name, allocated, old))
                         .unwrap_or_else(|| waiting_status(name));
                     self.apply_termination_message(pod, name, &mut mapped);
                     out.push(mapped);

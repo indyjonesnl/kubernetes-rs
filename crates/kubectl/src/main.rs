@@ -575,8 +575,8 @@ enum Commands {
         target_port: Option<i32>,
 
         /// The network protocol for the service (TCP, UDP, SCTP)
-        #[arg(long, default_value = "TCP")]
-        protocol: String,
+        #[arg(long)]
+        protocol: Option<String>,
 
         /// The name for the newly created service
         #[arg(long)]
@@ -1837,7 +1837,7 @@ async fn main() -> Result<()> {
                 namespace.as_deref().unwrap_or(&default_namespace),
                 port,
                 target_port,
-                &protocol,
+                protocol.as_deref().unwrap_or(""),
                 name.as_deref(),
                 service_type.as_deref(),
                 &commands::expose::ExposeExtras {

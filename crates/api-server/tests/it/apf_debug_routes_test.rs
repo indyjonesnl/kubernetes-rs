@@ -22,6 +22,30 @@ impl ApfDebug for Fixed {
     fn dump_queues(&self) -> String {
         format!("queues {}", self.0)
     }
+    fn dump_requests(&self, include_request_details: bool) -> String {
+        format!("requests {} {include_request_details}", self.0)
+    }
+}
+
+/// `len(r.URL.Query().Get(queryIncludeRequestDetails)) > 0`.
+#[tokio::test]
+async fn dump_requests_reads_include_request_details() {
+    let api = TestApiServer::builder()
+        .apf_debug(Arc::new(Fixed("a")))
+        .build();
+    let p = kubernetes_rs_api_server::flow_control_debug::DUMP_REQUESTS_PATH;
+    for (q, want) in [
+        ("", "false"),
+        ("?includeRequestDetails=1", "true"),
+        ("?includeRequestDetails=", "false"),
+    ] {
+        let (status, body, _) = api.send_raw("GET", &format!("{p}{q}"), None, None).await;
+        assert_eq!(status.as_u16(), 200);
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            format!("requests a {want}")
+        );
+    }
 }
 
 fn text(body: Vec<u8>) -> String {

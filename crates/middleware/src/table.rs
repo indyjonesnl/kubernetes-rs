@@ -447,54 +447,7 @@ pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
                 1,
             ),
         ],
-        "Node" => vec![
-            col("NAME", "string", "name", "Name of the node", 0),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The readiness status of the node",
-                0,
-            ),
-            col("ROLES", "string", "", "The roles assigned to the node", 0),
-            col("AGE", "string", "", "Age of the node", 0),
-            col(
-                "VERSION",
-                "string",
-                "",
-                "The kubelet version running on the node",
-                0,
-            ),
-            col(
-                "INTERNAL-IP",
-                "string",
-                "",
-                "The internal IP address of the node",
-                1,
-            ),
-            col(
-                "EXTERNAL-IP",
-                "string",
-                "",
-                "The external IP address of the node",
-                1,
-            ),
-            col("OS-IMAGE", "string", "", "The OS image of the node", 1),
-            col(
-                "KERNEL-VERSION",
-                "string",
-                "",
-                "The kernel version of the node",
-                1,
-            ),
-            col(
-                "CONTAINER-RUNTIME",
-                "string",
-                "",
-                "The container runtime of the node",
-                1,
-            ),
-        ],
+        "Node" => crate::printers_node::columns(),
         "Namespace" => vec![
             col("NAME", "string", "name", "Name of the namespace", 0),
             col(
@@ -596,38 +549,6 @@ pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
     Some(cols)
 }
 
-/// Roles for a node, derived from `node-role.kubernetes.io/<role>` (and the
-/// legacy `kubernetes.io/role`) labels, comma-joined and sorted. `<none>`
-/// when the node carries no role labels.
-fn node_roles(obj: &serde_json::Value) -> String {
-    let mut roles: Vec<String> = Vec::new();
-    if let Some(labels) = obj
-        .get("metadata")
-        .and_then(|m| m.get("labels"))
-        .and_then(|v| v.as_object())
-    {
-        for (key, value) in labels {
-            if let Some(role) = key.strip_prefix("node-role.kubernetes.io/") {
-                if !role.is_empty() {
-                    roles.push(role.to_string());
-                }
-            } else if key == "kubernetes.io/role" {
-                if let Some(role) = value.as_str() {
-                    if !role.is_empty() {
-                        roles.push(role.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if roles.is_empty() {
-        "<none>".to_string()
-    } else {
-        roles.sort();
-        roles.join(",")
-    }
-}
-
 /// Row cells for one serialized object of `kind`, matching the order of
 /// [`printer_columns`] for that kind. Returns `None` for kinds without a rich
 /// printer. Defensive against missing fields so partially-populated objects
@@ -692,67 +613,7 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
                 Value::String("<none>".to_string()),
             ]
         }
-        "Node" => {
-            let status = obj.get("status");
-            let ready = status
-                .and_then(|s| s.get("conditions"))
-                .and_then(|v| v.as_array())
-                .map(|conds| {
-                    conds.iter().any(|c| {
-                        c.get("type").and_then(|v| v.as_str()) == Some("Ready")
-                            && c.get("status").and_then(|v| v.as_str()) == Some("True")
-                    })
-                })
-                .unwrap_or(false);
-            let mut node_status = if ready {
-                "Ready".to_string()
-            } else {
-                "NotReady".to_string()
-            };
-            if obj
-                .get("spec")
-                .and_then(|s| s.get("unschedulable"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                node_status.push_str(",SchedulingDisabled");
-            }
-            let roles = node_roles(obj);
-            let version = str_at(obj, &["status", "nodeInfo", "kubeletVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let addr_of = |kind: &str| -> String {
-                status
-                    .and_then(|s| s.get("addresses"))
-                    .and_then(|v| v.as_array())
-                    .and_then(|addrs| {
-                        addrs
-                            .iter()
-                            .find(|a| a.get("type").and_then(|v| v.as_str()) == Some(kind))
-                            .and_then(|a| a.get("address"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                    })
-                    .unwrap_or_else(|| "<none>".to_string())
-            };
-            let os_image = str_at(obj, &["status", "nodeInfo", "osImage"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let kernel = str_at(obj, &["status", "nodeInfo", "kernelVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let runtime = str_at(obj, &["status", "nodeInfo", "containerRuntimeVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            vec![
-                Value::String(name),
-                Value::String(node_status),
-                Value::String(roles),
-                Value::String(age),
-                Value::String(version),
-                Value::String(addr_of("InternalIP")),
-                Value::String(addr_of("ExternalIP")),
-                Value::String(os_image),
-                Value::String(kernel),
-                Value::String(runtime),
-            ]
-        }
+        "Node" => crate::printers_node::cells(obj, &name, &age),
         "Namespace" => {
             let phase = str_at(obj, &["status", "phase"]).unwrap_or_default();
             vec![

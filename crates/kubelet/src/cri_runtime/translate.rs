@@ -1621,6 +1621,112 @@ pub fn linux_security_context(
     })
 }
 
+/// Result of upstream `getImageUser` (`pkg/kubelet/kuberuntime/helpers.go:142-161`):
+/// the uid or the user name the image runs as. At most one is set.
+///
+/// `ImageStatus.image.uid` wins, then `image.username`; with neither (or no image
+/// status) the image is treated as root, `new(int64)` = uid 0 (`helpers.go:159`).
+pub fn image_user(image: Option<&v1::Image>) -> (Option<i64>, String) {
+    if let Some(image) = image {
+        if let Some(uid) = image.uid.as_ref() {
+            return (Some(uid.value), String::new());
+        }
+        if !image.username.is_empty() {
+            return (None, image.username.clone());
+        }
+    }
+    (Some(0), String::new())
+}
+
+/// `format.Pod` (`pkg/kubelet/util/format/pod.go`): `name_namespace(uid)`.
+fn format_pod(pod: &Pod) -> String {
+    format!(
+        "{}_{}({})",
+        pod.metadata.name,
+        pod.metadata.namespace.as_deref().unwrap_or(""),
+        pod.metadata.uid
+    )
+}
+
+/// Port of `verifyRunAsNonRoot` (`pkg/kubelet/kuberuntime/security_context_others.go:35-69`).
+/// The effective `runAsNonRoot`/`runAsUser` follow
+/// `securitycontext.DetermineEffectiveSecurityContext`: the container's value
+/// overrides the pod's. Non-root verification only supports a numeric user.
+pub fn verify_run_as_non_root(
+    pod: &Pod,
+    container: &Container,
+    uid: Option<i64>,
+    username: &str,
+) -> Result<(), String> {
+    let sc = container.security_context.as_ref();
+    let pod_sc = pod.spec.as_ref().and_then(|s| s.security_context.as_ref());
+    let run_as_non_root = sc
+        .and_then(|s| s.run_as_non_root)
+        .or_else(|| pod_sc.and_then(|p| p.run_as_non_root));
+    // If the option is not set, or if running as root is allowed, return nil.
+    if run_as_non_root != Some(true) {
+        return Ok(());
+    }
+    let run_as_user = sc
+        .and_then(|s| s.run_as_user)
+        .or_else(|| pod_sc.and_then(|p| p.run_as_user));
+    if let Some(user) = run_as_user {
+        if user == 0 {
+            return Err(format!(
+                "container's runAsUser breaks non-root policy (pod: \"{}\", container: {})",
+                format_pod(pod),
+                container.name
+            ));
+        }
+        return Ok(());
+    }
+    match uid {
+        None if !username.is_empty() => Err(format!(
+            "container has runAsNonRoot and image has non-numeric user ({username}), cannot verify user is non-root (pod: \"{}\", container: {})",
+            format_pod(pod),
+            container.name
+        )),
+        Some(0) => Err(format!(
+            "container has runAsNonRoot and image will run as root (pod: \"{}\", container: {})",
+            format_pod(pod),
+            container.name
+        )),
+        Some(uid) => {
+            let errs = kubernetes_rs_common::validation::metav1::is_valid_user_id(uid);
+            if errs.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "container has runAsNonRoot and image has an invalid user id ({uid}). (Must be 1-({})): {} (pod: \"{}\", container: {})",
+                    i32::MAX,
+                    errs.join("; "),
+                    format_pod(pod),
+                    container.name
+                ))
+            }
+        }
+        None => Ok(()),
+    }
+}
+
+/// `// set RunAsUser.` in `determineEffectiveSecurityContext`
+/// (`pkg/kubelet/kuberuntime/security_context.go:51-57`): when the effective
+/// security context has no `runAsUser`, the image's uid and/or user name is used.
+/// Without it a container that sets only `runAsGroup` reaches containerd with a
+/// gid and no uid ("user group \"0\" is specified without user").
+pub fn apply_image_user(
+    sc: &mut v1::LinuxContainerSecurityContext,
+    uid: Option<i64>,
+    username: &str,
+) {
+    if sc.run_as_user.is_none() {
+        if let Some(uid) = uid {
+            sc.run_as_user = Some(v1::Int64Value { value: uid });
+        }
+        sc.run_as_username = username.to_string();
+    }
+}
+
 /// Reduce volume-derived GIDs (read from the `pv.beta.kubernetes.io/gid`
 /// annotation on the PVs a pod mounts) to the "extra" supplemental groups to add
 /// to the pod's security contexts. Mirrors upstream `getExtraSupplementalGID`

@@ -13,6 +13,7 @@ pub mod cri_runtime;
 pub mod downward_api;
 pub mod events;
 pub mod eviction;
+pub mod eviction_notifier;
 pub mod flowcontrol;
 #[cfg(target_os = "linux")]
 pub mod fsquota;
@@ -228,6 +229,8 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
             external_cloud_provider,
             kubelet::service_account_token_manager(&config.service_account)?,
         )
+        .await?
+        .with_image_pull_manager(&config::KubeletConfiguration::default())
         .await?
         .with_hostname(&hostname)
         // Upstream defaults (imageGC{High,Low}ThresholdPercent 85/80,

@@ -91,6 +91,22 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
             Box::pin(async move { check_storage(&state, ready).await })
         },
     ));
+    if matches!(endpoint, HealthEndpoint::Readyz) {
+        // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
+        // `healthz.NewShutdownHealthz(ShutdownInitiated.Signaled())`.
+        let initiated = crate::lifecycle::lifecycle()
+            .signals
+            .shutdown_initiated
+            .is_signaled();
+        checks.push(HealthChecker::ready(
+            "shutdown",
+            if initiated {
+                Err("process is shutting down".to_string())
+            } else {
+                Ok(())
+            },
+        ));
+    }
     let hooks = crate::post_start_hooks::global();
     for (name, result) in hooks.boot_checks() {
         checks.push(HealthChecker::ready(name, result));

@@ -156,14 +156,57 @@ mod tests {
     }
 
     #[test]
-    fn node_not_ready_when_no_ready_condition() {
+    fn node_unknown_when_no_ready_condition() {
         let node = json!({
             "metadata": {"name": "n", "labels": {}},
             "status": {"conditions": [{"type": "MemoryPressure", "status": "False"}]}
         });
         let cells = printer_row_cells("Node", &node).unwrap();
-        assert_eq!(cells[1], json!("NotReady"));
+        // printNode: only the Ready condition is looked at; none -> Unknown.
+        assert_eq!(cells[1], json!("Unknown"));
         assert_eq!(cells[2], json!("<none>")); // ROLES
+        assert_eq!(cells[4], json!("")); // VERSION has no default upstream
+    }
+
+    #[test]
+    fn node_status_roles_and_columns_follow_print_node() {
+        let cols: Vec<String> = printer_columns("Node")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            cols,
+            [
+                "Name",
+                "Status",
+                "Roles",
+                "Age",
+                "Version",
+                "Internal-IP",
+                "External-IP",
+                "OS-Image",
+                "Kernel-Version",
+                "Container-Runtime"
+            ]
+        );
+        let node = json!({
+            "metadata": {"name": "n", "labels": {
+                "node-role.kubernetes.io/worker": "",
+                "node-role.kubernetes.io/": "",
+                "kubernetes.io/role": "worker",
+                "node-role.kubernetes.io/edge": ""
+            }},
+            "status": {"conditions": [{"type": "Ready", "status": "False"}],
+                       "addresses": [{"type": "ExternalIP", "address": "1.2.3.4"}]}
+        });
+        let cells = printer_row_cells("Node", &node).unwrap();
+        assert_eq!(cells[1], json!("NotReady"));
+        // Sorted set: `worker` appears once although two labels name it, and an
+        // empty role suffix is ignored.
+        assert_eq!(cells[2], json!("edge,worker"));
+        assert_eq!(cells[6], json!("1.2.3.4"));
+        assert_eq!(cells[7], json!("<unknown>"));
     }
 
     #[test]

@@ -65,17 +65,6 @@
 #   storage
 
 # ---------------------------------------------------------------------
-# Stage 1: console SPA build (only api-server uses the output, but
-# defining it here keeps the file self-contained).
-# ---------------------------------------------------------------------
-FROM node:26-slim AS console-builder
-WORKDIR /console
-COPY console/package.json console/package-lock.json* ./
-RUN npm ci --ignore-scripts
-COPY console/ ./
-RUN npm run build
-
-# ---------------------------------------------------------------------
 # Stage 2: shared cargo builder — compiles ALL service binaries in a
 # single cargo invocation so dependency compile time is paid once.
 # ---------------------------------------------------------------------
@@ -421,7 +410,6 @@ COPY --from=binaries /api-server /app/api-server
 # (build/server-image/kube-apiserver/Dockerfile); kubeadm/Talos manifests exec
 # it by that name (#3908).
 RUN ln -s /app/api-server /usr/local/bin/kube-apiserver
-COPY --from=console-builder /console/dist /app/console
 COPY deploy/api-server/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

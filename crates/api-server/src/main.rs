@@ -203,10 +203,6 @@ struct Args {
     #[arg(long)]
     prometheus_url: Option<String>,
 
-    /// Path to the console SPA build directory (enables web console at /console/)
-    #[arg(long)]
-    console_dir: Option<String>,
-
     /// ClusterIP range(s) for Services: one CIDR, or two of different IP
     /// families (dual-stack), comma-separated (`--service-cluster-ip-range`).
     #[arg(long, default_value = "10.96.0.0/12")]
@@ -1206,7 +1202,6 @@ async fn main() -> Result<()> {
     bootstrap::start_service_ip_repair_controllers(&state).await?;
 
     // Build router
-    let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     // `Config.ShutdownSendRetryAfter` / `ShutdownWatchTerminationGracePeriod`
     // gate the retry-after / watch-termination filters in
     // `DefaultBuildHandlerChain` (config.go:1072-1082); set before the chain
@@ -1215,7 +1210,7 @@ async fn main() -> Result<()> {
         args.shutdown_send_retry_after,
         std::time::Duration::from_nanos(args.shutdown_watch_termination_grace_period.max(0) as u64),
     );
-    let app = router::build_router(state, console_path.as_deref());
+    let app = router::build_router(state);
     // server/config.go:1075:
     //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
     // mounts WithProbabilisticGoaway. The filter marks the response; the

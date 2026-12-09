@@ -9,11 +9,9 @@ use axum::{
 };
 use kubernetes_rs_common::resources::CustomResourceDefinition;
 use kubernetes_rs_storage::{build_key, Storage};
-use std::path::Path;
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// `/api` and `/apis` answer through `WriteObjectNegotiated`
 /// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
@@ -1049,7 +1047,7 @@ macro_rules! filter_latency_started {
 /// inside the filter, observing `apiserver_request_filter_duration_seconds`.
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
-pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> Router {
+pub fn build_router(state: Arc<ApiServerState>) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
     state.install_ip_address_loopback();
@@ -3336,28 +3334,18 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // Combine routes and add shared state.
     // K8s (Go) treats /path and /path/ identically. Axum doesn't, so we
     // normalize URIs by stripping trailing slashes before routing.
-    let mut app = Router::new().merge(public_routes).merge(protected_routes);
-
-    // Serve the console SPA at /console/ when a console directory is configured.
-    if let Some(dir) = console_dir {
-        info!("Console UI enabled, serving from {:?} at /console/", dir);
-        let index_file = dir.join("index.html");
-        let serve_dir = ServeDir::new(dir).fallback(ServeFile::new(&index_file));
-        app = app.nest_service("/console", serve_dir);
-    }
+    let app = Router::new().merge(public_routes).merge(protected_routes);
 
     let app = app
         .layer(axum_middleware::map_request(
             |mut req: axum::extract::Request| async move {
                 let path = req.uri().path();
-                // Strip trailing slash for non-root paths (but not /console/ paths,
-                // which are handled by ServeDir and need trailing slashes intact,
-                // and not /debug/pprof or /debug/flags: the upstream debug routes
+                // Strip trailing slash for non-root paths (but not /debug/pprof or
+                // /debug/flags: the upstream debug routes
                 // distinguish the bare path (302 to the trailing-slash form) from
                 // the trailing-slash form (the index), so the slash carries meaning)
                 if path.len() > 1
                     && path.ends_with('/')
-                    && !path.starts_with("/console")
                     && !path.starts_with("/debug/pprof")
                     && !path.starts_with("/debug/flags")
                 {

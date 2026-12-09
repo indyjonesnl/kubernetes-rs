@@ -173,7 +173,7 @@ async fn mtls_client_cert_resolves_user_anonymous_and_token() {
         .await
         .unwrap();
     let state = build_state(backend, token_manager.clone());
-    let app = build_router(state, None);
+    let app = build_router(state);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

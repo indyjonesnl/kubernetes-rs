@@ -81,7 +81,6 @@ podman run -d \
   --requestheader-group-headers X-Remote-Group \
   --requestheader-extra-headers-prefix X-Remote-Extra- \
   --skip-auth \
-  --console-dir /app/console \
   --log-level info
 
 # Wait for api-server to start

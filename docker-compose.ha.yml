@@ -148,8 +148,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-1,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   api-server-2:
     build:
@@ -186,8 +184,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-2,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   api-server-3:
     build:
@@ -224,8 +220,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-3,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   # Scheduler cluster - 2 instances with leader election
   scheduler-1:

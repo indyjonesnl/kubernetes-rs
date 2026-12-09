@@ -526,3 +526,32 @@ fn quantities_are_canonicalised() {
     let pdb = json!({"metadata": {"name": "p"}, "spec": {"minAvailable": "1000m"}});
     assert_eq!(cells("PodDisruptionBudget", pdb)[1], "1000m");
 }
+
+/// Descriptions that upstream takes from generated swagger docs are the real
+/// text, not a paraphrase (printers_docs.rs is generated from release-1.35).
+#[test]
+fn descriptions_come_from_upstream_swagger_docs() {
+    let d = |kind: &str, col: &str| {
+        printer_columns(kind)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == col)
+            .unwrap()
+            .description
+    };
+    assert_eq!(
+        d("StorageClass", "Provisioner"),
+        "provisioner indicates the type of the provisioner."
+    );
+    assert!(
+        d("Service", "Port(s)").starts_with("The list of ports that are exposed by this service.")
+    );
+    // A literal description in printers.go is kept verbatim.
+    assert!(d("Secret", "Data").len() > 20);
+    assert_eq!(
+        d("StatefulSet", "Ready"),
+        "Number of the pod with ready state"
+    );
+    // Upstream references a swagger key that does not exist: empty description.
+    assert_eq!(d("LeaseCandidate", "BinaryVersion"), "");
+}

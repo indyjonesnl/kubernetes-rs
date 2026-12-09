@@ -49,6 +49,18 @@ fn build(specs: &[Spec]) -> Vec<ColumnDefinition> {
 /// Column definitions for `kind` (`AddHandlers`), without the leading `Name`
 /// column handled by [`build`]. `None` when upstream registers no printer.
 pub fn columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
+    let mut cols = columns_with_local_docs(kind)?;
+    // Descriptions come from upstream's generated swagger docs where a
+    // column definition references one (`printers_docs`, generated).
+    for c in &mut cols {
+        if let Some(d) = crate::printers_docs::upstream_description(kind, &c.name) {
+            c.description = d.to_string();
+        }
+    }
+    Some(cols)
+}
+
+fn columns_with_local_docs(kind: &str) -> Option<Vec<ColumnDefinition>> {
     let specs: Vec<Spec> = match kind {
         "PodTemplate" => vec![
             ("Containers", "string", 0, C_NAMES),
@@ -888,6 +900,16 @@ pub fn columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
 
 /// `eventColumnDefinitions` (printers.go:218-229): no leading `Name` column.
 pub fn event_columns() -> Vec<ColumnDefinition> {
+    let mut cols = event_columns_local();
+    for c in &mut cols {
+        if let Some(d) = crate::printers_docs::upstream_description("Event", &c.name) {
+            c.description = d.to_string();
+        }
+    }
+    cols
+}
+
+fn event_columns_local() -> Vec<ColumnDefinition> {
     let mk = |name: &str, ty: &str, format: &str, priority: i32, desc: &str| ColumnDefinition {
         name: name.into(),
         column_type: ty.into(),

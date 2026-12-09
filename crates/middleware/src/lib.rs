@@ -9,6 +9,7 @@ pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
 pub mod printers_core;
+pub mod printers_docs;
 pub mod printers_meta;
 pub mod printers_node;
 pub mod printers_pod;

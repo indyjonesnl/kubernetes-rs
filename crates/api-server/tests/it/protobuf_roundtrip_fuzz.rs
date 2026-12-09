@@ -335,8 +335,8 @@ fn json_value_survives_cbor_roundtrip() {
 fn resource_survives_protobuf_envelope_request_path() {
     // The real request decode path: a typed client encodes a resource to native
     // protobuf, wraps it in the `k8s\0` Unknown envelope, and POSTs it. The
-    // middleware runs `decode_k8s_protobuf_request_body` (extract → schema
-    // registry → CRD decoder → brace-scan). This is exactly where issue #495
+    // middleware runs `decode_k8s_protobuf_request_body` (schema registry,
+    // then the CRD decoder for unregistered kinds). This is exactly where issue #495
     // lived: an adversarial string in a command field was mistaken for the body.
     //
     // We seed every metadata-bearing (i.e. top-level) resource with the
@@ -379,7 +379,14 @@ fn resource_survives_protobuf_envelope_request_path() {
         );
 
         let envelope = k8s_envelope("v1", name, &raw);
-        let json_bytes = decode_k8s_protobuf_request_body(&envelope);
+        // A decode error is a failure of the request path, not an empty body.
+        let json_bytes = match decode_k8s_protobuf_request_body(&envelope) {
+            Ok(b) => b,
+            Err(e) => {
+                failures.push(format!("{name}: request decode failed: {e}"));
+                continue;
+            }
+        };
         let decoded: Value = match serde_json::from_slice(&json_bytes) {
             Ok(v) => v,
             Err(e) => {

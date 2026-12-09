@@ -41,6 +41,87 @@ pub async fn request_info_middleware(
     with_request_info(info, next.run(req)).await
 }
 
+/// `RequestScope.Kind` per `(group, version, resource, subresource)`: the
+/// `fqKindToRegister` of every resource and subresource the installer registers
+/// (`installer.go:1127`), here the same list discovery serves.
+type ScopeKinds =
+    std::collections::HashMap<(String, String, String, String), (String, String, String)>;
+
+static SCOPE_KINDS: std::sync::LazyLock<ScopeKinds> = std::sync::LazyLock::new(|| {
+    kubernetes_rs_discovery::registered_kinds()
+        .into_iter()
+        .map(|k| {
+            (
+                (k.group, k.version, k.resource, k.subresource),
+                (k.kind_group, k.kind_version, k.kind),
+            )
+        })
+        .collect()
+});
+
+/// The `gvk` default the request's handler passes to `Serializer.Decode`, if it
+/// is a built-in resource request.
+///
+/// - DELETE and DELETE-collection decode `DeleteOptions` with
+///   `scope.MetaGroupVersion.WithKind("DeleteOptions")` (`handlers/delete.go:103`
+///   and `:280`; `MetaGroupVersion` is `metav1.SchemeGroupVersion`,
+///   `meta.k8s.io/v1`, `installer.go:683`).
+/// - POST (`create.go:116`) and PUT (`update.go:104`) use `scope.Kind`.
+/// - PATCH takes no default: its body is a patch document, not a decoded
+///   object (`patch.go`).
+pub fn request_scope_gvk(
+    method: &axum::http::Method,
+    info: &Attributes,
+) -> Option<kubernetes_rs_protobuf::DefaultGvk> {
+    use axum::http::Method;
+    if !info.is_resource_request {
+        return None;
+    }
+    if *method == Method::DELETE {
+        return Some(kubernetes_rs_protobuf::DefaultGvk {
+            group: "meta.k8s.io".to_string(),
+            version: "v1".to_string(),
+            kind: "DeleteOptions".to_string(),
+        });
+    }
+    if !matches!(*method, Method::POST | Method::PUT) {
+        return None;
+    }
+    let key = (
+        info.api_group.clone(),
+        info.api_version.clone(),
+        info.resource.clone(),
+        info.subresource.clone(),
+    );
+    SCOPE_KINDS.get(&key).map(
+        |(group, version, kind)| kubernetes_rs_protobuf::DefaultGvk {
+            group: group.clone(),
+            version: version.clone(),
+            kind: kind.clone(),
+        },
+    )
+}
+
+/// Axum layer: hand the request scope's kind to
+/// [`kubernetes_rs_middleware::normalize_content_type_middleware`], which
+/// decodes the protobuf body with it as `Serializer.Decode`'s default `gvk`
+/// (`handlers/create.go:127`, `update.go:115`, `delete.go:103`). Mount it directly
+/// outside that middleware.
+pub async fn request_scope_gvk_middleware(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::Method;
+    if matches!(*req.method(), Method::POST | Method::PUT | Method::DELETE) {
+        let info = request_info(req.method(), req.uri().path(), req.uri().query());
+        if let Some(gvk) = request_scope_gvk(req.method(), &info) {
+            req.extensions_mut()
+                .insert(kubernetes_rs_middleware::RequestScopeGvk(gvk));
+        }
+    }
+    next.run(req).await
+}
+
 /// `--runtime-config` gate for a request. The group, version and resource come
 /// from `NewRequestInfo` ([`request_info`]), as upstream's handlers are
 /// installed per `APIGroupVersion` resource: `/api/v1/proxy/nodes/n1` is

@@ -3203,6 +3203,9 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             .layer(axum_middleware::from_fn(
                 middleware::normalize_content_type_middleware,
             ))
+            .layer(axum_middleware::from_fn(
+                crate::request_scope::request_scope_gvk_middleware,
+            ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content
             // negotiation above so it sees the final body.
@@ -3305,6 +3308,9 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             ))
             .layer(axum_middleware::from_fn(
                 middleware::normalize_content_type_middleware,
+            ))
+            .layer(axum_middleware::from_fn(
+                crate::request_scope::request_scope_gvk_middleware,
             ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content

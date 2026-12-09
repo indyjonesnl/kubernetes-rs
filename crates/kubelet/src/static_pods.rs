@@ -326,6 +326,39 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
         .filter(|p| !(is_mirror_pod(p) || static_names.contains(&p.metadata.name)))
         .cloned()
         .collect();
-    merged.extend(static_pods);
+    // The file-sourced pod carries no status of its own. Upstream seeds
+    // `generateAPIPodStatus` from the status manager, which is keyed by the
+    // static pod's UID translated to its mirror (`GetPodStatus`,
+    // pkg/kubelet/status/status_manager.go:418-423; `oldPodStatus`,
+    // pkg/kubelet/kubelet_pods.go:1903-1905). The stored mirror pod is that
+    // record here, so the static pod starts from the mirror's status;
+    // otherwise every sync sees a Pending pod and a restarted kubelet never
+    // reports its already-running containers (#5403).
+    let mirror_status: HashMap<(&str, &str), &kubernetes_rs_common::resources::PodStatus> =
+        storage_pods
+            .iter()
+            .filter(|p| is_mirror_pod(p))
+            .filter(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name))
+            .filter_map(|p| {
+                let status = p.status.as_ref()?;
+                Some((
+                    (
+                        p.metadata.namespace.as_deref().unwrap_or("default"),
+                        p.metadata.name.as_str(),
+                    ),
+                    status,
+                ))
+            })
+            .collect();
+    for mut pod in static_pods {
+        if pod.status.is_none() {
+            let key = (
+                pod.metadata.namespace.as_deref().unwrap_or("default"),
+                pod.metadata.name.as_str(),
+            );
+            pod.status = mirror_status.get(&key).map(|s| (*s).clone());
+        }
+        merged.push(pod);
+    }
     merged
 }

@@ -298,6 +298,33 @@ fn merge_prefers_file_version_and_drops_mirror_duplicates() {
     assert!(!is_mirror_pod(sch));
 }
 
+/// #5403: the file-sourced pod has no status, so it starts from its stored
+/// mirror's (status manager `GetPodStatus` for the mirror UID,
+/// status_manager.go:418-423). Without it a restarted kubelet treats a
+/// Running static pod as Pending and never reports its containers.
+#[test]
+fn merge_seeds_static_pod_status_from_its_mirror() {
+    use kubernetes_rs_common::{resources::PodStatus, types::Phase};
+    let file_pod = static_pod("sch", ":v1");
+    assert!(file_pod.status.is_none());
+    let mut mirror = make_mirror_pod(&file_pod);
+    mirror.status = Some(PodStatus {
+        phase: Some(Phase::Running),
+        ..Default::default()
+    });
+
+    let merged = merge_node_pods(&[mirror], vec![file_pod], "node-1");
+    let sch = merged
+        .iter()
+        .find(|p| p.metadata.name == "sch-node-1")
+        .unwrap();
+    assert!(!is_mirror_pod(sch));
+    assert_eq!(
+        sch.status.as_ref().and_then(|s| s.phase.clone()),
+        Some(Phase::Running)
+    );
+}
+
 #[test]
 fn merge_filters_other_nodes() {
     let mut other = static_pod("sch", ":v1");

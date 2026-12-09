@@ -1136,25 +1136,39 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         needs_equivalent = true;
                     }
 
+                    // `ShouldCallHook` (generic/webhook.go:157-167): a selector
+                    // that does not match skips the webhook; a selector ERROR is
+                    // retained (`matchNsErr`, then `matchObjErr`) and only returned
+                    // once a rule (exact or equivalent) has matched (:213-221).
+                    let mut selector_err: Option<kubernetes_rs_common::Error> = None;
+
                     // Check namespaceSelector
                     if let Some(ref ns_selector) = webhook.namespace_selector {
                         if let Some(ns_name) =
                             namespace_selector_target(ns_selector, namespace, name, gvr)
                         {
-                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is returned
-                            // (404 / internal error), never swallowed into "no labels".
-                            let ns_labels = self
+                            // namespace/matcher.go `MatchNamespaceSelector`: a lookup error is
+                            // an error (404 / internal), never swallowed into "no labels".
+                            let ns_labels = match self
                                 .namespace_selector_labels(operation, gvr, ns_name, object.as_ref())
-                                .await?;
-
-                            let matches = if let Some(ref match_labels) = ns_selector.match_labels {
-                                match_labels
-                                    .iter()
-                                    .all(|(k, v)| ns_labels.get(k) == Some(v))
-                            } else {
-                                true
+                                .await
+                            {
+                                Ok(l) => Some(l),
+                                Err(e) => {
+                                    selector_err = Some(e);
+                                    None
+                                }
                             };
-                            let expr_matches = ns_selector
+                            if let Some(ns_labels) = ns_labels {
+                                let matches =
+                                    if let Some(ref match_labels) = ns_selector.match_labels {
+                                        match_labels
+                                            .iter()
+                                            .all(|(k, v)| ns_labels.get(k) == Some(v))
+                                    } else {
+                                        true
+                                    };
+                                let expr_matches = ns_selector
                                 .match_expressions
                                 .as_ref()
                                 .map(|exprs| {
@@ -1199,12 +1213,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 })
                                 .unwrap_or(true);
 
-                            if !matches || !expr_matches {
-                                debug!(
+                                if !matches || !expr_matches {
+                                    debug!(
                                     "Skipping webhook {} — namespace {} doesn't match namespaceSelector",
                                     webhook.name, ns_name
                                 );
-                                continue;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -1231,11 +1246,23 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 continue;
                             }
                             Err(e) => {
-                                return Err(kubernetes_rs_common::Error::Internal(format!(
-                                    "webhook {} has an invalid objectSelector: {e}",
-                                    webhook.name
-                                )));
+                                // `matchObjErr`: after `matchNsErr`, which wins.
+                                if selector_err.is_none() {
+                                    selector_err =
+                                        Some(kubernetes_rs_common::Error::Internal(format!(
+                                            "webhook {} has an invalid objectSelector: {e}",
+                                            webhook.name
+                                        )));
+                                }
                             }
+                        }
+                    }
+
+                    // The exact rule match was found before the selectors ran
+                    // (generic/webhook.go:213-221): return the retained error.
+                    if !needs_equivalent {
+                        if let Some(e) = selector_err.take() {
+                            return Err(e);
                         }
                     }
 
@@ -1268,7 +1295,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             namespace,
                         );
                         if equivalent_match.is_none() {
+                            // No rule matched: the retained selector error is
+                            // dropped (webhook.go:213-215).
                             continue;
+                        }
+                        if let Some(e) = selector_err.take() {
+                            return Err(e);
                         }
                     }
 

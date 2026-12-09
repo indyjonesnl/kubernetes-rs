@@ -15,8 +15,9 @@ use kubernetes_rs_common::admission::{
     AdmissionResponse, GroupVersionKind, GroupVersionResource, Operation, UserInfo,
 };
 use kubernetes_rs_common::resources::{
-    FailurePolicy, MatchCondition, MatchPolicy, OperationType, Rule, RuleWithOperations,
-    SideEffectClass, ValidatingWebhook, ValidatingWebhookConfiguration, WebhookClientConfig,
+    FailurePolicy, LabelSelector, LabelSelectorRequirement, MatchCondition, MatchPolicy,
+    OperationType, Rule, RuleWithOperations, SideEffectClass, ValidatingWebhook,
+    ValidatingWebhookConfiguration, WebhookClientConfig,
 };
 use kubernetes_rs_storage::memory::MemoryStorage;
 use kubernetes_rs_storage::Storage;
@@ -154,6 +155,68 @@ async fn run(
     operation: Operation,
     old_object: Option<Value>,
 ) -> kubernetes_rs_common::Result<AdmissionResponse> {
+    run_with(
+        fake,
+        url,
+        failure_policy,
+        match_policy,
+        conds,
+        operation,
+        old_object,
+        Selectors::default(),
+    )
+    .await
+}
+
+#[derive(Default)]
+struct Selectors {
+    namespace_selector: Option<LabelSelector>,
+    object_selector: Option<LabelSelector>,
+    /// The rule's version/resource; default v2 / widgets (equivalent-only).
+    rule: Option<(&'static str, &'static str)>,
+}
+
+/// A namespaceSelector that needs a lookup of `default`, which the test
+/// storage does not hold (NotFound).
+fn failing_ns_selector() -> Option<LabelSelector> {
+    Some(LabelSelector {
+        match_labels: Some([("a".to_string(), "b".to_string())].into()),
+        match_expressions: None,
+    })
+}
+
+/// An objectSelector `LabelSelectorAsSelector` rejects (absent operator).
+fn invalid_object_selector() -> Option<LabelSelector> {
+    Some(LabelSelector {
+        match_labels: None,
+        match_expressions: Some(vec![LabelSelectorRequirement {
+            key: "k".into(),
+            operator: Default::default(),
+            values: None,
+        }]),
+    })
+}
+
+/// An objectSelector that evaluates to "no match" for the test object.
+fn non_matching_object_selector() -> Option<LabelSelector> {
+    Some(LabelSelector {
+        match_labels: Some([("x".to_string(), "y".to_string())].into()),
+        match_expressions: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_with(
+    fake: Arc<Fake>,
+    url: &str,
+    failure_policy: FailurePolicy,
+    match_policy: Option<MatchPolicy>,
+    conds: Vec<MatchCondition>,
+    operation: Operation,
+    old_object: Option<Value>,
+    sel: Selectors,
+) -> kubernetes_rs_common::Result<AdmissionResponse> {
+    let (rule_version, rule_resource) = sel.rule.unwrap_or(("v2", "widgets"));
     let storage = Arc::new(MemoryStorage::new());
     let cfg = ValidatingWebhookConfiguration {
         api_version: "admissionregistration.k8s.io/v1".into(),
@@ -170,15 +233,15 @@ async fn run(
                 operations: vec![OperationType::All],
                 rule: Rule {
                     api_groups: vec!["example.com".into()],
-                    api_versions: vec!["v2".into()],
-                    resources: vec!["widgets".into()],
+                    api_versions: vec![rule_version.into()],
+                    resources: vec![rule_resource.into()],
                     scope: None,
                 },
             }],
             failure_policy: Some(failure_policy),
             match_policy,
-            namespace_selector: None,
-            object_selector: None,
+            namespace_selector: sel.namespace_selector,
+            object_selector: sel.object_selector,
             side_effects: SideEffectClass::None,
             timeout_seconds: Some(2),
             admission_review_versions: vec!["v1".into()],
@@ -339,4 +402,168 @@ async fn exact_policy_does_not_consult_the_provider() {
     assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
     assert_eq!(*fake.equivalents_calls.lock().unwrap(), 0);
     assert!(seen.lock().unwrap().is_empty());
+}
+
+async fn selector_case(
+    sel: Selectors,
+    match_policy: Option<MatchPolicy>,
+) -> (kubernetes_rs_common::Result<AdmissionResponse>, usize) {
+    let (url, seen) = recording_server().await;
+    let r = run_with(
+        Fake::new(false, false),
+        &url,
+        FailurePolicy::Fail,
+        match_policy,
+        vec![],
+        Operation::Create,
+        None,
+        sel,
+    )
+    .await;
+    let n = seen.lock().unwrap().len();
+    (r, n)
+}
+
+#[tokio::test]
+async fn ns_selector_error_is_dropped_when_no_rule_matches() {
+    // generic/webhook.go:213-215: no exact and no equivalent rule => nil, nil.
+    let (r, n) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            rule: Some(("v2", "gadgets")),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    assert_eq!(n, 0);
+    // matchPolicy Exact and the rule matches only an equivalent.
+    let (r, n) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            ..Default::default()
+        },
+        Some(MatchPolicy::Exact),
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn ns_selector_error_is_returned_on_an_exact_rule_match() {
+    let (r, n) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            rule: Some(("v1", "widgets")),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let e = r.expect_err("namespace lookup error is returned once a rule matched");
+    assert!(
+        matches!(e, kubernetes_rs_common::Error::NotFound(_)),
+        "{e:?}"
+    );
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn ns_selector_error_is_returned_on_an_equivalent_only_match() {
+    let (r, n) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let e = r.expect_err("namespace lookup error is returned once a rule matched");
+    assert!(
+        matches!(e, kubernetes_rs_common::Error::NotFound(_)),
+        "{e:?}"
+    );
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn object_selector_error_variants() {
+    let internal = |r: &kubernetes_rs_common::Result<AdmissionResponse>| matches!(r, Err(kubernetes_rs_common::Error::Internal(m)) if m.contains("objectSelector"));
+    // exact match: error
+    let (r, _) = selector_case(
+        Selectors {
+            object_selector: invalid_object_selector(),
+            rule: Some(("v1", "widgets")),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    assert!(internal(&r), "{r:?}");
+    // equivalent-only match: error
+    let (r, _) = selector_case(
+        Selectors {
+            object_selector: invalid_object_selector(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    assert!(internal(&r), "{r:?}");
+    // no rule matches: dropped
+    let (r, n) = selector_case(
+        Selectors {
+            object_selector: invalid_object_selector(),
+            rule: Some(("v2", "gadgets")),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    assert_eq!(n, 0);
+    // matchPolicy Exact and only an equivalent rule: dropped
+    let (r, n) = selector_case(
+        Selectors {
+            object_selector: invalid_object_selector(),
+            ..Default::default()
+        },
+        Some(MatchPolicy::Exact),
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn namespace_error_wins_over_object_error_and_a_non_match_skips() {
+    // matchNsErr is returned before matchObjErr (webhook.go:216-221).
+    let (r, _) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            object_selector: invalid_object_selector(),
+            rule: Some(("v1", "widgets")),
+        },
+        None,
+    )
+    .await;
+    assert!(
+        matches!(r, Err(kubernetes_rs_common::Error::NotFound(_))),
+        "{r:?}"
+    );
+    // An object selector that cleanly does not match skips the webhook even
+    // though the namespace lookup errored (webhook.go:164-167).
+    let (r, n) = selector_case(
+        Selectors {
+            namespace_selector: failing_ns_selector(),
+            object_selector: non_matching_object_selector(),
+            rule: Some(("v1", "widgets")),
+        },
+        None,
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    assert_eq!(n, 0);
 }

@@ -1,0 +1,64 @@
+name: kubeconform
+
+# Validate the repo's Kubernetes manifests (examples/, deploy/, manifests/) with
+# kubeconform against versioned schemas, CRDs included. Nothing is compiled:
+# the job pulls the latest PUBLISHED all-in-one image (publish-musl-image.yml,
+# tag :musl), boots it, applies the manifests' CRDs, and exports the schemas
+# the image serves. See scripts/kubeconform/run.sh for the two passes.
+#
+# Needs only a docker daemon, so it runs on a GitHub-hosted runner, not ARC.
+
+on:
+  pull_request:
+    paths:
+      - 'examples/**'
+      - 'deploy/**'
+      - 'manifests/**'
+      - 'tests/kubeconform/**'
+      - 'scripts/kubeconform/**'
+      - '.github/workflows/kubeconform.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'examples/**'
+      - 'deploy/**'
+      - 'manifests/**'
+      - 'tests/kubeconform/**'
+      - 'scripts/kubeconform/**'
+      - '.github/workflows/kubeconform.yml'
+  # The image moves on every main build, so re-check nightly even when no
+  # manifest changed: a served-schema regression shows up here.
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Image to pull (default: scripts/kubeconform/versions.env IMAGE)'
+        required: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  kubeconform:
+    name: kubeconform (manifests vs image schemas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install kubeconform (pinned, sha256-verified)
+        run: bash scripts/kubeconform/install-tools.sh
+
+      - name: Validate manifests
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          # An empty dispatch input must fall back to versions.env, not to "".
+          [ -n "$IMAGE" ] || unset IMAGE
+          bash scripts/kubeconform/run.sh

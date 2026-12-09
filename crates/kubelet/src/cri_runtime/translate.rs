@@ -652,6 +652,11 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
         hostname,
         log_directory: log_directory.to_string(),
         labels: pod_labels(pod),
+        // Ported from kuberuntime `generatePodSandboxConfig`
+        // (pkg/kubelet/kuberuntime/kuberuntime_sandbox.go:92) +
+        // `newPodAnnotations` (labels.go:92-94): all pod annotations pass
+        // through verbatim, so runtimes/CNI plugins can read them.
+        annotations: pod.metadata.annotations.clone().unwrap_or_default(),
         port_mappings: port_mappings(pod),
         linux: Some(v1::LinuxPodSandboxConfig {
             security_context: Some(sandbox_security_context(pod)),

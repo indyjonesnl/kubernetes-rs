@@ -3340,79 +3340,92 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         app = app.nest_service("/console", serve_dir);
     }
 
-    app.layer(axum_middleware::map_request(
-        |mut req: axum::extract::Request| async move {
-            let path = req.uri().path();
-            // Strip trailing slash for non-root paths (but not /console/ paths,
-            // which are handled by ServeDir and need trailing slashes intact,
-            // and not /debug/pprof or /debug/flags: the upstream debug routes
-            // distinguish the bare path (302 to the trailing-slash form) from
-            // the trailing-slash form (the index), so the slash carries meaning)
-            if path.len() > 1
-                && path.ends_with('/')
-                && !path.starts_with("/console")
-                && !path.starts_with("/debug/pprof")
-                && !path.starts_with("/debug/flags")
-            {
-                let new_path = path.trim_end_matches('/');
-                if let Ok(new_uri) = axum::http::Uri::builder()
-                    .path_and_query(if let Some(q) = req.uri().query() {
-                        format!("{}?{}", new_path, q)
-                    } else {
-                        new_path.to_string()
-                    })
-                    .build()
+    let app = app
+        .layer(axum_middleware::map_request(
+            |mut req: axum::extract::Request| async move {
+                let path = req.uri().path();
+                // Strip trailing slash for non-root paths (but not /console/ paths,
+                // which are handled by ServeDir and need trailing slashes intact,
+                // and not /debug/pprof or /debug/flags: the upstream debug routes
+                // distinguish the bare path (302 to the trailing-slash form) from
+                // the trailing-slash form (the index), so the slash carries meaning)
+                if path.len() > 1
+                    && path.ends_with('/')
+                    && !path.starts_with("/console")
+                    && !path.starts_with("/debug/pprof")
+                    && !path.starts_with("/debug/flags")
                 {
-                    *req.uri_mut() = new_uri;
+                    let new_path = path.trim_end_matches('/');
+                    if let Ok(new_uri) = axum::http::Uri::builder()
+                        .path_and_query(if let Some(q) = req.uri().query() {
+                            format!("{}?{}", new_path, q)
+                        } else {
+                            new_path.to_string()
+                        })
+                        .build()
+                    {
+                        *req.uri_mut() = new_uri;
+                    }
                 }
-            }
-            req
-        },
-    ))
-    .layer(TraceLayer::new_for_http())
-    .with_state(state.clone())
-    // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
-    // outside authentication; absent when `--cors-allowed-origins` is empty.
-    .layer(axum::middleware::from_fn_with_state(
-        state.cors.clone(),
-        |axum::extract::State(cors): axum::extract::State<
-            Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
-        >,
-         req: axum::extract::Request,
-         next: axum::middleware::Next| async move {
-            match cors {
-                Some(cors) => {
-                    kubernetes_rs_middleware::cors::with_cors(axum::extract::State(cors), req, next)
+                req
+            },
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state.clone())
+        // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
+        // outside authentication; absent when `--cors-allowed-origins` is empty.
+        .layer(axum::middleware::from_fn_with_state(
+            state.cors.clone(),
+            |axum::extract::State(cors): axum::extract::State<
+                Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+            >,
+             req: axum::extract::Request,
+             next: axum::middleware::Next| async move {
+                match cors {
+                    Some(cors) => {
+                        kubernetes_rs_middleware::cors::with_cors(
+                            axum::extract::State(cors),
+                            req,
+                            next,
+                        )
                         .await
+                    }
+                    None => next.run(req).await,
                 }
-                None => next.run(req).await,
-            }
-        },
-    ))
-    // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
-    // shared by the route's AddWarningsHandler and every `AddWarning`; inside
-    // the timeout filter, outside authentication.
-    .layer(axum::middleware::from_fn(
-        kubernetes_rs_middleware::warning::with_warning_recorder,
-    ))
-    // `WithRequestDeadline` + `WithTimeoutForNonLongRunningRequests`: inside
-    // request-info, outside every other filter (server/config.go:1065-1071).
-    .layer(axum::middleware::from_fn(
-        crate::request_timeout::request_timeout_middleware,
-    ))
-    // `WithWaitGroup`, `WithWatchTerminationDuringShutdown` and `WithRetryAfter`
-    // (server/config.go:1072-1077): inside request-info, outside the
-    // timeout filters; inactive until the shutdown sequence signals them.
-    .layer(axum::middleware::from_fn(
+            },
+        ))
+        // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
+        // shared by the route's AddWarningsHandler and every `AddWarning`; inside
+        // the timeout filter, outside authentication.
+        .layer(axum::middleware::from_fn(
+            kubernetes_rs_middleware::warning::with_warning_recorder,
+        ))
+        // `WithRequestDeadline` + `WithTimeoutForNonLongRunningRequests`: inside
+        // request-info, outside every other filter (server/config.go:1065-1071).
+        .layer(axum::middleware::from_fn(
+            crate::request_timeout::request_timeout_middleware,
+        ));
+
+    // `WithWaitGroup` is unconditional; `WithWatchTerminationDuringShutdown`
+    // is installed only when `ShutdownWatchTerminationGracePeriod > 0` and
+    // `WithRetryAfter` only when `ShutdownSendRetryAfter`
+    // (`DefaultBuildHandlerChain`, server/config.go:1072-1082). Inside
+    // request-info, outside the timeout filters; inactive until the
+    // shutdown sequence signals them.
+    let mut app = app.layer(axum::middleware::from_fn(
         crate::lifecycle::wait_group_middleware,
-    ))
-    .layer(axum::middleware::from_fn(
-        crate::lifecycle::watch_termination_middleware,
-    ))
-    .layer(axum::middleware::from_fn(
-        crate::lifecycle::retry_after_middleware,
-    ))
-    .layer(axum::middleware::from_fn(
+    ));
+    if crate::lifecycle::lifecycle().watch_termination_enabled() {
+        app = app.layer(axum::middleware::from_fn(
+            crate::lifecycle::watch_termination_middleware,
+        ));
+    }
+    if crate::lifecycle::lifecycle().send_retry_after() {
+        app = app.layer(axum::middleware::from_fn(
+            crate::lifecycle::retry_after_middleware,
+        ));
+    }
+    app.layer(axum::middleware::from_fn(
         crate::middleware::capture_payload,
     ))
     // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent

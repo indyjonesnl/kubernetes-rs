@@ -2,9 +2,14 @@
 //! (`staging/src/k8s.io/apiserver/pkg/server/config.go:1072-1077`,
 //! release-1.35) wired to the process-wide lifecycle state:
 //!
-//! * `WithRetryAfter(handler, c.lifecycleSignals.AfterShutdownDelayDuration.Signaled())`
-//! * `WithWatchTerminationDuringShutdown(handler, c.lifecycleSignals, c.WatchRequestWaitGroup)`
 //! * `WithWaitGroup(handler, c.LongRunningFunc, c.NonLongRunningRequestWaitGroup)`
+//! * `if c.ShutdownWatchTerminationGracePeriod > 0 { WithWatchTerminationDuringShutdown(handler, c.lifecycleSignals, c.WatchRequestWaitGroup) }`
+//! * `if c.ShutdownSendRetryAfter { WithRetryAfter(handler, c.lifecycleSignals.NotAcceptingNewRequest.Signaled()) }`
+//!
+//! The two conditional filters are gated by [`configure`] (defaults are the
+//! upstream ones: `ShutdownSendRetryAfter=false`,
+//! `ShutdownWatchTerminationGracePeriod=0`, config.go:473); a disabled filter
+//! is a pure pass-through, i.e. absent from the chain.
 //!
 //! The filters themselves are ported in `kubernetes_rs_middleware`
 //! (`secure_serving::server_filters`). `c.lifecycleSignals`,
@@ -28,7 +33,9 @@ use kubernetes_rs_middleware::secure_serving::server_filters::{
     RequestInfoFn, RequestInfoView, RetryAfterState, SafeWaitGroup, ServerShutdownSignal,
     WaitGroupState, WatchTerminationState,
 };
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 /// `lifecycleSignals` plus the two request wait groups of `Config`.
 pub struct ApiServerLifecycle {
@@ -37,6 +44,10 @@ pub struct ApiServerLifecycle {
     pub non_long_running_requests: Arc<SafeWaitGroup>,
     /// `WatchRequestWaitGroup`.
     pub watch_requests: Arc<SafeWaitGroup>,
+    /// `Config.ShutdownSendRetryAfter` (default false).
+    shutdown_send_retry_after: AtomicBool,
+    /// `Config.ShutdownWatchTerminationGracePeriod` in ms (default 0).
+    watch_termination_grace_period_ms: AtomicU64,
 }
 
 /// `apirequest.ServerShutdownSignal` over `lifecycleSignals.ShuttingDown()`.
@@ -85,14 +96,40 @@ impl ApiServerLifecycle {
             signals: LifecycleSignals::new(),
             non_long_running_requests: Arc::new(SafeWaitGroup::new()),
             watch_requests: Arc::new(SafeWaitGroup::new()),
+            shutdown_send_retry_after: AtomicBool::new(false),
+            watch_termination_grace_period_ms: AtomicU64::new(0),
         }
     }
 
+    /// `Config.ShutdownSendRetryAfter`.
+    pub fn send_retry_after(&self) -> bool {
+        self.shutdown_send_retry_after.load(Ordering::Relaxed)
+    }
+
+    /// `Config.ShutdownWatchTerminationGracePeriod > 0`
+    /// (`DefaultBuildHandlerChain`, config.go:1072).
+    pub fn watch_termination_enabled(&self) -> bool {
+        self.watch_termination_grace_period_ms
+            .load(Ordering::Relaxed)
+            > 0
+    }
+
+    fn configure(&self, send_retry_after: bool, watch_termination_grace_period: Duration) {
+        self.shutdown_send_retry_after
+            .store(send_retry_after, Ordering::Relaxed);
+        self.watch_termination_grace_period_ms.store(
+            watch_termination_grace_period.as_millis() as u64,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// `WithRetryAfter(handler, c.lifecycleSignals.NotAcceptingNewRequest.Signaled())`
+    /// (config.go:1081): fires only once the shutdown delay has elapsed AND
+    /// the pre-shutdown hooks finished (lifecycle_signals.go; see
+    /// `ShutdownSequence::run`).
     fn retry_after_state(&self) -> RetryAfterState {
         RetryAfterState {
-            shutdown_delay_duration_elapsed: Some(
-                self.signals.after_shutdown_delay_duration.clone(),
-            ),
+            shutdown_delay_duration_elapsed: Some(self.signals.not_accepting_new_request.clone()),
         }
     }
 
@@ -113,14 +150,36 @@ impl ApiServerLifecycle {
     }
 }
 
-/// `WithRetryAfter`.
-pub async fn retry_after_middleware(req: Request, next: Next) -> Response {
-    with_retry_after(lifecycle().retry_after_state(), req, next).await
+/// Set `Config.ShutdownSendRetryAfter` and
+/// `Config.ShutdownWatchTerminationGracePeriod`; call before `build_router`.
+/// Defaults (never called) are upstream's: `false` / `0`.
+pub fn configure(send_retry_after: bool, watch_termination_grace_period: Duration) {
+    lifecycle().configure(send_retry_after, watch_termination_grace_period);
 }
 
-/// `WithWatchTerminationDuringShutdown`.
+/// `WithRetryAfter`, installed only when `ShutdownSendRetryAfter`.
+pub async fn retry_after_middleware(req: Request, next: Next) -> Response {
+    retry_after_with(lifecycle(), req, next).await
+}
+
+async fn retry_after_with(l: &ApiServerLifecycle, req: Request, next: Next) -> Response {
+    if !l.send_retry_after() {
+        return next.run(req).await;
+    }
+    with_retry_after(l.retry_after_state(), req, next).await
+}
+
+/// `WithWatchTerminationDuringShutdown`, installed only when
+/// `ShutdownWatchTerminationGracePeriod > 0`.
 pub async fn watch_termination_middleware(req: Request, next: Next) -> Response {
-    with_watch_termination_during_shutdown(lifecycle().watch_termination_state(), req, next).await
+    watch_termination_with(lifecycle(), req, next).await
+}
+
+async fn watch_termination_with(l: &ApiServerLifecycle, req: Request, next: Next) -> Response {
+    if !l.watch_termination_enabled() {
+        return next.run(req).await;
+    }
+    with_watch_termination_during_shutdown(l.watch_termination_state(), req, next).await
 }
 
 /// `WithWaitGroup`.
@@ -147,12 +206,15 @@ mod tests {
             .layer(from_fn(move |r, n| {
                 with_wait_group(l.wait_group_state(), r, n)
             }))
-            .layer(from_fn(move |r, n| {
-                with_watch_termination_during_shutdown(l.watch_termination_state(), r, n)
-            }))
-            .layer(from_fn(move |r, n| {
-                with_retry_after(l.retry_after_state(), r, n)
-            }))
+            .layer(from_fn(move |r, n| watch_termination_with(l, r, n)))
+            .layer(from_fn(move |r, n| retry_after_with(l, r, n)))
+    }
+
+    /// A private lifecycle with the two gates set.
+    fn leaked(retry_after: bool, grace: Duration) -> &'static ApiServerLifecycle {
+        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        l.configure(retry_after, grace);
+        l
     }
 
     fn req(uri: &str) -> axum::http::Request<Body> {
@@ -167,11 +229,11 @@ mod tests {
     /// the health paths stay exempt.
     #[tokio::test]
     async fn filters_are_inert_until_signaled_then_reject() {
-        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let l = leaked(true, Duration::from_secs(1));
         let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        l.signals.after_shutdown_delay_duration.signal();
+        l.signals.not_accepting_new_request.signal();
         let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(resp.headers()["retry-after"], "5");
@@ -185,7 +247,7 @@ mod tests {
     /// in it but in the watch group.
     #[tokio::test]
     async fn wait_group_rejects_after_wait_and_counts_watches_separately() {
-        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let l = leaked(true, Duration::from_secs(1));
         let resp = app(l)
             .oneshot(req("/api/v1/pods?watch=true"))
             .await
@@ -205,7 +267,69 @@ mod tests {
     /// A watch is refused once the watch group waits, with the same 503.
     #[tokio::test]
     async fn watch_termination_refuses_watches_after_wait() {
-        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let l = leaked(true, Duration::from_secs(1));
+        l.watch_requests.wait().await;
+        let resp = app(l)
+            .oneshot(req("/api/v1/pods?watch=true"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// Upstream arms WithRetryAfter on `NotAcceptingNewRequest` (config.go:1081):
+    /// the shutdown delay elapsing alone (pre-shutdown hooks still running)
+    /// must not produce a 429.
+    #[tokio::test]
+    async fn retry_after_waits_for_not_accepting_new_request() {
+        let l = leaked(true, Duration::from_secs(1));
+        l.signals.shutdown_initiated.signal();
+        l.signals.after_shutdown_delay_duration.signal();
+        let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        l.signals.not_accepting_new_request.signal();
+        let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// Defaults match upstream (config.go:473, ShutdownSendRetryAfter false);
+    /// `configure` flips the gates, and a positive grace period is required.
+    #[test]
+    fn gates_default_off_and_follow_configure() {
+        let l = ApiServerLifecycle::new();
+        assert!(!l.send_retry_after());
+        assert!(!l.watch_termination_enabled());
+        l.configure(true, Duration::ZERO);
+        assert!(l.send_retry_after());
+        assert!(!l.watch_termination_enabled());
+        l.configure(false, Duration::from_secs(1));
+        assert!(!l.send_retry_after());
+        assert!(l.watch_termination_enabled());
+    }
+
+    /// Upstream installs WithRetryAfter only with `ShutdownSendRetryAfter`:
+    /// without it a signaled NotAcceptingNewRequest does not produce a 429.
+    #[tokio::test]
+    async fn retry_after_absent_without_shutdown_send_retry_after() {
+        let l = leaked(false, Duration::from_secs(1));
+        l.signals.not_accepting_new_request.signal();
+        let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// Upstream installs WithWatchTerminationDuringShutdown only with a
+    /// positive grace period: with 0 a watch is neither refused after the
+    /// watch group waits nor tracked in it; with a positive one it is.
+    #[tokio::test]
+    async fn watch_termination_absent_with_zero_grace_period() {
+        let l = leaked(true, Duration::ZERO);
+        l.watch_requests.wait().await;
+        let resp = app(l)
+            .oneshot(req("/api/v1/pods?watch=true"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let l = leaked(true, Duration::from_secs(1));
         l.watch_requests.wait().await;
         let resp = app(l)
             .oneshot(req("/api/v1/pods?watch=true"))

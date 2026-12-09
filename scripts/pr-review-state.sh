@@ -47,22 +47,30 @@ for pr in "$@"; do
     failing="${failing:+$failing, }commit-status:$cs_state"
   fi
 
-  # Latest recorded review marker (comments are oldest-first). Only comments by
-  # the trusted account count, and the marker must match the strict format
-  # exactly; anything else is ignored (a forged or malformed marker is no review).
-  marker="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
+  # Latest review record: the last comment by the trusted account that carries a
+  # `<!-- pr-review:v1 ... -->` marker of ANY shape. That record is authoritative:
+  # it is then validated strictly. A malformed or unknown-verdict record
+  # invalidates the review state; it never falls back to an older valid record.
+  # Only the trusted account counts (the repository is public).
+  raw="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
     --jq ".[] | select(.user.login == \"$trusted\") | .body" \
-    | grep -Eo '<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->' \
-    | tail -n 1 || true)"
-  r_head="" r_verdict=""
-  if [ -n "$marker" ]; then
-    r_head="$(sed -n 's/.* head=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$marker")"
-    r_verdict="$(sed -n 's/.* verdict=\(MERGEABLE\|NOT_MERGEABLE\) .*/\1/p' <<<"$marker")"
+    | grep -Eo '<!-- pr-review:v1 [^>]*-->' | tail -n 1 || true)"
+  marker="" r_head="" r_verdict="" invalid=""
+  if [ -n "$raw" ]; then
+    if printf '%s' "$raw" | grep -Eq '^<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->$'; then
+      marker="$raw"
+      r_head="$(sed -n 's/.* head=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$marker")"
+      r_verdict="$(sed -n 's/.* verdict=\(MERGEABLE\|NOT_MERGEABLE\) .*/\1/p' <<<"$marker")"
+    else
+      invalid="$raw"
+    fi
   fi
 
   echo "   head $head  base $base  mergeable_state $mstate"
   echo "   CI: $total checks; failing/pending: ${failing:-none}"
-  if [ -z "$marker" ]; then
+  if [ -n "$invalid" ]; then
+    echo "   review: INVALID latest record"
+  elif [ -z "$marker" ]; then
     echo "   review: none recorded"
   else
     cur="stale (reviewed ${r_head:0:9})"
@@ -77,6 +85,8 @@ for pr in "$@"; do
     next="REBASE: merge conflicts with main"
   elif [ -n "$failing" ] || [ "$total" = "0" ]; then
     next="CI not green on this head: fix or wait (failing/pending: ${failing:-no checks yet})"
+  elif [ -n "$invalid" ]; then
+    next="INVALID latest review record (malformed marker or verdict): request a new review"
   elif [ -z "$marker" ] || [ "$r_head" != "$head" ]; then
     next="REQUEST REVIEW of ${head:0:9} (none recorded for this head)"
   elif [ "$r_verdict" = "NOT_MERGEABLE" ]; then

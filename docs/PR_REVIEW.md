@@ -101,8 +101,10 @@ The comment starts with a marker that `pr-review-state.sh` parses:
 `pr-review-state.sh` only trusts a marker that matches this format exactly and
 was posted by the trusted account (`PR_REVIEW_TRUSTED_LOGIN`, default
 `indyjonesnl`). The repository is public, so a marker in anyone else's comment,
-or with an unknown verdict, is ignored (a PR then shows "no review" or "INVALID
-review record"). Only a validated `MERGEABLE` marker for the current head counts.
+is ignored. The latest marker comment from the trusted account is authoritative:
+if it is malformed or has an unknown verdict the PR shows "INVALID latest review
+record" and needs a new review; the script never falls back to an older valid
+marker. Only a validated `MERGEABLE` marker for the current head counts.
 
 followed by a one-line summary and the full review in a collapsed block. Rules:
 

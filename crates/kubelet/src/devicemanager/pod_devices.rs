@@ -211,7 +211,7 @@ impl PodDevices {
                         container_name: con_name.clone(),
                         resource_name: resource.clone(),
                         device_ids: devices.device_ids.clone(),
-                        alloc_resp: resp.encode_to_vec(),
+                        alloc_resp: Some(resp.encode_to_vec()),
                     });
                 }
             }
@@ -227,7 +227,9 @@ impl PodDevices {
                 pod_uid = %entry.pod_uid, container_name = %entry.container_name,
                 resource_name = %entry.resource_name, "Get checkpoint entry"
             );
-            let resp = match ContainerAllocateResponse::decode(entry.alloc_resp.as_slice()) {
+            let resp = match ContainerAllocateResponse::decode(
+                entry.alloc_resp.as_deref().unwrap_or_default(),
+            ) {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::error!(
@@ -392,7 +394,7 @@ mod tests {
             resource_name: "r".into(),
             device_ids: numa(),
             // field 1, length-delimited, truncated payload
-            alloc_resp: vec![0x0a, 0x05, 0x01],
+            alloc_resp: Some(vec![0x0a, 0x05, 0x01]),
         });
 
         let restored = PodDevices::new();

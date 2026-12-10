@@ -97,6 +97,14 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     volume_plugin_dir: Option<String>,
 
+    /// Deprecated and rejected: upstream removed runonce mode
+    /// (options.go:466, validation.go:153-155).
+    /// pflag bool semantics: `--runonce` and `--runonce=false` both parse, and
+    /// only an explicitly set flag overrides the config file
+    /// (server.go kubeletConfigFlagPrecedence, fs.Visit).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    runonce: Option<bool>,
+
     /// Log level (trace, debug, info, warn, error)
     #[arg(long)]
     log_level: Option<String>,
@@ -392,6 +400,11 @@ fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
     }
     kubernetes_rs_common::feature_gates::set_from_map(&from_file)
         .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
+    // options.go: --runonce overrides the file's runOnce before validation.
+    // server.go kubeletConfigFlagPrecedence: only an explicitly set flag wins.
+    if let Some(v) = args.runonce {
+        config.run_once = v;
+    }
     config.validate()?;
     Ok(config)
 }
@@ -424,6 +437,17 @@ async fn main() -> Result<()> {
         info!("Loading kubelet configuration from: {}", config_path);
         Some(load_config_file(&args, config_path)?)
     } else {
+        // options.go registers --runonce into KubeletConfiguration.RunOnce and
+        // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
+        // or without a config file: run the same validation on the flag-built
+        // default config rather than an early exit.
+        if let Some(v) = args.runonce {
+            KubeletConfiguration {
+                run_once: v,
+                ..Default::default()
+            }
+            .validate()?;
+        }
         None
     };
 
@@ -1098,6 +1122,24 @@ mod feature_gates_flag_tests {
 
     /// A `featureGates` entry in the config file changes runtime behaviour,
     /// not just validation: the /logs/ query handler reads the process gate.
+    #[test]
+    #[serial]
+    fn runonce_flag_is_rejected_by_config_validation() {
+        reset_to_defaults();
+        let f =
+            write_cfg("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n");
+        let err = load_config_file(&parse("--runonce"), f.path().to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), config::RUN_ONCE_DEPRECATED);
+        // Explicit --runonce=false overrides runOnce: true from the file.
+        let f2 = write_cfg(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nrunOnce: true\n",
+        );
+        assert!(load_config_file(&parse("--feature-gates="), f2.path().to_str().unwrap()).is_err());
+        let cfg = load_config_file(&parse("--runonce=false"), f2.path().to_str().unwrap()).unwrap();
+        assert!(!cfg.run_once);
+        reset_to_defaults();
+    }
+
     #[test]
     #[serial]
     fn config_file_gate_reaches_runtime() {

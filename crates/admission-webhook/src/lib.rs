@@ -245,6 +245,33 @@ pub(crate) fn resolve_webhook_timeout(timeout_seconds: Option<i32>) -> Duration 
 /// transport, timeout, decode or verification failure is not a `StatusError`
 /// to client-go, so the dispatcher builds `NewServiceUnavailable` (503)
 /// (validating/dispatcher.go:281-290, mutating/dispatcher.go:303-317).
+/// `CreateAdmissionObjects` (request/admissionreview.go:134-152): the first of
+/// the webhook's `admissionReviewVersions` that is a known version (`v1`,
+/// `v1beta1`) is the version the review is sent and decoded in.
+fn select_review_version(versions: &[String]) -> std::result::Result<&'static str, String> {
+    for v in versions {
+        match v.as_str() {
+            "v1" => return Ok("v1"),
+            "v1beta1" => return Ok("v1beta1"),
+            _ => {}
+        }
+    }
+    Err("could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)".to_string())
+}
+
+/// The review of `request` in the negotiated version, or the
+/// `ErrCallingWebhook` (400, `NewBadRequest("error creating admission
+/// objects")`) of validating/dispatcher.go:258-261.
+fn versioned_review(
+    versions: &[String],
+    request: &AdmissionReviewRequest,
+) -> std::result::Result<AdmissionReview, String> {
+    let version = select_review_version(versions)?;
+    let mut review = AdmissionReview::new_request(request.clone());
+    review.api_version = format!("admission.k8s.io/{version}");
+    Ok(review)
+}
+
 /// The GVK check of `VerifyAdmissionResponse` (admissionreview.go:58-62):
 /// `Some(message)` when the response is not `admission.k8s.io/v1, Kind=AdmissionReview`.
 /// `GroupVersionKind.String()` is `<group>/<version>, Kind=<kind>`.
@@ -333,14 +360,40 @@ fn check_patch_type(
     }
 }
 
+/// Whether the review sent to the webhook was negotiated as v1beta1
+/// (`CreateAdmissionObjects`, admissionreview.go:134-152).
+fn is_v1beta1(review: &std::result::Result<AdmissionReview, String>) -> bool {
+    review
+        .as_ref()
+        .is_ok_and(|r| r.api_version == "admission.k8s.io/v1beta1")
+}
+
 /// The `CallFailure` of a response that fails [`verify_admission_response`].
+///
+/// A v1beta1 response takes the `*admissionv1beta1.AdmissionReview` case of
+/// `VerifyAdmissionResponse` (admissionreview.go:99-125): the response GVK,
+/// `response.uid` and the patch/patchType pairing are not verified; a
+/// mutating webhook's patch is taken as is and, when present, its type is
+/// pinned to `JSONPatch`; a validating webhook's patch is dropped.
 fn verify_call_result(
     webhook_name: &str,
     request_uid: &str,
     mutating: bool,
+    v1beta1: bool,
     result: std::result::Result<AdmissionReviewResponse, CallFailure>,
 ) -> std::result::Result<AdmissionReviewResponse, CallFailure> {
-    let resp = result?;
+    let mut resp = result?;
+    if v1beta1 {
+        if mutating && resp.patch.as_deref().is_some_and(|p| !p.is_empty()) {
+            resp.patch_type = Some("JSONPatch".to_string());
+        } else {
+            resp.patch_type = None;
+            if !mutating {
+                resp.patch = None;
+            }
+        }
+        return Ok(resp);
+    }
     verify_admission_response(webhook_name, request_uid, mutating, &resp)
         .map_err(|e| CallFailure::from(kubernetes_rs_common::Error::Internal(e)))?;
     Ok(resp)
@@ -884,12 +937,16 @@ impl AdmissionWebhookClient {
             }
         };
 
-        // request/admissionreview.go:46-62 `VerifyAdmissionResponse`: the
-        // response must be an admission.k8s.io/v1 AdmissionReview.
-        if let Some(got) =
-            response_gvk_mismatch(&review_response.api_version, &review_response.kind)
-        {
-            return Err(kubernetes_rs_common::Error::Network(got).into());
+        // request/admissionreview.go:46-62 `VerifyAdmissionResponse`: a v1
+        // response must be an admission.k8s.io/v1 AdmissionReview. The GVK
+        // was not verified in v1beta1 handling (:99), so a webhook negotiated
+        // as v1beta1 may answer with any.
+        if review.api_version == "admission.k8s.io/v1" {
+            if let Some(got) =
+                response_gvk_mismatch(&review_response.api_version, &review_response.kind)
+            {
+                return Err(kubernetes_rs_common::Error::Network(got).into());
+            }
         }
 
         review_response.response.ok_or_else(|| {
@@ -1108,6 +1165,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             /// the `idx` of :112): a hook failing open on its REST client
             /// still holds its slot.
             index: usize,
+            review_versions: Vec<String>,
         }
 
         let mut invocations = Vec::new();
@@ -1533,6 +1591,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         failure_policy,
                         request,
                         index: relevant_hooks,
+                        review_versions: webhook.admission_review_versions.clone(),
                     });
                     relevant_hooks += 1;
                 }
@@ -1562,7 +1621,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 inv.failure_policy.clone(),
                 inv.index,
             ));
-            let review = AdmissionReview::new_request(inv.request.clone());
+            let review = versioned_review(&inv.review_versions, &inv.request);
             // K8s caBundle is []byte in Go, which JSON-serializes as base64.
             // Try base64 decode first; if that fails, use raw bytes (might already be PEM).
             let ca_data = inv.ca_bundle.as_ref().map(|s| {
@@ -1585,16 +1644,39 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let client = AdmissionWebhookClient::new();
                 let ca_ref = ca_data.as_deref();
                 let t = std::time::Instant::now();
-                let call =
-                    client.call_webhook_cancellable(&url, &review, timeout, ca_ref, cancellation);
-                // `wd.ValidatingWebhookTracker.Track(do)`
-                // (validating/dispatcher.go:298-301): only the call, not the
-                // `VerifyAdmissionResponse` that follows it (:303).
-                let result = match &trackers {
-                    Some(wd) => wd.validating_webhook.track(call).await,
-                    None => call.await,
+                let v1beta1 = is_v1beta1(&review);
+                let result = match &review {
+                    Ok(review) => {
+                        let call = client.call_webhook_cancellable(
+                            &url,
+                            review,
+                            timeout,
+                            ca_ref,
+                            cancellation,
+                        );
+                        // `wd.ValidatingWebhookTracker.Track(do)`
+                        // (validating/dispatcher.go:298-301): only the call, not the
+                        // `VerifyAdmissionResponse` that follows it (:303).
+                        match &trackers {
+                            Some(wd) => wd.validating_webhook.track(call).await,
+                            None => call.await,
+                        }
+                    }
+                    // `CreateAdmissionObjects` failing returns the
+                    // `ErrCallingWebhook` before the request is built or
+                    // tracked (validating/dispatcher.go:258-261). Its
+                    // `Status` is the 400 `NewBadRequest`, which only the
+                    // metrics see (`code`); failing closed returns
+                    // `apierrors.NewInternalError(err)` (:205-206), a 500.
+                    Err(msg) => Err(CallFailure {
+                        error: kubernetes_rs_common::Error::Internal(format!(
+                            "failed calling webhook \"{webhook_name}\": {msg}"
+                        )),
+                        code: 400,
+                        canceled: false,
+                    }),
                 };
-                let result = verify_call_result(&webhook_name, &uid, false, result);
+                let result = verify_call_result(&webhook_name, &uid, false, v1beta1, result);
                 // The metrics are observed in the per-webhook goroutine
                 // (validating/dispatcher.go:174-209), so every webhook of the
                 // request is counted, not only those before the first denial.
@@ -2166,7 +2248,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         AdmissionWebhookClient::resolve_webhook_target(raw_url, &self.storage)
                             .await;
                     let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
-                    let review = AdmissionReview::new_request(request.clone());
+                    let review = versioned_review(&webhook.admission_review_versions, &request);
                     // K8s caBundle is []byte → JSON base64. Decode to get PEM.
                     let ca_decoded = webhook.client_config.ca_bundle.as_ref().map(|s| {
                         use base64::Engine;
@@ -2178,26 +2260,41 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `wd.MutatingWebhookTracker.Track(do)`
                     // (mutating/dispatcher.go:298-301).
                     let started = std::time::Instant::now();
-                    let request_uid = review
-                        .request
-                        .as_ref()
-                        .map(|r| r.uid.clone())
-                        .unwrap_or_default();
-                    let call = self.client.call_webhook_cancellable(
-                        &resolved_url,
-                        &review,
-                        timeout,
-                        ca_bundle,
-                        current_request_cancellation(),
-                    );
-                    // Only the call is tracked; `VerifyAdmissionResponse` runs
-                    // after `Track` returns (mutating/dispatcher.go:298-314).
-                    let call_result = match latency_trackers_from_context() {
-                        Some(wd) => wd.mutating_webhook.track(call).await,
-                        None => call.await,
+                    let request_uid = request.uid.clone();
+                    let v1beta1 = is_v1beta1(&review);
+                    let call_result = match &review {
+                        Ok(review) => {
+                            let call = self.client.call_webhook_cancellable(
+                                &resolved_url,
+                                review,
+                                timeout,
+                                ca_bundle,
+                                current_request_cancellation(),
+                            );
+                            // Only the call is tracked; `VerifyAdmissionResponse` runs
+                            // after `Track` returns (mutating/dispatcher.go:298-314).
+                            match latency_trackers_from_context() {
+                                Some(wd) => wd.mutating_webhook.track(call).await,
+                                None => call.await,
+                            }
+                        }
+                        // `CreateAdmissionObjects` failing returns the
+                        // `ErrCallingWebhook` before the request is built or
+                        // tracked (mutating/dispatcher.go). Its 400 `Status`
+                        // is only seen by the metrics (`code`); failing
+                        // closed returns `apierrors.NewInternalError(err)`,
+                        // a 500.
+                        Err(msg) => Err(CallFailure {
+                            error: kubernetes_rs_common::Error::Internal(format!(
+                                "failed calling webhook \"{}\": {msg}",
+                                webhook.name
+                            )),
+                            code: 400,
+                            canceled: false,
+                        }),
                     };
                     let call_result =
-                        verify_call_result(&webhook.name, &request_uid, true, call_result);
+                        verify_call_result(&webhook.name, &request_uid, true, v1beta1, call_result);
                     let ignore_client_call_failures =
                         matches!(webhook.failure_policy, Some(FailurePolicy::Ignore));
                     // dispatcher.go:169-191: a failed or denied call is
@@ -5528,6 +5625,137 @@ mod tests {
         assert!(!trackers.validating_webhook.get_latency().is_zero());
     }
 
+    /// `CreateAdmissionObjects` failing (a webhook with no known
+    /// `admissionReviewVersions`) returns the `ErrCallingWebhook` before the
+    /// request is built, so `ValidatingWebhookTracker.Track` never runs
+    /// (validating/dispatcher.go:258-261, :298-301), and the failure policy
+    /// applies (:258-261 -> :281-290).
+    #[tokio::test]
+    async fn test_unknown_review_versions_follow_failure_policy_untracked() {
+        use kubernetes_rs_common::latency_trackers::{with_latency_trackers, LatencyTrackers};
+        let gvk = GroupVersionKind {
+            group: "".into(),
+            version: "v1".into(),
+            kind: "Pod".into(),
+        };
+        let gvr = GroupVersionResource {
+            group: "".into(),
+            version: "v1".into(),
+            resource: "pods".into(),
+        };
+        let user = UserInfo {
+            username: "alice".into(),
+            uid: "1".into(),
+            groups: vec![],
+        };
+        for (policy, denied) in [(FailurePolicy::Fail, true), (FailurePolicy::Ignore, false)] {
+            let storage = Arc::new(MemoryStorage::new());
+            let mut config =
+                make_validating_config("v2-only", "http://127.0.0.1:9/admit", pods_rule());
+            let hook = &mut config.webhooks.as_mut().unwrap()[0];
+            hook.admission_review_versions = vec!["v2".to_string()];
+            hook.failure_policy = Some(policy);
+            storage
+                .create("/registry/validatingwebhookconfigurations/v2-only", &config)
+                .await
+                .unwrap();
+            let manager = AdmissionWebhookManager::new(storage);
+            let trackers = Arc::new(LatencyTrackers::new());
+            let result = with_latency_trackers(trackers.clone(), async {
+                manager
+                    .run_validating_webhooks(
+                        &Operation::Create,
+                        &gvk,
+                        &gvr,
+                        Some("default"),
+                        "p",
+                        Some(json!({"metadata": {"name": "p", "namespace": "default"}})),
+                        None,
+                        &user,
+                    )
+                    .await
+            })
+            .await;
+            assert_eq!(result.is_err(), denied, "{result:?}");
+            // Failing closed is `apierrors.NewInternalError(err)`
+            // (validating/dispatcher.go:205-206): a 500, not the 400 of the
+            // `ErrCallingWebhook`'s own Status.
+            if let Err(e) = &result {
+                assert_eq!(e.status_code(), 500, "{e}");
+                assert!(
+                    e.to_string().contains(
+                        "could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)"
+                    ),
+                    "{e}"
+                );
+            }
+            assert!(trackers.validating_webhook.get_latency().is_zero());
+        }
+    }
+
+    /// The mutating dispatcher's twin of the test above
+    /// (mutating/dispatcher.go: `CreateAdmissionObjects` runs before
+    /// `MutatingWebhookTracker.Track`).
+    #[tokio::test]
+    async fn test_mutating_unknown_review_versions_follow_failure_policy_untracked() {
+        use kubernetes_rs_common::latency_trackers::{with_latency_trackers, LatencyTrackers};
+        let gvk = GroupVersionKind {
+            group: "".into(),
+            version: "v1".into(),
+            kind: "Pod".into(),
+        };
+        let gvr = GroupVersionResource {
+            group: "".into(),
+            version: "v1".into(),
+            resource: "pods".into(),
+        };
+        let user = UserInfo {
+            username: "alice".into(),
+            uid: "1".into(),
+            groups: vec![],
+        };
+        for (policy, denied) in [(FailurePolicy::Fail, true), (FailurePolicy::Ignore, false)] {
+            let storage = Arc::new(MemoryStorage::new());
+            let mut config =
+                make_mutating_config("v2-only", "http://127.0.0.1:9/admit", pods_rule());
+            let hook = &mut config.webhooks.as_mut().unwrap()[0];
+            hook.admission_review_versions = vec!["v2".to_string()];
+            hook.failure_policy = Some(policy);
+            storage
+                .create("/registry/mutatingwebhookconfigurations/v2-only", &config)
+                .await
+                .unwrap();
+            let manager = AdmissionWebhookManager::new(storage);
+            let trackers = Arc::new(LatencyTrackers::new());
+            let result = with_latency_trackers(trackers.clone(), async {
+                manager
+                    .run_mutating_webhooks(
+                        &Operation::Create,
+                        &gvk,
+                        &gvr,
+                        Some("default"),
+                        "p",
+                        Some(json!({"metadata": {"name": "p", "namespace": "default"}})),
+                        None,
+                        &user,
+                    )
+                    .await
+            })
+            .await;
+            assert_eq!(result.is_err(), denied, "{result:?}");
+            if let Err(e) = &result {
+                assert_eq!(e.status_code(), 500, "{e}");
+                assert!(
+                    e.to_string().contains(
+                        "could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)"
+                    ),
+                    "{e}"
+                );
+            }
+            assert!(trackers.mutating_webhook.get_latency().is_zero());
+        }
+    }
+
     #[tokio::test]
     async fn test_validating_webhook_denies_pod_create_with_status_message() {
         let deny_resp = AdmissionReviewResponse {
@@ -8619,6 +8847,33 @@ mod verify_response_tests {
         }
     }
 
+    // request/admissionreview.go:99-125 (the v1beta1 case of
+    // VerifyAdmissionResponse): uid, GVK and patch/patchType pairing are not
+    // verified; a mutating patch is pinned to JSONPatch; a validating
+    // webhook's patch is dropped.
+    #[test]
+    fn v1beta1_response_is_not_verified_like_v1() {
+        let ok = |m, r| verify_call_result("w", "u1", m, true, Ok(r)).unwrap();
+        // A different uid is accepted.
+        assert_eq!(ok(true, resp("other", None, None)).uid, "other");
+        // A patch without a patchType is accepted and typed JSONPatch.
+        let r = ok(true, resp("u1", Some("e30="), None));
+        assert_eq!(r.patch_type.as_deref(), Some("JSONPatch"));
+        // Whatever patchType the webhook sent, a patch is pinned to JSONPatch.
+        let r = ok(true, resp("u1", Some("e30="), Some("MergePatch")));
+        assert_eq!(r.patch_type.as_deref(), Some("JSONPatch"));
+        // No patch: no patchType (even a lone patchType is not an error).
+        assert_eq!(
+            ok(true, resp("u1", None, Some("JSONPatch"))).patch_type,
+            None
+        );
+        // A validating webhook's patch is ignored.
+        let r = ok(false, resp("u1", Some("e30="), Some("JSONPatch")));
+        assert_eq!((r.patch, r.patch_type), (None, None));
+        // The v1 case still verifies.
+        assert!(verify_call_result("w", "u1", true, false, Ok(resp("other", None, None))).is_err());
+    }
+
     // request/admissionreview_test.go TestVerifyAdmissionResponse (v1 cases).
     #[test]
     fn verifies_uid_and_patch_fields() {
@@ -8639,6 +8894,14 @@ mod verify_response_tests {
             response_gvk_mismatch("", "").as_deref(),
             Some("expected webhook response of admission.k8s.io/v1, Kind=AdmissionReview, got /, Kind=")
         );
+        // CreateAdmissionObjects (admissionreview.go:134-152).
+        assert_eq!(
+            select_review_version(&["v2".into(), "v1beta1".into(), "v1".into()]),
+            Ok("v1beta1")
+        );
+        assert!(select_review_version(&["v2".into()])
+            .unwrap_err()
+            .contains("does not accept known AdmissionReview versions (v1, v1beta1)"));
         assert!(v(true, resp("u1", None, None)).is_ok());
         assert!(v(true, resp("u1", Some("e30="), Some("JSONPatch"))).is_ok());
         assert!(v(false, resp("u1", None, None)).is_ok());

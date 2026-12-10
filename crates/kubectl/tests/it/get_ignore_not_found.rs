@@ -169,14 +169,13 @@ fn empty_server_side_table_still_counts_as_a_returned_gvk() {
 
 #[test]
 fn empty_cluster_scoped_kind_does_not_change_the_empty_message_wording() {
-    // get.go:518: allResourcesNamespaced is updated per returned Info; with
-    // --sort-by both collections are plain (empty) lists, i.e. no Infos, so the
-    // cluster-scoped nodes must not drop the "in <ns> namespace" wording.
+    // --sort-by no longer bypasses the server-side Table printer (get.go
+    // transformRequests asks for includeObject=Object and SortingPrinter sorts
+    // the Table rows, sorter.go:46), so the nodes Table is printed exactly as
+    // without the flag and nothing announces an empty result.
     let url = spawn_server();
     let (ok, out, err) = run(&url, &["pods,nodes", "--sort-by=.metadata.name"]);
     assert!(ok, "{out}{err}");
-    assert!(
-        err.contains("No resources found in default namespace."),
-        "{out}{err}"
-    );
+    assert!(out.contains("node/node-a"), "{out}{err}");
+    assert!(!err.contains("No resources found"), "{out}{err}");
 }

@@ -297,7 +297,25 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 }
 
 /// Watch resources by streaming newline-delimited JSON from the API
-async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Result<()> {
+async fn watch_resources(
+    client: &ApiClient,
+    api_path: &str,
+    query: &str,
+    extras: &GetPrintExtras,
+) -> Result<()> {
+    use crate::printers::table::{
+        HumanReadablePrinter, PrintOptions, Table, TableColumnDefinition, TableRow,
+    };
+    // GetOptions.watch reuses the configured human-readable printer for every
+    // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
+    // objects (no Table watch events), so wrap each object in a Name table and
+    // let the same printer decorate it.
+    let use_printer = !extras.label_columns.is_empty() || extras.show_kind;
+    let mut printer = HumanReadablePrinter::new(PrintOptions {
+        with_kind: extras.show_kind,
+        column_labels: extras.label_columns.clone(),
+        ..Default::default()
+    });
     // If query already starts with ?, append &watch=true; else ?watch=true
     let watch_path = if query.is_empty() {
         format!("{}?watch=true", api_path)
@@ -346,6 +364,22 @@ async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Res
                     .and_then(|n| n.as_str())
                     .unwrap_or("");
 
+                if use_printer {
+                    let table = Table {
+                        column_definitions: vec![TableColumnDefinition {
+                            name: "Name".into(),
+                            type_: "string".into(),
+                            format: "name".into(),
+                            ..Default::default()
+                        }],
+                        rows: vec![TableRow {
+                            cells: vec![serde_json::Value::String(name.to_string())],
+                            object: Some(object.clone()),
+                        }],
+                    };
+                    print!("{}", printer.print_table(table, "")?);
+                    continue;
+                }
                 let ns_prefix = if ns.is_empty() {
                     String::new()
                 } else {
@@ -378,6 +412,15 @@ const ALL_RESOURCE_KINDS: &[&str] = &[
     "cronjobs",
 ];
 
+/// Human-readable printer flags (`HumanPrintFlags`,
+/// kubectl/pkg/cmd/get/humanreadable_flags.go): `-L/--label-columns` and
+/// `--show-kind`.
+#[derive(Debug, Clone, Default)]
+pub struct GetPrintExtras {
+    pub label_columns: Vec<String>,
+    pub show_kind: bool,
+}
+
 /// Enhanced execute with all new parameters — now backed by RestMapper.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_enhanced(
@@ -394,6 +437,43 @@ pub async fn execute_enhanced(
     show_labels: bool,
     sort_by: Option<&str>,
     ignore_not_found: bool,
+) -> Result<()> {
+    execute_enhanced_with(
+        client,
+        resource_type,
+        name,
+        namespace,
+        all_namespaces,
+        output,
+        no_headers,
+        selector,
+        field_selector,
+        watch,
+        show_labels,
+        sort_by,
+        ignore_not_found,
+        &GetPrintExtras::default(),
+    )
+    .await
+}
+
+/// [`execute_enhanced`] plus the `-L` / `--show-kind` printer flags.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_enhanced_with(
+    client: &ApiClient,
+    resource_type: &str,
+    name: Option<&str>,
+    namespace: Option<&str>,
+    all_namespaces: bool,
+    output: Option<&str>,
+    no_headers: bool,
+    selector: Option<&str>,
+    field_selector: Option<&str>,
+    watch: bool,
+    show_labels: bool,
+    sort_by: Option<&str>,
+    ignore_not_found: bool,
+    extras: &GetPrintExtras,
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
@@ -539,6 +619,7 @@ pub async fn execute_enhanced(
             leading_separator,
             with_kind,
             ignore_not_found,
+            extras,
         )?;
         printed_any = printed_any || printed;
     }
@@ -561,7 +642,7 @@ pub async fn execute_enhanced(
         Some(Stop::Err(e)) => Err(e),
         Some(Stop::Watch(base_path)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &query_string).await {
+            match watch_resources(client, &base_path, &query_string, extras).await {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {
@@ -656,11 +737,17 @@ async fn fetch_kind(
 
     // Collection GET — all path logic (including the all-namespaces
     // cluster-wide override) lives in ops::list_value / ops::list_path.
-    // Table negotiation (get.go:424 transformRequests). Sorting needs the
-    // objects themselves, so `--sort-by` keeps the plain-list path below.
-    if human && sort_by.is_none() {
-        let resp =
-            crate::ops::list_table(client, mapping, namespace, all_namespaces, query).await?;
+    // Table negotiation (get.go:424 transformRequests). When sorting, ask for
+    // the full object per row (includeObject=Object) so the rows can be sorted
+    // by JSONPath, as SortingPrinter/TableSorter do (sorter.go:45-66, :385).
+    if human {
+        let q = if sort_by.is_some() {
+            let sep = if query.is_empty() { '?' } else { '&' };
+            format!("{query}{sep}includeObject=Object")
+        } else {
+            query.to_string()
+        };
+        let resp = crate::ops::list_table(client, mapping, namespace, all_namespaces, &q).await?;
         if let Some(table) = Table::from_value(&resp) {
             return Ok(Fetched::Table(table));
         }
@@ -687,6 +774,7 @@ fn render_kind(
     leading_separator: bool,
     with_kind: bool,
     ignore_not_found: bool,
+    extras: &GetPrintExtras,
 ) -> Result<bool> {
     use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table};
 
@@ -696,7 +784,8 @@ fn render_kind(
     let print_opts = PrintOptions {
         no_headers,
         with_namespace: all_namespaces,
-        with_kind,
+        // humanreadable_flags.go ToPrinter: WithKind / ColumnLabels.
+        with_kind: with_kind || extras.show_kind,
         wide: output == Some("wide"),
         show_labels,
         kind: Some(if mapping.group.is_empty() {
@@ -704,7 +793,7 @@ fn render_kind(
         } else {
             format!("{}.{}", mapping.kind, mapping.group)
         }),
-        column_labels: Vec::new(),
+        column_labels: extras.label_columns.clone(),
     };
 
     let format = output
@@ -742,6 +831,19 @@ fn render_kind(
             }
             if leading_separator {
                 println!();
+            }
+            let mut table = table;
+            // SortingPrinter.PrintObj (sorter.go:46): tables with >1 rows are
+            // sorted by row object, then handed to the same configured printer.
+            if let Some(expr) = sort_by {
+                if table.rows.len() > 1 {
+                    table.rows.sort_by_cached_key(|r| {
+                        r.object
+                            .as_ref()
+                            .map(|o| resolve_sort_key(o, expr))
+                            .unwrap_or_default()
+                    });
+                }
             }
             let mut printer = HumanReadablePrinter::new(print_opts);
             print!("{}", printer.print_table(table, "")?);

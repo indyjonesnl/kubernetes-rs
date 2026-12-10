@@ -1,0 +1,119 @@
+//! `kubectl get -L/--label-columns` and `--show-kind` (HumanPrintFlags.ToPrinter,
+//! humanreadable_flags.go) keep working with `--sort-by` (SortingPrinter wraps
+//! the configured printer, get.go:260) and with `--watch` (get.go watch()).
+
+use std::io::{Read, Write};
+use std::process::Command;
+
+fn row(name: &str, app: &str) -> String {
+    format!(
+        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}}}}}}"#
+    )
+}
+
+fn respond(path: &str) -> (u16, String) {
+    let body = match path {
+        "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","verbs":["get","list","watch"]}]}]}]}"#.to_string(),
+        "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
+        "/api/v1/namespaces/default/pods" => format!(
+            r#"{{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{{}},"columnDefinitions":[{{"name":"Name","type":"string","format":"name"}}],"rows":[{},{}]}}"#,
+            row("b-pod", "web"),
+            row("a-pod", "db")
+        ),
+        _ => return (404, r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"nf","reason":"NotFound","code":404}"#.to_string()),
+    };
+    (200, body)
+}
+
+fn watch_body() -> String {
+    r#"{"type":"ADDED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"w-pod","namespace":"default","labels":{"app":"cache"}}}}
+"#
+    .to_string()
+}
+
+fn spawn_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let Ok(mut sock) = sock else { break };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let (code, body) = if req.contains("watch=true") {
+                    (200, watch_body())
+                } else {
+                    respond(&path)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            });
+        }
+    });
+    url
+}
+
+fn run(server: &str, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        .args(["--server", server, "get"])
+        .args(args)
+        .env("KUBECONFIG", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+#[test]
+fn label_column_is_printed() {
+    let out = run(&spawn_server(), &["pods", "-L", "app"]);
+    assert!(out.lines().next().unwrap().contains("APP"), "{out}");
+    assert!(out.contains("web") && out.contains("db"), "{out}");
+}
+
+#[test]
+fn sort_by_keeps_label_columns_and_show_kind() {
+    let out = run(
+        &spawn_server(),
+        &[
+            "pods",
+            "--sort-by=.metadata.name",
+            "-L",
+            "app",
+            "--show-kind",
+        ],
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].contains("APP"), "{out}");
+    assert!(
+        lines[1].contains("pod/a-pod") && lines[1].contains("db"),
+        "{out}"
+    );
+    assert!(
+        lines[2].contains("pod/b-pod") && lines[2].contains("web"),
+        "{out}"
+    );
+}
+
+#[test]
+fn watch_prints_label_columns() {
+    let out = run(&spawn_server(), &["pods", "--watch", "-L", "app"]);
+    assert!(out.contains("APP"), "{out}");
+    assert!(out.contains("w-pod") && out.contains("cache"), "{out}");
+}

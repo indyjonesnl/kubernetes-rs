@@ -59,6 +59,8 @@ pub struct KubeProxyConfig {
     pub nodeport_addresses: Vec<String>,
     /// `--iptables-localhost-nodeports` (`iptables.localhostNodePorts`, default true).
     pub localhost_nodeports: bool,
+    /// `--iptables-masquerade-bit` (default 14, options.go / defaults.go).
+    pub masquerade_bit: u32,
     /// `--detect-local-mode` (KubeProxyConfiguration.DetectLocalMode); empty means
     /// no local-traffic detection (`LocalModeUnspecified`).
     pub detect_local_mode: String,
@@ -82,6 +84,7 @@ impl Default for KubeProxyConfig {
             enable_profiling: false,
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
+            masquerade_bit: 14,
             detect_local_mode: String::new(),
             detect_local_cluster_cidrs: Vec::new(),
             pod_bridge_interface: String::new(),
@@ -165,6 +168,16 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
+    // validateKubeProxyIPTablesConfiguration MasqueradeBit (validation.go:94-116):
+    // enforce [0, 31] here too, not only in the CLI, and before any blocking
+    // startup (iptables check, NodeCIDR wait), since `1 << bit` overflows.
+    if config.masquerade_bit > 31 {
+        anyhow::bail!(
+            "invalid iptables masquerade bit {}: must be within the range [0, 31]",
+            config.masquerade_bit
+        );
+    }
+
     info!(
         "Starting kubernetes-rs Kube-proxy for node: {}",
         config.node_name
@@ -234,7 +247,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             &config.nodeport_addresses,
             config.localhost_nodeports,
         )?
-        .with_local_detector(local_detector_v4),
+        .with_local_detector(local_detector_v4)
+        .with_masquerade_bit(config.masquerade_bit),
     ));
 
     // The proxier's syncRunner equivalent: one queue the watch loop and the

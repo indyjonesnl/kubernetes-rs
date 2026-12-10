@@ -7,7 +7,7 @@ use std::process::Command;
 
 fn row(name: &str, app: &str) -> String {
     format!(
-        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}}}}}}"#
+        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}},"spec":{{"containers":[{{"name":"c-{name}"}}]}}}}}}"#
     )
 }
 
@@ -139,4 +139,22 @@ fn plain_list_fallback_honors_label_columns_and_show_kind() {
     let out = run(&spawn_server_plain(), &["pods", "-L", "app", "--show-kind"]);
     assert!(out.lines().next().unwrap().contains("APP"), "{out}");
     assert!(out.contains("pod/p-pod") && out.contains("web"), "{out}");
+}
+
+#[test]
+fn watch_keeps_age_column() {
+    let out = run(&spawn_server(), &["pods", "--watch", "-L", "app"]);
+    assert!(out.lines().next().unwrap().contains("AGE"), "{out}");
+}
+
+#[test]
+fn sort_by_array_index_jsonpath() {
+    // rows carry spec.containers[0].name: b-pod -> zeta, a-pod -> alpha.
+    let out = run(
+        &spawn_server(),
+        &["pods", "--sort-by={.spec.containers[0].name}", "-L", "app"],
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[1].contains("a-pod"), "{out}");
+    assert!(lines[2].contains("b-pod"), "{out}");
 }

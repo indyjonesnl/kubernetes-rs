@@ -284,6 +284,56 @@ pub fn sort_by_jsonpath<T: Serialize>(items: &mut [T], sort_expr: &str) {
     });
 }
 
+/// `TableSorter` (kubectl/pkg/cmd/get/sorter.go NewTableSorter, Less, `isLess`):
+/// rows are ordered by the first JSONPath result of each row's object, with a
+/// missing value sorting first, and an error when no row has the field.
+fn sort_table_rows(rows: &mut [crate::printers::table::TableRow], expr: &str) -> Result<()> {
+    use serde_json::Value;
+    let field = crate::printers::custom_columns::relaxed_json_path_expression(expr)
+        .unwrap_or_else(|_| expr.to_string());
+    let mut jp = crate::printers::jsonpath::JsonPath::new("sorting").allow_missing_keys(true);
+    jp.parse(&field)
+        .map_err(|e| anyhow::anyhow!("sorting error: {}", e))?;
+    let mut keyed: Vec<(Option<Value>, crate::printers::table::TableRow)> = Vec::new();
+    let mut found_once = false;
+    for row in rows.iter() {
+        let obj = row.object.clone().unwrap_or(Value::Null);
+        let results = jp
+            .find_results(&obj)
+            .map_err(|e| anyhow::anyhow!("Failed to get values for {} ({})", field, e))?;
+        let key = results
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next());
+        found_once |= key.is_some();
+        keyed.push((key, row.clone()));
+    }
+    if !keyed.is_empty() && !found_once {
+        anyhow::bail!(
+            "couldn't find any field with path \"{}\" in the list of objects",
+            field
+        );
+    }
+    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, _) => std::cmp::Ordering::Less,
+        (_, None) => std::cmp::Ordering::Greater,
+        (Some(a), Some(b)) => match (a, b) {
+            (Value::Number(x), Value::Number(y)) => x
+                .as_f64()
+                .partial_cmp(&y.as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal),
+            (Value::String(x), Value::String(y)) => x.cmp(y),
+            (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+            _ => a.to_string().cmp(&b.to_string()),
+        },
+    });
+    for (slot, (_, row)) in rows.iter_mut().zip(keyed) {
+        *slot = row;
+    }
+    Ok(())
+}
+
 /// Format labels as a comma-separated string for --show-labels output
 pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>) -> String {
     match labels {
@@ -304,9 +354,7 @@ async fn watch_resources(
     extras: &GetPrintExtras,
     kind: &str,
 ) -> Result<()> {
-    use crate::printers::table::{
-        HumanReadablePrinter, PrintOptions, Table, TableColumnDefinition, TableRow,
-    };
+    use crate::printers::table::{HumanReadablePrinter, PrintOptions};
     // GetOptions.watch reuses the configured human-readable printer for every
     // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
     // objects (no Table watch events), so wrap each object in a Name table and
@@ -367,19 +415,8 @@ async fn watch_resources(
                     .unwrap_or("");
 
                 if use_printer {
-                    let table = Table {
-                        column_definitions: vec![TableColumnDefinition {
-                            name: "Name".into(),
-                            type_: "string".into(),
-                            format: "name".into(),
-                            ..Default::default()
-                        }],
-                        rows: vec![TableRow {
-                            cells: vec![serde_json::Value::String(name.to_string())],
-                            object: Some(object.clone()),
-                        }],
-                    };
-                    print!("{}", printer.print_table(table, "")?);
+                    // printObjectMeta fallback (NAME/AGE) + configured decorations.
+                    print!("{}", printer.print_object(object, "")?);
                     continue;
                 }
                 let ns_prefix = if ns.is_empty() {
@@ -843,12 +880,7 @@ fn render_kind(
             // sorted by row object, then handed to the same configured printer.
             if let Some(expr) = sort_by {
                 if table.rows.len() > 1 {
-                    table.rows.sort_by_cached_key(|r| {
-                        r.object
-                            .as_ref()
-                            .map(|o| resolve_sort_key(o, expr))
-                            .unwrap_or_default()
-                    });
+                    sort_table_rows(&mut table.rows, expr)?;
                 }
             }
             let mut printer = HumanReadablePrinter::new(print_opts);

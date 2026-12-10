@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::http::{header_key_escape, ApiClient};
 use kubernetes_rs_client::kubeconfig::LoadingRules;
 use kubernetes_rs_common::resources::{
     CertificateSigningRequest, CertificateSigningRequestSpec, KeyUsage,
@@ -122,8 +122,9 @@ impl FileStore {
 
 /// The subset of `restclient.Config` that `bootstrap.go` reads and writes:
 /// `Host`, the bearer/basic/exec/auth-provider credentials and the
-/// `TLSClientConfig` fields (`Impersonate` and `TLSClientConfig.ServerName`
-/// are tracked in #5435).
+/// `TLSClientConfig` fields (including `ServerName`, which is carried and
+/// reported to exec plugins; the HTTP client cannot yet override SNI, #5435)
+/// and the `Impersonate` config.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RestClientConfig {
     pub host: String,
@@ -146,6 +147,13 @@ pub struct RestClientConfig {
     /// building a client with one fails like an unregistered provider upstream
     /// (`plugin.GetAuthProvider`: "no Auth Provider found for name").
     pub auth_provider: Option<String>,
+    /// `TLSClientConfig.ServerName` (clientcmd `Cluster.TLSServerName`).
+    pub server_name: String,
+    /// `restclient.ImpersonationConfig` (`UserName`, `UID`, `Groups`, `Extra`).
+    pub impersonate_user: String,
+    pub impersonate_uid: String,
+    pub impersonate_groups: Vec<String>,
+    pub impersonate_extra: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl RestClientConfig {
@@ -230,6 +238,7 @@ pub fn load_rest_client_config(kubeconfig: &Path) -> Result<RestClientConfig> {
         insecure: cluster.insecure_skip_tls_verify.unwrap_or(false),
         ca_file: cluster.certificate_authority.clone().unwrap_or_default(),
         ca_data: decode(&cluster.certificate_authority_data)?,
+        server_name: cluster.tls_server_name.clone().unwrap_or_default(),
         ..Default::default()
     };
     if !ctx.user.is_empty() {
@@ -255,6 +264,14 @@ pub fn load_rest_client_config(kubeconfig: &Path) -> Result<RestClientConfig> {
         cfg.password = user.password.clone().unwrap_or_default();
         cfg.exec_provider = user.exec.clone();
         cfg.auth_provider = user.auth_provider.as_ref().map(|a| a.name.clone());
+        cfg.impersonate_user = user.impersonate.clone().unwrap_or_default();
+        cfg.impersonate_uid = user.impersonate_uid.clone().unwrap_or_default();
+        cfg.impersonate_groups = user.impersonate_groups.clone();
+        cfg.impersonate_extra = user
+            .impersonate_user_extra
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
     }
     Ok(cfg)
 }
@@ -741,6 +758,29 @@ fn api_client(cfg: &RestClientConfig) -> Result<ApiClient> {
         key,
         (!cfg.bearer_token.is_empty()).then(|| cfg.bearer_token.clone()),
     )?;
+    // NewImpersonatingRoundTripper (transport/round_trippers.go:247-267).
+    if !cfg.impersonate_user.is_empty()
+        || !cfg.impersonate_uid.is_empty()
+        || !cfg.impersonate_groups.is_empty()
+        || !cfg.impersonate_extra.is_empty()
+    {
+        let mut h = vec![("Impersonate-User".to_string(), cfg.impersonate_user.clone())];
+        if !cfg.impersonate_uid.is_empty() {
+            h.push(("Impersonate-Uid".to_string(), cfg.impersonate_uid.clone()));
+        }
+        for g in &cfg.impersonate_groups {
+            h.push(("Impersonate-Group".to_string(), g.clone()));
+        }
+        for (k, vs) in &cfg.impersonate_extra {
+            for v in vs {
+                h.push((
+                    format!("Impersonate-Extra-{}", header_key_escape(k)),
+                    v.clone(),
+                ));
+            }
+        }
+        client = client.with_extra_headers(h);
+    }
     if !cfg.username.is_empty() {
         client = client.with_basic_auth(&cfg.username, &cfg.password)?;
     }
@@ -754,6 +794,7 @@ fn api_client(cfg: &RestClientConfig) -> Result<ApiClient> {
             .provide_cluster_info
             .then(|| kubernetes_rs_client::exec_auth::Cluster {
                 server: cfg.host.clone(),
+                tls_server_name: cfg.server_name.clone(),
                 insecure_skip_tls_verify: cfg.insecure,
                 certificate_authority_data: if cfg.ca_data.is_empty() {
                     std::fs::read(&cfg.ca_file).unwrap_or_default()

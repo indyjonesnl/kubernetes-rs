@@ -24,6 +24,25 @@ current-context: context-b\nusers:\n\
         )
     }
 
+    /// `clientcmd` flattening: `as*` and `tls-server-name` reach the rest config.
+    #[test]
+    fn load_rest_client_config_impersonation_and_server_name() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("kc");
+        std::fs::write(
+            &p,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://c\n    tls-server-name: sni.example\n\
+contexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: x\nusers:\n- name: u\n  user:\n    as: bob\n    as-uid: u1\n    as-groups: [g1, g2]\n    as-user-extra:\n      k: [v]\n",
+        )
+        .unwrap();
+        let c = load_rest_client_config(&p).unwrap();
+        assert_eq!(c.server_name, "sni.example");
+        assert_eq!(c.impersonate_user, "bob");
+        assert_eq!(c.impersonate_uid, "u1");
+        assert_eq!(c.impersonate_groups, vec!["g1", "g2"]);
+        assert_eq!(c.impersonate_extra["k"], vec!["v"]);
+    }
+
     fn setup() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (n, c) in [

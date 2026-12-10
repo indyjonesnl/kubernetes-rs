@@ -577,20 +577,7 @@ fn parse_go_duration(s: &str) -> Option<Duration> {
     Some(Duration::from_nanos(total_ns as u64))
 }
 
-/// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte
-/// that is not a legal header-key byte, and `%` itself.
-fn header_key_escape(key: &str) -> String {
-    let legal = |b: u8| b.is_ascii_alphanumeric() || b"!#$&'*+-.^_`|~".contains(&b);
-    key.bytes()
-        .map(|b| {
-            if legal(b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
+use kubernetes_rs_client::http::header_key_escape;
 
 impl AuthInfo {
     /// The impersonation headers client-go adds: `HTTPWrappersForConfig`

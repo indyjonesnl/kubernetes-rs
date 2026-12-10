@@ -180,6 +180,18 @@ mod kubelet_bootstrap {
         assert!(e.to_string().contains("expired"), "{e}");
     }
 
+    /// `loadFile` uses tls.X509KeyPair: a key from another pair is rejected.
+    #[test]
+    fn kubelet_bootstrap_file_store_current_key_rejects_mismatched_pair() {
+        let d = tempfile::tempdir().unwrap();
+        let store = FileStore::new(d.path()).unwrap();
+        let (a, b) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+        store
+            .update(self_signed(3600, &a).as_bytes(), &b.serialize_pem())
+            .unwrap();
+        assert!(store.current_key_pem().is_none());
+    }
+
     #[test]
     fn kubelet_bootstrap_file_store_update_and_current_key() {
         let d = tempfile::tempdir().unwrap();

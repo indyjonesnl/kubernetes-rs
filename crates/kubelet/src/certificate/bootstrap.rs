@@ -89,6 +89,9 @@ impl FileStore {
         let blocks = pem::parse_many(&data).ok()?;
         blocks.iter().find(|b| b.tag().ends_with("PRIVATE KEY"))?;
         blocks.iter().find(|b| b.tag() == "CERTIFICATE")?;
+        // loadFile (certificate_store.go) uses tls.X509KeyPair: a key that does
+        // not belong to the certificate is rejected.
+        x509_key_pair(data.as_bytes(), data.as_bytes()).ok()?;
         let key = blocks.iter().find(|b| b.tag().ends_with("PRIVATE KEY"))?;
         Some(pem::encode(key))
     }

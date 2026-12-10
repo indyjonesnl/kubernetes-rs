@@ -11,10 +11,11 @@ fn row(name: &str, app: &str) -> String {
     )
 }
 
-fn respond(path: &str) -> (u16, String) {
+fn respond(path: &str, plain: bool) -> (u16, String) {
     let body = match path {
         "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","verbs":["get","list","watch"]}]}]}]}"#.to_string(),
         "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
+        "/api/v1/namespaces/default/pods" if plain => r#"{"kind":"PodList","apiVersion":"v1","metadata":{},"items":[{"metadata":{"name":"p-pod","namespace":"default","labels":{"app":"web"}}}]}"#.to_string(),
         "/api/v1/namespaces/default/pods" => format!(
             r#"{{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{{}},"columnDefinitions":[{{"name":"Name","type":"string","format":"name"}}],"rows":[{},{}]}}"#,
             row("b-pod", "web"),
@@ -32,6 +33,14 @@ fn watch_body() -> String {
 }
 
 fn spawn_server() -> String {
+    spawn(false)
+}
+
+fn spawn_server_plain() -> String {
+    spawn(true)
+}
+
+fn spawn(plain: bool) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -52,7 +61,7 @@ fn spawn_server() -> String {
                 let (code, body) = if req.contains("watch=true") {
                     (200, watch_body())
                 } else {
-                    respond(&path)
+                    respond(&path, plain)
                 };
                 let resp = format!(
                     "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -116,4 +125,18 @@ fn watch_prints_label_columns() {
     let out = run(&spawn_server(), &["pods", "--watch", "-L", "app"]);
     assert!(out.contains("APP"), "{out}");
     assert!(out.contains("w-pod") && out.contains("cache"), "{out}");
+}
+
+#[test]
+fn watch_show_kind_prefixes_kind() {
+    let out = run(&spawn_server(), &["pods", "--watch", "--show-kind"]);
+    assert!(out.contains("pod/w-pod"), "{out}");
+}
+
+#[test]
+fn plain_list_fallback_honors_label_columns_and_show_kind() {
+    // Server ignores the Table Accept header and returns a plain PodList.
+    let out = run(&spawn_server_plain(), &["pods", "-L", "app", "--show-kind"]);
+    assert!(out.lines().next().unwrap().contains("APP"), "{out}");
+    assert!(out.contains("pod/p-pod") && out.contains("web"), "{out}");
 }

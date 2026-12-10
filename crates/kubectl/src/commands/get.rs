@@ -302,6 +302,7 @@ async fn watch_resources(
     api_path: &str,
     query: &str,
     extras: &GetPrintExtras,
+    kind: &str,
 ) -> Result<()> {
     use crate::printers::table::{
         HumanReadablePrinter, PrintOptions, Table, TableColumnDefinition, TableRow,
@@ -313,6 +314,7 @@ async fn watch_resources(
     let use_printer = !extras.label_columns.is_empty() || extras.show_kind;
     let mut printer = HumanReadablePrinter::new(PrintOptions {
         with_kind: extras.show_kind,
+        kind: Some(kind.to_string()),
         column_labels: extras.label_columns.clone(),
         ..Default::default()
     });
@@ -510,7 +512,7 @@ pub async fn execute_enhanced_with(
     // objects that were actually returned. Phase 1 fetches, phase 2 prints.
     enum Stop {
         Err(anyhow::Error),
-        Watch(String),
+        Watch(String, String),
     }
     let mut fetched: Vec<(&crate::discovery::ResourceMapping, Fetched)> = Vec::new();
     // A failing kind stops the fetch loop, but the kinds fetched before it are
@@ -544,11 +546,15 @@ pub async fn execute_enhanced_with(
             // Build the watch collection path from the mapping. ops::list_path
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
-            stop = Some(Stop::Watch(crate::ops::list_path(
-                mapping,
-                namespace,
-                all_namespaces,
-            )));
+            let kind = if mapping.group.is_empty() {
+                mapping.kind.clone()
+            } else {
+                format!("{}.{}", mapping.kind, mapping.group)
+            };
+            stop = Some(Stop::Watch(
+                crate::ops::list_path(mapping, namespace, all_namespaces),
+                kind,
+            ));
             break;
         }
 
@@ -640,9 +646,9 @@ pub async fn execute_enhanced_with(
     match stop {
         None => Ok(()),
         Some(Stop::Err(e)) => Err(e),
-        Some(Stop::Watch(base_path)) => {
+        Some(Stop::Watch(base_path, kind)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &query_string, extras).await {
+            match watch_resources(client, &base_path, &query_string, extras, &kind).await {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {
@@ -876,7 +882,15 @@ fn render_kind(
             // For well-known kinds with typed printers, attempt to deserialize and
             // use the column-aware printer. Fall back to generic Value output if
             // deserialization fails or the kind isn't recognized.
-            match (mapping.kind.as_str(), &format) {
+            // -L / --show-kind are printer options (HumanPrintFlags.ToPrinter), so
+            // with either set the items go through the configured printer below
+            // (printObjectMeta fallback) instead of the fixed-column typed printers.
+            let typed_kind = if extras.label_columns.is_empty() && !extras.show_kind {
+                mapping.kind.as_str()
+            } else {
+                ""
+            };
+            match (typed_kind, &format) {
                 ("Pod", OutputFormat::Table | OutputFormat::Wide) => {
                     let typed: Vec<Pod> = items
                         .iter()

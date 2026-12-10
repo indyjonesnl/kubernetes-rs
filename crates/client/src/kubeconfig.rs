@@ -58,6 +58,9 @@ pub struct Cluster {
     pub certificate_authority_data: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insecure_skip_tls_verify: Option<bool>,
+    /// `tls-server-name` (clientcmd/api/v1 `Cluster.TLSServerName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_server_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -90,6 +93,22 @@ pub struct User {
     pub auth_provider: Option<AuthProvider>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecConfig>,
+    /// `as` (`AuthInfo.Impersonate`).
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    pub impersonate: Option<String>,
+    /// `as-uid` (`AuthInfo.ImpersonateUID`).
+    #[serde(default, rename = "as-uid", skip_serializing_if = "Option::is_none")]
+    pub impersonate_uid: Option<String>,
+    /// `as-groups` (`AuthInfo.ImpersonateGroups`).
+    #[serde(default, rename = "as-groups", skip_serializing_if = "Vec::is_empty")]
+    pub impersonate_groups: Vec<String>,
+    /// `as-user-extra` (`AuthInfo.ImpersonateUserExtra`).
+    #[serde(
+        default,
+        rename = "as-user-extra",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub impersonate_user_extra: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

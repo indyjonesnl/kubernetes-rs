@@ -581,6 +581,11 @@ fn go_parse(raw: &str) -> Result<GoUrl, String> {
 
 type R = Result<Value, ExecutionError>;
 
+/// Go strings are arbitrary bytes (cel-go `types.String` keeps a decoded
+/// `%FF` verbatim, urls.go getHost/getQuery via net/url); the cel crate's
+/// `Value::String` is `Arc<String>`, so invalid UTF-8 cannot be represented
+/// and is replaced with U+FFFD. Tracked in #5442 (non-UTF-8
+/// CEL strings).
 fn string_value(b: &[u8]) -> Value {
     Value::String(Arc::new(String::from_utf8_lossy(b).into_owned()))
 }

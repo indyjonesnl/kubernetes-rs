@@ -338,6 +338,15 @@ impl ClaimInfo {
             .push(device);
     }
 
+    /// `resetDevices` (pkg/kubelet/cm/dra/claiminfo.go:97-111): clear the
+    /// device list for a driver, keeping its `DriverState` entry; no-op if
+    /// the driver has no entry.
+    pub fn reset_devices(&mut self, driver_name: &str) {
+        if let Some(ds) = self.state.driver_state.get_mut(driver_name) {
+            ds.devices.clear();
+        }
+    }
+
     pub fn add_pod_reference(&mut self, pod_uid: &str) {
         self.state.pod_uids.insert(pod_uid);
     }
@@ -584,6 +593,26 @@ mod tests {
         let got = ClaimInfo::from_state(&st);
         assert_eq!(got.state, st);
         assert!(!got.is_prepared());
+    }
+
+    // resetDevices: existing driver keeps its entry with no devices; missing
+    // driver is a no-op (claiminfo.go:97-111).
+    #[test]
+    fn claim_info_reset_devices() {
+        let mut i = info(&[]);
+        i.add_device(DRIVER, device());
+        i.add_device("other-driver", device());
+        i.reset_devices(DRIVER);
+        assert!(i.state.driver_state.contains_key(DRIVER));
+        assert!(i.state.driver_state[DRIVER].devices.is_empty());
+        assert_eq!(i.state.driver_state["other-driver"].devices, vec![device()]);
+        let before = i.state.clone();
+        i.reset_devices("missing");
+        assert_eq!(i.state, before);
+        let mut empty = info(&[]);
+        empty.state.driver_state.clear();
+        empty.reset_devices(DRIVER);
+        assert!(empty.state.driver_state.is_empty());
     }
 
     // TestClaimInfoAddDevice

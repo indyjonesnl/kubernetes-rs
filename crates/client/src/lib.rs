@@ -3,15 +3,20 @@
 
 pub mod api_status;
 pub mod config;
+pub mod delta_fifo;
 pub mod events;
 pub mod exec_auth;
 pub mod http;
+pub mod index;
 pub mod kubeconfig;
+pub mod metadata;
 pub mod pager;
 pub mod ratelimit;
 pub mod reflector;
+pub mod synctrack;
 pub mod token_source;
 pub mod urlbackoff;
 pub mod warnings;
 pub mod watch;
+pub mod watch_until;
 pub mod with_retry;

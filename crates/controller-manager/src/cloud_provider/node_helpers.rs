@@ -139,6 +139,7 @@ fn set_taints(node: &mut Node, taints: Vec<Taint>) {
                 provider_id: None,
                 unschedulable: None,
                 taints,
+                ..Default::default()
             })
         }
     }

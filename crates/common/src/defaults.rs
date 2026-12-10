@@ -47,8 +47,38 @@ pub fn default_volume_source_modes(spec: &mut PodSpec) {
         }
         if let Some(p) = vol.projected.as_mut() {
             p.default_mode.get_or_insert(DEFAULT_MODE);
+            default_projected_service_account_tokens(p);
         }
     }
+}
+
+/// `SetDefaults_ServiceAccountTokenProjection`
+/// (`pkg/apis/core/v1/defaults.go:276`): `expirationSeconds` is one hour when
+/// unset.
+pub fn default_service_account_token_projection(
+    obj: &mut crate::resources::pod::ServiceAccountTokenProjection,
+) {
+    obj.expiration_seconds.get_or_insert(3600);
+}
+
+/// Apply [`default_service_account_token_projection`] to every
+/// `serviceAccountToken` source of a projected volume, as the generated
+/// `SetObjectDefaults_Pod` does for `Volumes[].Projected.Sources[]`
+/// (`zz_generated.defaults.go:278`).
+pub fn default_projected_service_account_tokens(
+    projected: &mut crate::resources::pod::ProjectedVolumeSource,
+) {
+    for src in projected.sources.iter_mut().flatten() {
+        if let Some(t) = src.service_account_token.as_mut() {
+            default_service_account_token_projection(t);
+        }
+    }
+}
+
+/// `SetDefaults_TokenRequestSpec` (`pkg/apis/authentication/v1/defaults.go:28`):
+/// `expirationSeconds` is one hour when unset.
+pub fn default_token_request_spec(obj: &mut crate::resources::authentication::TokenRequestSpec) {
+    obj.expiration_seconds.get_or_insert(60 * 60);
 }
 
 /// Default every missing container request from the matching limit, across

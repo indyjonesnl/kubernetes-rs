@@ -169,9 +169,16 @@ pub fn kinded_table(
     if let Some(columns) = printer_columns(kind) {
         table.column_definitions = columns;
     } else {
+        // `defaultTableConvertor` (apiserver registry/rest/table.go:76-93).
         table = table
-            .add_column("NAME", "string", "name", "Name of the resource", 0)
-            .add_column("AGE", "string", "", "Age of the resource", 0);
+            .add_column("Name", "string", "name", OBJECT_META_NAME_DOC, 0)
+            .add_column(
+                "Created At",
+                "date",
+                "",
+                OBJECT_META_CREATION_TIMESTAMP_DOC,
+                0,
+            );
     }
 
     for obj in objects {
@@ -182,15 +189,31 @@ pub fn kinded_table(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            vec![
-                serde_json::Value::String(name),
-                serde_json::Value::String(json_age(&obj)),
-            ]
+            let created = obj
+                .pointer("/metadata/creationTimestamp")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            vec![serde_json::Value::String(name), created]
         });
         table = table.add_row(cells, Some(obj));
     }
 
     table.with_metadata(resource_version, None, None)
+}
+
+/// Table for a list of typed resources of `kind`: serializes each item and
+/// renders it through [`kinded_table`], so the columns are upstream's printer
+/// for that kind (or the default convertor's when upstream has none).
+pub fn typed_table<T: Serialize>(
+    kind: &str,
+    items: Vec<T>,
+    resource_version: Option<String>,
+) -> Table {
+    let objects = items
+        .iter()
+        .map(|i| serde_json::to_value(i).unwrap_or(serde_json::Value::Null))
+        .collect();
+    kinded_table(kind, objects, resource_version)
 }
 
 /// Helper function to create a table for generic resources with just NAME and AGE
@@ -377,112 +400,11 @@ fn col(
 /// with `priority: 1` are the wide columns kubectl only shows under `-o wide`.
 pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
     let cols = match normalize_kind(kind) {
-        "Pod" => vec![
-            col(
-                "NAME",
-                "string",
-                "name",
-                "Name must be unique within a namespace",
-                0,
-            ),
-            col(
-                "READY",
-                "string",
-                "",
-                "The aggregate readiness state of this pod for accepting traffic",
-                0,
-            ),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The aggregate state of the containers in this pod",
-                0,
-            ),
-            col(
-                "RESTARTS",
-                "integer",
-                "",
-                "The number of times the containers in this pod have been restarted",
-                0,
-            ),
-            col("AGE", "string", "", "Age of the pod", 0),
-            col("IP", "string", "", "The IP address assigned to the pod", 1),
-            col("NODE", "string", "", "The node this pod is running on", 1),
-            col(
-                "NOMINATED NODE",
-                "string",
-                "",
-                "The node nominated for preemption to schedule this pod",
-                1,
-            ),
-            col(
-                "READINESS GATES",
-                "string",
-                "",
-                "The readiness gate status for the pod",
-                1,
-            ),
-        ],
-        "Node" => vec![
-            col("NAME", "string", "name", "Name of the node", 0),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The readiness status of the node",
-                0,
-            ),
-            col("ROLES", "string", "", "The roles assigned to the node", 0),
-            col("AGE", "string", "", "Age of the node", 0),
-            col(
-                "VERSION",
-                "string",
-                "",
-                "The kubelet version running on the node",
-                0,
-            ),
-            col(
-                "INTERNAL-IP",
-                "string",
-                "",
-                "The internal IP address of the node",
-                1,
-            ),
-            col(
-                "EXTERNAL-IP",
-                "string",
-                "",
-                "The external IP address of the node",
-                1,
-            ),
-            col("OS-IMAGE", "string", "", "The OS image of the node", 1),
-            col(
-                "KERNEL-VERSION",
-                "string",
-                "",
-                "The kernel version of the node",
-                1,
-            ),
-            col(
-                "CONTAINER-RUNTIME",
-                "string",
-                "",
-                "The container runtime of the node",
-                1,
-            ),
-        ],
-        "Namespace" => vec![
-            col("NAME", "string", "name", "Name of the namespace", 0),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The lifecycle phase of the namespace",
-                0,
-            ),
-            col("AGE", "string", "", "Age of the namespace", 0),
-        ],
+        "Pod" => crate::printers_pod::columns(),
+        "Node" => crate::printers_node::columns(),
+        "Namespace" => crate::printers_meta::namespace_columns(),
+        "Scale" => crate::printers_meta::scale_columns(),
+        "Status" => crate::printers_meta::status_columns(),
         // kube-aggregator pkg/registry/apiservice/etcd/etcd.go:85-92
         // (`REST.ConvertToTable` column definitions). The Name and Age
         // descriptions are the `ObjectMeta` swagger docs
@@ -565,41 +487,12 @@ pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
                 0,
             ),
         ],
-        _ => return None,
+        "Event" => crate::printers_core::event_columns(),
+        // Everything else upstream's `AddHandlers` registers lives in
+        // `printers_core`; kinds with no printer return `None`.
+        other => return crate::printers_core::columns(other),
     };
     Some(cols)
-}
-
-/// Roles for a node, derived from `node-role.kubernetes.io/<role>` (and the
-/// legacy `kubernetes.io/role`) labels, comma-joined and sorted. `<none>`
-/// when the node carries no role labels.
-fn node_roles(obj: &serde_json::Value) -> String {
-    let mut roles: Vec<String> = Vec::new();
-    if let Some(labels) = obj
-        .get("metadata")
-        .and_then(|m| m.get("labels"))
-        .and_then(|v| v.as_object())
-    {
-        for (key, value) in labels {
-            if let Some(role) = key.strip_prefix("node-role.kubernetes.io/") {
-                if !role.is_empty() {
-                    roles.push(role.to_string());
-                }
-            } else if key == "kubernetes.io/role" {
-                if let Some(role) = value.as_str() {
-                    if !role.is_empty() {
-                        roles.push(role.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if roles.is_empty() {
-        "<none>".to_string()
-    } else {
-        roles.sort();
-        roles.join(",")
-    }
 }
 
 /// Row cells for one serialized object of `kind`, matching the order of
@@ -626,115 +519,11 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     };
 
     let cells = match normalize_kind(kind) {
-        "Pod" => {
-            let status = obj.get("status");
-            let phase = status
-                .and_then(|s| s.get("phase"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let container_statuses = status
-                .and_then(|s| s.get("containerStatuses"))
-                .and_then(|v| v.as_array());
-            let ready = container_statuses
-                .map(|cs| {
-                    cs.iter()
-                        .filter(|c| c.get("ready").and_then(|v| v.as_bool()).unwrap_or(false))
-                        .count()
-                })
-                .unwrap_or(0);
-            let total = container_statuses.map(|cs| cs.len()).unwrap_or(0);
-            let restarts: i64 = container_statuses
-                .map(|cs| {
-                    cs.iter()
-                        .map(|c| c.get("restartCount").and_then(|v| v.as_i64()).unwrap_or(0))
-                        .sum()
-                })
-                .unwrap_or(0);
-            let ip = str_at(obj, &["status", "podIP"]).unwrap_or_else(|| "<none>".to_string());
-            let node = str_at(obj, &["spec", "nodeName"]).unwrap_or_else(|| "<none>".to_string());
-            let nominated = str_at(obj, &["status", "nominatedNodeName"])
-                .unwrap_or_else(|| "<none>".to_string());
-            vec![
-                Value::String(name),
-                Value::String(format!("{}/{}", ready, total)),
-                Value::String(phase.to_string()),
-                Value::Number(restarts.into()),
-                Value::String(age),
-                Value::String(ip),
-                Value::String(node),
-                Value::String(nominated),
-                Value::String("<none>".to_string()),
-            ]
-        }
-        "Node" => {
-            let status = obj.get("status");
-            let ready = status
-                .and_then(|s| s.get("conditions"))
-                .and_then(|v| v.as_array())
-                .map(|conds| {
-                    conds.iter().any(|c| {
-                        c.get("type").and_then(|v| v.as_str()) == Some("Ready")
-                            && c.get("status").and_then(|v| v.as_str()) == Some("True")
-                    })
-                })
-                .unwrap_or(false);
-            let mut node_status = if ready {
-                "Ready".to_string()
-            } else {
-                "NotReady".to_string()
-            };
-            if obj
-                .get("spec")
-                .and_then(|s| s.get("unschedulable"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                node_status.push_str(",SchedulingDisabled");
-            }
-            let roles = node_roles(obj);
-            let version = str_at(obj, &["status", "nodeInfo", "kubeletVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let addr_of = |kind: &str| -> String {
-                status
-                    .and_then(|s| s.get("addresses"))
-                    .and_then(|v| v.as_array())
-                    .and_then(|addrs| {
-                        addrs
-                            .iter()
-                            .find(|a| a.get("type").and_then(|v| v.as_str()) == Some(kind))
-                            .and_then(|a| a.get("address"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                    })
-                    .unwrap_or_else(|| "<none>".to_string())
-            };
-            let os_image = str_at(obj, &["status", "nodeInfo", "osImage"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let kernel = str_at(obj, &["status", "nodeInfo", "kernelVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            let runtime = str_at(obj, &["status", "nodeInfo", "containerRuntimeVersion"])
-                .unwrap_or_else(|| "<unknown>".to_string());
-            vec![
-                Value::String(name),
-                Value::String(node_status),
-                Value::String(roles),
-                Value::String(age),
-                Value::String(version),
-                Value::String(addr_of("InternalIP")),
-                Value::String(addr_of("ExternalIP")),
-                Value::String(os_image),
-                Value::String(kernel),
-                Value::String(runtime),
-            ]
-        }
-        "Namespace" => {
-            let phase = str_at(obj, &["status", "phase"]).unwrap_or_default();
-            vec![
-                Value::String(name),
-                Value::String(phase),
-                Value::String(age),
-            ]
-        }
+        "Pod" => crate::printers_pod::cells(obj, &name, &age),
+        "Node" => crate::printers_node::cells(obj, &name, &age),
+        "Namespace" => crate::printers_meta::namespace_cells(obj, &name, &age),
+        "Scale" => crate::printers_meta::scale_cells(obj, &name, &age),
+        "Status" => crate::printers_meta::status_cells(obj),
         // etcd.go:96-117 (the `MetaToTableRow` callback).
         "APIService" => {
             let service = match (
@@ -847,18 +636,18 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
                 Value::String(annotations),
             ]
         }
-        _ => return None,
+        "Event" => crate::printers_core::event_cells(obj),
+        other => return crate::printers_core::cells(other, obj, &name, &age),
     };
     Some(cells)
 }
 
-/// Check if the request wants table format
+/// Whether the request negotiates a `Table`: the first acceptable Accept
+/// clause carries `as=Table` with the `meta.k8s.io` `v1`/`v1beta1` group
+/// version (`NegotiateMediaTypeOptions`, negotiate.go:249-275, and
+/// `AllowsMediaTypeTransform`, rest.go:128-157), see [`crate::accept`].
 pub fn wants_table(accept_header: Option<&str>) -> bool {
-    if let Some(accept) = accept_header {
-        accept.contains("as=Table") || accept.contains("application/json;as=Table")
-    } else {
-        false
-    }
+    accept_header.is_some_and(crate::accept::wants_table)
 }
 
 // Trait implementations for common resource types

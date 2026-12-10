@@ -24,6 +24,10 @@
 //!   - kine red, etcd green  → we drifted outside the upstream subset.
 //!   - etcd red              → we broke the backend outright.
 
+#[path = "backend_process/mod.rs"]
+mod backend_process;
+
+use backend_process::BackendProcess;
 use kubernetes_rs_storage::{etcd::EtcdStorage, Storage, WatchEvent};
 use serde_json::json;
 use std::time::Duration;
@@ -57,28 +61,46 @@ fn skip_or_require(what: &str, err: &TestcontainersError) {
     eprintln!("skipping {what}: Docker unavailable ({err})");
 }
 
-/// Connect an `EtcdStorage` to a started container's mapped 2379 port.
+/// A started test backend: a container, or (when `STORAGE_CONTRACT_*_BIN` is
+/// set, see `backend_process`) a plain process that needs no Docker.
+enum Backend {
+    Container(Box<ContainerAsync<GenericImage>>),
+    Process(Box<BackendProcess>),
+}
+
+/// Connect an `EtcdStorage` to a started backend's client port.
 ///
 /// `page_size` is deliberately tiny so `list` has to walk several pages without
 /// the test writing 500+ keys.
-async fn connect(container: &ContainerAsync<GenericImage>, page_size: i64) -> EtcdStorage {
-    let host = container
-        .get_host()
-        .await
-        .expect("failed to resolve test container host");
-    let port = container
-        .get_host_port_ipv4(2379)
-        .await
-        .expect("failed to read mapped client port");
+async fn connect(backend: &Backend, page_size: i64) -> EtcdStorage {
+    let endpoint = match backend {
+        Backend::Container(container) => {
+            let host = container
+                .get_host()
+                .await
+                .expect("failed to resolve test container host");
+            let port = container
+                .get_host_port_ipv4(2379)
+                .await
+                .expect("failed to read mapped client port");
+            format!("http://{host}:{port}")
+        }
+        Backend::Process(process) => process.endpoint.clone(),
+    };
 
-    EtcdStorage::new(vec![format!("http://{host}:{port}")])
+    EtcdStorage::new(vec![endpoint])
         .await
         .expect("failed to connect to test backend")
         .with_page_size(page_size)
 }
 
 /// Boot single-node etcd. `None` when Docker is unreachable.
-async fn start_etcd() -> Option<ContainerAsync<GenericImage>> {
+async fn start_etcd() -> Option<Backend> {
+    if let Some(bin) = backend_process::etcd_bin() {
+        return Some(Backend::Process(Box::new(
+            backend_process::spawn_etcd(&bin).await,
+        )));
+    }
     let result = GenericImage::new("quay.io/coreos/etcd", "v3.5.17")
         .with_exposed_port(2379.tcp())
         .with_wait_for(WaitFor::message_on_stderr("ready to serve client requests"))
@@ -93,7 +115,7 @@ async fn start_etcd() -> Option<ContainerAsync<GenericImage>> {
         .await;
 
     match result {
-        Ok(c) => Some(c),
+        Ok(c) => Some(Backend::Container(Box::new(c))),
         Err(e) if is_docker_unavailable(&e) => {
             skip_or_require("etcd RPC-subset test", &e);
             None
@@ -103,7 +125,12 @@ async fn start_etcd() -> Option<ContainerAsync<GenericImage>> {
 }
 
 /// Boot kine over an ephemeral SQLite file. `None` when Docker is unreachable.
-async fn start_kine() -> Option<ContainerAsync<GenericImage>> {
+async fn start_kine() -> Option<Backend> {
+    if let Some(bin) = backend_process::kine_bin() {
+        return Some(Backend::Process(Box::new(
+            backend_process::spawn_kine(&bin).await,
+        )));
+    }
     let result = GenericImage::new("rancher/kine", "v0.13.11")
         .with_exposed_port(2379.tcp())
         .with_wait_for(WaitFor::message_on_stderr("Kine available at"))
@@ -115,7 +142,7 @@ async fn start_kine() -> Option<ContainerAsync<GenericImage>> {
         .await;
 
     match result {
-        Ok(c) => Some(c),
+        Ok(c) => Some(Backend::Container(Box::new(c))),
         Err(e) if is_docker_unavailable(&e) => {
             skip_or_require("kine RPC-subset test", &e);
             None

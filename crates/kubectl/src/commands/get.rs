@@ -18,6 +18,11 @@ pub enum OutputFormat {
     JsonPath(String),
     /// `-o jsonpath-as-json=<template>` (`EnableJSONOutput`).
     JsonPathAsJson(String),
+    /// `-o custom-columns=<spec>` (`NewCustomColumnsPrinterFromSpec`).
+    CustomColumns(String),
+    /// `-o custom-columns-file=<file>` (`NewCustomColumnsPrinterFromTemplate`);
+    /// holds the template text read from the file.
+    CustomColumnsFile(String),
 }
 
 impl OutputFormat {
@@ -28,6 +33,15 @@ impl OutputFormat {
             "yaml" => Ok(Self::Yaml),
             "wide" => Ok(Self::Wide),
             "name" => Ok(Self::Name),
+            _ if s.starts_with("custom-columns=") => {
+                Ok(Self::CustomColumns(s["custom-columns=".len()..].to_string()))
+            }
+            _ if s.starts_with("custom-columns-file=") => {
+                let path = &s["custom-columns-file=".len()..];
+                let tpl = std::fs::read_to_string(path)
+                    .with_context(|| format!("Failed to read custom-columns file: {}", path))?;
+                Ok(Self::CustomColumnsFile(tpl))
+            }
             _ if s.starts_with("jsonpath=") => Ok(Self::JsonPath(s[9..].to_string())),
             _ if s.starts_with("jsonpath-as-json=") => {
                 Ok(Self::JsonPathAsJson(s["jsonpath-as-json=".len()..].to_string()))
@@ -39,15 +53,47 @@ impl OutputFormat {
                 Ok(Self::JsonPath(expr.trim().to_string()))
             }
             _ => anyhow::bail!(
-                "Unknown output format: {}. Supported formats: json, yaml, wide, name, jsonpath=<expr>",
+                "Unknown output format: {}. Supported formats: json, yaml, wide, name, custom-columns=<spec>, custom-columns-file=<file>, jsonpath=<expr>",
                 s
             ),
         }
     }
 }
 
+/// `-o custom-columns[-file]` (cmd/get/customcolumn.go `PrintObj`). A bare
+/// item list (the collection path) is wrapped in a `List` like kubectl's
+/// `v1.List`, so the header prints once and each item is a row.
+pub fn print_custom_columns(
+    value: &serde_json::Value,
+    format: &OutputFormat,
+    no_headers: bool,
+) -> Result<()> {
+    use crate::printers::custom_columns::CustomColumnsPrinter;
+    let mut printer = match format {
+        OutputFormat::CustomColumns(spec) => CustomColumnsPrinter::from_spec(spec, no_headers),
+        OutputFormat::CustomColumnsFile(tpl) => CustomColumnsPrinter::from_template(tpl),
+        _ => anyhow::bail!("not a custom-columns format"),
+    }
+    .map_err(anyhow::Error::msg)?;
+    let wrapped;
+    let obj = if value.is_array() {
+        wrapped = serde_json::json!({"kind": "List", "apiVersion": "v1", "items": value});
+        &wrapped
+    } else {
+        value
+    };
+    print!(
+        "{}",
+        printer.print_obj_aligned(obj).map_err(anyhow::Error::msg)?
+    );
+    Ok(())
+}
+
 pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Result<()> {
     match format {
+        OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_) => {
+            print_custom_columns(&serde_json::to_value(resource)?, format, false)?;
+        }
         OutputFormat::Json => {
             println!("{}", serde_json::to_string_pretty(resource)?);
         }
@@ -347,6 +393,7 @@ pub async fn execute_enhanced(
     watch: bool,
     show_labels: bool,
     sort_by: Option<&str>,
+    ignore_not_found: bool,
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
@@ -378,11 +425,19 @@ pub async fn execute_enhanced(
         resource_type.split(',').collect()
     };
 
-    // Tracks whether any kind under `get all` produced output (drives the
-    // blank-line separators between non-empty kinds).
-    let mut printed_any = false;
+    // get.go `Run`: `r.Infos()` fetches every requested resource before anything
+    // is printed, which lets `multipleGVKsRequested(infos)` (:815) look at the
+    // objects that were actually returned. Phase 1 fetches, phase 2 prints.
+    enum Stop {
+        Err(anyhow::Error),
+        Watch(String),
+    }
+    let mut fetched: Vec<(&crate::discovery::ResourceMapping, Fetched)> = Vec::new();
+    // A failing kind stops the fetch loop, but the kinds fetched before it are
+    // still printed first (as when printing and fetching were interleaved).
+    let mut stop: Option<Stop> = None;
 
-    for (i, rtype) in resource_types.iter().enumerate() {
+    for rtype in &resource_types {
         // Support type/name syntax: "pod/nginx"
         let (resolved_type, slash_name) = parse_resource_slash(rtype.trim());
         let effective_name = slash_name.or(if resource_types.len() == 1 {
@@ -397,10 +452,11 @@ pub async fn execute_enhanced(
             Some(m) => m,
             None if is_all => continue,
             None => {
-                return Err(anyhow::anyhow!(
+                stop = Some(Stop::Err(anyhow::anyhow!(
                     "error: the server doesn't have a resource type \"{}\"",
                     resolved_type
-                ));
+                )));
+                break;
             }
         };
 
@@ -408,64 +464,113 @@ pub async fn execute_enhanced(
             // Build the watch collection path from the mapping. ops::list_path
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
-            let base_path = crate::ops::list_path(mapping, namespace, all_namespaces);
-            watch_resources(client, &base_path, &query_string).await?;
-            return Ok(());
+            stop = Some(Stop::Watch(crate::ops::list_path(
+                mapping,
+                namespace,
+                all_namespaces,
+            )));
+            break;
         }
 
-        // For `get all`, suppress per-kind "No resources found" noise and only
-        // separate kinds that actually produced output. The separator is
-        // emitted inside execute_with_mapping right before it prints, so an
-        // empty kind between two non-empty kinds never leaves a stray blank
-        // line. For a normal single / comma-list invocation, keep the legacy
-        // blank-line-before-subsequent behavior and the empty-collection
-        // message.
-        if is_all {
-            // Ask the callee to lead with a blank line only if a prior kind
-            // already printed; it will only honor this when it actually prints.
-            let printed = execute_with_mapping(
-                client,
-                mapping,
-                effective_name,
-                namespace,
-                all_namespaces,
-                output,
-                no_headers,
-                &query_string,
-                show_labels,
-                sort_by,
-                true,
-                printed_any,
-                true,
-            )
-            .await?;
-            printed_any = printed_any || printed;
-        } else {
-            // Legacy comma-list behavior: a blank line before every kind after
-            // the first, printed unconditionally here (not inside the callee).
-            if i > 0 {
-                println!();
+        match fetch_kind(
+            client,
+            mapping,
+            effective_name,
+            namespace,
+            all_namespaces,
+            output,
+            &query_string,
+            sort_by,
+        )
+        .await
+        {
+            Ok(f) => fetched.push((mapping, f)),
+            // get.go:477-478 IgnoreErrors(IsNotFound) + ContinueOnError (:471):
+            // drop this resource's NotFound and keep going.
+            Err(e) if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {
+                continue
             }
-            execute_with_mapping(
-                client,
-                mapping,
-                effective_name,
-                namespace,
-                all_namespaces,
-                output,
-                no_headers,
-                &query_string,
-                show_labels,
-                sort_by,
-                false,
-                false,
-                resource_types.len() > 1,
-            )
-            .await?;
+            Err(e) => {
+                stop = Some(Stop::Err(e));
+                break;
+            }
         }
     }
 
-    Ok(())
+    // get.go:815-826 multipleGVKsRequested(infos): the kind prefix is used only
+    // when the objects returned span more than one GVK.
+    let mut gvks: Vec<(&str, &str, &str)> = Vec::new();
+    for (m, f) in &fetched {
+        if f.object_count() > 0 {
+            let gvk = (m.group.as_str(), m.version.as_str(), m.kind.as_str());
+            if !gvks.contains(&gvk) {
+                gvks.push(gvk);
+            }
+        }
+    }
+    let with_kind = gvks.len() > 1;
+    // get.go:518 `allResourcesNamespaced && info.Namespaced()` runs per returned
+    // Info, so an empty collection (no Infos) does not influence it.
+    let all_namespaced = fetched
+        .iter()
+        .filter(|(_, f)| f.object_count() > 0)
+        .all(|(m, _)| m.namespaced);
+
+    // Tracks whether any kind produced output (drives the blank-line separators
+    // between non-empty kinds).
+    let mut printed_any = false;
+    for (idx, (mapping, f)) in fetched.into_iter().enumerate() {
+        // `get all` and --ignore-not-found separate only from kinds that printed;
+        // the legacy comma-list behaviour puts a blank line before every kind
+        // after the first, printed or not.
+        let leading_separator = if is_all || ignore_not_found {
+            printed_any
+        } else {
+            idx > 0
+        };
+        let printed = render_kind(
+            mapping,
+            f,
+            all_namespaces,
+            output,
+            no_headers,
+            show_labels,
+            sort_by,
+            leading_separator,
+            with_kind,
+            ignore_not_found,
+        )?;
+        printed_any = printed_any || printed;
+    }
+
+    // get.go:566-573: if no output was written, no error occurred and
+    // NotFound is not being ignored, say so once for the whole command.
+    if !printed_any && !ignore_not_found && stop.is_none() {
+        if !all_namespaces && all_namespaced {
+            eprintln!(
+                "No resources found in {} namespace.",
+                namespace.unwrap_or("default")
+            );
+        } else {
+            eprintln!("No resources found");
+        }
+    }
+
+    match stop {
+        None => Ok(()),
+        Some(Stop::Err(e)) => Err(e),
+        Some(Stop::Watch(base_path)) => {
+            // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
+            match watch_resources(client, &base_path, &query_string).await {
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
+        }
+    }
 }
 
 pub mod urlencoding {
@@ -482,45 +587,112 @@ pub mod urlencoding {
     }
 }
 
-/// Inner dispatcher: fetch and render a single resolved resource kind.
-///
-/// For the well-known kinds that have typed table printers (Pod, Service,
-/// Deployment, Node, Namespace, Job, CronJob, PersistentVolume,
-/// PersistentVolumeClaim) the fetched JSON is deserialized into the concrete
-/// type so the existing column-aware printers are preserved. For every other
-/// kind — and for all non-table output formats — the raw `serde_json::Value`
-/// is passed directly to `format_output`.
-///
-/// When `is_all` is true (invoked via `get all`), empty collections are
-/// silently skipped (no "No resources found" message). `leading_separator`
-/// requests a blank line before this kind's output; it is honored only when
-/// the kind actually prints, so an empty kind never leaves a stray blank line.
-/// Returns whether any output was produced.
+/// What one resolved resource kind returned (get.go `resource.Info` list).
+enum Fetched {
+    /// A named object (Table in human mode, the object otherwise).
+    Single(serde_json::Value),
+    /// A server-side Table collection (human output, no `--sort-by`).
+    Table(crate::printers::table::Table),
+    /// Raw items (every other output format, `--sort-by`, or no Table support).
+    Items(Vec<serde_json::Value>),
+}
+
+impl Fetched {
+    fn object_count(&self) -> usize {
+        match self {
+            Fetched::Single(_) => 1,
+            // An unstructured Table has `rows`, not `items`, so FlattenListVisitor
+            // (cli-runtime visitor.go:431, meta.IsListType) keeps it as one Info
+            // even when it has no rows.
+            Fetched::Table(_) => 1,
+            Fetched::Items(i) => i.len(),
+        }
+    }
+}
+
+fn is_human_output(output: Option<&str>) -> Result<bool> {
+    Ok(matches!(
+        output.map(OutputFormat::from_str).transpose()?,
+        None | Some(OutputFormat::Table | OutputFormat::Wide)
+    ))
+}
+
+/// Fetch a single resolved resource kind (no printing).
 #[allow(clippy::too_many_arguments)]
-async fn execute_with_mapping(
+async fn fetch_kind(
     client: &ApiClient,
     mapping: &crate::discovery::ResourceMapping,
     name: Option<&str>,
     namespace: Option<&str>,
     all_namespaces: bool,
     output: Option<&str>,
-    no_headers: bool,
     query: &str,
+    sort_by: Option<&str>,
+) -> Result<Fetched> {
+    use crate::ops::{get_value, list_value};
+    use crate::printers::table::{Table, TABLE_ACCEPT};
+
+    let human = is_human_output(output)?;
+    if let Some(n) = name {
+        // Single-resource GET. selectors are not forwarded to single-item
+        // by-name GETs (they don't apply).
+        let value = if human {
+            // transformRequests (get.go:424): ask for a Table.
+            let ns = if mapping.namespaced {
+                Some(namespace.unwrap_or("default"))
+            } else {
+                None
+            };
+            let path = crate::ops::build_path(mapping, ns, Some(n));
+            client
+                .get_with_accept(&path, TABLE_ACCEPT)
+                .await
+                .map_err(crate::ops::map_get_error)?
+        } else {
+            get_value(client, mapping, namespace, n).await?
+        };
+        return Ok(Fetched::Single(value));
+    }
+
+    // Collection GET — all path logic (including the all-namespaces
+    // cluster-wide override) lives in ops::list_value / ops::list_path.
+    // Table negotiation (get.go:424 transformRequests). Sorting needs the
+    // objects themselves, so `--sort-by` keeps the plain-list path below.
+    if human && sort_by.is_none() {
+        let resp =
+            crate::ops::list_table(client, mapping, namespace, all_namespaces, query).await?;
+        if let Some(table) = Table::from_value(&resp) {
+            return Ok(Fetched::Table(table));
+        }
+    }
+    Ok(Fetched::Items(
+        list_value(client, mapping, namespace, all_namespaces, query).await?,
+    ))
+}
+
+/// Print one fetched resource kind.
+///
+/// `leading_separator` requests a blank line before this kind's output; it is
+/// honored only when the kind actually prints, so an empty kind never leaves a
+/// stray blank line. Returns whether any output was produced.
+#[allow(clippy::too_many_arguments)]
+fn render_kind(
+    mapping: &crate::discovery::ResourceMapping,
+    fetched: Fetched,
+    all_namespaces: bool,
+    output: Option<&str>,
+    no_headers: bool,
     show_labels: bool,
     sort_by: Option<&str>,
-    is_all: bool,
     leading_separator: bool,
     with_kind: bool,
+    ignore_not_found: bool,
 ) -> Result<bool> {
-    use crate::ops::{get_value, list_value};
-    use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table, TABLE_ACCEPT};
+    use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table};
 
     // `printers.PrintOptions` for the human-readable path. `with_kind` is
     // get.go's `multipleGVKs` (kind/name prefix when several types print).
-    let human = matches!(
-        output.map(OutputFormat::from_str).transpose()?,
-        None | Some(OutputFormat::Table | OutputFormat::Wide)
-    );
+    let human = is_human_output(output)?;
     let print_opts = PrintOptions {
         no_headers,
         with_namespace: all_namespaces,
@@ -540,189 +712,168 @@ async fn execute_with_mapping(
         .transpose()?
         .unwrap_or(OutputFormat::Table);
 
-    if let Some(n) = name {
-        // Single-resource GET
-        let single = async {
+    match fetched {
+        Fetched::Single(value) => {
+            if leading_separator {
+                println!();
+            }
             if human {
-                // transformRequests (get.go:424): ask for a Table.
-                let ns = if mapping.namespaced {
-                    Some(namespace.unwrap_or("default"))
-                } else {
-                    None
-                };
-                let path = crate::ops::build_path(mapping, ns, Some(n));
-                client
-                    .get_with_accept(&path, TABLE_ACCEPT)
-                    .await
-                    .map_err(crate::ops::map_get_error)
-            } else {
-                get_value(client, mapping, namespace, n).await
-            }
-        };
-        let value = single.await?;
-        // selectors are not forwarded to single-item by-name GETs (they don't
-        // apply).
-        if leading_separator {
-            println!();
-        }
-        if human {
-            let mut printer = HumanReadablePrinter::new(print_opts);
-            match Table::from_value(&value) {
-                Some(t) => print!("{}", printer.print_table(t, "")?),
-                None => print!("{}", printer.print_object(&value, "")?),
-            }
-        } else {
-            format_output(&value, &format)?;
-        }
-    } else {
-        // Collection GET — all path logic (including the all-namespaces
-        // cluster-wide override) lives in ops::list_value / ops::list_path.
-        // Table negotiation (get.go:424 transformRequests). Sorting needs the
-        // objects themselves, so `--sort-by` keeps the plain-list path below.
-        if human && sort_by.is_none() {
-            let resp =
-                crate::ops::list_table(client, mapping, namespace, all_namespaces, query).await?;
-            if let Some(table) = Table::from_value(&resp) {
-                if table.rows.is_empty() {
-                    if is_all {
-                        return Ok(false);
-                    }
-                    if all_namespaces {
-                        eprintln!("No resources found.");
-                    } else {
-                        eprintln!(
-                            "No resources found in {} namespace.",
-                            namespace.unwrap_or("default")
-                        );
-                    }
-                    return Ok(false);
-                }
-                if leading_separator {
-                    println!();
-                }
                 let mut printer = HumanReadablePrinter::new(print_opts);
-                print!("{}", printer.print_table(table, "")?);
-                return Ok(true);
+                match Table::from_value(&value) {
+                    Some(t) => print!("{}", printer.print_table(t, "")?),
+                    None => print!("{}", printer.print_object(&value, "")?),
+                }
+            } else {
+                if matches!(
+                    format,
+                    OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+                ) {
+                    print_custom_columns(&value, &format, no_headers)?;
+                } else {
+                    format_output(&value, &format)?;
+                }
             }
         }
-        let mut items = list_value(client, mapping, namespace, all_namespaces, query).await?;
-
-        if items.is_empty() {
-            // Under `get all` an empty kind is skipped silently.
-            if is_all {
+        Fetched::Table(table) => {
+            if table.rows.is_empty() {
+                // The empty-collection message is printed once by the caller,
+                // after every kind was handled (get.go:566).
                 return Ok(false);
             }
-            if all_namespaces {
-                eprintln!("No resources found.");
-            } else {
-                eprintln!(
-                    "No resources found in {} namespace.",
-                    namespace.unwrap_or("default")
-                );
+            if leading_separator {
+                println!();
             }
-            return Ok(false);
+            let mut printer = HumanReadablePrinter::new(print_opts);
+            print!("{}", printer.print_table(table, "")?);
         }
+        Fetched::Items(mut items) => {
+            // A non-human-readable printer gets a `v1.List` even with zero items
+            // (`printGeneric`, cmd/get/get.go:739-757), so custom-columns still
+            // prints its header for an empty collection.
+            let custom_columns = matches!(
+                format,
+                OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+            );
+            // get.go:729 `len(infos) == 0 && o.IgnoreNotFound` returns before
+            // printGeneric, so custom-columns prints no header under the flag.
+            if items.is_empty() && (!custom_columns || ignore_not_found) {
+                // Nothing to print; the caller prints "No resources found" once if
+                // no kind printed anything (get.go:566).
+                return Ok(false);
+            }
 
-        if let Some(sort_expr) = sort_by {
-            sort_by_jsonpath(&mut items, sort_expr);
-        }
+            if let Some(sort_expr) = sort_by {
+                sort_by_jsonpath(&mut items, sort_expr);
+            }
 
-        // Emit the inter-kind separator only now that we know this kind prints.
-        if leading_separator {
-            println!();
-        }
+            // Emit the inter-kind separator only now that we know this kind prints.
+            if leading_separator {
+                println!();
+            }
 
-        // For well-known kinds with typed printers, attempt to deserialize and
-        // use the column-aware printer. Fall back to generic Value output if
-        // deserialization fails or the kind isn't recognized.
-        match (mapping.kind.as_str(), &format) {
-            ("Pod", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Pod> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_pods(&typed, no_headers, show_labels);
-            }
-            ("Service", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Service> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_services(&typed, no_headers, show_labels);
-            }
-            ("Deployment", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Deployment> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_deployments(&typed, no_headers, show_labels);
-            }
-            ("Node", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Node> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_nodes(&typed, no_headers, show_labels);
-            }
-            ("Namespace", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Namespace> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_namespaces(&typed, no_headers, show_labels);
-            }
-            ("StatefulSet", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<StatefulSet> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_statefulsets(&typed, no_headers, show_labels);
-            }
-            ("DaemonSet", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<DaemonSet> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_daemonsets(&typed, no_headers, show_labels);
-            }
-            ("Job", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<Job> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_jobs(&typed, no_headers, show_labels);
-            }
-            ("CronJob", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<CronJob> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_cronjobs(&typed, no_headers, show_labels);
-            }
-            ("PersistentVolume", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<PersistentVolume> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_pvs(&typed, no_headers, show_labels);
-            }
-            ("PersistentVolumeClaim", OutputFormat::Table | OutputFormat::Wide) => {
-                let typed: Vec<PersistentVolumeClaim> = items
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect();
-                print_pvcs(&typed, no_headers, show_labels);
-            }
-            (_, OutputFormat::Table | OutputFormat::Wide) => {
-                // The server ignored the Table Accept header: printObjectMeta.
-                let mut printer = HumanReadablePrinter::new(print_opts);
-                for item in &items {
-                    print!("{}", printer.print_object(item, "")?);
+            // For well-known kinds with typed printers, attempt to deserialize and
+            // use the column-aware printer. Fall back to generic Value output if
+            // deserialization fails or the kind isn't recognized.
+            match (mapping.kind.as_str(), &format) {
+                ("Pod", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Pod> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_pods(&typed, no_headers, show_labels);
                 }
-            }
-            _ => {
-                // Generic Value output: works for all formats and any kind.
-                format_output(&items, &format)?;
+                ("Service", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Service> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_services(&typed, no_headers, show_labels);
+                }
+                ("Deployment", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Deployment> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_deployments(&typed, no_headers, show_labels);
+                }
+                ("Node", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Node> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_nodes(&typed, no_headers, show_labels);
+                }
+                ("Namespace", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Namespace> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_namespaces(&typed, no_headers, show_labels);
+                }
+                ("StatefulSet", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<StatefulSet> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_statefulsets(&typed, no_headers, show_labels);
+                }
+                ("DaemonSet", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<DaemonSet> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_daemonsets(&typed, no_headers, show_labels);
+                }
+                ("Job", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<Job> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_jobs(&typed, no_headers, show_labels);
+                }
+                ("CronJob", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<CronJob> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_cronjobs(&typed, no_headers, show_labels);
+                }
+                ("PersistentVolume", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<PersistentVolume> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_pvs(&typed, no_headers, show_labels);
+                }
+                ("PersistentVolumeClaim", OutputFormat::Table | OutputFormat::Wide) => {
+                    let typed: Vec<PersistentVolumeClaim> = items
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    print_pvcs(&typed, no_headers, show_labels);
+                }
+                (_, OutputFormat::Table | OutputFormat::Wide) => {
+                    // The server ignored the Table Accept header: printObjectMeta.
+                    let mut printer = HumanReadablePrinter::new(print_opts);
+                    for item in &items {
+                        print!("{}", printer.print_object(item, "")?);
+                    }
+                }
+                _ => {
+                    // Generic Value output: works for all formats and any kind.
+                    if matches!(
+                        format,
+                        OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
+                    ) {
+                        print_custom_columns(
+                            &serde_json::Value::Array(items.clone()),
+                            &format,
+                            no_headers,
+                        )?;
+                    } else {
+                        format_output(&items, &format)?;
+                    }
+                }
             }
         }
     }

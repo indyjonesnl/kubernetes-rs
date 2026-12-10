@@ -40,6 +40,7 @@ mod tests {
     /// `TestLeaseStrategy`-style check of the CoordinatedLeaderElection-off
     /// drop (strategy.go:47-70).
     #[test]
+    #[serial_test::serial]
     fn gated_fields_are_dropped_unless_already_stored() {
         let gated = serde_json::json!({
             "holderIdentity": "h", "strategy": "OldestEmulationVersion",
@@ -61,5 +62,26 @@ mod tests {
         let mut dropped = lease(gated);
         Strategy.prepare_for_update(&ctx(), &mut dropped, &lease(serde_json::json!({})));
         assert!(dropped.spec.as_ref().unwrap().strategy.is_none());
+    }
+
+    /// With CoordinatedLeaderElection enabled, `PrepareForCreate` and
+    /// `PrepareForUpdate` keep `strategy` and `preferredHolder`
+    /// (strategy.go:50, :61).
+    #[test]
+    #[serial_test::serial]
+    fn gated_fields_are_kept_when_gate_enabled() {
+        use kubernetes_rs_common::feature_gates::{with_feature, Feature};
+        let _g = with_feature(Feature::CoordinatedLeaderElection, true);
+        let gated = serde_json::json!({
+            "holderIdentity": "h", "strategy": "OldestEmulationVersion",
+            "preferredHolder": "p"
+        });
+        let mut created = lease(gated.clone());
+        Strategy.prepare_for_create(&ctx(), &mut created);
+        let spec = created.spec.as_ref().unwrap();
+        assert!(spec.strategy.is_some() && spec.preferred_holder.is_some());
+        let mut updated = lease(gated);
+        Strategy.prepare_for_update(&ctx(), &mut updated, &lease(serde_json::json!({})));
+        assert!(updated.spec.as_ref().unwrap().strategy.is_some());
     }
 }

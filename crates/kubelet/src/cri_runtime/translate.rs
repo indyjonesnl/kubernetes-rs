@@ -652,6 +652,11 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
         hostname,
         log_directory: log_directory.to_string(),
         labels: pod_labels(pod),
+        // Ported from kuberuntime `generatePodSandboxConfig`
+        // (pkg/kubelet/kuberuntime/kuberuntime_sandbox.go:92) +
+        // `newPodAnnotations` (labels.go:92-94): all pod annotations pass
+        // through verbatim, so runtimes/CNI plugins can read them.
+        annotations: pod.metadata.annotations.clone().unwrap_or_default(),
         port_mappings: port_mappings(pod),
         linux: Some(v1::LinuxPodSandboxConfig {
             security_context: Some(sandbox_security_context(pod)),
@@ -670,7 +675,10 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
 /// pre-validating non-optional refs.
 /// Insert or override `key` in an ordered env list (env vars are name-unique;
 /// a later write replaces an earlier one in place, keeping its position).
-fn upsert_env(out: &mut Vec<v1::KeyValue>, key: String, value: String) {
+/// `KeyValue.value` is `bytes` (cri-api api.proto:840-843); upstream
+/// `makeEnvironmentVariables` fills it with `[]byte(e.Value)`
+/// (pkg/kubelet/kuberuntime/kuberuntime_container.go:401-404).
+fn upsert_env(out: &mut Vec<v1::KeyValue>, key: String, value: Vec<u8>) {
     match out.iter_mut().find(|kv| kv.key == key) {
         Some(kv) => kv.value = value,
         None => out.push(v1::KeyValue { key, value }),
@@ -708,14 +716,31 @@ fn expand_with<F>(input: &str, mut lookup: F) -> String
 where
     F: FnMut(&str) -> Option<String>,
 {
+    let out = expand_bytes_with(input, |name| lookup(name).map(String::into_bytes));
+    // Input and every substituted value are valid UTF-8, so this is lossless.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Byte-preserving `$(VAR)` expansion for env values. Go strings carry
+/// arbitrary bytes, so upstream `makeEnvironmentVariables` expands against
+/// `tmpEnv` built from `string(secretBytes)` without altering them
+/// (`pkg/kubelet/kubelet_pods.go` `MappingFuncFor(tmpEnv, serviceEnv)`).
+pub(crate) fn expand_bytes(input: &str, mapping: &HashMap<String, Vec<u8>>) -> Vec<u8> {
+    expand_bytes_with(input, |name| mapping.get(name).cloned())
+}
+
+fn expand_bytes_with<F>(input: &str, mut lookup: F) -> Vec<u8>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
     let b = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out: Vec<u8> = Vec::with_capacity(input.len());
     let mut cursor = 0;
     while cursor < b.len() {
         if b[cursor] == b'$' && cursor + 1 < b.len() {
             match b[cursor + 1] {
                 b'$' => {
-                    out.push('$');
+                    out.push(b'$');
                     cursor += 2;
                     continue;
                 }
@@ -723,33 +748,55 @@ where
                     if let Some(rel) = b[cursor + 2..].iter().position(|&c| c == b')') {
                         let name = &input[cursor + 2..cursor + 2 + rel];
                         match lookup(name) {
-                            Some(v) => out.push_str(&v),
+                            Some(v) => out.extend_from_slice(&v),
                             // Unknown var: leave the whole `$(name)` verbatim.
-                            None => out.push_str(&input[cursor..cursor + 2 + rel + 1]),
+                            None => out.extend_from_slice(&b[cursor..cursor + 2 + rel + 1]),
                         }
                         cursor = cursor + 2 + rel + 1;
                         continue;
                     }
                     // Incomplete reference `$(` → literal.
-                    out.push_str("$(");
+                    out.extend_from_slice(b"$(");
                     cursor += 2;
                     continue;
                 }
                 _ => {
                     // `$` not starting an expression: emit `$` + the next char.
-                    out.push('$');
+                    out.push(b'$');
                     let ch = input[cursor + 1..].chars().next().unwrap();
-                    out.push(ch);
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     cursor += 1 + ch.len_utf8();
                     continue;
                 }
             }
         }
         let ch = input[cursor..].chars().next().unwrap();
-        out.push(ch);
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
         cursor += ch.len_utf8();
     }
     out
+}
+
+/// Validate that `$(VAR)` expansion of `input` against the byte-exact env stays
+/// valid UTF-8. CRI `command`/`args`/`Mount.host_path` are proto3 `string`
+/// fields; upstream expands over Go strings (arbitrary bytes) and the protobuf
+/// marshal of the CreateContainerRequest then fails on invalid UTF-8
+/// (`pkg/kubelet/container/helpers.go` `ExpandContainerCommandAndArgs` /
+/// `ExpandContainerVolumeMounts`). Fail the same way instead of substituting
+/// U+FFFD and running a different command.
+fn check_expansion_utf8(
+    what: &str,
+    input: &str,
+    env: &HashMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    if std::str::from_utf8(&expand_bytes(input, env)).is_err() {
+        return Err(format!(
+            "failed to marshal CreateContainerRequest: {what} {input:?} expands to a string field that is not valid UTF-8"
+        ));
+    }
+    Ok(())
 }
 
 /// Expand `$(VAR)` in every element of a command/args vector against `env`.
@@ -850,7 +897,7 @@ fn env_vars(
     let mut out: Vec<v1::KeyValue> = Vec::new();
     // Mirror of `out` for `$(VAR)` lookups: upstream expands each literal env
     // value against the vars defined so far (`makeEnvironmentVariables`).
-    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
 
     // 1. envFrom: bulk-expand referenced ConfigMaps/Secrets (declared order),
     //    each key optionally prefixed. A later source overrides an earlier one.
@@ -861,20 +908,20 @@ fn env_vars(
                 if let Some(data) = config_maps.get(&cmr.name).and_then(|cm| cm.data.as_ref()) {
                     for (k, v) in data {
                         let key = format!("{prefix}{k}");
-                        seen.insert(key.clone(), v.clone());
-                        upsert_env(&mut out, key, v.clone());
+                        seen.insert(key.clone(), v.clone().into_bytes());
+                        upsert_env(&mut out, key, v.clone().into_bytes());
                     }
                 }
             }
             if let Some(skr) = src.secret_ref.as_ref() {
                 if let Some(data) = secrets.get(&skr.name).and_then(|s| s.data.as_ref()) {
                     for (k, v) in data {
-                        // Secret data is decoded bytes; env values are the UTF-8
-                        // interpretation (upstream casts []byte→string).
+                        // Secret data is raw bytes; upstream casts []byte→string
+                        // and back, so the CRI value and the `$(VAR)` expansion
+                        // map both keep the exact bytes.
                         let key = format!("{prefix}{k}");
-                        let val = String::from_utf8_lossy(v).into_owned();
-                        seen.insert(key.clone(), val.clone());
-                        upsert_env(&mut out, key, val);
+                        seen.insert(key.clone(), v.clone());
+                        upsert_env(&mut out, key, v.clone());
                     }
                 }
             }
@@ -885,28 +932,31 @@ fn env_vars(
     //    envFrom-supplied var of the same name.
     if let Some(env) = container.env.as_ref() {
         for e in env {
-            let value = if let Some(v) = e.value.as_ref() {
+            let value: Option<Vec<u8>> = if let Some(v) = e.value.as_ref() {
                 // Literal values get `$(VAR)` expanded against vars defined so
                 // far (upstream `makeEnvironmentVariables`); `valueFrom` does not.
-                Some(expand(v, &seen))
+                Some(expand_bytes(v, &seen))
             } else if let Some(src) = e.value_from.as_ref() {
                 if let Some(fr) = src.field_ref.as_ref() {
-                    pod_field_value(pod, &fr.field_path)
+                    pod_field_value(pod, &fr.field_path).map(String::into_bytes)
                 } else if let Some(rfr) = src.resource_field_ref.as_ref() {
                     container_resource_value(container, rfr, node_allocatable)
+                        .map(String::into_bytes)
                 } else if let Some(cmr) = src.config_map_key_ref.as_ref() {
                     config_maps
                         .get(&cmr.name)
                         .and_then(|cm| cm.data.as_ref())
                         .and_then(|d| d.get(&cmr.key).cloned())
+                        .map(String::into_bytes)
                 } else if let Some(skr) = src.secret_key_ref.as_ref() {
-                    // Secret data is the already-decoded bytes; env values are
-                    // the UTF-8 interpretation (upstream casts []byte→string).
+                    // Secret data is the already-decoded bytes; they pass through
+                    // unchanged (upstream `string(runtimeValBytes)` then
+                    // `[]byte(e.Value)` is byte-preserving).
                     secrets
                         .get(&skr.name)
                         .and_then(|s| s.data.as_ref())
                         .and_then(|d| d.get(&skr.key))
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        .cloned()
                 } else {
                     None
                 }
@@ -1616,6 +1666,112 @@ pub fn linux_security_context(
     })
 }
 
+/// Result of upstream `getImageUser` (`pkg/kubelet/kuberuntime/helpers.go:142-161`):
+/// the uid or the user name the image runs as. At most one is set.
+///
+/// `ImageStatus.image.uid` wins, then `image.username`; with neither (or no image
+/// status) the image is treated as root, `new(int64)` = uid 0 (`helpers.go:159`).
+pub fn image_user(image: Option<&v1::Image>) -> (Option<i64>, String) {
+    if let Some(image) = image {
+        if let Some(uid) = image.uid.as_ref() {
+            return (Some(uid.value), String::new());
+        }
+        if !image.username.is_empty() {
+            return (None, image.username.clone());
+        }
+    }
+    (Some(0), String::new())
+}
+
+/// `format.Pod` (`pkg/kubelet/util/format/pod.go`): `name_namespace(uid)`.
+fn format_pod(pod: &Pod) -> String {
+    format!(
+        "{}_{}({})",
+        pod.metadata.name,
+        pod.metadata.namespace.as_deref().unwrap_or(""),
+        pod.metadata.uid
+    )
+}
+
+/// Port of `verifyRunAsNonRoot` (`pkg/kubelet/kuberuntime/security_context_others.go:35-69`).
+/// The effective `runAsNonRoot`/`runAsUser` follow
+/// `securitycontext.DetermineEffectiveSecurityContext`: the container's value
+/// overrides the pod's. Non-root verification only supports a numeric user.
+pub fn verify_run_as_non_root(
+    pod: &Pod,
+    container: &Container,
+    uid: Option<i64>,
+    username: &str,
+) -> Result<(), String> {
+    let sc = container.security_context.as_ref();
+    let pod_sc = pod.spec.as_ref().and_then(|s| s.security_context.as_ref());
+    let run_as_non_root = sc
+        .and_then(|s| s.run_as_non_root)
+        .or_else(|| pod_sc.and_then(|p| p.run_as_non_root));
+    // If the option is not set, or if running as root is allowed, return nil.
+    if run_as_non_root != Some(true) {
+        return Ok(());
+    }
+    let run_as_user = sc
+        .and_then(|s| s.run_as_user)
+        .or_else(|| pod_sc.and_then(|p| p.run_as_user));
+    if let Some(user) = run_as_user {
+        if user == 0 {
+            return Err(format!(
+                "container's runAsUser breaks non-root policy (pod: \"{}\", container: {})",
+                format_pod(pod),
+                container.name
+            ));
+        }
+        return Ok(());
+    }
+    match uid {
+        None if !username.is_empty() => Err(format!(
+            "container has runAsNonRoot and image has non-numeric user ({username}), cannot verify user is non-root (pod: \"{}\", container: {})",
+            format_pod(pod),
+            container.name
+        )),
+        Some(0) => Err(format!(
+            "container has runAsNonRoot and image will run as root (pod: \"{}\", container: {})",
+            format_pod(pod),
+            container.name
+        )),
+        Some(uid) => {
+            let errs = kubernetes_rs_common::validation::metav1::is_valid_user_id(uid);
+            if errs.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "container has runAsNonRoot and image has an invalid user id ({uid}). (Must be 1-({})): {} (pod: \"{}\", container: {})",
+                    i32::MAX,
+                    errs.join("; "),
+                    format_pod(pod),
+                    container.name
+                ))
+            }
+        }
+        None => Ok(()),
+    }
+}
+
+/// `// set RunAsUser.` in `determineEffectiveSecurityContext`
+/// (`pkg/kubelet/kuberuntime/security_context.go:51-57`): when the effective
+/// security context has no `runAsUser`, the image's uid and/or user name is used.
+/// Without it a container that sets only `runAsGroup` reaches containerd with a
+/// gid and no uid ("user group \"0\" is specified without user").
+pub fn apply_image_user(
+    sc: &mut v1::LinuxContainerSecurityContext,
+    uid: Option<i64>,
+    username: &str,
+) {
+    if sc.run_as_user.is_none() {
+        if let Some(uid) = uid {
+            sc.run_as_user = Some(v1::Int64Value { value: uid });
+        }
+        sc.run_as_username = username.to_string();
+    }
+}
+
 /// Reduce volume-derived GIDs (read from the `pv.beta.kubernetes.io/gid`
 /// annotation on the PVs a pod mounts) to the "extra" supplemental groups to add
 /// to the pod's security contexts. Mirrors upstream `getExtraSupplementalGID`
@@ -1695,6 +1851,7 @@ pub fn container_config_with_allocatable(
         &HashMap::new(),
         false,
         &HashMap::new(),
+        None,
     )
 }
 
@@ -1712,6 +1869,7 @@ pub fn container_config_with_mounts(
     mount_attrs: &HashMap<String, MountAttrs>,
     supports_rro: bool,
     image_volumes: &HashMap<String, v1::ImageSpec>,
+    swap: Option<&crate::swap_util::SwapEnvironment>,
 ) -> Result<v1::ContainerConfig, String> {
     let mut labels = pod_labels(pod);
     labels.insert(labels::CONTAINER_NAME.to_string(), container.name.clone());
@@ -1727,6 +1885,12 @@ pub fn container_config_with_mounts(
             r.oom_score_adj =
                 crate::qos_policy::get_container_oom_score_adjust(pod, container, memory_capacity);
         }
+        // `m.configureContainerSwapResources(ctx, lcr, pod, container)`
+        // (kuberuntime_container_linux.go:151): sets `memory_swap_limit_in_bytes`
+        // (cgroup v1) or the unified `memory.swap.max` (cgroup v2).
+        if let (Some(r), Some(env)) = (resources.as_mut(), swap) {
+            crate::swap_util::configure_container_swap_resources(env, r, pod, container);
+        }
         let security_context = linux_security_context(pod, container);
         if resources.is_some() || security_context.is_some() {
             Some(v1::LinuxContainerConfig {
@@ -1741,9 +1905,34 @@ pub fn container_config_with_mounts(
     let envs = env_vars(pod, container, config_maps, secrets, node_allocatable);
     // command/args expand `$(VAR)` against the full container env (upstream
     // `expandContainerCommandAndArgs`).
-    let env_map: HashMap<String, String> = envs
+    let env_bytes: HashMap<String, Vec<u8>> = envs
         .iter()
         .map(|kv| (kv.key.clone(), kv.value.clone()))
+        .collect();
+    for s in container.command.iter().flatten() {
+        check_expansion_utf8("command", s, &env_bytes)?;
+    }
+    for s in container.args.iter().flatten() {
+        check_expansion_utf8("args", s, &env_bytes)?;
+    }
+    for e in container
+        .volume_mounts
+        .iter()
+        .flatten()
+        .filter_map(|vm| vm.sub_path_expr.as_deref())
+    {
+        check_expansion_utf8("subPathExpr", e, &env_bytes)?;
+    }
+    // Every expansion is now known to be valid UTF-8, so the lossy map below
+    // never substitutes anything.
+    let env_map: HashMap<String, String> = envs
+        .iter()
+        .map(|kv| {
+            (
+                kv.key.clone(),
+                String::from_utf8_lossy(&kv.value).into_owned(),
+            )
+        })
         .collect();
 
     Ok(v1::ContainerConfig {

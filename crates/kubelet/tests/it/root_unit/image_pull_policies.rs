@@ -187,3 +187,93 @@ fn image_pull_policies_striped_lock_set() {
     drop(g);
     h.join().unwrap();
 }
+
+// kubelet/apis/config/validation/validation.go:294-317 and
+// v1beta1/defaults.go:317-321 (KubeletEnsureSecretPulledImages is Beta/on).
+mod config_fields {
+    use kubernetes_rs_kubelet::config::KubeletConfiguration;
+
+    fn cfg(policy: Option<&str>, allow: Option<&[&str]>) -> KubeletConfiguration {
+        KubeletConfiguration {
+            image_pull_credentials_verification_policy: policy.map(String::from),
+            preloaded_images_verification_allowlist: allow
+                .map(|a| a.iter().map(|s| s.to_string()).collect()),
+            ..Default::default()
+        }
+    }
+
+    fn errs(c: &KubeletConfiguration) -> Vec<String> {
+        c.validation_errors()
+            .into_iter()
+            .filter(|e| {
+                e.contains("imagePullCredentialsVerificationPolicy")
+                    || e.contains("preloadedImagesVerificationAllowlist")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn defaults_to_never_verify_preloaded() {
+        let c = cfg(None, None);
+        assert_eq!(
+            c.effective_image_pull_credentials_verification_policy()
+                .as_deref(),
+            Some("NeverVerifyPreloadedImages")
+        );
+        assert!(errs(&c).is_empty());
+    }
+
+    #[test]
+    fn valid_policies_accepted() {
+        for p in ["NeverVerify", "NeverVerifyPreloadedImages", "AlwaysVerify"] {
+            assert!(errs(&cfg(Some(p), None)).is_empty(), "{p}");
+        }
+        assert!(errs(&cfg(
+            Some("NeverVerifyAllowlistedImages"),
+            Some(&["reg.io/a/*"])
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn unknown_policy_rejected() {
+        let e = errs(&cfg(Some("Bogus"), None));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].contains("option \"Bogus\" specified for imagePullCredentialsVerificationPolicy")
+        );
+    }
+
+    #[test]
+    fn allowlist_requires_allowlisted_policy() {
+        let e = errs(&cfg(Some("AlwaysVerify"), Some(&["reg.io/a"])));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("can't set `preloadedImagesVerificationAllowlist`"));
+    }
+
+    #[test]
+    fn allowlist_bad_pattern_rejected() {
+        let e = errs(&cfg(
+            Some("NeverVerifyAllowlistedImages"),
+            Some(&["reg.io/a:tag"]),
+        ));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("invalid image pattern in `preloadedImagesVerificationAllowlist`"));
+    }
+
+    #[test]
+    fn yaml_round_trip() {
+        let c: KubeletConfiguration = serde_yaml::from_str(
+            "imagePullCredentialsVerificationPolicy: NeverVerifyAllowlistedImages\npreloadedImagesVerificationAllowlist: [a.io/x]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.image_pull_credentials_verification_policy.as_deref(),
+            Some("NeverVerifyAllowlistedImages")
+        );
+        assert_eq!(
+            c.preloaded_images_verification_allowlist,
+            Some(vec!["a.io/x".to_string()])
+        );
+    }
+}

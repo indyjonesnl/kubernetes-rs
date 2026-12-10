@@ -24,7 +24,9 @@ use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_middleware::secure_serving::authn::{
     AuthRequest, AuthResult, RequestAuthenticator, Response as AuthResponse, ANONYMOUS_USER,
 };
-use kubernetes_rs_middleware::secure_serving::filters::build_handler_chain;
+use kubernetes_rs_middleware::secure_serving::filters::{
+    build_handler_chain, with_goaway_decider, GoawayDecider,
+};
 use kubernetes_rs_middleware::secure_serving::options::SecureServingOptions;
 use kubernetes_rs_middleware::secure_serving::serve::{serve, CloseConnection, ServerHandle};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -426,9 +428,13 @@ impl RequestAuthenticator for HeaderAuthn {
         Ok(match name.as_deref() {
             None => Some(AuthResponse {
                 user: user(ANONYMOUS_USER),
+                audiences: Vec::new(),
             }),
             Some("bad") => None,
-            Some(n) => Some(AuthResponse { user: user(n) }),
+            Some(n) => Some(AuthResponse {
+                user: user(n),
+                audiences: Vec::new(),
+            }),
         })
     }
 }
@@ -506,5 +512,50 @@ async fn gate_off_keeps_the_http2_connection_open() {
         StatusCode::UNAUTHORIZED
     );
     assert!(!failing.ended_within(Duration::from_millis(500)).await);
+    stop(server).await;
+}
+
+// ---- WithProbabilisticGoaway (goaway.go) over a real HTTP/2 connection ------
+
+/// Approves a GOAWAY for `/goaway` only.
+struct PathDecider;
+
+impl GoawayDecider for PathDecider {
+    fn goaway(&self, req: &Request<Body>) -> bool {
+        req.uri().path() == "/goaway"
+    }
+}
+
+fn goaway_router() -> Router {
+    with_goaway_decider(
+        marker_router().route("/goaway", get(|| async { "bye" })),
+        Arc::new(PathDecider),
+    )
+}
+
+/// An approved request is answered, the in-flight stream on the same connection
+/// completes, the connection then ends with a GOAWAY, and the next request
+/// uses a new connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn goaway_decider_ends_the_connection_after_in_flight_streams() {
+    let (server, port) = start(goaway_router());
+    let client = H2Client::connect(port).await;
+    let slow_sender = client.sender();
+    let slow = tokio::spawn(async move { get_on(slow_sender, port, "/slow", None).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (status, body) = get_on(client.sender(), port, "/goaway", None).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "bye"));
+    let (status, body) = slow.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, expected_body(8), "the in-flight stream completes");
+    assert!(
+        client.ended_within(Duration::from_secs(3)).await,
+        "the connection ends after the GOAWAY"
+    );
+    // A declined request keeps its connection; the next one after a GOAWAY
+    // needs a fresh connection.
+    let mut next = H2Client::connect(port).await;
+    assert_eq!(next.get(port, "/keep", None).await.0, StatusCode::OK);
+    assert!(!next.ended_within(Duration::from_millis(300)).await);
     stop(server).await;
 }

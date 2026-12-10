@@ -151,6 +151,25 @@ mod tests {
         assert_eq!(parse_cpu_millicores("1500u"), Some(2));
     }
 
+    /// Port of Kubernetes kuberuntime `TestPodAnnotations` (labels_test.go:225): pod
+    /// annotations are passed through to the sandbox config unchanged.
+    #[test]
+    fn sandbox_passes_pod_annotations_through() {
+        let mut pod = pod_with(PodSpec::default());
+        pod.metadata.annotations = Some(HashMap::from([
+            ("foo".to_string(), "bar".to_string()),
+            (
+                "k8s.v1.cni.cncf.io/networks".to_string(),
+                "net1".to_string(),
+            ),
+        ]));
+        let cfg = sandbox_config(&pod, "/var/log/pods/web");
+        assert_eq!(cfg.annotations, pod.metadata.annotations.clone().unwrap());
+
+        pod.metadata.annotations = None;
+        assert!(sandbox_config(&pod, "/log").annotations.is_empty());
+    }
+
     #[test]
     fn sandbox_carries_metadata_and_labels() {
         let pod = pod_with(PodSpec {
@@ -240,7 +259,7 @@ mod tests {
         assert_eq!(cfg.command, vec!["/bin/sh"]);
         assert_eq!(cfg.args, vec!["-c", "sleep 1"]);
         assert_eq!(cfg.envs[0].key, "FOO");
-        assert_eq!(cfg.envs[0].value, "bar");
+        assert_eq!(cfg.envs[0].value, b"bar");
         let res = cfg.linux.unwrap().resources.unwrap();
         assert_eq!(res.cpu_quota, 50_000); // 500m -> quota 50000 @ 100ms period
                                            // No CPU request, so shares fall back to the limit: 500m -> 512 shares.
@@ -2004,10 +2023,132 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         assert_eq!(get("FROM_CM"), Some("blue"));
         assert_eq!(get("FROM_SECRET"), Some("s3cr3t"));
+    }
+
+    /// `KeyValue.value` is `bytes` (cri-api api.proto:840-843): a secret value
+    /// that is not valid UTF-8 must reach the runtime byte-for-byte, both via
+    /// `secretKeyRef` and `envFrom`, and survive the protobuf wire encoding.
+    /// Upstream: `makeEnvironmentVariables` (`string(runtimeValBytes)` then
+    /// `Value: []byte(e.Value)`, kuberuntime_container.go:401-404).
+    #[test]
+    fn non_utf8_secret_env_round_trips_as_bytes() {
+        use kubernetes_rs_common::resources::pod::{
+            EnvFromSource, SecretEnvSource, SecretKeySelector,
+        };
+        use prost::Message;
+        let raw = vec![0xff, 0xfe, b'a', 0x00, 0x80];
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env = Some(vec![env_from(
+            "KEYREF",
+            kubernetes_rs_common::resources::pod::EnvVarSource {
+                secret_key_ref: Some(SecretKeySelector {
+                    name: "creds".to_string(),
+                    key: "bin".to_string(),
+                    optional: None,
+                }),
+                ..empty_source()
+            },
+        )]);
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: Some("P_".to_string()),
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+
+        let cfg =
+            container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets).unwrap();
+        let decoded = v1::ContainerConfig::decode(cfg.encode_to_vec().as_slice()).unwrap();
+        for key in ["KEYREF", "P_bin"] {
+            let kv = decoded.envs.iter().find(|e| e.key == key).unwrap();
+            assert_eq!(kv.value, raw, "{key} must keep the exact bytes");
+        }
+    }
+
+    #[test]
+    fn non_utf8_secret_survives_dollar_var_expansion() {
+        use kubernetes_rs_common::resources::pod::{EnvFromSource, EnvVar, SecretEnvSource};
+        // Upstream expands against tmpEnv built from string(secretBytes), which
+        // keeps arbitrary bytes (kubelet_pods.go makeEnvironmentVariables).
+        let raw = vec![0xff, 0xfe, b'a'];
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: Some("P_".to_string()),
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        c.env = Some(vec![EnvVar {
+            name: "ORIGINAL".to_string(),
+            value: Some("x$(P_bin)y".to_string()),
+            value_from: None,
+        }]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+        let cfg =
+            container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets).unwrap();
+        let kv = cfg.envs.iter().find(|e| e.key == "ORIGINAL").unwrap();
+        let mut want = b"x".to_vec();
+        want.extend_from_slice(&raw);
+        want.push(b'y');
+        assert_eq!(kv.value, want);
+    }
+
+    #[test]
+    fn non_utf8_secret_in_command_or_subpath_expr_is_an_error() {
+        use kubernetes_rs_common::resources::pod::{EnvFromSource, SecretEnvSource};
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: None,
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        c.command = Some(vec!["echo".to_string(), "$(bin)".to_string()]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), vec![0xff, b'a'])]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+        let err = container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets)
+            .unwrap_err();
+        assert!(err.contains("not valid UTF-8"), "{err}");
     }
 
     #[test]
@@ -2059,7 +2200,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         assert_eq!(get("COLOR"), Some("blue"));
         assert_eq!(get("SIZE"), Some("large"));
@@ -2110,7 +2251,7 @@ mod tests {
             .envs
             .iter()
             .filter(|e| e.key == "COLOR")
-            .map(|e| e.value.as_str())
+            .map(|e| std::str::from_utf8(&e.value).unwrap())
             .collect();
         // Explicit env wins over envFrom, and there is exactly one COLOR entry.
         assert_eq!(colors, vec!["red"]);
@@ -2457,7 +2598,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         // Conformance expectations from test/e2e/common/node/downwardapi.go:234-237:
         // CPU_LIMIT=2 (ceil(1250m / 1000m) = 2)
@@ -2547,7 +2688,7 @@ mod tests {
             cfg.envs
                 .iter()
                 .find(|e| e.key == k)
-                .map(|e| e.value.as_str())
+                .map(|e| std::str::from_utf8(&e.value).unwrap())
         };
         // Node has 4 CPU cores → CPU_LIMIT must match /[1-9]/ (conformance line 269).
         assert_eq!(
@@ -2806,5 +2947,200 @@ mod tests {
             &HashMap::new()
         )
         .is_err());
+    }
+
+    // ---- image user: ports of upstream `TestGetImageUser` / `TestVerifyRunAsNonRoot`
+    // (pkg/kubelet/kuberuntime/helpers_test.go, security_context_others_test.go) ----
+
+    fn image(uid: Option<i64>, username: &str) -> v1::Image {
+        v1::Image {
+            uid: uid.map(|value| v1::Int64Value { value }),
+            username: username.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn image_user_matches_get_image_user() {
+        // "image without username and uid" => (0, "").
+        assert_eq!(image_user(Some(&image(None, ""))), (Some(0), String::new()));
+        // No image status at all is also root.
+        assert_eq!(image_user(None), (Some(0), String::new()));
+        // "image with username and no uid" => (nil, username).
+        assert_eq!(
+            image_user(Some(&image(None, "testUser"))),
+            (None, "testUser".to_string())
+        );
+        // "image with uid" => (uid, ""), the uid wins over the username.
+        assert_eq!(
+            image_user(Some(&image(Some(2), "whatever"))),
+            (Some(2), String::new())
+        );
+    }
+
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn verify_run_as_non_root_matches_upstream_table() {
+        use kubernetes_rs_common::resources::SecurityContext;
+        let mut pod = pod_with(PodSpec::default());
+        pod.metadata.name = "bar".to_string();
+        pod.metadata.namespace = Some("new".to_string());
+        let sc = |non_root: Option<bool>, user: Option<i64>| SecurityContext {
+            run_as_non_root: non_root,
+            run_as_user: user,
+            ..Default::default()
+        };
+        let max = i32::MAX as i64;
+        // (desc, security context, image uid, image username, fails)
+        let cases: Vec<(&str, Option<SecurityContext>, Option<i64>, &str, bool)> = vec![
+            ("no security context", None, Some(0), "", false),
+            (
+                "non-root runAsUser",
+                Some(sc(Some(true), Some(1000))),
+                None,
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot unset",
+                Some(sc(None, Some(0))),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot false, image root",
+                Some(sc(Some(false), None)),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "runAsNonRoot false, runAsUser root",
+                Some(sc(Some(false), Some(0))),
+                Some(0),
+                "",
+                false,
+            ),
+            (
+                "container runAsUser root",
+                Some(sc(Some(true), Some(0))),
+                Some(0),
+                "",
+                true,
+            ),
+            (
+                "image user root",
+                Some(sc(Some(true), None)),
+                Some(0),
+                "",
+                true,
+            ),
+            (
+                "image username set",
+                Some(sc(Some(true), None)),
+                None,
+                "test",
+                true,
+            ),
+            (
+                "image user non-root",
+                Some(sc(Some(true), None)),
+                Some(1000),
+                "",
+                false,
+            ),
+            (
+                "no container or image user",
+                Some(sc(Some(true), None)),
+                None,
+                "",
+                false,
+            ),
+            (
+                "image user invalid",
+                Some(sc(Some(true), None)),
+                Some(2147483648),
+                "",
+                true,
+            ),
+            (
+                "image user negative",
+                Some(sc(Some(true), None)),
+                Some(-1000),
+                "",
+                true,
+            ),
+            (
+                "image user MaxInt32",
+                Some(sc(Some(true), None)),
+                Some(max),
+                "",
+                false,
+            ),
+        ];
+        for (desc, security_context, uid, username, fail) in cases {
+            let container = Container {
+                name: "foo".to_string(),
+                image: "busybox".to_string(),
+                security_context,
+                ..Default::default()
+            };
+            let got = verify_run_as_non_root(&pod, &container, uid, username);
+            assert_eq!(got.is_err(), fail, "{desc}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn verify_run_as_non_root_inherits_the_pod_security_context() {
+        use kubernetes_rs_common::resources::pod::PodSecurityContext;
+        let pod = pod_with(PodSpec {
+            security_context: Some(PodSecurityContext {
+                run_as_non_root: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let container = Container {
+            name: "c".to_string(),
+            ..Default::default()
+        };
+        // DetermineEffectiveSecurityContext: the pod's runAsNonRoot applies.
+        let err = verify_run_as_non_root(&pod, &container, Some(0), "").unwrap_err();
+        assert!(err.contains("image will run as root"), "{err}");
+        assert!(
+            err.contains("(pod: \"web_prod(uid-123)\", container: c)"),
+            "{err}"
+        );
+        assert!(verify_run_as_non_root(&pod, &container, Some(1000), "").is_ok());
+    }
+
+    #[test]
+    fn apply_image_user_fills_run_as_user_only_when_unset() {
+        // The issue: runAsGroup without runAsUser must not reach containerd
+        // without a uid.
+        let mut sc = v1::LinuxContainerSecurityContext {
+            run_as_group: Some(v1::Int64Value { value: 0 }),
+            ..Default::default()
+        };
+        apply_image_user(&mut sc, Some(0), "");
+        assert_eq!(sc.run_as_user.as_ref().map(|u| u.value), Some(0));
+        assert_eq!(sc.run_as_group.as_ref().map(|g| g.value), Some(0));
+        assert_eq!(sc.run_as_username, "");
+
+        // A named image user is passed as RunAsUsername with no uid.
+        let mut sc = v1::LinuxContainerSecurityContext::default();
+        apply_image_user(&mut sc, None, "nginx");
+        assert!(sc.run_as_user.is_none());
+        assert_eq!(sc.run_as_username, "nginx");
+
+        // An explicit runAsUser is left alone, and so is the username.
+        let mut sc = v1::LinuxContainerSecurityContext {
+            run_as_user: Some(v1::Int64Value { value: 1000 }),
+            ..Default::default()
+        };
+        apply_image_user(&mut sc, Some(5), "nginx");
+        assert_eq!(sc.run_as_user.as_ref().map(|u| u.value), Some(1000));
+        assert_eq!(sc.run_as_username, "");
     }
 }

@@ -345,6 +345,7 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
             Ok(Some(AuthResponse {
+                audiences: Vec::new(),
                 user: user(ANONYMOUS_USER),
             }))
         }));
@@ -364,7 +365,10 @@ mod tests {
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
             let mut u = user("bob");
             u.groups = vec![ALL_UNAUTHENTICATED.into()];
-            Ok(Some(AuthResponse { user: u }))
+            Ok(Some(AuthResponse {
+                user: u,
+                audiences: Vec::new(),
+            }))
         }));
         let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
@@ -378,7 +382,10 @@ mod tests {
     async fn authenticated_http2_success_is_not_closed() {
         let hits = Arc::new(AtomicUsize::new(0));
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
-            Ok(Some(AuthResponse { user: user("bob") }))
+            Ok(Some(AuthResponse {
+                user: user("bob"),
+                audiences: Vec::new(),
+            }))
         }));
         let _gate = GateGuard::new(true);
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
@@ -393,6 +400,7 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
             Ok(Some(AuthResponse {
+                audiences: Vec::new(),
                 user: user(ANONYMOUS_USER),
             }))
         }));
@@ -412,6 +420,7 @@ mod tests {
         let anonymous: Arc<dyn RequestAuthenticator> =
             Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
                 Ok(Some(AuthResponse {
+                    audiences: Vec::new(),
                     user: user(ANONYMOUS_USER),
                 }))
             }));
@@ -435,7 +444,10 @@ mod tests {
     async fn successful_authentication_clears_credentials() {
         let hits = Arc::new(AtomicUsize::new(0));
         let authn: Arc<dyn RequestAuthenticator> = Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
-            Ok(Some(AuthResponse { user: user("bob") }))
+            Ok(Some(AuthResponse {
+                user: user("bob"),
+                audiences: Vec::new(),
+            }))
         }));
         let router = build_handler_chain(app(hits.clone()), None, Some(authn));
         let req = Request::builder()
@@ -471,6 +483,7 @@ mod tests {
             assert_eq!(r.path, "/metrics");
             assert_eq!(r.peer_certs, &[vec![1u8, 2, 3]]);
             Ok(Some(AuthResponse {
+                audiences: Vec::new(),
                 user: user("cert-user"),
             }))
         }));
@@ -488,7 +501,10 @@ mod tests {
         Arc::new(Authn(|_r: &mut AuthRequest<'_>| {
             let mut u = user("system:anonymous");
             u.groups = vec![ALL_UNAUTHENTICATED.to_string()];
-            Ok(Some(AuthResponse { user: u }))
+            Ok(Some(AuthResponse {
+                user: u,
+                audiences: Vec::new(),
+            }))
         }))
     }
 
@@ -760,5 +776,28 @@ mod tests {
             audit_failed_authentication(&Method::GET, &uri, &h, true, Some(&status), plain()).await;
         assert_eq!(r.headers()["x-audited"], "peer");
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // goaway.go: HTTP/2 requests the decider approves are marked for GOAWAY;
+    // HTTP/1.1 requests and declined requests are not.
+    #[tokio::test]
+    async fn probabilistic_goaway_marks_only_approved_http2() {
+        let app = |roll: f64| {
+            with_goaway_decider(
+                Router::new().route("/x", get(|| async { "ok" })),
+                Arc::new(ProbabilisticGoawayDecider::with_source(0.5, move || roll)),
+            )
+        };
+        let req = |v: Version| {
+            let mut r = Request::builder().uri("/x").body(Body::empty()).unwrap();
+            *r.version_mut() = v;
+            r
+        };
+        let r = app(0.1).oneshot(req(Version::HTTP_2)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_some());
+        let r = app(0.9).oneshot(req(Version::HTTP_2)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_none());
+        let r = app(0.1).oneshot(req(Version::HTTP_11)).await.unwrap();
+        assert!(r.extensions().get::<CloseConnection>().is_none());
     }
 }

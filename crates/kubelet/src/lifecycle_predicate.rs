@@ -8,8 +8,10 @@
 //! affinity/selector (`component-helpers/scheduling/corev1/nodeaffinity`),
 //! `nodename.Fits`, and `nodeports.Fits`.
 //!
-//! Not ported (tracked in the backlog): the `admissionFailureHandler`
-//! (critical-pod preemption, `pkg/kubelet/preemption`), the device-plugin
+//! The `admissionFailureHandler` (critical-pod preemption) is
+//! [`crate::preemption`], plugged in through [`admit_with_failure_handler`].
+//!
+//! Not ported (tracked in the backlog): the device-plugin
 //! `pluginResourceUpdateFunc`, and the `TaintTolerationComparisonOperators`
 //! gate (treated as disabled, so `Gt`/`Lt` tolerations never match, as with the
 //! gate off).
@@ -27,6 +29,7 @@ pub const POD_OS_NOT_SUPPORTED: &str = "PodOSNotSupported";
 pub const INVALID_NODE_INFO: &str = "InvalidNodeInfo";
 pub const SUPPLEMENTAL_GROUPS_POLICY_NOT_SUPPORTED: &str = "SupplementalGroupsPolicyNotSupported";
 pub const UNKNOWN_REASON: &str = "UnknownReason";
+pub const UNEXPECTED_ADMISSION_ERROR: &str = "UnexpectedAdmissionError";
 pub const INSUFFICIENT_RESOURCE_PREFIX: &str = "OutOf";
 pub const OUT_OF_CPU: &str = "OutOfcpu";
 pub const OUT_OF_MEMORY: &str = "OutOfmemory";
@@ -514,9 +517,24 @@ where
 
 /// `predicateAdmitHandler.Admit` (`predicate.go:118`). `get_node(use_cache)`
 /// is `getNodeAnyWayFunc`.
-pub fn admit<F>(attrs: &PodAdmitAttributes<'_>, mut get_node: F) -> PodAdmitResult
+pub fn admit<F>(attrs: &PodAdmitAttributes<'_>, get_node: F) -> PodAdmitResult
 where
     F: FnMut(bool) -> Result<Node, String>,
+{
+    admit_with_failure_handler(attrs, get_node, |_, reasons| (reasons, None))
+}
+
+/// [`admit`] with an `AdmissionFailureHandler` (`predicate.go:178-190`):
+/// called with the pod and its failure reasons, it returns the remaining
+/// reasons and an optional error (reported as `UnexpectedAdmissionError`).
+pub fn admit_with_failure_handler<F, H>(
+    attrs: &PodAdmitAttributes<'_>,
+    mut get_node: F,
+    mut failure_handler: H,
+) -> PodAdmitResult
+where
+    F: FnMut(bool) -> Result<Node, String>,
+    H: FnMut(&Pod, Vec<PredicateFailure>) -> (Vec<PredicateFailure>, Option<String>),
 {
     let mut node = match get_node(true) {
         Ok(n) => n,
@@ -547,7 +565,20 @@ where
     }
 
     let filtered = remove_missing_extended_resources(pod, &node);
-    let reasons = general_filter_with_retry(&filtered, &mut node, attrs.other_pods, &mut get_node);
+    let mut reasons =
+        general_filter_with_retry(&filtered, &mut node, attrs.other_pods, &mut get_node);
+    if !reasons.is_empty() {
+        let (remaining, err) = failure_handler(pod, reasons);
+        if let Some(err) = err {
+            return PodAdmitResult::reject(
+                UNEXPECTED_ADMISSION_ERROR,
+                format!(
+                    "Unexpected error while attempting to recover from admission failure: {err}"
+                ),
+            );
+        }
+        reasons = remaining;
+    }
     // Only the first failed predicate is reported.
     let Some(first) = reasons.first() else {
         return PodAdmitResult {

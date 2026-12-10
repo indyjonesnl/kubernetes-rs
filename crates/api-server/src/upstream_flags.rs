@@ -2,9 +2,10 @@
 //! compatibility (#3908 / #1882).
 //!
 //! Policy for flags whose feature is not implemented:
-//! - security-relevant and would change what the operator thinks is enforced
-//!   (`--encryption-provider-config`): refuse to start, never silently store
-//!   plaintext;
+//! - security-relevant and would change what the operator thinks is enforced:
+//!   refuse to start rather than run without it (`--encryption-provider-config`
+//!   is enforced by the storage layer; the etcd backend refuses it, never
+//!   silently storing plaintext);
 //! - everything else: accept and log a WARN naming the flag.
 //!   `--tls-min-version`, `--tls-cipher-suites` and `--anonymous-auth` are
 //!   enforced.
@@ -14,8 +15,9 @@
 //! pkg/kubeapiserver/options/authentication.go,
 //! pkg/controlplane/apiserver/options/options.go.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
+use kubernetes_rs_storage::EtcdTlsConfig;
 use std::net::IpAddr;
 
 /// `SecureServingOptions.BindPort` default for kube-apiserver
@@ -30,8 +32,9 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub secure_port: Option<u16>,
 
-    /// `--encryption-provider-config` (etcd.go:186). Encryption at rest is
-    /// not implemented, so a value is a startup error.
+    /// `--encryption-provider-config` (etcd.go:186). Loaded by
+    /// `encryption_config` and applied by the SQLite/Redis storage backends;
+    /// the etcd backend refuses it at startup.
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
 
@@ -54,19 +57,117 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_bootstrap_token_auth: Option<bool>,
 
+    /// `--goaway-chance` (server_run_options.go:367-371).
+    #[arg(
+        long,
+        help = "To prevent HTTP/2 clients from getting stuck on a single apiserver, randomly close a connection (GOAWAY). The client's other in-flight requests won't be affected, and the client will reconnect, likely landing on a different apiserver after going through the load balancer again. This argument sets the fraction of requests that will be sent a GOAWAY. Clusters with single apiservers, or which don't use a load balancer, should NOT enable this. Min is 0 (off), Max is .02 (1/50 requests); .001 (1/1000) is a recommended starting point."
+    )]
+    pub goaway_chance: Option<f64>,
+
+    /// `--disable-http2-serving` (options/serving.go:168): no `h2` in ALPN.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        help = "If true, HTTP2 serving will be disabled [default=false]"
+    )]
+    pub disable_http2_serving: Option<bool>,
+
+    /// `--token-auth-file` (authentication.go): CSV of `token,user,uid[,groups]`
+    /// static bearer tokens (`tokenfile.NewCSV`).
+    #[arg(long)]
+    pub token_auth_file: Option<String>,
+
+    /// `--tracing-config-file` (options/tracing.go:60): apiserver tracing
+    /// configuration. Read and validated at startup
+    /// ([`crate::tracing_config`]); span export is not implemented.
+    #[arg(long)]
+    pub tracing_config_file: Option<String>,
+
+    /// `--authentication-config` (authentication.go:349): structured
+    /// `AuthenticationConfiguration` file; mutually exclusive with `--oidc-*`.
+    #[arg(long)]
+    pub authentication_config: Option<String>,
+
+    /// `--oidc-issuer-url` (authentication.go:377). Requires `--oidc-client-id`.
+    #[arg(long)]
+    pub oidc_issuer_url: Option<String>,
+
+    /// `--oidc-client-id` (authentication.go:382): the audience of accepted tokens.
+    #[arg(long)]
+    pub oidc_client_id: Option<String>,
+
+    /// `--oidc-ca-file` (authentication.go:386): CA bundle for the issuer's TLS.
+    #[arg(long)]
+    pub oidc_ca_file: Option<String>,
+
+    /// `--oidc-username-claim` (authentication.go:391, default `sub`).
+    #[arg(long)]
+    pub oidc_username_claim: Option<String>,
+
+    /// `--oidc-username-prefix` (authentication.go:397); `-` means none.
+    #[arg(long)]
+    pub oidc_username_prefix: Option<String>,
+
+    /// `--oidc-groups-claim` (authentication.go:403).
+    #[arg(long)]
+    pub oidc_groups_claim: Option<String>,
+
+    /// `--oidc-groups-prefix` (authentication.go:409).
+    #[arg(long)]
+    pub oidc_groups_prefix: Option<String>,
+
+    /// `--oidc-signing-algs` (authentication.go:414, default `RS256`).
+    #[arg(long, value_delimiter = ',')]
+    pub oidc_signing_algs: Vec<String>,
+
+    /// `--oidc-required-claim` `key=value` (authentication.go:420), repeatable.
+    #[arg(long)]
+    pub oidc_required_claim: Vec<String>,
+
+    /// `--authentication-token-webhook-config-file`
+    /// (pkg/kubeapiserver/options/authentication.go:478): kubeconfig of the
+    /// webhook that validates bearer tokens with a `TokenReview`.
+    #[arg(long, default_value = "")]
+    pub authentication_token_webhook_config_file: String,
+
+    /// `--authentication-token-webhook-version` (authentication.go:482):
+    /// `v1` or `v1beta1`.
+    #[arg(long, default_value = "v1")]
+    pub authentication_token_webhook_version: String,
+
+    /// `--authentication-token-webhook-cache-ttl` (authentication.go:485,
+    /// default 2m, `WithWebHook`).
+    #[arg(
+        long,
+        default_value = "2m",
+        value_parser = kubernetes_rs_api_server::authorization_webhook::parse_go_duration
+    )]
+    pub authentication_token_webhook_cache_ttl: std::time::Duration,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub allow_privileged: Option<bool>,
 
-    /// `--kubelet-client-certificate` (options.go:143). Accepted, ignored.
+    /// `--kubelet-client-certificate` (options.go:143). Enforced by
+    /// [`kubernetes_rs_streamproxy::set_kubelet_client_paths`] — applied at
+    /// startup by [`UpstreamCompatArgs::apply_kubelet_client_paths`].
     #[arg(long)]
     pub kubelet_client_certificate: Option<String>,
 
-    /// `--kubelet-client-key` (options.go). Accepted, ignored.
+    /// `--kubelet-client-key` (options.go:146). Enforced, see above.
     #[arg(long)]
     pub kubelet_client_key: Option<String>,
+
+    /// `--max-connection-bytes-per-sec` (pkg/controlplane/apiserver/options/options.go:170):
+    /// when non-zero, throttle each exec/attach/port-forward connection to this
+    /// many bytes/sec (`capabilities.PerConnectionBandwidthLimitBytesPerSec`;
+    /// `kubernetes_rs_streamproxy::set_max_bytes_per_sec`).
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub max_connection_bytes_per_sec: i64,
 
     /// `--kubelet-certificate-authority` (cmd/kube-apiserver/app/options/options.go:149):
     /// the CA the kubelet serving certificate is verified against
@@ -89,25 +190,60 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub proxy_client_key_file: Option<String>,
 
-    /// `--etcd-cafile` (etcd.go:183). Accepted, ignored (etcd TLS is not wired).
+    /// `--etcd-cafile` (etcd.go:183). Enforced via [`Self::etcd_tls`].
     #[arg(long)]
     pub etcd_cafile: Option<String>,
 
-    /// `--etcd-certfile` (etcd.go). Accepted, ignored.
+    /// `--etcd-certfile` (etcd.go). Enforced via [`Self::etcd_tls`].
     #[arg(long)]
     pub etcd_certfile: Option<String>,
 
-    /// `--etcd-keyfile` (etcd.go). Accepted, ignored.
+    /// `--etcd-keyfile` (etcd.go). Enforced via [`Self::etcd_tls`].
     #[arg(long)]
     pub etcd_keyfile: Option<String>,
 
-    /// `--profiling` (feature.go:54). No pprof handlers are served.
+    /// `--etcd-prefix` (options/etcd.go:174, default
+    /// `kubeoptions.DefaultEtcdPathPrefix` = `/registry`): "The prefix to
+    /// prepend to all resource paths in etcd." Applied to the etcd backend by
+    /// `EtcdStorage::with_key_prefix`; other backends ignore it.
+    #[arg(long, default_value = "/registry")]
+    pub etcd_prefix: String,
+
+    /// `--etcd-servers-overrides` (options/etcd.go:132): per-resource etcd
+    /// servers, `group/resource#servers` with `;`-separated servers. Parsed and
+    /// validated by [`Self::etcd_servers_overrides`]; not yet applied to the
+    /// storage layer (single etcd cluster only).
+    #[arg(long, value_delimiter = ',')]
+    pub etcd_servers_overrides: Vec<String>,
+
+    /// `--cors-allowed-origins` (server_run_options.go:178): comma separated
+    /// regular expressions; a request whose `Origin` matches one gets the
+    /// CORS headers (`WithCORS`). Empty: no CORS support.
+    #[arg(long, value_delimiter = ',')]
+    pub cors_allowed_origins: Vec<String>,
+
+    /// `--strict-transport-security-directives` (serving.go:178): the
+    /// `Strict-Transport-Security` directives, joined with `; ` (`WithHSTS`).
+    #[arg(long, value_delimiter = ',')]
+    pub strict_transport_security_directives: Vec<String>,
+
+    /// `--profiling` (feature.go:54). Default upstream is
+    /// `EnableProfiling: true` (config.go:440). Installs `/debug/pprof` and
+    /// `/debug/flags`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
-    /// `--contention-profiling` (feature.go). Accepted, ignored.
+    /// `--contention-profiling` (feature.go:57). Default upstream is
+    /// `false` (no `EnableContentionProfiling` default in NewConfig). Logged
+    /// and otherwise inert (no block profile in Rust).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
+
+    /// `--debug-socket-path` (feature.go:58, `DebugSocketPath`): the path of an
+    /// unprotected unix-domain socket (no authn/authz) serving `/debug/pprof`
+    /// and `/debug/flags`. Unset: no socket is served.
+    #[arg(long)]
+    pub debug_socket_path: Option<String>,
 
     /// `--runtime-config` (api_enablement.go:49), a `cliflag.ConfigurationMap`
     /// (comma separated `key=value`, repeatable). Parsed, validated and merged
@@ -115,9 +251,41 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub runtime_config: Vec<String>,
 
+    /// `--watch-cache` (etcd.go:149, default true). Validated with the sizes;
+    /// see [`UpstreamCompatArgs::apply_watch_cache`].
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub watch_cache: Option<bool>,
+
+    /// `--default-watch-cache-size` (etcd.go:152, default 100, deprecated:
+    /// "watch caches are sized automatically"). Accepted, ignored.
+    #[arg(long)]
+    pub default_watch_cache_size: Option<i64>,
+
+    /// `--watch-cache-sizes` (etcd.go:158): `resource[.group]#size`, comma
+    /// separated. Parsed with `ParseWatchCacheSizes`; only a size of zero is
+    /// meaningful (disables the cache for that resource).
+    #[arg(long, value_delimiter = ',')]
+    pub watch_cache_sizes: Vec<String>,
+
     /// `--cloud-provider` (options.go). Accepted, ignored.
     #[arg(long)]
     pub cloud_provider: Option<String>,
+}
+
+/// The decision the kubelet client flags amount to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KubeletClientFlags {
+    /// Neither flag: use the env/default resolution.
+    Unset,
+    /// Both flags: the explicit identity.
+    Pair(std::path::PathBuf, std::path::PathBuf),
+    /// Exactly one flag: no client certificate authentication. The supplied
+    /// file is still read when the transport is built (see
+    /// [`UpstreamCompatArgs::apply_kubelet_client_paths`]).
+    NoCertAuth {
+        cert: Option<std::path::PathBuf>,
+        key: Option<std::path::PathBuf>,
+    },
 }
 
 impl UpstreamCompatArgs {
@@ -126,11 +294,15 @@ impl UpstreamCompatArgs {
         if self.secure_port == Some(0) {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
         }
-        if let Some(p) = &self.encryption_provider_config {
-            bail!(
-                "--encryption-provider-config={p} is not supported: encryption at rest is not \
-                 implemented, and starting would store Secrets unencrypted"
-            );
+        if let Some(f) = &self.tracing_config_file {
+            kubernetes_rs_api_server::tracing_config::validate_tracing_config_file(f)
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
+        // server_run_options.go:208 `Validate`.
+        if let Some(c) = self.goaway_chance {
+            if !(0.0..=0.02).contains(&c) {
+                bail!("--goaway-chance can not be less than 0 or greater than 0.02");
+            }
         }
         Ok(())
     }
@@ -140,9 +312,10 @@ impl UpstreamCompatArgs {
     /// resource config and hand the result to the discovery evaluator
     /// (`c.MergedResourceConfig`). Does nothing when the flag is unset.
     ///
-    /// The merged config feeds the resource-expiration evaluator only: serving
-    /// is not yet gated by it (see the tracking issue), so the flag is
-    /// validated but does not enable or disable groups.
+    /// The merged config feeds the resource-expiration evaluator, the group
+    /// list / aggregated discovery and a 404 gate on disabled
+    /// group/version/resource request paths (`router::runtime_config_gate`).
+    /// Per-version legacy `APIResourceList` documents are not yet filtered.
     pub fn apply_runtime_config(&self) -> Result<()> {
         use kubernetes_rs_common::resource_encoding::Scheme;
         use kubernetes_rs_discovery::resource_config as rc;
@@ -158,24 +331,159 @@ impl UpstreamCompatArgs {
         if !errs.is_empty() {
             bail!("invalid --runtime-config: {}", errs.join("; "));
         }
-        // Default: every GA version the scheme registers is on
-        // (DefaultAPIResourceConfigSource, pkg/controlplane/instance.go, is not
-        // ported; it only matters once serving is gated).
-        let mut default = rc::ResourceConfig::new();
-        default.enable_versions(
-            &rc::GroupVersionRegistry::prioritized_versions_all_groups(&registry)
-                .into_iter()
-                .filter(|(_, v)| {
-                    v.strip_prefix('v')
-                        .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
-                })
-                .collect::<Vec<_>>(),
-        );
+        // DefaultAPIResourceConfigSource (pkg/controlplane/instance.go): stable
+        // versions on, beta and alpha off. Applied only when --runtime-config is
+        // given: with the flag unset nothing is gated (a deliberate deviation, so
+        // beta APIs served today stay served).
+        let default = rc::default_api_resource_config_source();
         let merged = rc::merge_api_resource_configs(default, &overrides, &registry)
             .map_err(|e| anyhow::anyhow!(e))?;
         kubernetes_rs_discovery::set_runtime_config(Some(merged));
         kubernetes_rs_discovery::check_runtime_config_against_emulation_version()
             .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(())
+    }
+
+    /// `--watch-cache-sizes` validation at startup (`StorageFactoryRestOptionsFactory.
+    /// GetRESTOptions`, etcd.go:440-458): `ParseWatchCacheSizes` runs only when
+    /// `--watch-cache` is enabled, and a non-zero size is dropped with a warning
+    /// because the cache is sized dynamically.
+    pub fn apply_watch_cache(&self) -> Result<()> {
+        if !self.watch_cache.unwrap_or(true) {
+            return Ok(());
+        }
+        let sizes =
+            parse_watch_cache_sizes(&self.watch_cache_sizes).map_err(|e| anyhow::anyhow!(e))?;
+        for (resource, size) in sizes {
+            if size > 0 {
+                tracing::warn!(
+                    "Dropping watch-cache-size for {resource} - watchCache size is now dynamic"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether any `--oidc-*` flag was given (`OIDC.FlagsSet`).
+    fn oidc_flags_set(&self) -> bool {
+        self.oidc_issuer_url.is_some()
+            || self.oidc_client_id.is_some()
+            || self.oidc_ca_file.is_some()
+            || self.oidc_username_claim.is_some()
+            || self.oidc_username_prefix.is_some()
+            || self.oidc_groups_claim.is_some()
+            || self.oidc_groups_prefix.is_some()
+            || !self.oidc_signing_algs.is_empty()
+            || !self.oidc_required_claim.is_empty()
+    }
+
+    /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
+    /// with `--service-account-issuer` as the disallowed issuers)
+    /// and install one JWT authenticator per `jwt` entry. Features not
+    /// implemented yet (`discoveryURL`, egress selector, `anonymous`) are
+    /// startup errors rather than silently ignored.
+    pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
+        use kubernetes_rs_api_server::authentication_config as ac;
+        use kubernetes_rs_api_server::oidc_authenticator as oidc;
+        let Some(path) = &self.authentication_config else {
+            return Ok(());
+        };
+        if self.oidc_flags_set() {
+            bail!("authentication-config file and oidc-* flags are mutually exclusive");
+        }
+        let (cfg, _) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
+        let errs = ac::validate_authentication_configuration(&cfg, service_account_issuers);
+        if !errs.is_empty() {
+            bail!("invalid authentication config: {}", errs.join(", "));
+        }
+        let unsupported = |what: &str| {
+            anyhow::anyhow!("invalid authentication config: {what} is not supported yet")
+        };
+        if cfg.anonymous.is_some() {
+            return Err(unsupported("anonymous"));
+        }
+        let mut auths: Vec<
+            std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
+        > = vec![];
+        for j in &cfg.jwt {
+            if j.issuer
+                .discovery_url
+                .as_deref()
+                .is_some_and(|d| !d.is_empty())
+                || !j.issuer.egress_selector_type.is_empty()
+            {
+                return Err(unsupported("issuer.discoveryURL / egressSelectorType"));
+            }
+            let opts =
+                oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
+            auths.push(std::sync::Arc::new(
+                oidc::OidcAuthenticator::from_options(opts).map_err(|e| anyhow::anyhow!(e))?,
+            ));
+        }
+        if !auths.is_empty() {
+            kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(
+                oidc::UnionTokenAuthenticator(auths),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `validateOIDCOptions` (authentication.go:851-860) +
+    /// `ToAuthenticationConfig` (:529-586): with an issuer and client ID,
+    /// install the JWT authenticator in the chain. Does nothing when no
+    /// `--oidc-*` flag is set.
+    pub fn apply_oidc_authenticator(&self) -> Result<()> {
+        if !self.oidc_flags_set() {
+            return Ok(());
+        }
+        let issuer = self.oidc_issuer_url.clone().unwrap_or_default();
+        let client = self.oidc_client_id.clone().unwrap_or_default();
+        if issuer.is_empty() || client.is_empty() {
+            bail!("oidc-issuer-url and oidc-client-id must be specified together when any oidc-* flags are set");
+        }
+        let algs = if self.oidc_signing_algs.is_empty() {
+            vec!["RS256".to_string()]
+        } else {
+            self.oidc_signing_algs.clone()
+        };
+        let opts = kubernetes_rs_api_server::oidc_authenticator::OidcOptions::from_flags(
+            &issuer,
+            &client,
+            self.oidc_username_claim.as_deref().unwrap_or("sub"),
+            self.oidc_username_prefix.as_deref().unwrap_or(""),
+            self.oidc_groups_claim.as_deref().unwrap_or(""),
+            self.oidc_groups_prefix.as_deref().unwrap_or(""),
+            self.oidc_ca_file.as_deref().unwrap_or(""),
+            &algs,
+            &self.oidc_required_claim,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let a = kubernetes_rs_api_server::oidc_authenticator::OidcAuthenticator::from_options(opts)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
+        Ok(())
+    }
+
+    /// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:195-201,
+    /// 402-416): with `--authentication-token-webhook-config-file`, install
+    /// the cached webhook token authenticator in the chain. `Ok` and does
+    /// nothing when the flag is unset.
+    pub fn apply_webhook_token_authenticator(&self, api_audiences: &[String]) -> Result<()> {
+        if self.authentication_token_webhook_config_file.is_empty() {
+            return Ok(());
+        }
+        let auth =
+            kubernetes_rs_middleware::secure_serving::authn::new_webhook_token_authenticator(
+                &self.authentication_token_webhook_config_file,
+                &self.authentication_token_webhook_version,
+                self.authentication_token_webhook_cache_ttl,
+                // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
+                kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
+                // `config.APIAudiences` (config.go:404-410), the webhook's `implicitAuds`.
+                api_audiences.to_vec(),
+            )
+            .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
+        kubernetes_rs_middleware::set_webhook_token_authenticator(auth);
         Ok(())
     }
 
@@ -188,16 +496,45 @@ impl UpstreamCompatArgs {
         kubernetes_rs_common::capabilities::setup(self.allow_privileged.unwrap_or(false));
     }
 
+    /// pflag `MarkDeprecated` output for flags that were explicitly set:
+    /// `Flag --x has been deprecated, <msg>` (spf13/pflag `flag.go` parseArgs).
+    /// Upstream: etcd.go:155 `fs.MarkDeprecated("default-watch-cache-size", ...)`.
+    pub fn deprecation_notices(&self) -> Vec<String> {
+        let mut notes = vec![];
+        if self.default_watch_cache_size.is_some() {
+            notes.push(
+                "Flag --default-watch-cache-size has been deprecated, watch caches are sized \
+                 automatically and this flag will be removed in a future version"
+                    .into(),
+            );
+        }
+        notes
+    }
+
     /// Notes for flags that were accepted but only partly honoured.
     pub fn partial_flags(&self) -> Vec<String> {
-        if self.runtime_config.is_empty() {
-            return vec![];
+        let mut notes = vec![];
+        if !self.runtime_config.is_empty() {
+            notes.push(
+                "--runtime-config is applied over upstream's default resource config only when \
+                  the flag is given; without it nothing is gated"
+                    .into(),
+            );
         }
-        vec![
-            "--runtime-config is parsed and validated but does not yet enable or disable \
-              API groups, versions or resources at serving time"
-                .into(),
-        ]
+        // Only the disabling forms are unsupported; a non-zero size is dropped
+        // upstream too (etcd.go:447).
+        let zero_size = parse_watch_cache_sizes(&self.watch_cache_sizes)
+            .map(|m| m.values().any(|s| *s == 0))
+            .unwrap_or(false);
+        if self.watch_cache == Some(false) || zero_size {
+            notes.push(
+                "--watch-cache=false (global disable) and --watch-cache-sizes=<resource>#0 \
+                  (per-resource disable) are parsed and validated but not effective: the watch \
+                  cache is not yet disabled (tracked in #3826)"
+                    .into(),
+            );
+        }
+        notes
     }
 
     /// `--anonymous-auth` (authentication.go:359, :600): whether
@@ -205,6 +542,92 @@ impl UpstreamCompatArgs {
     /// default: true. `false` rejects them with 401.
     pub fn anonymous_enabled(&self) -> bool {
         self.anonymous_auth.unwrap_or(true)
+    }
+
+    /// What the `--kubelet-client-certificate` / `--kubelet-client-key` flags
+    /// ask for (options.go:143-146, `KubeletClientConfig.TLSClientConfig`
+    /// CertFile/KeyFile, kubelet_client.go:118-119). An empty string is unset
+    /// (upstream's default).
+    pub fn kubelet_client_flags(&self) -> KubeletClientFlags {
+        let cert = self
+            .kubelet_client_certificate
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let key = self.kubelet_client_key.as_deref().filter(|s| !s.is_empty());
+        match (cert, key) {
+            (None, None) => KubeletClientFlags::Unset,
+            (Some(c), Some(k)) => KubeletClientFlags::Pair(c.into(), k.into()),
+            // client-go `HasCertAuth()` needs both the certificate and the key.
+            _ => KubeletClientFlags::NoCertAuth {
+                cert: cert.map(Into::into),
+                key: key.map(Into::into),
+            },
+        }
+    }
+
+    /// Apply [`Self::kubelet_client_flags`]: a pair becomes the explicit
+    /// in-process identity (unreadable files then fail the server, like
+    /// upstream's `NewNodeConnectionInfoGetter` -> `transport.New`); less than
+    /// a pair is no certificate authentication, and stays so (the env vars and
+    /// kubeadm default files must not substitute an identity the operator did
+    /// not name); neither flag leaves the env/default resolution in place.
+    ///
+    /// Returns `Ok(true)` when an explicit identity was configured.
+    pub fn apply_kubelet_client_paths(&self) -> Result<bool, String> {
+        match self.kubelet_client_flags() {
+            KubeletClientFlags::Pair(c, k) => {
+                kubernetes_rs_streamproxy::set_kubelet_client_paths(c, k)?;
+                Ok(true)
+            }
+            KubeletClientFlags::NoCertAuth { cert, key } => {
+                // `NewNodeConnectionInfoGetter` builds two transports
+                // (kubelet_client.go:161-168); `makeTransport` sets
+                // `TLS.Insecure = true` for the insecure one (:92-95) and
+                // `transportConfig()` does so whenever there is no CA
+                // (:114-127). `TLSConfigFor` (transport/transport.go:78-86) then
+                // always runs `loadTLSFiles`, which reads CertFile and KeyFile
+                // independently (:213-232): an unreadable file fails startup
+                // even though the half pair authenticates nobody.
+                for (what, path) in [
+                    ("--kubelet-client-certificate", cert),
+                    ("--kubelet-client-key", key),
+                ] {
+                    if let Some(path) = path {
+                        std::fs::read(&path)
+                            .map_err(|e| format!("{what} {}: {e}", path.display()))?;
+                    }
+                }
+                kubernetes_rs_streamproxy::disable_kubelet_client_identity();
+                Ok(false)
+            }
+            KubeletClientFlags::Unset => Ok(false),
+        }
+    }
+
+    /// `WithCORS`'s set-up (`None` when `--cors-allowed-origins` is empty).
+    /// An invalid pattern is upstream's fatal "Invalid CORS allowed origin".
+    pub fn cors(&self) -> Result<Option<kubernetes_rs_middleware::cors::Cors>, String> {
+        // server_run_options.go Validate -> validateCorsAllowedOriginList.
+        kubernetes_rs_middleware::cors::validate_cors_allowed_origin_list(
+            &self.cors_allowed_origins,
+        )?;
+        kubernetes_rs_middleware::cors::Cors::new(
+            &self.cors_allowed_origins,
+            None,
+            None,
+            None,
+            "true",
+        )
+    }
+
+    /// `WithHSTS`'s header value (`None` when no directive is configured).
+    pub fn hsts(&self) -> Result<Option<axum::http::HeaderValue>, String> {
+        kubernetes_rs_middleware::hsts::validate_hsts_directives(
+            &self.strict_transport_security_directives,
+        )?;
+        Ok(kubernetes_rs_middleware::hsts::hsts_header_value(
+            &self.strict_transport_security_directives,
+        ))
     }
 
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
@@ -225,24 +648,20 @@ impl UpstreamCompatArgs {
         }))
     }
 
+    /// `--profiling` (feature.go:54). Default upstream is `true`
+    /// (config.go:440).
+    pub fn profiling_enabled(&self) -> bool {
+        self.profiling.unwrap_or(true)
+    }
+
+    /// `--contention-profiling` (feature.go:57). Default upstream is `false`.
+    pub fn contention_profiling_enabled(&self) -> bool {
+        self.contention_profiling.unwrap_or(false)
+    }
+
     /// Flags that were given, accepted, and have no effect (message per flag).
     pub fn ignored_flags(&self) -> Vec<String> {
-        let given = [
-            (
-                self.kubelet_client_certificate.is_some(),
-                "--kubelet-client-certificate",
-            ),
-            (self.kubelet_client_key.is_some(), "--kubelet-client-key"),
-            (self.etcd_cafile.is_some(), "--etcd-cafile"),
-            (self.etcd_certfile.is_some(), "--etcd-certfile"),
-            (self.etcd_keyfile.is_some(), "--etcd-keyfile"),
-            (self.profiling == Some(true), "--profiling"),
-            (
-                self.contention_profiling == Some(true),
-                "--contention-profiling",
-            ),
-            (self.cloud_provider.is_some(), "--cloud-provider"),
-        ];
+        let given = [(self.cloud_provider.is_some(), "--cloud-provider")];
         let out: Vec<String> = given
             .into_iter()
             .filter(|(g, _)| *g)
@@ -253,6 +672,62 @@ impl UpstreamCompatArgs {
             })
             .collect();
         out
+    }
+
+    /// `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile` (etcd.go:177-183).
+    /// Built once at startup and passed to
+    /// [`kubernetes_rs_storage::StorageConfig::Etcd`].
+    ///
+    /// Fails startup (upstream builds the transport config eagerly:
+    /// `TLSInfo.ClientConfig()`, `tlsutil.NewCert`, `tlsutil.NewCertPool`) when:
+    /// - any file is unreadable;
+    /// - a half-set cert/key pair is given (`baseConfig()`: "KeyFile and
+    ///   CertFile must both be present", client/pkg/v3/transport/listener.go:370);
+    /// - the CA file holds no certificate, the certificate file holds none,
+    ///   the key file holds no private key, or the key does not match the
+    ///   certificate (`tls.X509KeyPair`).
+    ///
+    /// Which endpoints the credentials apply to (`http://` drops them,
+    /// `https://`/`unixs:` require them, `unix:`/bare `host:port` use them if
+    /// supplied: endpoint.go `schemeToCredsRequirement`) is decided by the
+    /// storage layer, which owns the connection.
+    ///
+    /// Returns `None` when no flag is given at all (plain connection).
+    /// `ParseEtcdServersOverrides` (options/etcd.go:563): `group/resource#servers`
+    /// entries, each server non-empty, split on `;`. Returns
+    /// `(group, resource, servers)` triples.
+    pub fn etcd_servers_overrides(&self) -> Result<Vec<(String, String, Vec<String>)>> {
+        parse_etcd_servers_overrides(&self.etcd_servers_overrides)
+    }
+
+    pub fn etcd_tls(&self) -> Result<Option<EtcdTlsConfig>> {
+        if self.etcd_cafile.is_none() && self.etcd_certfile.is_none() && self.etcd_keyfile.is_none()
+        {
+            return Ok(None);
+        }
+        let read_file = |flag: &str, path: &str| -> Result<Vec<u8>> {
+            std::fs::read(path).with_context(|| format!("reading --{flag} {path}"))
+        };
+        let cert_pem = match &self.etcd_certfile {
+            Some(path) => Some(read_file("etcd-certfile", path)?),
+            None => None,
+        };
+        let key_pem = match &self.etcd_keyfile {
+            Some(path) => Some(read_file("etcd-keyfile", path)?),
+            None => None,
+        };
+        let ca_pem = match &self.etcd_cafile {
+            Some(path) => Some(read_file("etcd-cafile", path)?),
+            None => None,
+        };
+        let tls = EtcdTlsConfig::from_parts(cert_pem, key_pem, ca_pem)?;
+        if tls.is_none() {
+            return Ok(None);
+        }
+        if let Some(t) = &tls {
+            validate_etcd_pems(t)?;
+        }
+        Ok(tls)
     }
 }
 
@@ -280,6 +755,93 @@ pub fn implies_tls(cert: &Option<String>, key: &Option<String>) -> bool {
     cert.is_some() && key.is_some()
 }
 
+/// `tlsutil.NewCert` / `tlsutil.NewCertPool` (etcd client/pkg/v3/tlsutil):
+/// the CA must contribute at least one certificate, and the client
+/// certificate/key must parse and form a pair (`tls.X509KeyPair`).
+fn validate_etcd_pems(tls: &EtcdTlsConfig) -> Result<()> {
+    if let Some(ca) = &tls.ca_pem {
+        let certs = rustls_pemfile::certs(&mut ca.as_slice())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("--etcd-cafile: invalid PEM")?;
+        if certs.is_empty() {
+            bail!("--etcd-cafile: failed to append certificates: no certificate found");
+        }
+    }
+    if let (Some(cert), Some(key)) = (&tls.cert_pem, &tls.key_pem) {
+        let certs = rustls_pemfile::certs(&mut cert.as_slice())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("--etcd-certfile: invalid PEM")?;
+        if certs.is_empty() {
+            bail!("--etcd-certfile: tls: failed to find any PEM data in certificate input");
+        }
+        let key = rustls_pemfile::private_key(&mut key.as_slice())
+            .context("--etcd-keyfile: invalid PEM")?
+            .context("--etcd-keyfile: tls: failed to find any PEM data in key input")?;
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let signing = provider.key_provider.load_private_key(key).map_err(|e| {
+            anyhow::anyhow!("--etcd-keyfile: tls: failed to parse private key: {e}")
+        })?;
+        rustls::sign::CertifiedKey::new(certs, signing)
+            .keys_match()
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "--etcd-certfile/--etcd-keyfile: tls: private key does not match public key: {e}"
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// `errOverridesInvalid` (options/etcd.go:561).
+const ERR_OVERRIDES_INVALID: &str = "--etcd-servers-overrides invalid, must be of format: group/resource#servers, where servers are URLs, semicolon separated";
+
+/// `ParseEtcdServersOverrides` (options/etcd.go:563-585).
+pub fn parse_etcd_servers_overrides(
+    overrides: &[String],
+) -> Result<Vec<(String, String, Vec<String>)>> {
+    let mut out = Vec::new();
+    for o in overrides {
+        let tokens: Vec<&str> = o.split('#').collect();
+        if tokens.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let gr: Vec<&str> = tokens[0].split('/').collect();
+        if gr.len() != 2 {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        let servers: Vec<String> = tokens[1].split(';').map(str::to_string).collect();
+        if servers.iter().any(|s| s.is_empty()) {
+            anyhow::bail!(ERR_OVERRIDES_INVALID);
+        }
+        out.push((gr[0].to_string(), gr[1].to_string(), servers));
+    }
+    Ok(out)
+}
+
+/// `ParseWatchCacheSizes` (staging/src/k8s.io/apiserver/pkg/server/options/
+/// etcd.go:463): `resource[.group]#size` entries to `resource[.group] -> size`.
+/// Keys are normalised like `schema.ParseGroupResource` (`resource.group`, the
+/// group being everything after the first dot). Error strings match upstream.
+pub fn parse_watch_cache_sizes(
+    cache_sizes: &[String],
+) -> Result<std::collections::BTreeMap<String, i64>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for c in cache_sizes {
+        let tokens: Vec<&str> = c.split('#').collect();
+        if tokens.len() != 2 {
+            return Err(format!("invalid value of watch cache size: {c}"));
+        }
+        let size: i64 = tokens[1]
+            .parse()
+            .map_err(|_| format!("invalid size of watch cache size: {c}"))?;
+        if size < 0 {
+            return Err(format!("watch cache size cannot be negative: {c}"));
+        }
+        out.insert(tokens[0].to_string(), size);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +854,116 @@ mod tests {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(String::from)
             .collect()
+    }
+
+    /// `TestParseWatchCacheSizes` (etcd_test.go:212).
+    #[test]
+    fn parse_watch_cache_sizes_matches_upstream() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let e = parse_watch_cache_sizes(&v(&["deployments.apps#65536", "replicasets.extensions"]));
+        assert!(e.unwrap_err().contains("invalid value of watch cache size"));
+        let e = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#655d1",
+        ]));
+        assert!(e.unwrap_err().contains("invalid size of watch cache size"));
+        let e = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#-65536",
+        ]));
+        assert!(e
+            .unwrap_err()
+            .contains("watch cache size cannot be negative"));
+        let ok = parse_watch_cache_sizes(&v(&[
+            "deployments.apps#65536",
+            "replicasets.extensions#65536",
+        ]))
+        .unwrap();
+        assert_eq!(ok["deployments.apps"], 65536);
+        assert_eq!(ok["replicasets.extensions"], 65536);
+    }
+
+    #[test]
+    fn watch_cache_flags_parse_and_validate() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        assert!(parse(&[]).apply_watch_cache().is_ok());
+        let a = parse(&[
+            "--watch-cache-sizes=pods#0,nodes#10",
+            "--default-watch-cache-size=5",
+        ]);
+        assert_eq!(a.watch_cache_sizes.len(), 2);
+        assert!(a.apply_watch_cache().is_ok());
+        assert!(parse(&["--watch-cache-sizes=pods"])
+            .apply_watch_cache()
+            .is_err());
+        // Duplicate entries: last wins (map assignment, etcd.go:478).
+        let d = parse_watch_cache_sizes(&["pods#5".to_string(), "pods#7".to_string()]).unwrap();
+        assert_eq!(d["pods"], 7);
+        // Explicit --default-watch-cache-size prints the pflag deprecation.
+        assert!(parse(&[]).deprecation_notices().is_empty());
+        assert_eq!(
+            a.deprecation_notices(),
+            vec!["Flag --default-watch-cache-size has been deprecated, watch caches are sized automatically and this flag will be removed in a future version".to_string()]
+        );
+        // Global and per-resource disable are reported unsupported; a plain size is not.
+        let n = parse(&["--watch-cache=false"]).partial_flags();
+        assert!(n.len() == 1 && n[0].contains("--watch-cache=false") && n[0].contains("#0"));
+        assert_eq!(
+            parse(&["--watch-cache-sizes=pods#0"]).partial_flags().len(),
+            1
+        );
+        assert!(parse(&["--watch-cache-sizes=pods#10"])
+            .partial_flags()
+            .is_empty());
+        // Not consulted when the cache is disabled (etcd.go:440).
+        assert!(parse(&["--watch-cache=false", "--watch-cache-sizes=pods"])
+            .apply_watch_cache()
+            .is_ok());
+    }
+
+    /// `fs.Int64Var(..., "max-connection-bytes-per-sec")` (options.go:170):
+    /// signed; zero or negative means unlimited (`MaxBytesPerSec > 0`).
+    #[test]
+    fn max_connection_bytes_per_sec_is_signed() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv)
+                .unwrap()
+                .upstream
+                .max_connection_bytes_per_sec
+        };
+        assert_eq!(parse(&[]), 0);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=4096"]), 4096);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec=-1"]), -1);
+        assert_eq!(parse(&["--max-connection-bytes-per-sec", "-5"]), -5);
+    }
+
+    #[test]
+    fn cors_and_hsts_flags_parse() {
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        let a = parse(&[
+            "--cors-allowed-origins=^https://a\\.io$,^b\\.io$",
+            "--strict-transport-security-directives=max-age=1,includeSubDomains",
+        ]);
+        assert_eq!(a.cors_allowed_origins.len(), 2);
+        assert!(a.cors().unwrap().is_some());
+        assert_eq!(a.hsts().unwrap().unwrap(), "max-age=1; includeSubDomains");
+        assert!(parse(&[]).cors().unwrap().is_none());
+        assert!(parse(&[]).hsts().unwrap().is_none());
+        assert!(parse(&["--strict-transport-security-directives=bogus"])
+            .hsts()
+            .is_err());
+        assert!(parse(&["--cors-allowed-origins=(unclosed"]).cors().is_err());
+        assert!(parse(&["--cors-allowed-origins=a\\.io"]).cors().is_err());
     }
 
     #[test]
@@ -331,13 +1003,92 @@ mod tests {
             "0.0.0.0:6443"
         );
         // Accepted-but-inert flags are reported, never silent.
-        // Enforced now, so no longer reported as ignored: --allow-privileged.
-        assert_eq!(a.upstream.ignored_flags().len(), 5);
+        // Enforced now, so no longer reported as ignored: --allow-privileged,
+        // --kubelet-client-certificate, --kubelet-client-key. The kubeadm argv
+        // gives none of the remaining inert flags, so nothing is reported.
+        assert_eq!(a.upstream.ignored_flags().len(), 0);
+        let ignored = a.upstream.ignored_flags().join("\n");
+        assert!(!ignored.contains("--etcd-cafile"));
+        assert!(!ignored.contains("--etcd-certfile"));
+        assert!(!ignored.contains("--etcd-keyfile"));
         assert!(!a
             .upstream
             .ignored_flags()
             .join("\n")
             .contains("--allow-privileged"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-certificate"));
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
+    }
+
+    #[test]
+    fn kubelet_client_paths_wiring() {
+        use KubeletClientFlags::*;
+        let parse = |v: &[&str]| {
+            let mut argv = vec!["api-server".to_string()];
+            argv.extend(v.iter().map(|s| s.to_string()));
+            Args::try_parse_from(argv).unwrap().upstream
+        };
+        // Unset (or empty strings, upstream's default): env/default resolution.
+        assert_eq!(parse(&[]).kubelet_client_flags(), Unset);
+        assert_eq!(
+            parse(&["--kubelet-client-certificate=", "--kubelet-client-key="])
+                .kubelet_client_flags(),
+            Unset
+        );
+        assert_eq!(
+            parse(&[
+                "--kubelet-client-certificate=/c.crt",
+                "--kubelet-client-key=/c.key"
+            ])
+            .kubelet_client_flags(),
+            Pair("/c.crt".into(), "/c.key".into())
+        );
+        // Less than a pair is no cert auth (`HasCertAuth()` needs both), and
+        // must not fall back to the env vars / default files.
+        assert_eq!(
+            parse(&["--kubelet-client-certificate=/x.crt"]).kubelet_client_flags(),
+            NoCertAuth {
+                cert: Some("/x.crt".into()),
+                key: None
+            }
+        );
+        assert_eq!(
+            parse(&["--kubelet-client-key=/x.key"]).kubelet_client_flags(),
+            NoCertAuth {
+                cert: None,
+                key: Some("/x.key".into())
+            }
+        );
+        // Upstream's loadTLSFiles reads each supplied file even though a half
+        // pair authenticates nobody (Insecure is always set on one of the two
+        // transports): unreadable fails, with or without a CA.
+        for extra in [None, Some("--kubelet-certificate-authority=/ca.crt")] {
+            let mut v = vec!["--kubelet-client-certificate=/nonexistent/x.crt"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-certificate"), "{e}");
+            let mut v = vec!["--kubelet-client-key=/nonexistent/x.key"];
+            v.extend(extra);
+            let e = parse(&v).apply_kubelet_client_paths().unwrap_err();
+            assert!(e.contains("--kubelet-client-key"), "{e}");
+        }
+        // The applying side effects configure process-wide state in
+        // `kubernetes-rs-streamproxy`, so they are not run in this shared test
+        // binary; streamproxy's own tests cover them.
+        // Neither flag is reported as ignored.
+        let a = parse(&["--kubelet-client-key=/x.key"]);
+        assert!(!a
+            .ignored_flags()
+            .join("\n")
+            .contains("--kubelet-client-key"));
     }
 
     #[test]
@@ -427,14 +1178,144 @@ mod tests {
     }
 
     #[test]
-    fn encryption_provider_config_is_a_startup_error() {
+    fn debug_socket_path_is_parsed_and_honoured() {
+        // Unset: no socket is served.
+        let a = Args::try_parse_from(["api-server"]).unwrap();
+        assert!(a.upstream.debug_socket_path.is_none());
+        // Set: passed through verbatim; honored, so not listed as ignored.
+        let a = Args::try_parse_from(["api-server", "--debug-socket-path=/tmp/apiserver.sock"])
+            .unwrap();
+        assert_eq!(
+            a.upstream.debug_socket_path.as_deref(),
+            Some("/tmp/apiserver.sock")
+        );
+        assert!(!a
+            .upstream
+            .ignored_flags()
+            .iter()
+            .any(|f| f.contains("--debug-socket-path")));
+    }
+
+    #[test]
+    fn webhook_token_authn_flags_default_and_reject_bad_version() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert_eq!(a.authentication_token_webhook_version, "v1");
+        assert_eq!(
+            a.authentication_token_webhook_cache_ttl,
+            std::time::Duration::from_secs(120)
+        );
+        // unset: nothing installed, no error
+        assert!(a.apply_webhook_token_authenticator(&[]).is_ok());
+        let dir = std::env::temp_dir().join(format!("wh-kc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kc = dir.join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: \"http://127.0.0.1:1/auth\"}\nusers:\n- name: u\n  user: {}\ncontexts:\n- name: x\n  context: {cluster: c, user: u}\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let bad = Args::try_parse_from([
+            "api-server".to_string(),
+            format!(
+                "--authentication-token-webhook-config-file={}",
+                kc.display()
+            ),
+            "--authentication-token-webhook-version=v2".to_string(),
+        ])
+        .unwrap()
+        .upstream;
+        let e = bad.apply_webhook_token_authenticator(&[]).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("unsupported authentication webhook version"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn oidc_flags_require_issuer_and_client_together() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_oidc_authenticator().is_ok());
+        let a = Args::try_parse_from(["api-server", "--oidc-issuer-url=https://i.example"])
+            .unwrap()
+            .upstream;
+        let e = a.apply_oidc_authenticator().unwrap_err();
+        assert!(e.to_string().contains("must be specified together"), "{e}");
+        let a = Args::try_parse_from(["api-server", "--oidc-groups-claim=groups"])
+            .unwrap()
+            .upstream;
+        assert!(a.apply_oidc_authenticator().is_err());
+    }
+
+    #[test]
+    fn authentication_config_flag_rules() {
+        let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
+        assert!(a.apply_authentication_config(&[]).is_ok());
+        let a = Args::try_parse_from([
+            "api-server",
+            "--authentication-config=/nonexistent",
+            "--oidc-groups-claim=g",
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config(&[]).unwrap_err();
+        assert!(e.to_string().contains("mutually exclusive"), "{e}");
+        let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.yaml");
+        std::fs::write(
+            &f,
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a], discoveryURL: 'https://d.example.com'}\n  claimMappings: {username: {claim: sub, prefix: ''}}\n",
+        )
+        .unwrap();
+        let a = Args::try_parse_from([
+            "api-server".to_string(),
+            format!("--authentication-config={}", f.display()),
+        ])
+        .unwrap()
+        .upstream;
+        let e = a.apply_authentication_config(&[]).unwrap_err();
+        assert!(e.to_string().contains("discoveryURL"), "{e}");
+    }
+
+    #[test]
+    fn encryption_provider_config_is_accepted() {
         let a = Args::try_parse_from([
             "kube-apiserver",
             "--encryption-provider-config=/etc/kubernetes/enc.yaml",
         ])
         .unwrap();
-        let e = a.upstream.validate().unwrap_err().to_string();
-        assert!(e.contains("encryption at rest is not implemented"), "{e}");
+        a.upstream.validate().unwrap();
+        assert_eq!(
+            a.upstream.encryption_provider_config.as_deref(),
+            Some("/etc/kubernetes/enc.yaml")
+        );
+    }
+
+    #[test]
+    fn disable_http2_serving_flag_parses() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, None);
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(true));
+        let a = Args::try_parse_from(["kube-apiserver", "--disable-http2-serving=false"]).unwrap();
+        assert_eq!(a.upstream.disable_http2_serving, Some(false));
+    }
+
+    #[test]
+    fn goaway_chance_range_validated() {
+        // server_run_options.go:208: [0, 0.02].
+        for (v, ok) in [
+            ("0", true),
+            ("0.02", true),
+            ("0.001", true),
+            ("0.03", false),
+            ("-0.1", false),
+        ] {
+            let a =
+                Args::try_parse_from(["kube-apiserver", &format!("--goaway-chance={v}")]).unwrap();
+            assert_eq!(a.upstream.validate().is_ok(), ok, "{v}");
+        }
     }
 
     #[test]
@@ -495,5 +1376,176 @@ mod tests {
             a.upstream.tls_policy().unwrap_err(),
             "Cipher suite TLS_BOGUS not supported or doesn't exist"
         );
+    }
+
+    fn expect_err<T>(result: Result<T>) -> String {
+        match result {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("expected an error, got Ok"),
+        }
+    }
+
+    fn write_tmp(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).expect("write temp file");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// A CA plus a client leaf (cert, key) signed by it, as PEM.
+    fn pki() -> (String, String, String) {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut p = CertificateParams::new(Vec::new()).unwrap();
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = p.self_signed(&ca_key).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .signed_by(&key, &ca, &ca_key)
+            .unwrap();
+        (ca.pem(), cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn etcd_tls_unset_is_none() {
+        let a = Args::try_parse_from(["api-server"]).unwrap();
+        assert!(a.upstream.etcd_tls().unwrap().is_none());
+    }
+
+    #[test]
+    fn etcd_tls_cafile_only_loads() {
+        // A cafile-only set is a valid connection (RootCAs, no identity).
+        let dir = tempfile::tempdir().unwrap();
+        let (ca_pem, _, _) = pki();
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
+        let a = Args::try_parse_from(["api-server", "--etcd-cafile", &ca]).unwrap();
+        let tls = a.upstream.etcd_tls().unwrap().expect("cafile-only is Some");
+        assert_eq!(tls.ca_pem.as_deref(), Some(ca_pem.as_bytes()));
+        assert!(tls.cert_pem.is_none() && tls.key_pem.is_none());
+    }
+
+    #[test]
+    fn etcd_tls_half_set_pair_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, cert_pem, _) = pki();
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
+        let a = Args::try_parse_from(["api-server", "--etcd-certfile", &cert]).unwrap();
+        let e = expect_err(a.upstream.etcd_tls());
+        assert!(e.contains("KeyFile and CertFile"), "{e}");
+    }
+
+    #[test]
+    fn etcd_tls_full_pair_loads_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ca_pem, cert_pem, key_pem) = pki();
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
+        let key = write_tmp(&dir, "key.key", key_pem.as_bytes());
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
+        let a = Args::try_parse_from([
+            "api-server",
+            "--etcd-certfile",
+            &cert,
+            "--etcd-keyfile",
+            &key,
+            "--etcd-cafile",
+            &ca,
+        ])
+        .unwrap();
+        let tls = a.upstream.etcd_tls().unwrap().expect("full pair is Some");
+        assert_eq!(tls.cert_pem.as_deref(), Some(cert_pem.as_bytes()));
+        assert_eq!(tls.key_pem.as_deref(), Some(key_pem.as_bytes()));
+        assert_eq!(tls.ca_pem.as_deref(), Some(ca_pem.as_bytes()));
+    }
+
+    /// `tlsutil.NewCertPool` / `tls.X509KeyPair` fail at construction, so
+    /// malformed PEM or a mismatched pair stops startup, not the first connect.
+    #[test]
+    fn etcd_tls_invalid_pem_and_mismatched_pair_fail_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ca_pem, cert_pem, key_pem) = pki();
+        let (_, _, other_key) = pki();
+        let ca = write_tmp(&dir, "ca.crt", ca_pem.as_bytes());
+        let cert = write_tmp(&dir, "cert.crt", cert_pem.as_bytes());
+        let key = write_tmp(&dir, "key.key", key_pem.as_bytes());
+        let other = write_tmp(&dir, "other.key", other_key.as_bytes());
+        let junk = write_tmp(&dir, "junk.pem", b"not pem");
+        let run = |argv: &[&str]| {
+            let mut v = vec!["api-server".to_string()];
+            v.extend(argv.iter().map(|s| s.to_string()));
+            expect_err(Args::try_parse_from(v).unwrap().upstream.etcd_tls())
+        };
+        assert!(run(&["--etcd-cafile", &junk]).contains("--etcd-cafile"));
+        assert!(
+            run(&["--etcd-certfile", &junk, "--etcd-keyfile", &key]).contains("--etcd-certfile")
+        );
+        assert!(
+            run(&["--etcd-certfile", &cert, "--etcd-keyfile", &junk]).contains("--etcd-keyfile")
+        );
+        let e = run(&[
+            "--etcd-certfile",
+            &cert,
+            "--etcd-keyfile",
+            &other,
+            "--etcd-cafile",
+            &ca,
+        ]);
+        assert!(e.contains("does not match"), "{e}");
+    }
+
+    #[test]
+    fn etcd_tls_missing_file_is_an_error_with_context() {
+        let a = Args::try_parse_from([
+            "api-server",
+            "--etcd-certfile",
+            "/definitely/not/here.crt",
+            "--etcd-keyfile",
+            "/definitely/not/here.key",
+        ])
+        .unwrap();
+        let e = expect_err(a.upstream.etcd_tls());
+        assert!(e.contains("reading --etcd-certfile"), "{e}");
+
+        let a = Args::try_parse_from(["api-server", "--etcd-cafile", "/definitely/not/here.crt"])
+            .unwrap();
+        let e = expect_err(a.upstream.etcd_tls());
+        assert!(e.contains("reading --etcd-cafile"), "{e}");
+    }
+
+    fn parse_args(extra: &[&str]) -> Args {
+        let mut v = vec!["api-server"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn etcd_prefix_defaults_to_registry() {
+        assert_eq!(parse_args(&[]).upstream.etcd_prefix, "/registry");
+        assert_eq!(
+            parse_args(&["--etcd-prefix=/tenant"]).upstream.etcd_prefix,
+            "/tenant"
+        );
+    }
+
+    /// Cases of upstream `ParseEtcdServersOverrides` (options/etcd.go:563).
+    #[test]
+    fn etcd_servers_overrides_parse_and_reject() {
+        let a = parse_args(&["--etcd-servers-overrides=/pods#http://a:2379;http://b:2379,apps/deployments#http://c:2379"]);
+        let got = a.upstream.etcd_servers_overrides().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, "pods");
+        assert_eq!(got[0].2.len(), 2);
+        assert_eq!(got[1].1, "deployments");
+        for bad in [
+            "pods#http://a",
+            "/pods",
+            "/pods#",
+            "/pods#a;;b",
+            "a/b/c#x",
+            "/pods#x#y",
+        ] {
+            let a = parse_args(&[&format!("--etcd-servers-overrides={bad}")]);
+            let e = a.upstream.etcd_servers_overrides().unwrap_err().to_string();
+            assert!(e.contains("--etcd-servers-overrides invalid"), "{bad}: {e}");
+        }
     }
 }

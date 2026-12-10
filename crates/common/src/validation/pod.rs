@@ -752,6 +752,13 @@ fn validate_pod_spec_for(
         ));
     }
 
+    // nodeSelector labels, serviceAccountName, nodeName, hostname, subdomain,
+    // hostAliases, priorityClassName, runtimeClassName, preemptionPolicy
+    // (upstream `ValidatePodSpec` :4655-4700, :4087).
+    errs.extend(crate::validation::pod_spec_extra::validate_pod_spec_extra(
+        spec, fld_path,
+    ));
+
     errs
 }
 
@@ -2536,16 +2543,13 @@ fn validate_env_var_value_from(
                 "",
             ));
         }
-        // divisor, when set, must be a valid quantity.
-        if let Some(div) = rfr.divisor.as_deref().filter(|d| !d.is_empty()) {
-            if crate::quantity::Quantity::parse(div).is_err() {
-                errs.push(Error::invalid(
-                    &fld_path.child("resourceFieldRef").child("divisor"),
-                    div.to_string(),
-                    "must be a valid resource quantity",
-                ));
-            }
-        }
+        // divisor, when set, must be a valid quantity and one the resource
+        // supports (`validateContainerResourceDivisor`).
+        errs.extend(validate_container_resource_divisor(
+            &rfr.resource,
+            rfr.divisor.as_deref(),
+            &fld_path.child("resourceFieldRef"),
+        ));
     }
     if let Some(cm) = &vf.config_map_key_ref {
         num_sources += 1;
@@ -3235,7 +3239,7 @@ pub fn validate_match_label_keys_and_mismatch_label_keys(
 
 /// Upstream `validation.IsConfigMapKey`: ≤253 chars, `[-._a-zA-Z0-9]+`, and not
 /// `.`/`..`/`..`-prefixed.
-fn is_config_map_key(value: &str) -> Vec<String> {
+pub(crate) fn is_config_map_key(value: &str) -> Vec<String> {
     let mut errs = Vec::new();
     if value.len() > 253 {
         errs.push("must be no more than 253 bytes".to_string());
@@ -4148,16 +4152,37 @@ fn validate_container_resource_field_selector(
             CONTAINER_RESOURCE_FIELD_PATHS,
         ));
     }
-    if let Some(div) = fs.divisor.as_deref().filter(|d| !d.is_empty()) {
-        if crate::quantity::Quantity::parse(div).is_err() {
-            errs.push(Error::invalid(
-                &fld_path.child("divisor"),
-                div.to_string(),
-                "must be a valid resource quantity",
-            ));
-        }
-    }
+    errs.extend(validate_container_resource_divisor(
+        &fs.resource,
+        fs.divisor.as_deref(),
+        fld_path,
+    ));
     errs
+}
+
+/// The divisor check of `validateContainerResourceFieldSelector`
+/// (`validation.go:2915`): the divisor must parse as a quantity (upstream's
+/// decode rejects it earlier), then
+/// [`crate::validation::resource_divisor::validate_container_resource_divisor`]
+/// restricts it per resource.
+fn validate_container_resource_divisor(
+    r_name: &str,
+    divisor: Option<&str>,
+    fld_path: &Path,
+) -> ErrorList {
+    let Some(div) = divisor.filter(|d| !d.is_empty()) else {
+        return ErrorList::new();
+    };
+    match crate::quantity::Quantity::parse(div) {
+        Ok(q) => crate::validation::resource_divisor::validate_container_resource_divisor(
+            r_name, &q, fld_path,
+        ),
+        Err(_) => vec![Error::invalid(
+            &fld_path.child("divisor"),
+            div.to_string(),
+            "must be a valid resource quantity",
+        )],
+    }
 }
 
 /// Port of upstream `validateProjectedVolumeSource`

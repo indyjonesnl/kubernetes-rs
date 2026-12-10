@@ -115,15 +115,30 @@ fn svc() -> Service {
 
 #[tokio::test]
 async fn local_detector_wiring_marks_masq_for_non_local_sources() {
-    let rule = "-A KUBERNETES_RS-SERVICES -d 10.96.0.50/32 -p tcp --dport 80 ! -s 10.244.0.0/16 -j KUBE-MARK-MASQ";
+    // proxier.go:1137-1148: the masquerade rule is in the service's internal
+    // traffic chain (KUBE-SVC-*), and only exists when there are endpoints.
+    let tail = "-m tcp -p tcp -d 10.96.0.50 --dport 80 ! -s 10.244.0.0/16 -j KUBE-MARK-MASQ";
+    let eps: HashMap<String, Vec<(String, Option<String>, u16)>> = HashMap::from([(
+        "default/web".to_string(),
+        vec![("10.244.1.1".to_string(), Some("http".to_string()), 8080)],
+    )]);
     let (v4, _) = get_local_detectors("ClusterCIDR", &s(&["10.244.0.0/16"]), &[], "", "");
     let with = IptablesManager::for_testing(true).with_local_detector(v4);
-    let rules = with
-        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
-        .await;
-    assert!(rules.contains(rule), "{rules}");
+    let rules = with.build_nat_rules(&[svc()], &eps, &[], "n").await;
+    assert!(
+        rules
+            .lines()
+            .any(|l| l.starts_with("-A KUBE-SVC-") && l.ends_with(tail)),
+        "{rules}"
+    );
 
     // No detector: the rule is not emitted.
+    let rules = IptablesManager::for_testing(true)
+        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .await;
+    assert!(!rules.contains("! -s"), "{rules}");
+
+    // No endpoints: no cluster IP capture at all (REJECT is in the filter table).
     let rules = IptablesManager::for_testing(true)
         .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
         .await;

@@ -585,6 +585,18 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
+    /// Upstream `--enable-leader-migration`
+    /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
+    /// Accepted, ignored: leader migration only matters for the in-tree to
+    /// cloud-controller-manager split, and kubernetes-rs has no in-tree cloud
+    /// providers, so there is nothing to migrate between.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    enable_leader_migration: Option<bool>,
+
+    /// Upstream `--leader-migration-config` (`options.go:53`). Accepted, ignored.
+    #[arg(long)]
+    leader_migration_config: Option<String>,
+
     /// Upstream `--use-service-account-credentials`
     /// (`cloud-provider/options/kubecloudshared.go:57`). Accepted, ignored.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -605,13 +617,20 @@ struct Args {
     #[arg(long)]
     service_account_private_key_file: Option<String>,
 
-    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`).
-    /// Accepted, ignored.
+    /// Upstream `--cluster-signing-duration`
+    /// (`options/csrsigningcontroller.go:48`, default 365 days): the longest
+    /// lifetime signed certificates are given.
+    #[arg(long, default_value = "8760h", value_parser = parse_clean_up_period)]
+    cluster_signing_duration: std::time::Duration,
+
+    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`):
+    /// the CA certificate the in-process CSR signer issues with. With
+    /// `--cluster-signing-key-file` it takes precedence over the
+    /// `KUBERNETES_RS_CA_CERT_FILE`/`KUBERNETES_RS_CA_KEY_FILE` environment.
     #[arg(long)]
     cluster_signing_cert_file: Option<String>,
 
     /// Upstream `--cluster-signing-key-file` (`csrsigningcontroller.go:39`).
-    /// Accepted, ignored.
     #[arg(long)]
     cluster_signing_key_file: Option<String>,
 }
@@ -678,6 +697,14 @@ impl Args {
             ),
             (!self.controllers.is_empty(), "--controllers"),
             (
+                self.enable_leader_migration == Some(true),
+                "--enable-leader-migration",
+            ),
+            (
+                self.leader_migration_config.is_some(),
+                "--leader-migration-config",
+            ),
+            (
                 self.use_service_account_credentials.is_some(),
                 "--use-service-account-credentials",
             ),
@@ -686,14 +713,6 @@ impl Args {
                 "--configure-cloud-routes",
             ),
             (self.root_ca_file.is_some(), "--root-ca-file"),
-            (
-                self.cluster_signing_cert_file.is_some(),
-                "--cluster-signing-cert-file",
-            ),
-            (
-                self.cluster_signing_key_file.is_some(),
-                "--cluster-signing-key-file",
-            ),
         ];
         given
             .into_iter()
@@ -701,6 +720,43 @@ impl Args {
             .map(|(_, n)| n)
             .collect()
     }
+}
+
+/// The CA the in-process CSR signer uses, ported from
+/// `newCertificateSigningRequestSigningController`
+/// (cmd/kube-controller-manager/app/certificates.go:54-63, 74-79):
+///
+/// - both `--cluster-signing-cert-file` and `--cluster-signing-key-file` set:
+///   load them; a load failure is returned and aborts startup (the signer
+///   constructors' error is returned, certificates.go:75-78);
+/// - exactly one set: `missingSingleSigningFile` with no per-signer files, so
+///   upstream skips the signer ("Skipping CSR signer controller because no
+///   csr cert/key was specified", certificates.go:57-60). It never falls back
+///   to another CA, so neither do we;
+/// - neither set: the kubernetes-rs-only `KUBERNETES_RS_CA_*` environment
+///   (upstream has no equivalent).
+///
+/// `--cluster-signing-duration` applies to whichever CA is chosen.
+fn signing_authority(
+    args: &Args,
+) -> Result<Option<Arc<controllers::cert_authority::CertificateAuthority>>> {
+    let ca = match (
+        args.cluster_signing_cert_file.as_deref(),
+        args.cluster_signing_key_file.as_deref(),
+    ) {
+        (Some(cert), Some(key)) => Some(
+            controllers::cert_authority::CertificateAuthority::from_files(cert, key).map_err(
+                |e| anyhow::anyhow!("failed to init certificate signing controller: {e:#}"),
+            )?,
+        ),
+        (Some(_), None) | (None, Some(_)) => {
+            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
+            None
+        }
+        (None, None) => controllers::cert_authority::load_cluster_ca_from_env()
+            .and_then(|ca| Arc::try_unwrap(ca).ok()),
+    };
+    Ok(ca.map(|ca| Arc::new(ca.with_cert_ttl(args.cluster_signing_duration))))
 }
 
 /// Parse a Go duration (`time.ParseDuration`) for a clap flag.
@@ -782,17 +838,23 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `GET /metrics`, `/statusz` and `/flagz` over the secure port behind
-/// the authentication and authorization filters, as
+/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
+/// port behind the authentication and authorization filters, as
 /// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
 /// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
 /// Like upstream there is no insecure port, and a failure to set up secure
 /// serving is fatal.
+///
+/// `healthz` is the leader-election watchdog (when leader election is on);
+/// it is installed before the statusz handler, whose listed paths include
+/// `/healthz`. The watchdog is served before the elector exists and reports
+/// healthy until it is wired in (healthzadaptor.go:45-56).
 async fn serve_secure(
     args: &Args,
     gather: fn() -> String,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: Option<Arc<kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog>>,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -803,6 +865,16 @@ async fn serve_secure(
         "/metrics",
         axum::routing::get(move || async move { gather() }),
     );
+    // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
+    // mux, before `/metrics`, `/flagz` and `/statusz` are added. When no
+    // watchdog is supplied (leader election disabled) the handler installs
+    // the ping fallback, as upstream does with no checks.
+    let mut checks: Vec<Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>> = Vec::new();
+    if let Some(w) = healthz {
+        let w: Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker> = w;
+        checks.push(w);
+    }
+    let app = kubernetes_rs_middleware::healthz::install_handler(app, checks);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -813,11 +885,20 @@ async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here only `/metrics`).
+    // and the listed paths of the mux (here `/healthz`, `/metrics` and, with `ComponentFlagz`, `/flagz`).
+    //
+    // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
+    // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
+    let mut listed_paths = vec!["/healthz".to_string(), "/metrics".to_string()];
+    if kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+    ) {
+        listed_paths.push("/flagz".to_string());
+    }
     let app =
         kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
             kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(vec!["/metrics".to_string()])
+                .with_listed_paths(listed_paths)
         });
     component
         .serve(app)
@@ -840,11 +921,13 @@ async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
+    // API mode has no leader election; the /healthz ping fallback is served.
     serve_secure(
         &args,
         kubernetes_rs_controller_manager::controllers::gather_metrics,
         effective_version,
         flags,
+        None,
     )
     .await?;
 
@@ -1044,7 +1127,24 @@ async fn main() -> Result<()> {
         return run_api_mode(args, effective_version, flags).await;
     }
 
-    serve_secure(&args, controllers::gather_metrics, effective_version, flags).await?;
+    // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
+    // The secure port is served before the elector exists; the watchdog
+    // reports healthy until it is wired in (healthzadaptor.go:45-56).
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(
+            kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog::with_default_timeout(
+            ),
+        )
+    });
+
+    serve_secure(
+        &args,
+        controllers::gather_metrics,
+        effective_version,
+        flags,
+        healthz_watchdog.clone(),
+    )
+    .await?;
 
     info!(
         "Starting kubernetes-rs Controller Manager {}",
@@ -1072,6 +1172,7 @@ async fn main() -> Result<()> {
             info!("Connecting to etcd: {:?}", etcd_endpoints);
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: None,
             }
         }
     };
@@ -1125,8 +1226,16 @@ async fn main() -> Result<()> {
                     }),
                     on_new_leader: None,
                 },
+                watch_dog: None,
             },
         )?);
+
+        // Wire the watchdog to the elector (healthzadaptor.go:62-67): the
+        // secure port is already serving, so the check reads the elector at
+        // request time.
+        if let Some(watchdog) = healthz_watchdog.as_ref() {
+            watchdog.set_elector(elector.clone());
+        }
 
         // Start leader election in background (`go leaderElectAndRun`).
         let elector_clone = elector.clone();
@@ -1513,7 +1622,9 @@ async fn main() -> Result<()> {
             let controller = provisioner.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // klog.Fatalf / FlushAndExit(1): the supervisor restarts the process.
                     tracing::error!("CSI provisioner error: {}", e);
+                    std::process::exit(1);
                 }
             }
         });
@@ -1528,7 +1639,11 @@ async fn main() -> Result<()> {
             controllers::csi_attacher::CsiAttacher::new(
                 storage.clone(),
                 driver,
-                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                    .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT)
+                    .with_driver_name_timeout(
+                        kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
+                    ),
             )
             .with_default_fs_type(args.csi_default_fstype.clone())
             .with_reconcile_sync(std::time::Duration::from_secs(
@@ -1540,7 +1655,9 @@ async fn main() -> Result<()> {
             let controller = attacher.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // csi-attacher main.go: `klog.FlushAndExit(.., 1)`.
                     tracing::error!("CSI attacher error: {e}");
+                    std::process::exit(1);
                 }
             }
         });
@@ -1819,7 +1936,7 @@ async fn main() -> Result<()> {
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
         let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if let Some(ca) = controllers::cert_authority::load_cluster_ca_from_env() {
+        if let Some(ca) = signing_authority(&args)? {
             controller = controller.with_certificate_authority(ca);
         }
         Arc::new(controller)
@@ -2283,6 +2400,78 @@ mod hpa_timing_flag_tests {
 }
 
 #[cfg(test)]
+mod leader_migration_flag_tests {
+    use super::*;
+
+    /// options_test.go (leadermigration): the flags parse; they are reported
+    /// as ignored rather than rejected or silently dropped.
+    #[test]
+    fn leader_migration_flags_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--enable-leader-migration",
+            "--leader-migration-config=/etc/leader-migration.yaml",
+        ])
+        .unwrap();
+        assert_eq!(args.enable_leader_migration, Some(true));
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--enable-leader-migration", "--leader-migration-config"]
+        );
+        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
+            .unwrap();
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cluster_signing_flag_tests {
+    use super::*;
+
+    #[test]
+    fn cluster_signing_flags_default_and_parse() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(365 * 24 * 3600)
+        );
+        assert!(
+            signing_authority(&args).unwrap().is_none()
+                || std::env::var("KUBERNETES_RS_CA_CERT_FILE").is_ok()
+        );
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(48 * 3600)
+        );
+        // Unreadable CA material fails startup (certificates.go:75-78).
+        assert!(signing_authority(&args).is_err());
+        // Exactly one file: signer skipped, never another CA (certificates.go:57-60).
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+        ])
+        .unwrap();
+        assert!(signing_authority(&args).unwrap().is_none());
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        // Not reported as ignored any more.
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod csi_node_deployment_flag_tests {
     use super::*;
     use std::time::Duration;
@@ -2565,8 +2754,6 @@ mod upstream_argv_tests {
                 "--controllers",
                 "--use-service-account-credentials",
                 "--root-ca-file",
-                "--cluster-signing-cert-file",
-                "--cluster-signing-key-file",
             ]
         );
     }

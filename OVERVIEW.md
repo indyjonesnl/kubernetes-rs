@@ -369,8 +369,7 @@ binary).
 | **`services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy`, `dns` | One image per component. A shared `cargo-builder` stage compiles all binaries once; a `console-builder` stage bundles the web console into the `api-server` image. |
 | **`all-in-one.Dockerfile`** | *(single stage)* | The `kubernetes-rs` all-in-one image, built with `CARGO_FEATURES=sqlite` or `redis`, console bundled in. |
 | **`rhino.Dockerfile`** | *(single stage)* | The `rhino-server` image — etcd-compatible gRPC over SQLite/Redis. |
-| **`dns.Dockerfile`** | *(single stage)* | Standalone `kubernetes-rs-dns`. |
-| **`kubectl.Dockerfile`** | *(single stage)* | Standalone `kubectl`. |
+| *(`dns`, `kubectl` targets)* | `dns`, `kubectl` | Standalone `kubernetes-rs-dns` / `kubectl` runtime images: stages of `services.Dockerfile`, packaged from its `binaries` stage (the former `dns.Dockerfile` / `kubectl.Dockerfile` compiled them a second time). |
 | **`local-binary.services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy` | Thin images that **bind a host-built `target/release/<bin>`** instead of compiling — fast local iteration. |
 
 > Compose stacks build these images locally via `docker compose build` /

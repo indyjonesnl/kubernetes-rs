@@ -48,6 +48,12 @@ pub struct WorkQueueConfig {
     pub base_delay: Duration,
     /// Maximum backoff duration. Default: 5 minutes.
     pub max_delay: Duration,
+    /// kubernetes-rs-only (client-go's queue has none): a key re-dirtied
+    /// within this long of being dequeued is re-queued after the remainder, to
+    /// damp self-write feedback loops. Default
+    /// [`DEFAULT_MIN_REPROCESS_INTERVAL`]; [`Duration::ZERO`] gives
+    /// client-go's `Done` (queue.go:289-305): re-queue immediately.
+    pub min_reprocess_interval: Duration,
 }
 
 impl Default for WorkQueueConfig {
@@ -56,6 +62,7 @@ impl Default for WorkQueueConfig {
             // Match K8s client-go defaults: 5ms base, 1000s max
             base_delay: Duration::from_millis(5),
             max_delay: Duration::from_secs(1000),
+            min_reprocess_interval: DEFAULT_MIN_REPROCESS_INTERVAL,
         }
     }
 }
@@ -66,6 +73,16 @@ pub struct WorkQueue {
     pub inner: Arc<Mutex<WorkQueueInner>>,
     pub notify: Arc<Notify>,
     pub config: Arc<WorkQueueConfig>,
+    /// Signalled by `done()` when `processing` empties; awaited by
+    /// `shut_down_with_drain`.
+    drained: Arc<Notify>,
+    /// `stopCh` of `updateUnfinishedWorkLoop` (queue.go:175-179): signalled by
+    /// `shutdown`/`shut_down_with_drain`, which then wait for the task
+    /// (`wg.Wait()`, queue.go:307-319, :327-342).
+    metrics_stop: Arc<Notify>,
+    /// `true` once the loop has exited (or never ran): every shutdown caller
+    /// waits on it, as every caller runs `wg.Wait()`.
+    metrics_exited: Arc<tokio::sync::watch::Sender<bool>>,
     /// `FixedItemIntervalRateLimiter` (kubernetes `pkg/controller/podautoscaler/rate_limiters.go:25-51`):
     /// when set, `requeue_rate_limited` always delays by this interval
     /// (`When` returns the interval), `num_requeues` reports 1 and `forget`
@@ -91,6 +108,9 @@ pub struct WorkQueueInner {
     pub last_dequeued: HashMap<String, Instant>,
     /// Whether the queue has been shut down.
     pub shutdown: bool,
+    /// `q.drain` (queue.go): set by `ShutDownWithDrain`, cleared by a later
+    /// `ShutDown`, which forces the drain wait to stop.
+    pub drain: bool,
     /// `workqueue_*` metrics; `None` for an unnamed queue (client-go
     /// `newQueueMetrics`: an empty name selects `noMetrics`).
     pub metrics: Option<QueueMetrics>,
@@ -100,7 +120,7 @@ pub struct WorkQueueInner {
 /// when a controller writes back to its own watched resource (e.g. status
 /// updates). Set to 200ms — fast enough for test convergence, long enough
 /// to coalesce self-triggered events (status write -> watch -> re-enqueue).
-const MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
+pub const DEFAULT_MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
 
 impl Default for WorkQueue {
     fn default() -> Self {
@@ -130,10 +150,16 @@ impl WorkQueue {
         if q.inner.try_lock().is_ok_and(|i| i.metrics.is_some()) {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let weak = Arc::downgrade(&q.inner);
+                let stop = q.metrics_stop.clone();
+                let exited = q.metrics_exited.clone();
+                exited.send_replace(false);
                 handle.spawn(async move {
                     let mut tick = tokio::time::interval(UNFINISHED_WORK_UPDATE_PERIOD);
                     loop {
-                        tick.tick().await;
+                        tokio::select! {
+                            _ = tick.tick() => {}
+                            _ = stop.notified() => break,
+                        }
                         let Some(inner) = weak.upgrade() else { break };
                         let mut inner = inner.lock().await;
                         if inner.shutdown {
@@ -143,6 +169,8 @@ impl WorkQueue {
                             m.update_unfinished_work();
                         }
                     }
+                    // Also reached when the queue was dropped (`weak` dead).
+                    exited.send_replace(true);
                 });
             }
         }
@@ -174,10 +202,14 @@ impl WorkQueue {
                 delayed: HashMap::new(),
                 last_dequeued: HashMap::new(),
                 shutdown: false,
+                drain: false,
                 metrics,
             })),
             notify: Arc::new(Notify::new()),
             config: Arc::new(config),
+            drained: Arc::new(Notify::new()),
+            metrics_stop: Arc::new(Notify::new()),
+            metrics_exited: Arc::new(tokio::sync::watch::channel(true).0),
             fixed_interval: None,
         }
     }
@@ -278,7 +310,18 @@ impl WorkQueue {
     /// both properties, since a pool over this queue depends on them.
     pub async fn get(&self) -> Option<String> {
         loop {
-            {
+            // Register for wake-ups BEFORE taking the lock and keep the
+            // registration across the unlock: `shutdown()` uses
+            // `notify_waiters()`, which stores no permit, so a `Notified`
+            // created after the lock was released could miss it and park the
+            // worker forever. client-go gets this for free because
+            // `cond.Wait` releases the same mutex `ShutDown` holds
+            // (queue.go Get :265-285, ShutDown :307).
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let next_deadline = {
                 let mut inner = self.inner.lock().await;
                 if inner.shutdown && inner.queue.is_empty() {
                     return None;
@@ -317,30 +360,26 @@ impl WorkQueue {
                     }
                     return Some(key);
                 }
-            }
-
-            // Nothing ready — wait for notification or next delayed deadline
-            let next_deadline = {
-                let inner = self.inner.lock().await;
                 if inner.shutdown {
                     return None;
                 }
                 inner.delayed.values().copied().min()
             };
 
+            // Nothing ready — wait for notification or next delayed deadline
             match next_deadline {
                 Some(deadline) => {
                     let now = Instant::now();
                     if deadline > now {
                         tokio::select! {
-                            _ = self.notify.notified() => {}
+                            _ = &mut notified => {}
                             _ = tokio::time::sleep(deadline - now) => {}
                         }
                     }
                     // Loop back to check/promote
                 }
                 None => {
-                    self.notify.notified().await;
+                    notified.await;
                 }
             }
         }
@@ -358,6 +397,7 @@ impl WorkQueue {
             m.done(key);
         }
         inner.processing.remove(key);
+        let processing_empty = inner.processing.is_empty();
         // The dequeue time is only needed for the re-queue decision below;
         // take it out so the map does not keep one entry per key ever
         // processed (client-go `Done`, queue.go:289-305, keeps no such
@@ -377,9 +417,14 @@ impl WorkQueue {
             let now = Instant::now();
             if let Some(dequeued_at) = last_dequeued.filter(|_| self.fixed_interval.is_none()) {
                 let elapsed = now - dequeued_at;
-                if elapsed < MIN_REPROCESS_INTERVAL {
+                // The cooldown is ours, not client-go's (`Done` re-queues a dirty
+                // key at once, queue.go:289-299). Once the queue is shutting down a
+                // cooled-down key would never be handed out again (`get()` stops at
+                // an empty queue and nothing promotes `delayed`), so a re-added
+                // key would be lost and a drain could not tell: re-queue at once.
+                if elapsed < self.config.min_reprocess_interval && !inner.shutdown {
                     // Too soon — delay the re-queue
-                    let remaining = MIN_REPROCESS_INTERVAL - elapsed;
+                    let remaining = self.config.min_reprocess_interval - elapsed;
                     if let Some(m) = inner.metrics.as_mut() {
                         m.defer();
                     }
@@ -387,6 +432,9 @@ impl WorkQueue {
                     inner.delayed.insert(key.to_string(), now + remaining);
                     drop(inner);
                     self.notify.notify_one();
+                    if processing_empty {
+                        self.drained.notify_waiters();
+                    }
                     return;
                 }
             }
@@ -394,6 +442,17 @@ impl WorkQueue {
             inner.queue.push_back(key.to_string());
             drop(inner);
             self.notify.notify_one();
+            // `ShutDownWithDrain` returns once `processing` is empty
+            // (queue.go:339-341) even though this key is queued again; it
+            // does not wait for the queue.
+            if processing_empty {
+                self.drained.notify_waiters();
+            }
+        } else if processing_empty {
+            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
+            // empty (queue.go:327-342); `Done` signals it (:299-300).
+            drop(inner);
+            self.drained.notify_waiters();
         }
     }
 
@@ -441,9 +500,58 @@ impl WorkQueue {
     /// queue is drained.
     pub async fn shutdown(&self) {
         let mut inner = self.inner.lock().await;
+        // `ShutDown` (queue.go:307-319): `q.drain = false`, which also
+        // releases any `ShutDownWithDrain` still waiting.
+        inner.drain = false;
         inner.shutdown = true;
         drop(inner);
         self.notify.notify_waiters();
+        self.drained.notify_waiters();
+        self.stop_metrics_task();
+        self.wait_metrics_task().await;
+    }
+
+    /// Ask the unfinished-work loop to stop (`close(q.stopCh)`).
+    fn stop_metrics_task(&self) {
+        self.metrics_stop.notify_one();
+    }
+
+    /// `defer q.wg.Wait()`: every shutdown caller waits for the loop to exit.
+    async fn wait_metrics_task(&self) {
+        let mut rx = self.metrics_exited.subscribe();
+        let _ = rx.wait_for(|exited| *exited).await;
+    }
+
+    /// `ShuttingDown` (queue.go:344).
+    pub async fn shutting_down(&self) -> bool {
+        self.inner.lock().await.shutdown
+    }
+
+    /// `ShutDownWithDrain` (queue.go:327-342): shut down, then block until
+    /// every key a worker is processing has been `done()`, or until a later
+    /// `shutdown()` clears the drain flag (`for q.processing.Len() != 0 &&
+    /// q.drain`).
+    pub async fn shut_down_with_drain(&self) {
+        {
+            let mut inner = self.inner.lock().await;
+            inner.drain = true;
+            inner.shutdown = true;
+        }
+        self.notify.notify_waiters();
+        self.stop_metrics_task();
+        loop {
+            let drained = self.drained.notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            {
+                let inner = self.inner.lock().await;
+                if inner.processing.is_empty() || !inner.drain {
+                    break;
+                }
+            }
+            drained.await;
+        }
+        self.wait_metrics_task().await;
     }
 
     /// Returns the number of keys currently waiting in the queue.

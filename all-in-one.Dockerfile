@@ -51,7 +51,7 @@ FROM rust:1.100 AS builder
 
 # sccache wraps rustc so identical (crate, source, flags) compilations
 # hit the BuildKit cache mount below. Shares cache id `sccache-kubernetes-rs`
-# with services.Dockerfile and kubectl.Dockerfile so a build of any of
+# with services.Dockerfile so a build of any of
 # them warms the cache for the others.
 ARG SCCACHE_VERSION=v0.8.2
 # TARGETARCH (amd64 | arm64) is injected by BuildKit; map it to sccache's

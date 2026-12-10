@@ -10,8 +10,8 @@ mod upstream_flags;
 // than recompiling them as a second copy of the crate.
 use kubernetes_rs_api_server::{
     admission, audit, bootstrap, flow_control, flow_control_filter, flow_control_stats_poller,
-    max_in_flight_filter, post_start_hooks, prometheus_client, registry, request_timeout, router,
-    state, zpages,
+    lifecycle, max_in_flight_filter, post_start_hooks, prometheus_client, registry,
+    request_timeout, router, state, zpages,
 };
 
 use anyhow::{Context, Result};
@@ -93,6 +93,34 @@ struct Args {
         }
     )]
     etcd_compaction_interval: std::time::Duration,
+
+    /// `--etcd-healthcheck-timeout` (server/options/etcd.go:202): the timeout
+    /// of the `etcd` check on `/healthz` and `/livez`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_healthcheck_timeout: std::time::Duration,
+
+    /// `--etcd-readycheck-timeout` (server/options/etcd.go:205): the timeout
+    /// of the `etcd-readiness` check on `/readyz`; `0` keeps the 2s default.
+    #[arg(
+        long,
+        default_value = "2s",
+        value_parser = |s: &str| -> Result<std::time::Duration, String> {
+            let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
+            u64::try_from(ns)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| format!("negative duration {s:?} is not allowed"))
+        }
+    )]
+    etcd_readycheck_timeout: std::time::Duration,
 
     /// Log level
     #[arg(long, default_value = "info")]
@@ -231,6 +259,35 @@ struct Args {
         }
     )]
     request_timeout: std::time::Duration,
+
+    /// `--shutdown-delay-duration` (server/options/server_run_options.go:387,
+    /// default 0 from `NewConfig`, config.go:449): the time to keep serving
+    /// normally (with `/readyz` failing) after termination starts. A Go
+    /// duration in nanoseconds; negative values are rejected by
+    /// [`validate_shutdown_options`] as upstream `Validate` does.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_delay_duration: i64,
+
+    /// `--shutdown-send-retry-after` (server_run_options.go:392): keep listening
+    /// until in-flight non-long-running requests drain, rejecting new ones with
+    /// `Retry-After` and `Connection: close`.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    shutdown_send_retry_after: bool,
+
+    /// `--shutdown-watch-termination-grace-period` (server_run_options.go:397):
+    /// the maximum time to wait for active watches to drain during shutdown.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_watch_termination_grace_period: i64,
 
     /// `--max-requests-inflight` (server/config.go:443): the limit on
     /// concurrent read-only requests when APF is off (`WithMaxInFlightLimit`),
@@ -566,42 +623,61 @@ async fn install_audit_from_flags(
     Ok(buffered)
 }
 
-/// Flush the buffered audit backends when the process is told to stop.
+/// Flush the buffered audit backends once the requests in flight have drained.
 ///
-/// Upstream runs each backend with the server's stop channel and calls
-/// `Shutdown` once it closes (pkg/server/config.go `AuditBackend.Run` post-start
-/// hook, plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
-/// sent and in-flight deliveries awaited before the process exits. This
-/// server has no graceful-shutdown path, so SIGTERM/SIGINT flush the backends
-/// and then exit; a second signal exits at once.
-fn spawn_audit_shutdown(
-    buffered: Vec<std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>>,
+/// Upstream runs each backend with `drainedCh.Signaled()` (genericapiserver.go
+/// `s.AuditBackend.Run(drainedCh.Signaled())`) and calls `Shutdown` once it
+/// closes (plugin/pkg/audit/buffered/buffered.go `Run`): buffered events are
+/// sent and in-flight deliveries awaited before the process exits.
+async fn flush_audit_backends(
+    buffered: &[std::sync::Arc<kubernetes_rs_api_server::audit_webhook::BufferedBackend>],
 ) {
     if buffered.is_empty() {
         return;
     }
+    info!("Shutting down audit backends");
+    for b in buffered {
+        b.shutdown().await;
+    }
+}
+
+/// `SetupSignalContext` (apiserver/pkg/server/signal.go): the first
+/// SIGTERM/SIGINT signals `stop` (starting the graceful termination), a second
+/// one exits the process at once.
+fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        return;
+    };
     tokio::spawn(async move {
-        use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut int)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-        ) else {
-            return;
-        };
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        info!("Shutting down audit backends");
-        let flush = async {
-            for b in &buffered {
-                b.shutdown().await;
-            }
-        };
-        tokio::select! {
-            _ = flush => {}
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-        }
-        std::process::exit(0);
+        info!("Received termination signal, starting graceful shutdown");
+        stop.signal();
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        std::process::exit(1);
     });
+}
+
+/// `ServerRunOptions.Validate` for the shutdown options
+/// (server/options/server_run_options.go:220-226).
+fn validate_shutdown_options(args: &Args) -> Result<()> {
+    let mut errs = Vec::new();
+    if args.shutdown_delay_duration < 0 {
+        errs.push("--shutdown-delay-duration can not be negative value");
+    }
+    if args.shutdown_watch_termination_grace_period < 0 {
+        errs.push(
+            "shutdown-watch-termination-grace-period, if provided, can not be a negative value",
+        );
+    }
+    match errs.as_slice() {
+        [] => Ok(()),
+        [e] => anyhow::bail!("{e}"),
+        many => anyhow::bail!("[{}]", many.join(", ")),
+    }
 }
 
 /// Apply `--emulated-version`, `--min-compatibility-version` and
@@ -635,12 +711,21 @@ async fn main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    // pflag prints `Flag --x has been deprecated, <msg>` to stderr at parse time.
+    for msg in args.upstream.deprecation_notices() {
+        eprintln!("{msg}");
+    }
     args.upstream.validate()?;
+    validate_shutdown_options(&args)?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.
     if let Some(policy) = args.upstream.tls_policy().map_err(|e| anyhow::anyhow!(e))? {
         kubernetes_rs_common::tls::set_serving_tls_policy(policy);
     }
+    // `--disable-http2-serving` (serving.go:168): `h2` leaves the ALPN list.
+    kubernetes_rs_common::tls::set_disable_http2_serving(
+        args.upstream.disable_http2_serving == Some(true),
+    );
     args.bind_address =
         upstream_flags::resolve_bind_address(&args.bind_address, args.upstream.secure_port)?;
     // Upstream serves TLS whenever a serving cert/key is configured.
@@ -655,8 +740,35 @@ async fn main() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
+    args.upstream.apply_watch_cache()?;
+    // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
+    // `--tracing-config-file` stops startup.
+    if let Some(f) = args
+        .upstream
+        .tracing_config_file
+        .as_deref()
+        .filter(|f| !f.is_empty())
+    {
+        // Span export (tracing.NewProvider) is not implemented; the file is
+        // validated only.
+        kubernetes_rs_api_server::tracing_config::load_tracing_config(f)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
+    // `--authentication-token-webhook-config-file` (config.go:195).
+    args.upstream.apply_oidc_authenticator()?;
+    args.upstream
+        .apply_authentication_config(&args.service_account.service_account_issuer)?;
+    // `ToAuthenticationConfig` (authentication.go:616-620): `--api-audiences`,
+    // defaulting to the service account issuers.
+    let api_audiences = if args.service_account.api_audiences.is_empty() {
+        args.service_account.service_account_issuer.clone()
+    } else {
+        args.service_account.api_audiences.clone()
+    };
+    args.upstream
+        .apply_webhook_token_authenticator(&api_audiences)?;
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,
@@ -682,6 +794,15 @@ async fn main() -> Result<()> {
         ));
     }
 
+    // `--token-auth-file` (authenticator/config.go:134
+    // `newAuthenticatorFromTokenFile`): a bad file stops startup.
+    if let Some(path) = &args.upstream.token_auth_file {
+        let a = kubernetes_rs_middleware::tokenfile::TokenFileAuthenticator::from_csv_path(path)
+            .map_err(|e| anyhow::anyhow!("--token-auth-file: {e}"))?;
+        info!("Loaded {} static tokens from {path}", a.len());
+        kubernetes_rs_middleware::set_token_file_authenticator(std::sync::Arc::new(a));
+    }
+
     for msg in args.upstream.ignored_flags() {
         warn!("{msg}");
     }
@@ -698,6 +819,25 @@ async fn main() -> Result<()> {
         kubernetes_rs_streamproxy::kubelet_ca_roots()
             .map_err(|e| anyhow::anyhow!("--kubelet-certificate-authority: {e}"))?;
     }
+
+    // `--kubelet-client-certificate` / `--kubelet-client-key` (options.go:143-146):
+    // the kubelet client identity the proxy transport presents to the kubelet.
+    // Upstream builds the transport at startup (`NewNodeConnectionInfoGetter`)
+    // whether or not the flags are set, and fails on an unreadable or invalid
+    // CA or unreadable credential file (`transport.New` error), but not on a
+    // readable malformed pair, which fails per connection (the cert loader is
+    // deferred). So apply the flags, then run the startup half of the transport
+    // build (flags, env, default files; absent default files stay optional).
+    args.upstream
+        .apply_kubelet_client_paths()
+        .map_err(|e| anyhow::anyhow!("--kubelet-client-certificate/--kubelet-client-key: {e}"))?;
+    kubernetes_rs_streamproxy::check_kubelet_transport_startup()
+        .map_err(|e| anyhow::anyhow!("kubelet TLS configuration: {e}"))?;
+
+    // `--max-connection-bytes-per-sec` -> `capabilities.Initialize`
+    // (pkg/capabilities/capabilities.go:33), read by the throttled upgrade-aware
+    // proxy (pod exec/attach/portforward).
+    kubernetes_rs_streamproxy::set_max_bytes_per_sec(args.upstream.max_connection_bytes_per_sec);
 
     kubernetes_rs_api_server::handlers::node_conn::set_preferred_address_types(
         args.upstream.kubelet_preferred_address_types.clone(),
@@ -761,7 +901,6 @@ async fn main() -> Result<()> {
     }
 
     let audit_buffered = install_audit_from_flags(&args).await?;
-    spawn_audit_shutdown(audit_buffered);
 
     info!(
         "Starting kubernetes-rs API Server {}",
@@ -773,6 +912,14 @@ async fn main() -> Result<()> {
         #[cfg(feature = "sqlite")]
         "sqlite" => {
             info!("Using SQLite storage backend at: {}", args.data_dir);
+            if args.upstream.etcd_cafile.is_some()
+                || args.upstream.etcd_certfile.is_some()
+                || args.upstream.etcd_keyfile.is_some()
+            {
+                warn!(
+                    "--etcd-cafile/--etcd-certfile/--etcd-keyfile are ignored with --storage-backend=sqlite"
+                );
+            }
             StorageConfig::Sqlite {
                 path: args.data_dir.clone(),
             }
@@ -784,17 +931,42 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .collect();
             info!("Connecting to etcd: {:?}", etcd_endpoints);
+            // `--etcd-cafile` / `--etcd-certfile` / `--etcd-keyfile`
+            // (etcd.go:177-183): load and validate the client TLS config once
+            // at startup; a failure stops the server here, before serving.
+            let etcd_tls = args.upstream.etcd_tls()?;
             StorageConfig::Etcd {
                 endpoints: etcd_endpoints,
+                tls: etcd_tls,
             }
         }
     };
+    // `--etcd-servers-overrides` is validated like `EtcdOptions.Validate`
+    // (etcd.go:111); routing a resource to its own etcd is not implemented.
+    if !args.upstream.etcd_servers_overrides()?.is_empty() {
+        warn!("--etcd-servers-overrides is validated but not applied: all resources use --etcd-servers");
+    }
+    // `--encryption-provider-config` (LoadEncryptionConfig,
+    // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    let transformers = match &args.upstream.encryption_provider_config {
+        Some(path) => {
+            let set = kubernetes_rs_api_server::encryption_config::load_encryption_config(path)
+                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+            info!("Encryption at rest configured from {path}");
+            Some(kubernetes_rs_storage::transform::TransformerHandle::new(
+                Arc::new(set),
+            ))
+        }
+        None => None,
+    };
     let storage = Arc::new(
-        StorageBackend::new_with_etcd_compaction_interval(
+        StorageBackend::new_with_options(
             storage_config,
             args.etcd_compaction_interval,
+            transformers,
         )
-        .await?,
+        .await?
+        .with_etcd_key_prefix(&args.upstream.etcd_prefix),
     );
 
     // Initialize TokenManager — prefer RSA keys for RS256 (K8s OIDC compatible),
@@ -939,6 +1111,8 @@ async fn main() -> Result<()> {
         storage.clone(),
         args.enable_priority_and_fairness,
     );
+    let mut apf_debug: Option<Arc<dyn kubernetes_rs_api_server::flow_control_debug::ApfDebug>> =
+        None;
     if args.enable_priority_and_fairness {
         let engine = Arc::new(flow_control::FlowControlEngine::with_limits(
             storage.clone(),
@@ -949,6 +1123,7 @@ async fn main() -> Result<()> {
             .initialize()
             .await
             .map_err(|e| anyhow::anyhow!("initializing API Priority and Fairness: {e}"))?;
+        apf_debug = Some(engine.clone());
         let apf = Arc::new(flow_control_filter::ApfFilter::new(
             engine.clone(),
             flow_control_filter::DEFAULT_REQUEST_TIMEOUT / 4,
@@ -1005,6 +1180,7 @@ async fn main() -> Result<()> {
 
     let state = Arc::new(
         ApiServerState::new(storage, token_manager, authorizer, metrics, args.skip_auth)
+            .with_apf_debug(apf_debug)
             .with_mutating_admission_policy(mutating_admission_policy)
             .with_service_cluster_ip_ranges(&service_ranges)
             .with_ca_cert(ca_cert_pem)
@@ -1014,8 +1190,13 @@ async fn main() -> Result<()> {
                 size: args.service_node_port_range.size,
             })
             .with_event_ttl(args.event_ttl)
+            .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
+            .with_profiling_enabled(args.upstream.profiling_enabled())
+            .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
             .with_prometheus_client(prometheus_client)
-            .with_anonymous_enabled(args.upstream.anonymous_enabled()),
+            .with_anonymous_enabled(args.upstream.anonymous_enabled())
+            .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
+            .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their
@@ -1025,7 +1206,83 @@ async fn main() -> Result<()> {
 
     // Build router
     let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
+    // `Config.ShutdownSendRetryAfter` / `ShutdownWatchTerminationGracePeriod`
+    // gate the retry-after / watch-termination filters in
+    // `DefaultBuildHandlerChain` (config.go:1072-1082); set before the chain
+    // is built.
+    lifecycle::configure(
+        args.shutdown_send_retry_after,
+        std::time::Duration::from_nanos(args.shutdown_watch_termination_grace_period.max(0) as u64),
+    );
     let app = router::build_router(state, console_path.as_deref());
+    // server/config.go:1075:
+    //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
+    // mounts WithProbabilisticGoaway. The filter marks the response; the
+    // connection is closed by `accept_loop`'s per-connection GOAWAY
+    // (`CloseOnResponse`), so the TLS listener below is served by it then.
+    let goaway_chance = args
+        .upstream
+        .goaway_chance
+        .filter(|c| *c > 0.0 && args.tls && args.upstream.disable_http2_serving != Some(true));
+    let app = match goaway_chance {
+        Some(chance) => {
+            kubernetes_rs_middleware::secure_serving::filters::with_probabilistic_goaway(
+                app, chance,
+            )
+        }
+        None => app,
+    };
+
+    // `--debug-socket-path`: serve the unprotected /debug/pprof and /debug/flags
+    // routes on an unauthenticated unix socket (installAPI, config.go:1111-1116;
+    // genericapiserver.go:534-537). Errors are logged and the socket simply stops
+    // serving -- the main server keeps running, as upstream does.
+    if let Some(socket_path) = args.upstream.debug_socket_path.clone() {
+        let app = kubernetes_rs_api_server::debug_socket::build_debug_socket_router(matches!(
+            args.upstream.contention_profiling,
+            Some(true)
+        ));
+        tokio::spawn(async move {
+            if let Err(e) =
+                kubernetes_rs_api_server::debug_socket::run_debug_socket(&socket_path, app).await
+            {
+                warn!("debug socket: {e:#}");
+            }
+        });
+    }
+
+    // `RunWithContext`'s [graceful-termination] sequence
+    // (server/genericapiserver.go:525-700), started on SIGTERM/SIGINT.
+    let shutdown_cfg = kubernetes_rs_api_server::lifecycle::ShutdownConfig::from_flags(
+        args.shutdown_delay_duration,
+        args.shutdown_send_retry_after,
+        args.shutdown_watch_termination_grace_period,
+        args.request_timeout,
+    );
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
+    let listener_stopped =
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
+    let lifecycle = kubernetes_rs_api_server::lifecycle::lifecycle();
+    let (stop_http_server, termination) =
+        lifecycle.graceful_termination(&shutdown_cfg, stop.clone(), listener_stopped.clone());
+    let drained = lifecycle.signals.in_flight_requests_drained.clone();
+    let termination = tokio::spawn(async move {
+        termination.await;
+        drained.signaled().await;
+        flush_audit_backends(&audit_buffered).await;
+    });
+    spawn_stop_signal_handler(stop);
+    let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
+    // `stopHTTPServerCtx`: the HTTP server stops listening (and drains
+    // connections for `shutdownTimeout`) when this signal fires.
+    let server_handle = axum_server::Handle::new();
+    {
+        let (handle, stop_http) = (server_handle.clone(), stop_http_server.clone());
+        tokio::spawn(async move {
+            stop_http.signaled().await;
+            handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+        });
+    }
 
     // Start server (with or without TLS)
     if args.tls {
@@ -1072,44 +1329,58 @@ async fn main() -> Result<()> {
         info!("HTTPS server listening on {}", args.bind_address);
         let addr = args.bind_address.parse()?;
 
-        // Configure HTTP/2 settings to match K8s API server.
-        // K8s sets these in secure_serving.go:175-199:
-        //   MaxConcurrentStreams = 100
-        //   MaxUploadBufferPerStream = 256KB
-        //   IdleTimeout = 90s
-        //
-        // Hyper defaults (64KB window, 200 streams) cause watch stream
-        // stalls with many concurrent watches — the flow control windows
-        // fill up and events can't be delivered, causing client-go's
-        // "Watch failed: context canceled" errors.
-        //
+        // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
         // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
-        // serving-only) in sync — the Server type differs by acceptor, so the
-        // tuning can't be hoisted into a plain fn without naming both types.
+        // serving-only) in sync.
         macro_rules! apply_http2_tuning {
             ($server:expr) => {{
-                let builder = $server.http_builder();
-                // Set timer first — required for HTTP/2 keepalive to function
-                builder
-                    .http2()
-                    .timer(hyper_util::rt::TokioTimer::new())
-                    .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
-                    .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
-                    .max_concurrent_streams(1000) // High limit — watch timeout (2min) handles stream recycling
-                    // HTTP/2 PING keepalive: send PING frames to keep connections alive.
-                    // Without this, network intermediaries (Podman Machine virtio-net,
-                    // Docker Desktop proxy) may close idle TCP connections, killing
-                    // watch streams with "context canceled".
-                    // K8s Go server uses net.KeepAlive = 3 minutes on the TCP listener.
-                    .keep_alive_interval(std::time::Duration::from_secs(30))
-                    .keep_alive_timeout(std::time::Duration::from_secs(20));
+                tune_http2($server.http_builder());
             }};
         }
 
-        if let Some((acceptor, _ca_reload)) = mtls {
+        if goaway_chance.is_some() {
+            // Per-connection GOAWAY needs the hyper connection, which
+            // `axum_server` does not expose: serve with the shared accept loop
+            // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
+            let acceptor = match mtls {
+                Some((acceptor, ca_reload)) => {
+                    // The CA/cert reload tasks must outlive the server.
+                    std::mem::forget(ca_reload);
+                    acceptor
+                }
+                None => kubernetes_rs_api_server::peer_cert_acceptor::PeerCertAcceptor::new(
+                    plain_config.expect("set when no client CA"),
+                ),
+            };
+            let mut builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            tune_http2(&mut builder);
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            // `stopHTTPServerCtx` -> `server.Shutdown(ctx)` with
+            // `shutdownTimeout` (secure_serving.go:233-243): stop accepting,
+            // GOAWAY and drain connections, drop what is left after the timeout.
+            let serve_handle = kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new();
+            {
+                let (handle, stop_http) = (serve_handle.clone(), stop_http_server.clone());
+                tokio::spawn(async move {
+                    stop_http.signaled().await;
+                    handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+                });
+            }
+            // Falls through to the shared epilogue below.
+            kubernetes_rs_middleware::secure_serving::serve::accept_loop(
+                listener,
+                app,
+                acceptor,
+                builder,
+                serve_handle,
+            )
+            .await?;
+        } else if let Some((acceptor, _ca_reload)) = mtls {
             let mut server = axum_server::bind(addr).acceptor(acceptor);
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         } else {
@@ -1117,23 +1388,111 @@ async fn main() -> Result<()> {
                 axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
             apply_http2_tuning!(server);
             server
+                .handle(server_handle.clone())
                 .serve(kubernetes_rs_api_server::serve_service(app))
                 .await?;
         }
     } else {
         info!("TLS disabled - starting HTTP server (not recommended for production)");
         info!("API Server listening on {}", args.bind_address);
-        let listener = tokio::net::TcpListener::bind(&args.bind_address).await?;
-        axum::serve(listener, kubernetes_rs_api_server::serve_service(app)).await?;
+        // Served by `axum_server` so the shared handle enforces the
+        // `shutdownTimeout` (secure_serving.go:233-243): `axum::serve`'s
+        // graceful shutdown waits for every connection without a bound.
+        // `TcpListener::bind` accepted a `host:port` name (`localhost:6443`):
+        // keep that by resolving it first, as `axum_server::bind` wants an address.
+        let addr = tokio::net::lookup_host(&args.bind_address)
+            .await?
+            .next()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--bind-address {} resolved to no address",
+                    args.bind_address
+                )
+            })?;
+        axum_server::bind(addr)
+            .handle(server_handle.clone())
+            .serve(kubernetes_rs_api_server::serve_service(app))
+            .await?;
     }
 
+    // The listener is closed and its connections drained: signal
+    // `HTTPServerStoppedListening` and wait for the audit backends to flush.
+    listener_stopped.signal();
+    let _ = termination.await;
     Ok(())
+}
+
+/// HTTP/2 settings matching K8s secure_serving.go:175-199: MaxConcurrentStreams
+/// 100 / MaxUploadBufferPerStream 256KB / IdleTimeout 90s upstream.
+///
+/// Hyper defaults (64KB window, 200 streams) cause watch stream stalls with many
+/// concurrent watches: the flow control windows fill up and events can't be
+/// delivered, causing client-go's "Watch failed: context canceled" errors.
+fn tune_http2(
+    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+) {
+    // Set timer first: required for HTTP/2 keepalive to function.
+    builder
+        .http2()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
+        .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
+        .max_concurrent_streams(1000) // watch timeout (2min) handles stream recycling
+        // HTTP/2 PING keepalive: network intermediaries (Podman Machine
+        // virtio-net, Docker Desktop proxy) may close idle TCP connections,
+        // killing watch streams with "context canceled". K8s Go server uses
+        // net.KeepAlive = 3 minutes on the TCP listener.
+        .keep_alive_interval(std::time::Duration::from_secs(30))
+        .keep_alive_timeout(std::time::Duration::from_secs(20));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kubernetes_rs_common::feature_gates::{self, Feature};
+
+    /// Shutdown flags (server_run_options.go:387-399): defaults, parsing and
+    /// `Validate`.
+    #[test]
+    fn shutdown_flags() {
+        let a = |extra: &[&str]| {
+            let mut v = vec!["api-server"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v).unwrap()
+        };
+        let d = a(&[]);
+        assert_eq!(d.shutdown_delay_duration, 0);
+        assert!(!d.shutdown_send_retry_after);
+        assert_eq!(d.shutdown_watch_termination_grace_period, 0);
+        assert!(validate_shutdown_options(&d).is_ok());
+        let s = a(&[
+            "--shutdown-delay-duration=70s",
+            "--shutdown-send-retry-after",
+            "--shutdown-watch-termination-grace-period=1m",
+        ]);
+        assert_eq!(s.shutdown_delay_duration, 70_000_000_000);
+        assert!(s.shutdown_send_retry_after);
+        assert_eq!(s.shutdown_watch_termination_grace_period, 60_000_000_000);
+        assert!(!a(&["--shutdown-send-retry-after=false"]).shutdown_send_retry_after);
+        assert!(a(&["--shutdown-send-retry-after=true"]).shutdown_send_retry_after);
+        // pflag gives a bool NoOptDefVal "true", so `--flag false` leaves
+        // `false` as a positional; the separated form must be rejected.
+        assert!(
+            Args::try_parse_from(["api-server", "--shutdown-send-retry-after", "false"]).is_err()
+        );
+        let e = validate_shutdown_options(&a(&["--shutdown-delay-duration=-1s"])).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--shutdown-delay-duration can not be negative value"
+        );
+        let e = validate_shutdown_options(&a(&[
+            "--shutdown-delay-duration=-1s",
+            "--shutdown-watch-termination-grace-period=-2s",
+        ]))
+        .unwrap_err();
+        assert!(e.to_string().starts_with("[--shutdown-delay-duration"));
+        assert!(Args::try_parse_from(["api-server", "--shutdown-delay-duration=abc"]).is_err());
+    }
 
     /// `--etcd-compaction-interval` (server/options/etcd.go:193): default
     /// `DefaultCompactInterval` (5m), a Go duration, `0` disables.
@@ -1155,6 +1514,33 @@ mod tests {
         );
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=-1s"]).is_err());
         assert!(Args::try_parse_from(["api-server", "--etcd-compaction-interval=abc"]).is_err());
+    }
+
+    /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
+    /// (server/options/etcd.go:202-206): Go durations defaulting to 2s.
+    #[test]
+    fn etcd_check_timeout_flags() {
+        let parse = |extra: &[&str]| {
+            let mut a = vec!["api-server"];
+            a.extend_from_slice(extra);
+            Args::try_parse_from(a).unwrap()
+        };
+        let a = parse(&[]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(2));
+        let a = parse(&[
+            "--etcd-healthcheck-timeout=500ms",
+            "--etcd-readycheck-timeout=5s",
+        ]);
+        assert_eq!(
+            a.etcd_healthcheck_timeout,
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(a.etcd_readycheck_timeout, std::time::Duration::from_secs(5));
+        assert!(Args::try_parse_from(["api-server", "--etcd-readycheck-timeout=-1s"]).is_err());
     }
 
     /// `--feature-gates` must parse and be applicable (upstream

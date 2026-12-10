@@ -391,7 +391,7 @@ pub async fn create_binding(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation};
+    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
     use kubernetes_rs_common::admission::Operation;
 
     info!("Creating binding for pod {}/{}", namespace, name);
@@ -451,6 +451,11 @@ pub async fn create_binding(
         user: &auth_ctx.user,
         dry_run,
         forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
     let binding = admission.admit(Operation::Create, binding, None).await?;
     let validation = CreateValidation {
@@ -476,7 +481,7 @@ pub async fn create_eviction(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation};
+    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
     use kubernetes_rs_common::admission::Operation;
     use kubernetes_rs_common::resources::Eviction;
     use kubernetes_rs_common::Error;
@@ -556,6 +561,11 @@ pub async fn create_eviction(
         user: &auth_ctx.user,
         dry_run,
         forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
     // Mutating admission, then the storage's create with validating
     // admission as its callback (create.go:202-209).
@@ -704,7 +714,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pods, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pods,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset
@@ -846,7 +860,11 @@ pub async fn list_all_pods(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pods, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pods,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service, ServiceType};
+use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
 use kubernetes_rs_storage::Storage;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -12,6 +12,63 @@ use crate::conntrack::{
 };
 use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
+
+/// The `ip_family` label of the (IPv4-only) proxier.
+const IP_FAMILY_LABEL: &str = "IPv4";
+
+/// The deferred latency observations of `syncProxyRules`
+/// (iptables/proxier.go:752-758), always as a full sync.
+fn observe_sync_latency(start: std::time::Instant) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    let secs = start.elapsed().as_secs_f64();
+    m.sync_proxy_rules_latency
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .observe(secs);
+    m.sync_full_proxy_rules_latency
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .observe(secs);
+}
+
+/// `IPTablesRestoreFailuresTotal` (proxier.go:1505) and the deferred latency
+/// observation of the failed sync.
+fn record_restore_failure(start: std::time::Instant) {
+    crate::serve_metrics::kube_proxy_metrics()
+        .iptables_restore_failures_total
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .inc();
+    observe_sync_latency(start);
+}
+
+/// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473).
+/// Upstream counts the rule lines written to each table's buffer; every sync
+/// here writes all of them, so both gauges carry the same value.
+fn record_rule_counts(nat: &str, filter: &str) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    for (table, text) in [("filter", filter), ("nat", nat)] {
+        let rules = text.lines().filter(|l| l.starts_with("-A ")).count() as f64;
+        m.iptables_rules_total
+            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .set(rules);
+        m.iptables_rules_last_sync
+            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .set(rules);
+    }
+}
+
+/// proxier.go:1519-1524.
+fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    m.sync_proxy_rules_no_local_endpoints_total
+        .with_label_values(&["internal", IP_FAMILY_LABEL])
+        .set(no_local.internal as f64);
+    m.sync_proxy_rules_no_local_endpoints_total
+        .with_label_values(&["external", IP_FAMILY_LABEL])
+        .set(no_local.external as f64);
+    crate::serve_metrics::set_to_current_time(
+        &m.sync_proxy_rules_last_timestamp
+            .with_label_values(&[IP_FAMILY_LABEL]),
+    );
+}
 
 /// KubeProxy manages service networking through iptables rules.
 ///
@@ -28,6 +85,9 @@ pub struct KubeProxy<S: Storage> {
     /// K8s uses iptables-restore for atomic updates; we approximate by skipping
     /// sync when state hasn't changed, eliminating the flush gap.
     last_sync_hash: u64,
+    /// `forceSyncProxyRules`: set by the iptables canary monitor after a flush
+    /// so the next sync rewrites everything even when state is unchanged.
+    force_sync: Arc<std::sync::atomic::AtomicBool>,
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
     /// the diagnostics listeners are set up.
     service_health_server: Option<Arc<dyn ServiceHealthServer>>,
@@ -80,6 +140,7 @@ impl<S: Storage> KubeProxy<S> {
             iptables,
             node_name,
             last_sync_hash: 0,
+            force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
             last_udp_endpoints: None,
@@ -89,6 +150,12 @@ impl<S: Storage> KubeProxy<S> {
     /// Install the local-traffic detector for this proxier's (IPv4) family.
     pub fn with_local_detector(mut self, detector: crate::localdetector::DetectLocal) -> Self {
         self.iptables.set_local_detector(detector);
+        self
+    }
+
+    /// `--iptables-masquerade-bit` for this proxier.
+    pub fn with_masquerade_bit(mut self, bit: u32) -> Self {
+        self.iptables.set_masquerade_bit(bit);
         self
     }
 
@@ -139,6 +206,11 @@ impl<S: Storage> KubeProxy<S> {
         }
     }
 
+    /// Flag the canary monitor sets to force a full rewrite on the next sync.
+    pub fn force_sync_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.force_sync)
+    }
+
     /// Install the healthCheckNodePort server (`NewServiceHealthServer`,
     /// iptables/proxier.go:267).
     pub fn set_service_health_server(&mut self, server: Arc<dyn ServiceHealthServer>) {
@@ -186,6 +258,8 @@ impl<S: Storage> KubeProxy<S> {
     /// Sync all services and their endpoints
     pub async fn sync(&mut self) -> Result<()> {
         info!("Starting kube-proxy sync");
+        // `start := time.Now()` (iptables/proxier.go:735).
+        let sync_start = std::time::Instant::now();
 
         // Get all services
         let services: Vec<Service> = self
@@ -331,48 +405,63 @@ impl<S: Storage> KubeProxy<S> {
             current_hash ^= h.finish();
         }
 
-        for svc in &services {
+        // Everything the renderer reads: the Service port map (ClusterIP,
+        // ports, affinity, external IPs, LB VIPs and source ranges, traffic
+        // policies, health check port) and the endpoint map (readiness,
+        // locality), both deterministic BTreeMaps.
+        let svc_port_map =
+            crate::service_map::service_port_map_from_services(&services, IpFamily::V4);
+        let ep_map = crate::endpointslice_cache::endpoints_map_from_slices(
+            &self.node_name,
+            "IPv4",
+            &all_endpointslices,
+        );
+        let mut maps_hash = std::collections::hash_map::DefaultHasher::new();
+        format!("{svc_port_map:?}").hash(&mut maps_hash);
+        format!("{ep_map:?}").hash(&mut maps_hash);
+        current_hash ^= maps_hash.finish();
+        let node = self
+            .storage
+            .get::<kubernetes_rs_common::resources::Node>(&format!(
+                "/registry/nodes/{}",
+                self.node_name
+            ))
+            .await
+            .ok();
+        let topology_labels: BTreeMap<String, String> = node
+            .as_ref()
+            .and_then(|n| n.metadata.labels.clone())
+            .map(|l| l.into_iter().collect())
+            .unwrap_or_default();
+        let node_ip = node
+            .as_ref()
+            .and_then(crate::node_net::internal_ip_for)
+            .and_then(crate::service_map::parse_ip_sloppy)
+            .filter(|ip| ip.is_ipv4());
+        self.iptables.set_node_ip(node_ip);
+        {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            svc.spec.cluster_ip.hash(&mut h);
-            svc.spec.session_affinity.hash(&mut h);
-            // Include session affinity timeout in hash so config changes trigger resync
-            svc.spec
-                .session_affinity_config
-                .as_ref()
-                .and_then(|c| c.client_ip.as_ref())
-                .and_then(|c| c.timeout_seconds)
-                .hash(&mut h);
-            for port in &svc.spec.ports {
-                port.port.hash(&mut h);
-                port.name.hash(&mut h);
-                port.protocol.hash(&mut h);
-                port.node_port.hash(&mut h);
-            }
-            // XOR makes it order-independent
-            current_hash ^= h.finish();
-        }
-        for (key, entries) in &endpointslice_map {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            key.hash(&mut h);
-            entries.len().hash(&mut h);
-            // XOR individual entry hashes for order-independence within entries
-            let mut entries_hash: u64 = 0;
-            for (ip, name, port) in entries {
-                let mut eh = std::collections::hash_map::DefaultHasher::new();
-                ip.hash(&mut eh);
-                name.hash(&mut eh);
-                port.hash(&mut eh);
-                entries_hash ^= eh.finish();
-            }
-            entries_hash.hash(&mut h);
+            topology_labels.hash(&mut h);
+            node_ip.hash(&mut h);
             current_hash ^= h.finish();
         }
 
+        // iptables/proxier.go forceSyncProxyRules: after an iptables flush the
+        // unchanged-state shortcut must not skip the rewrite.
+        if self
+            .force_sync
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.last_sync_hash = 0;
+        }
         if current_hash == self.last_sync_hash {
             debug!("Kube-proxy: state unchanged, skipping sync");
             // The previous sync succeeded; upstream re-reports health state
             // on every sync (iptables/proxier.go:1527-1535).
             self.sync_service_health(&services, &all_endpointslices);
+            // The latency observation is deferred in upstream (:752-758), so
+            // it covers every exit of syncProxyRules, this one included.
+            observe_sync_latency(sync_start);
             return Ok(());
         }
 
@@ -387,43 +476,36 @@ impl<S: Storage> KubeProxy<S> {
             services.len(),
             endpointslice_map.len()
         );
-        let nat_rules = self
-            .iptables
-            .build_nat_rules(&services, &endpointslice_map, &all_pods, &self.node_name)
-            .await;
+        let (nat_rules, filter_rules, no_local_endpoints) =
+            self.iptables.build_proxier_rules_with_stats(
+                &svc_port_map,
+                &ep_map,
+                &topology_labels,
+                &all_pods,
+                &self.node_name,
+            );
         info!("Kube-proxy built {} bytes of NAT rules", nat_rules.len());
+        record_rule_counts(&nat_rules, &filter_rules);
 
-        // Apply atomically via iptables-restore --noflush
-        if let Err(e) = self.iptables.apply_nat_rules_atomic(&nat_rules) {
+        // Apply both tables in ONE iptables-restore --noflush, filter first
+        // (RestoreAll, proxier.go:1478-1505), so a failure cannot leave the nat
+        // `KUBE-FW-*` chains applied without their filter DROP rules.
+        if let Err(e) = self
+            .iptables
+            .apply_all_rules_atomic(&nat_rules, &filter_rules)
+        {
+            // No flush+rebuild fallback: upstream just logs and retries on the
+            // next sync (proxier.go:1495-1506). The legacy per-service rebuild
+            // flushes every chain and does not render the KUBE-FW-* /
+            // KUBE-PROXY-FIREWALL policy, so falling back would drop
+            // loadBalancerSourceRanges enforcement for the whole gap.
             error!(
-                "Failed atomic iptables-restore, falling back to flush+rebuild: {}",
+                "Failed iptables-restore of the filter and nat tables: {}",
                 e
             );
-            // Fallback: flush and rebuild (has gap but better than nothing)
-            self.iptables.flush_rules()?;
-            for service in &services {
-                if let Err(e) = self
-                    .sync_service(service, &endpoints_map, &endpointslice_map)
-                    .await
-                {
-                    let namespace = service.metadata.namespace.as_deref().unwrap_or("unknown");
-                    let name = &service.metadata.name;
-                    error!("Failed to sync service {}/{}: {}", namespace, name, e);
-                }
-            }
-            // A best-effort fallback is not a successful atomic restore.
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
-            return Err(e);
-        }
-
-        // The filter-table REJECT rules for services without endpoints
-        // (proxier.go:1056-1160), restored right after the nat table.
-        let filter_rules = self
-            .iptables
-            .build_filter_rules(&services, &endpointslice_map);
-        if let Err(e) = self.iptables.apply_filter_rules_atomic(&filter_rules) {
-            error!("Failed filter-table iptables-restore: {}", e);
+            record_restore_failure(sync_start);
             return Err(e);
         }
 
@@ -432,6 +514,10 @@ impl<S: Storage> KubeProxy<S> {
         // state, so a failed retry cannot masquerade as a successful no-op.
         self.last_sync_hash = current_hash;
 
+        // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
+        // last-sync timestamp are only updated after a successful restore.
+        record_sync_success(no_local_endpoints);
+
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
         self.sync_service_health(&services, &all_endpointslices);
 
@@ -439,200 +525,12 @@ impl<S: Storage> KubeProxy<S> {
         self.reconcile_conntrack(&services, &all_endpointslices)
             .await;
 
+        // The deferred `SyncProxyRulesLatency` observation (:753-758); every
+        // sync here is a full one.
+        observe_sync_latency(sync_start);
+
         debug!("Kube-proxy sync completed");
         Ok(())
-    }
-
-    /// Sync a single service
-    #[allow(clippy::type_complexity)]
-    async fn sync_service(
-        &mut self,
-        service: &Service,
-        endpoints_map: &HashMap<String, Endpoints>,
-        endpointslice_map: &HashMap<String, Vec<(String, Option<String>, u16)>>,
-    ) -> Result<()> {
-        let namespace = service
-            .metadata
-            .namespace
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Service has no namespace"))?;
-        let name = &service.metadata.name;
-
-        debug!("Syncing service {}/{}", namespace, name);
-
-        // Get service type
-        let service_type = service
-            .spec
-            .service_type
-            .as_ref()
-            .cloned()
-            .unwrap_or(ServiceType::ClusterIP);
-
-        // Skip ExternalName services (they don't need iptables rules)
-        if service_type == ServiceType::ExternalName {
-            debug!("Skipping ExternalName service {}/{}", namespace, name);
-            return Ok(());
-        }
-
-        // Get ClusterIP (required for ClusterIP/NodePort/LoadBalancer services)
-        let cluster_ip = service.spec.cluster_ip.as_ref();
-        debug!(
-            "Service {}/{} - clusterIP field value: {:?}",
-            namespace, name, cluster_ip
-        );
-        debug!(
-            "Service {}/{} - full spec: {:?}",
-            namespace, name, service.spec
-        );
-        let has_valid_cluster_ip = cluster_ip
-            .map(|ip| {
-                !ip.is_empty() && ip.as_str() != "None" && ip.as_str() != "null" && ip.contains('.')
-            })
-            .unwrap_or(false);
-        if !has_valid_cluster_ip {
-            debug!(
-                "Service {}/{} has no valid ClusterIP ({:?}), skipping iptables rules",
-                namespace, name, cluster_ip
-            );
-            return Ok(());
-        }
-
-        // Get endpoints for this service (try old-style Endpoints first, then EndpointSlices)
-        let endpoint_key = format!("{}/{}", namespace, name);
-        let endpoints = endpoints_map.get(&endpoint_key);
-
-        // Extract endpoint addresses from old-style Endpoints
-        let endpoint_addresses = self.extract_endpoint_addresses(endpoints);
-
-        // Get EndpointSlice data (with port info)
-        let endpointslice_entries = endpointslice_map.get(&endpoint_key);
-
-        let use_endpointslices = endpoint_addresses.is_empty() && endpointslice_entries.is_some();
-
-        if endpoint_addresses.is_empty()
-            && endpointslice_entries.map(|e| e.is_empty()).unwrap_or(true)
-        {
-            debug!(
-                "Service {}/{} (ClusterIP={}) has no ready endpoints, rules will have 0 backends",
-                namespace,
-                name,
-                cluster_ip.unwrap_or(&String::new())
-            );
-        }
-
-        // Check session affinity
-        let use_session_affinity = service.spec.session_affinity.as_deref() == Some("ClientIP");
-
-        // Get session affinity timeout (default 10800 seconds = 3 hours, per K8s spec)
-        let affinity_timeout = service
-            .spec
-            .session_affinity_config
-            .as_ref()
-            .and_then(|c| c.client_ip.as_ref())
-            .and_then(|c| c.timeout_seconds)
-            .unwrap_or(10800);
-
-        // Process each service port
-        for service_port in &service.spec.ports {
-            let protocol = service_port.protocol.as_str();
-            let target_port = match &service_port.target_port {
-                Some(kubernetes_rs_common::resources::IntOrString::Int(p)) => *p as u16,
-                Some(kubernetes_rs_common::resources::IntOrString::String(s)) => {
-                    s.parse::<u16>().unwrap_or(service_port.port)
-                }
-                None => service_port.port,
-            };
-
-            // Build list of endpoints with the correct port
-            let endpoints_with_port: Vec<(String, u16)> = if use_endpointslices {
-                // Use EndpointSlice port information: match by port name or port number
-                let entries = endpointslice_entries.unwrap();
-                let svc_port_name = service_port.name.as_deref().unwrap_or("");
-                entries
-                    .iter()
-                    .filter(|(_, es_port_name, es_port_num)| {
-                        // Match EndpointSlice port to service port:
-                        // 1. By port name if both have names
-                        // 2. By port number if no name match
-                        // 3. If EndpointSlice port is 0, it means no port info - use target_port
-                        if *es_port_num == 0 {
-                            return true; // No port info, include all
-                        }
-                        if let Some(ref es_name) = es_port_name {
-                            if !es_name.is_empty() && !svc_port_name.is_empty() {
-                                return es_name == svc_port_name;
-                            }
-                        }
-                        // If no name matching possible, match by port number against target port
-                        *es_port_num == target_port
-                    })
-                    .map(|(ip, _, es_port_num)| {
-                        let port = if *es_port_num == 0 {
-                            target_port
-                        } else {
-                            *es_port_num
-                        };
-                        (ip.clone(), port)
-                    })
-                    .collect()
-            } else {
-                // Use old-style Endpoints - just pair IPs with target_port
-                endpoint_addresses
-                    .iter()
-                    .map(|ip| (ip.clone(), target_port))
-                    .collect()
-            };
-
-            // Add ClusterIP rules (for ClusterIP, NodePort, and LoadBalancer)
-            if let Some(cluster_ip_str) = cluster_ip {
-                self.iptables.add_clusterip_rules(
-                    cluster_ip_str,
-                    service_port.port,
-                    &endpoints_with_port,
-                    protocol,
-                    use_session_affinity,
-                    affinity_timeout,
-                )?;
-            }
-
-            // Add NodePort rules (for NodePort and LoadBalancer)
-            if matches!(
-                service_type,
-                ServiceType::NodePort | ServiceType::LoadBalancer
-            ) {
-                if let Some(node_port) = service_port.node_port {
-                    self.iptables.add_nodeport_rules(
-                        node_port,
-                        &endpoints_with_port,
-                        protocol,
-                        use_session_affinity,
-                        affinity_timeout,
-                    )?;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Extract ready endpoint IP addresses from Endpoints resource
-    fn extract_endpoint_addresses(&self, endpoints: Option<&Endpoints>) -> Vec<String> {
-        let endpoints = match endpoints {
-            Some(ep) => ep,
-            None => return vec![],
-        };
-
-        let mut addresses = Vec::new();
-
-        for subset in &endpoints.subsets {
-            if let Some(ready_addresses) = &subset.addresses {
-                for addr in ready_addresses {
-                    addresses.push(addr.ip.clone());
-                }
-            }
-        }
-
-        addresses
     }
 }
 
@@ -644,6 +542,7 @@ impl<S: Storage> Drop for KubeProxy<S> {
 
 #[cfg(test)]
 mod tests {
+    use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};
     use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
     use kubernetes_rs_common::resources::{Endpoint, EndpointConditions, EndpointSlice};
     use kubernetes_rs_common::types::ObjectMeta;
@@ -782,6 +681,62 @@ mod tests {
         let ips: Vec<&str> = entries.iter().map(|(ip, _, _)| ip.as_str()).collect();
         assert!(ips.contains(&"10.0.0.1"));
         assert!(ips.contains(&"10.0.0.2"));
+    }
+
+    /// The recording hooks of `syncProxyRules` land in the kube-proxy
+    /// collectors (pkg/proxy/metrics/metrics.go).
+    #[test]
+    fn sync_metrics_are_recorded() {
+        let m = crate::serve_metrics::kube_proxy_metrics();
+        record_rule_counts(
+            "*nat\n:A - [0:0]\n-A A -j B\n-A A -j C\nCOMMIT\n",
+            "*filter\n-A X -j DROP\nCOMMIT\n",
+        );
+        assert_eq!(
+            m.iptables_rules_total
+                .with_label_values(&["nat", IP_FAMILY_LABEL])
+                .get(),
+            2.0
+        );
+        assert_eq!(
+            m.iptables_rules_last_sync
+                .with_label_values(&["filter", IP_FAMILY_LABEL])
+                .get(),
+            1.0
+        );
+        record_sync_success(crate::proxier_rules::NoLocalEndpoints {
+            internal: 3,
+            external: 4,
+        });
+        assert_eq!(
+            m.sync_proxy_rules_no_local_endpoints_total
+                .with_label_values(&["external", IP_FAMILY_LABEL])
+                .get(),
+            4.0
+        );
+        assert!(
+            m.sync_proxy_rules_last_timestamp
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get()
+                > 1.0e9
+        );
+        let before = m
+            .iptables_restore_failures_total
+            .with_label_values(&[IP_FAMILY_LABEL])
+            .get();
+        record_restore_failure(std::time::Instant::now());
+        assert_eq!(
+            m.iptables_restore_failures_total
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get(),
+            before + 1
+        );
+        assert!(
+            m.sync_full_proxy_rules_latency
+                .with_label_values(&[IP_FAMILY_LABEL])
+                .get_sample_count()
+                >= 1
+        );
     }
 }
 

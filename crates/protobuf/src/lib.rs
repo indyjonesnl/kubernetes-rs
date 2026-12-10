@@ -168,6 +168,92 @@ impl Default for ProtoRegistry {
     }
 }
 
+/// Why [`ProtoRegistry::try_decode_k8s_resource`] failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TryDecodeError {
+    /// `runtime.notRegisteredErr`: no schema for the kind (the CRD-style
+    /// fallback decoders may still apply).
+    NotRegistered(String),
+    /// Any other `Serializer.Decode` / generated `Unmarshal` error.
+    Failed(String),
+}
+
+impl TryDecodeError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotRegistered(m) | Self::Failed(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for TryDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// The `gvk` default of `Serializer.Decode` (`copyKindDefaults` source): the
+/// request scope's kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultGvk {
+    pub group: String,
+    pub version: String,
+    pub kind: String,
+}
+
+/// A malformed protobuf message, worded as the Go generated `Unmarshal` code
+/// (`io.ErrUnexpectedEOF` is `unexpected EOF`; `proto: illegal wireType N`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError(pub String);
+
+impl DecodeError {
+    fn unexpected_eof() -> Self {
+        Self("unexpected EOF".to_string())
+    }
+    fn illegal_wire_type(wire_type: u8) -> Self {
+        Self(format!("proto: illegal wireType {wire_type}"))
+    }
+    /// `fmt.Errorf("proto: %s: illegal tag %d (wire type %d)", msg, fieldNum, wire)`;
+    /// upstream prints the whole tag varint (`wire`) as the "wire type".
+    fn illegal_tag(msg_type: &str, field: u32, tag: u64) -> Self {
+        Self(format!(
+            "proto: {msg_type}: illegal tag {field} (wire type {tag})"
+        ))
+    }
+    /// `ErrIntOverflowGenerated`.
+    fn int_overflow() -> Self {
+        Self("proto: integer overflow".to_string())
+    }
+    /// `ErrInvalidLengthGenerated`.
+    fn invalid_length() -> Self {
+        Self("proto: negative length found during unmarshaling".to_string())
+    }
+    /// `ErrUnexpectedEndOfGroupGenerated`.
+    fn unexpected_end_of_group() -> Self {
+        Self("proto: unexpected end of group".to_string())
+    }
+    /// `proto: wrong wireType = %d for field %s` (generated `Unmarshal`).
+    fn wrong_wire_type(wire_type: u8, field: &str) -> Self {
+        Self(format!(
+            "proto: wrong wireType = {wire_type} for field {field}"
+        ))
+    }
+    /// `proto: <Msg>: wiretype end group for non-group` (generated `Unmarshal`).
+    fn end_group_for_non_group(msg_type: &str) -> Self {
+        Self(format!(
+            "proto: {msg_type}: wiretype end group for non-group"
+        ))
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
 impl ProtoRegistry {
     /// Build the registry with all known K8s proto schemas.
     /// Field numbers are from the generated.proto files in k8s.io/api.
@@ -8085,39 +8171,78 @@ impl ProtoRegistry {
     }
 
     /// Decode a protobuf message to JSON using the schema for the given message type.
-    /// Returns None if the message type is not in the registry.
+    /// Returns None if the message type is not in the registry or the bytes are
+    /// not a well-formed message (see [`Self::decode_message_checked`] for why).
     pub fn decode_message(&self, msg_type: &str, data: &[u8]) -> Option<Value> {
-        let schema = self.schemas.get(msg_type)?;
-        let mut value = self.decode_with_schema(schema, msg_type, data);
+        self.decode_message_checked(msg_type, data).ok().flatten()
+    }
+
+    /// [`Self::decode_message`] that reports malformed input: `Ok(None)` is an
+    /// unregistered message type, `Err` is bytes the generated `Unmarshal` of
+    /// the message would reject (truncated varint / fixed value / length-
+    /// delimited field: `unexpected EOF`; unknown wire type: `proto: illegal
+    /// wireType N`; field number 0: `illegal tag 0`).
+    pub fn decode_message_checked(
+        &self,
+        msg_type: &str,
+        data: &[u8],
+    ) -> Result<Option<Value>, DecodeError> {
+        let Some(schema) = self.schemas.get(msg_type) else {
+            return Ok(None);
+        };
+        let mut value = self.decode_with_schema(schema, msg_type, data)?;
         drop_plain_zero_scalars(msg_type, &mut value);
-        Some(unwrap_json_schema_union(msg_type, value))
+        Ok(Some(unwrap_json_schema_union(msg_type, value)))
     }
 
     /// Decode protobuf bytes using a specific schema
-    fn decode_with_schema(&self, schema: &MessageSchema, msg_type: &str, data: &[u8]) -> Value {
+    fn decode_with_schema(
+        &self,
+        schema: &MessageSchema,
+        msg_type: &str,
+        data: &[u8],
+    ) -> Result<Value, DecodeError> {
         let mut obj = Map::new();
         let mut repeated_fields: HashMap<String, Vec<Value>> = HashMap::new();
         let mut pos = 0;
 
         while pos < data.len() {
-            // Read tag as varint
-            let (tag, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
+            // Read tag as varint (generated Unmarshal: ErrIntOverflowGenerated /
+            // io.ErrUnexpectedEOF).
+            let tag_start = pos;
+            let (tag, new_pos) = read_varint_checked(data, pos)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
+            // Order as in the generated Unmarshal (e.g. ObjectMeta.Unmarshal,
+            // k8s.io/apimachinery/pkg/apis/meta/v1/generated.pb.go): end-group
+            // first, then field number <= 0.
+            if wire_type == WIRE_END_GROUP {
+                return Err(DecodeError::end_group_for_non_group(msg_type));
+            }
+            if field_num == 0 {
+                return Err(DecodeError::illegal_tag(msg_type, field_num, tag));
+            }
+            let Some((name, field_type)) = schema.fields.get(&field_num) else {
+                // Unknown field: `default:` arm of the generated Unmarshal ->
+                // skipGenerated, bounded by the message end.
+                pos = skip_field(data, tag_start, data.len())?;
+                continue;
+            };
+            // Known field: `if wireType != N { return wrong wireType }`.
+            if !wire_type_matches(field_type, wire_type) {
+                return Err(DecodeError::wrong_wire_type(
+                    wire_type,
+                    &go_field_name(name),
+                ));
+            }
 
             match wire_type {
                 WIRE_VARINT => {
-                    let (value, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
+                    let (value, new_pos) = read_varint_checked(data, pos)?;
                     pos = new_pos;
 
-                    if let Some((name, field_type)) = schema.fields.get(&field_num) {
+                    {
                         // For a repeated scalar the element type — not the
                         // `Repeated` wrapper — decides the JSON form. Decoding a
                         // repeated bool through the wildcard arm yielded integer
@@ -8148,37 +8273,34 @@ impl ProtoRegistry {
                 }
                 WIRE_64BIT => {
                     if pos + 8 > data.len() {
-                        break;
+                        return Err(DecodeError::unexpected_eof());
                     }
                     let bits = u64::from_le_bytes(data[pos..pos + 8].try_into().unwrap());
                     pos += 8;
-                    if let Some((name, field_type)) = schema.fields.get(&field_num) {
-                        let json_val = match field_type {
-                            FieldType::Double => {
-                                match serde_json::Number::from_f64(f64::from_bits(bits)) {
-                                    Some(n) => Value::Number(n),
-                                    None => Value::Null,
-                                }
-                            }
-                            _ => json!(bits),
-                        };
-                        obj.insert(name.clone(), json_val);
+                    let scalar_type = match field_type {
+                        FieldType::Repeated(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    let json_val = match scalar_type {
+                        FieldType::Double => double_json(bits),
+                        _ => json!(bits),
+                    };
+                    match field_type {
+                        FieldType::Repeated(_) => repeated_fields
+                            .entry(name.clone())
+                            .or_default()
+                            .push(json_val),
+                        _ => {
+                            obj.insert(name.clone(), json_val);
+                        }
                     }
                 }
                 WIRE_LENGTH_DELIMITED => {
-                    let (len, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
-                    pos = new_pos;
-                    let len = len as usize;
-                    if len_exceeds(pos, len, data.len()) {
-                        break;
-                    }
-                    let field_data = &data[pos..pos + len];
-                    pos = pos.saturating_add(len);
+                    let (start, end) = read_length_delimited(data, pos)?;
+                    let field_data = &data[start..end];
+                    pos = end;
 
-                    if let Some((name, field_type)) = schema.fields.get(&field_num) {
+                    {
                         match field_type {
                             FieldType::InlineMessage(msg_type) => {
                                 // Go's JSON tag flattens this nested message
@@ -8187,15 +8309,38 @@ impl ProtoRegistry {
                                 // the surrounding JSON struct sees them at the
                                 // top level (e.g. `Volume.volumeSource → emptyDir`).
                                 if let Some(Value::Object(inner)) =
-                                    self.decode_message(msg_type, field_data)
+                                    self.decode_message_checked(msg_type, field_data)?
                                 {
                                     for (k, v) in inner {
                                         obj.insert(k, v);
                                     }
                                 }
                             }
+                            FieldType::Repeated(inner)
+                                if matches!(
+                                    inner.as_ref(),
+                                    FieldType::Int | FieldType::Bool | FieldType::Double
+                                ) =>
+                            {
+                                // Packed repeated scalar: the `wireType == 2`
+                                // branch of the generated Unmarshal (e.g.
+                                // PodSecurityContext.SupplementalGroups,
+                                // k8s.io/api/core/v1/generated.pb.go) decodes
+                                // every element of the payload.
+                                // Upstream only allocates the slice when the
+                                // element count is non-zero, so an empty
+                                // payload leaves the field nil (omitted) and
+                                // never erases earlier elements.
+                                let vals = decode_packed(inner, field_data)?;
+                                if !vals.is_empty() {
+                                    repeated_fields
+                                        .entry(name.clone())
+                                        .or_default()
+                                        .extend(vals);
+                                }
+                            }
                             FieldType::Repeated(_) => {
-                                let json_val = self.decode_field_value(field_type, field_data);
+                                let json_val = self.decode_field_value(field_type, field_data)?;
                                 repeated_fields
                                     .entry(name.clone())
                                     .or_default()
@@ -8204,7 +8349,7 @@ impl ProtoRegistry {
                             FieldType::StringMap => {
                                 // Maps are encoded as repeated MapEntry messages.
                                 // Each MapEntry has field 1 (key) and field 2 (value).
-                                let (key, val) = decode_map_entry(field_data);
+                                let (key, val) = decode_map_entry(data, start, end)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8219,7 +8364,7 @@ impl ProtoRegistry {
                                 // the JSON representation, matching what typed
                                 // K8s clients expect for Secret.data and
                                 // ConfigMap.binaryData.
-                                let (key, val) = decode_bytes_map_entry(field_data);
+                                let (key, val) = decode_bytes_map_entry(data, start, end)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8231,7 +8376,7 @@ impl ProtoRegistry {
                                 // map<string, Quantity> — each MapEntry has field 1 (key string)
                                 // and field 2 (Quantity message). Decode the Quantity message to
                                 // extract its string representation (field 1 of Quantity).
-                                let (key, val) = decode_quantity_map_entry(field_data);
+                                let (key, val) = decode_quantity_map_entry(data, start, end)?;
                                 if !key.is_empty() {
                                     let map = obj
                                         .entry(name.clone())
@@ -8243,7 +8388,7 @@ impl ProtoRegistry {
                             }
                             FieldType::StringListMap => {
                                 // map<string, ExtraValue> — MapEntry{1: key, 2: ExtraValue}
-                                let (key, items) = decode_string_list_map_entry(field_data);
+                                let (key, items) = decode_string_list_map_entry(data, start, end)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8254,7 +8399,7 @@ impl ProtoRegistry {
                             FieldType::MessageMap(ref msg_type) => {
                                 // map<string, Message> — decode MapEntry with message value
                                 let (key, val) =
-                                    self.decode_message_map_entry(msg_type, field_data);
+                                    self.decode_message_map_entry(msg_type, data, start, end)?;
                                 let map = obj
                                     .entry(name.clone())
                                     .or_insert_with(|| Value::Object(Map::new()));
@@ -8277,23 +8422,14 @@ impl ProtoRegistry {
                                 }
                             }
                             _ => {
-                                let json_val = self.decode_field_value(field_type, field_data);
+                                let json_val = self.decode_field_value(field_type, field_data)?;
                                 obj.insert(name.clone(), json_val);
                             }
                         }
                     }
                 }
-                WIRE_32BIT => {
-                    if pos + 4 > data.len() {
-                        break;
-                    }
-                    let value = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-                    pos += 4;
-                    if let Some((name, _)) = schema.fields.get(&field_num) {
-                        obj.insert(name.clone(), json!(value));
-                    }
-                }
-                _ => break,
+                // wire_type_matches rejected every other wire type for a known field.
+                w => return Err(DecodeError::illegal_wire_type(w)),
             }
         }
 
@@ -8302,12 +8438,16 @@ impl ProtoRegistry {
             obj.insert(name, Value::Array(values));
         }
 
-        Value::Object(obj)
+        Ok(Value::Object(obj))
     }
 
     /// Decode a single field value based on its type
-    fn decode_field_value(&self, field_type: &FieldType, data: &[u8]) -> Value {
-        match field_type {
+    fn decode_field_value(
+        &self,
+        field_type: &FieldType,
+        data: &[u8],
+    ) -> Result<Value, DecodeError> {
+        Ok(match field_type {
             FieldType::String => Value::String(String::from_utf8_lossy(data).to_string()),
             FieldType::Bytes => {
                 use base64::Engine;
@@ -8335,7 +8475,7 @@ impl ProtoRegistry {
                     // Inverse of the encode side: Raw is the JSON text of the
                     // field set, which is the JSON form of `fieldsV1`.
                     if let Some(raw) = self
-                        .decode_message("FieldsV1", data)
+                        .decode_message_checked("FieldsV1", data)?
                         .and_then(|v| v.get("Raw").and_then(|r| r.as_str().map(String::from)))
                     {
                         use base64::Engine;
@@ -8344,12 +8484,12 @@ impl ProtoRegistry {
                             .ok()
                             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                         {
-                            return parsed;
+                            return Ok(parsed);
                         }
                     }
-                    return Value::Object(Map::new());
+                    return Ok(Value::Object(Map::new()));
                 }
-                match self.decode_message(msg_type, data) {
+                match self.decode_message_checked(msg_type, data)? {
                     Some(v) => v,
                     None => {
                         // Unknown message type — try to decode generically
@@ -8388,7 +8528,7 @@ impl ProtoRegistry {
             }
             FieldType::Repeated(inner) => {
                 // Single element of a repeated field (not packed)
-                self.decode_field_value(inner, data)
+                self.decode_field_value(inner, data)?
             }
             FieldType::StringMap => {
                 // Should be handled at the caller level as MapEntry
@@ -8409,11 +8549,11 @@ impl ProtoRegistry {
             FieldType::IntOrString => {
                 // K8s IntOrString: in protobuf, encoded as a message with
                 // field 1 (type: int32), field 2 (intVal: int32), field 3 (strVal: string)
-                decode_int_or_string(data)
+                decode_int_or_string(data)?
             }
             FieldType::Quantity => {
                 // K8s Quantity: protobuf message with field 1 = canonical string.
-                let s = decode_quantity(data);
+                let s = decode_quantity(data)?;
                 Value::String(s)
             }
             FieldType::QuantityMap => {
@@ -8421,59 +8561,30 @@ impl ProtoRegistry {
                 Value::Object(Map::new())
             }
             FieldType::JsonRaw => {
-                // K8s JSON type: a message with field 1 = bytes containing raw JSON.
-                // Decode the message to extract the raw bytes, then parse as JSON.
-                let mut pos = 0;
-                while pos < data.len() {
-                    let (tag, new_pos) = match read_varint(data, pos) {
-                        Some(v) => v,
-                        None => break,
-                    };
-                    pos = new_pos;
-                    let field_num = (tag >> 3) as u32;
-                    let wire_type = (tag & 0x07) as u8;
-                    if wire_type == WIRE_LENGTH_DELIMITED && field_num == 1 {
-                        // field 1: raw bytes containing JSON
-                        let (len, new_pos) = match read_varint(data, pos) {
-                            Some(v) => v,
-                            None => break,
-                        };
-                        pos = new_pos;
-                        let len = len as usize;
-                        if !len_exceeds(pos, len, data.len()) {
-                            let raw = &data[pos..pos + len];
-                            if let Ok(v) = serde_json::from_slice(raw) {
-                                return v;
-                            }
-                            // If not valid JSON, return as string
-                            return Value::String(String::from_utf8_lossy(raw).to_string());
+                // K8s JSON / RawExtension: a message with field 1 = bytes
+                // containing raw JSON (`RawExtension.Unmarshal`,
+                // runtime/generated.pb.go; `JSON.Unmarshal` in apiextensions).
+                // The last `Raw` wins; absent is null.
+                let mut raw: Option<&[u8]> = None;
+                walk_known_fields(
+                    "RawExtension",
+                    data,
+                    &[(1, WIRE_LENGTH_DELIMITED, "Raw")],
+                    |_, v| {
+                        if let Wire::Bytes(b) = v {
+                            raw = Some(b);
                         }
-                    } else {
-                        // Skip unknown fields
-                        match wire_type {
-                            WIRE_VARINT => {
-                                let _ = read_varint(data, pos).map(|(_, p)| pos = p);
-                            }
-                            WIRE_64BIT => {
-                                pos += 8;
-                            }
-                            WIRE_LENGTH_DELIMITED => {
-                                if let Some((len, new_pos)) = read_varint(data, pos) {
-                                    pos = new_pos.saturating_add(len as usize);
-                                } else {
-                                    break;
-                                }
-                            }
-                            WIRE_32BIT => {
-                                pos += 4;
-                            }
-                            _ => break,
-                        }
-                    }
+                    },
+                )?;
+                match raw {
+                    // If not valid JSON, return as string
+                    Some(raw) => serde_json::from_slice(raw).unwrap_or_else(|_| {
+                        Value::String(String::from_utf8_lossy(raw).to_string())
+                    }),
+                    None => Value::Null,
                 }
-                Value::Null
             }
-        }
+        })
     }
 
     // =====================================================================
@@ -8782,68 +8893,70 @@ impl ProtoRegistry {
         push_length_delimited_field(buf, tag, &inner);
     }
 
-    /// Decode a protobuf map entry where value is a message type
-    fn decode_message_map_entry(&self, msg_type: &str, data: &[u8]) -> (String, Value) {
+    /// Decode a protobuf map entry where value is a message type.
+    /// `data[start..end]` is the entry; see [`map_entry_fields`].
+    fn decode_message_map_entry(
+        &self,
+        msg_type: &str,
+        data: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Result<(String, Value), DecodeError> {
         let mut key = String::new();
         let mut val = Value::Null;
-        let mut pos = 0;
-        while pos < data.len() {
-            let (tag, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let field_num = (tag >> 3) as u32;
-            let wire_type = (tag & 0x07) as u8;
-            if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) = match read_varint(data, pos) {
-                    Some(v) => v,
-                    None => break,
-                };
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, data.len()) {
-                    break;
-                }
-                match field_num {
-                    1 => {
-                        key = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-                    }
-                    2 => {
-                        let slice = &data[pos..pos + len];
-                        // Time/MicroTime map values decode to RFC3339 strings,
-                        // mirroring decode_field_value's scalar handling. The
-                        // generic decode_message would emit `{seconds, nanos}`
-                        // (or `{}` for an empty submessage) instead.
-                        val = if msg_type == "Time" {
-                            decode_timestamp(slice)
-                        } else if msg_type == "MicroTime" {
-                            decode_micro_timestamp(slice)
-                        } else {
-                            self.decode_message(msg_type, slice).unwrap_or(Value::Null)
-                        };
-                    }
-                    _ => {}
-                }
-                pos = pos.saturating_add(len);
-            } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) = match read_varint(data, pos) {
-                    Some(v) => v,
-                    None => break,
-                };
-                pos = new_pos;
+        map_entry_fields(data, start, end, |field_num, body| {
+            if field_num == 1 {
+                key = String::from_utf8_lossy(body).to_string();
             } else {
-                break;
+                // Time/MicroTime map values decode to RFC3339 strings,
+                // mirroring decode_field_value's scalar handling. The
+                // generic decode_message would emit `{seconds, nanos}`
+                // (or `{}` for an empty submessage) instead.
+                val = if msg_type == "Time" {
+                    decode_timestamp(body)?
+                } else if msg_type == "MicroTime" {
+                    decode_micro_timestamp(body)?
+                } else {
+                    self.decode_message_checked(msg_type, body)?
+                        .unwrap_or(Value::Null)
+                };
             }
-        }
-        (key, val)
+            Ok(())
+        })?;
+        Ok((key, val))
     }
 
     /// Decode a full K8s protobuf-encoded resource (with k8s\0 prefix) to JSON.
     /// Returns (apiVersion, kind, json_bytes) on success.
     pub fn decode_k8s_resource(&self, data: &[u8]) -> Option<Vec<u8>> {
+        self.try_decode_k8s_resource(data).ok()
+    }
+
+    /// Like [`Self::decode_k8s_resource`] but reports why decoding failed, with
+    /// the messages upstream's `Serializer.Decode` / `unmarshalToObject`
+    /// (`apimachinery/pkg/runtime/serializer/protobuf/protobuf.go`) produce:
+    /// `runtime.NewMissingKindErr` / `NewMissingVersionErr` (`runtime/error.go`),
+    /// and `notRegisteredErr` from `runtime.UseOrCreateObject`.
+    pub fn try_decode_k8s_resource(&self, data: &[u8]) -> Result<Vec<u8>, TryDecodeError> {
+        self.try_decode_k8s_resource_with_default(data, None)
+    }
+
+    /// [`Self::try_decode_k8s_resource`] with the `gvk` argument of
+    /// `Serializer.Decode`: the request scope's kind
+    /// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`,
+    /// likewise `update.go:115` and, with `DeleteOptions`, `delete.go:103`),
+    /// applied by `copyKindDefaults` to an
+    /// envelope whose `TypeMeta` is empty before the missing Kind/Version checks.
+    pub fn try_decode_k8s_resource_with_default(
+        &self,
+        data: &[u8],
+        default_gvk: Option<&DefaultGvk>,
+    ) -> Result<Vec<u8>, TryDecodeError> {
         if data.len() < 5 || &data[0..4] != b"k8s\0" {
-            return None;
+            return Err(TryDecodeError::Failed(
+                "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]"
+                    .to_string(),
+            ));
         }
         let envelope = &data[4..];
 
@@ -8854,13 +8967,14 @@ impl ProtoRegistry {
 
         let mut pos = 0;
         while pos < envelope.len() {
-            let (tag, new_pos) = read_varint(envelope, pos)?;
+            let (tag, new_pos) = read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
             pos = new_pos;
             let field_num = (tag >> 3) as u32;
             let wire_type = (tag & 0x07) as u8;
 
             if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) = read_varint(envelope, pos)?;
+                let (len, new_pos) =
+                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
                 pos = new_pos;
                 let len = len as usize;
                 if len_exceeds(pos, len, envelope.len()) {
@@ -8874,12 +8988,14 @@ impl ProtoRegistry {
                         // TypeMeta
                         let mut tp = 0;
                         while tp < field_data.len() {
-                            let (t, ntp) = read_varint(field_data, tp)?;
+                            let (t, ntp) =
+                                read_varint_err(field_data, tp).map_err(TryDecodeError::Failed)?;
                             tp = ntp;
                             let fnum = (t >> 3) as u32;
                             let wt = (t & 0x07) as u8;
                             if wt == WIRE_LENGTH_DELIMITED {
-                                let (slen, ntp) = read_varint(field_data, tp)?;
+                                let (slen, ntp) = read_varint_err(field_data, tp)
+                                    .map_err(TryDecodeError::Failed)?;
                                 tp = ntp;
                                 let slen = slen as usize;
                                 if !len_exceeds(tp, slen, field_data.len()) {
@@ -8893,7 +9009,8 @@ impl ProtoRegistry {
                                 }
                                 tp = tp.saturating_add(slen);
                             } else if wt == WIRE_VARINT {
-                                let (_, ntp) = read_varint(field_data, tp)?;
+                                let (_, ntp) = read_varint_err(field_data, tp)
+                                    .map_err(TryDecodeError::Failed)?;
                                 tp = ntp;
                             } else {
                                 break;
@@ -8909,7 +9026,8 @@ impl ProtoRegistry {
                     _ => {}
                 }
             } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) = read_varint(envelope, pos)?;
+                let (_, new_pos) =
+                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
                 pos = new_pos;
             } else if wire_type == WIRE_64BIT {
                 pos += 8;
@@ -8920,20 +9038,52 @@ impl ProtoRegistry {
             }
         }
 
-        if api_version.is_empty() || kind.is_empty() {
-            return None;
+        // `Serializer.Decode`: `actual := unk.GroupVersionKind()`
+        // (`schema.FromAPIVersionAndKind`, which leaves group/version empty when
+        // the apiVersion does not parse), then `copyKindDefaults(&actual, gvk)`
+        // and only then the missing Kind / Version checks. `unk.TypeMeta` is
+        // formatted with `%#v`.
+        let type_meta = format!("runtime.TypeMeta{{APIVersion:{api_version:?}, Kind:{kind:?}}}");
+        let (mut group, mut version) = match api_version.split_once('/') {
+            None => (String::new(), api_version.clone()),
+            Some((g, v)) if !v.contains('/') && !g.is_empty() => (g.to_string(), v.to_string()),
+            // `ParseGroupVersion` error: FromAPIVersionAndKind keeps only Kind.
+            Some(_) => (String::new(), String::new()),
+        };
+        if let Some(def) = default_gvk {
+            // `copyKindDefaults` (`protobuf.go:292-304`).
+            if kind.is_empty() {
+                kind = def.kind.clone();
+            }
+            if version.is_empty() && !def.version.is_empty() {
+                group = def.group.clone();
+                version = def.version.clone();
+            }
         }
+        if kind.is_empty() {
+            return Err(TryDecodeError::Failed(format!(
+                "Object 'Kind' is missing in '{type_meta}'"
+            )));
+        }
+        if version.is_empty() {
+            return Err(TryDecodeError::Failed(format!(
+                "Object 'apiVersion' is missing in '{type_meta}'"
+            )));
+        }
+        let api_version = if group.is_empty() {
+            version
+        } else {
+            format!("{group}/{version}")
+        };
 
         // An all-zero object marshals to an empty payload and prost drops the
         // empty `Unknown.raw`, so a missing `raw` is the empty message, not an
         // error (Go's `Unknown.Raw` is nil for it and decodes to the zero value).
         let raw = raw_bytes.unwrap_or(&[]);
 
-        // Check if raw is already JSON
-        if !raw.is_empty() && (raw[0] == b'{' || raw[0] == b'[') {
-            return Some(raw.to_vec());
-        }
-
+        // No JSON passthrough: `Serializer.Decode` hands `unk.Raw` to the
+        // resource's generated `Unmarshal` (`unmarshalToObject`), which expects
+        // the native protobuf encoding.
         // Look up the schema. Prefer a group-qualified key
         // (`<apiVersion>.<kind>`, e.g. `events.k8s.io/v1.Event`) so kinds that
         // collide on bare name but differ across groups — most notably
@@ -8941,10 +9091,17 @@ impl ProtoRegistry {
         // entirely distinct proto field numberings — pick the right schema.
         // Fall back to the bare kind for the (vast majority) of types where
         // only one definition exists.
+        // `unmarshalToObject` returns the generated `Unmarshal` error as is.
         let qualified = format!("{}.{}", api_version, kind);
-        let decoded = self
-            .decode_message(&qualified, raw)
-            .or_else(|| self.decode_message(&kind, raw));
+        let decoded = match self
+            .decode_message_checked(&qualified, raw)
+            .map_err(|e| TryDecodeError::Failed(e.0))?
+        {
+            Some(v) => Some(v),
+            None => self
+                .decode_message_checked(&kind, raw)
+                .map_err(|e| TryDecodeError::Failed(e.0))?,
+        };
         if let Some(json_obj) = decoded {
             // Add apiVersion and kind to the JSON
             let result = match json_obj {
@@ -8962,13 +9119,17 @@ impl ProtoRegistry {
                 other => other,
             };
 
-            serde_json::to_vec(&result).ok()
+            serde_json::to_vec(&result).map_err(|e| TryDecodeError::Failed(e.to_string()))
         } else {
             warn!(
                 "No schema found for kind '{}', cannot decode protobuf",
                 kind
             );
-            None
+            // `notRegisteredErr.Error()` (`runtime/error.go:68`); the apiserver
+            // scheme is named by its callsite, `legacyscheme/scheme.go:30`.
+            Err(TryDecodeError::NotRegistered(format!(
+                "no kind \"{kind}\" is registered for version \"{api_version}\" in scheme \"pkg/api/legacyscheme/scheme.go:30\""
+            )))
         }
     }
 }
@@ -8981,6 +9142,11 @@ impl ProtoRegistry {
 /// `io.ErrUnexpectedEOF`, e.g. k8s.io/api/core/v1/generated.pb.go).
 fn len_exceeds(pos: usize, len: usize, total: usize) -> bool {
     pos.checked_add(len).is_none_or(|end| end > total)
+}
+
+/// [`read_varint`] with the generated decoder's error for a truncated varint.
+fn read_varint_err(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
+    read_varint(data, pos).ok_or_else(|| "unexpected EOF".to_string())
 }
 
 /// Read a varint from data starting at pos. Returns (value, new_pos).
@@ -9004,371 +9170,487 @@ fn read_varint(data: &[u8], mut pos: usize) -> Option<(u64, usize)> {
     }
 }
 
-/// Decode a protobuf map entry (field 1 = key, field 2 = value, both strings)
-/// Decode a K8s `resource.Quantity` protobuf message to its canonical string form.
-///
-/// The Quantity message (from `k8s.io/apimachinery/pkg/api/resource/generated.proto`):
-///   field 1 (string): the canonical string representation, e.g. "100m", "32M", "1"
-///   field 2 (SuffixedValue): internal binary representation (we ignore this)
-///
-/// We extract field 1. If not found, return an empty string (caller's responsibility
-/// to handle the fallback case).
-fn decode_quantity(data: &[u8]) -> String {
+/// JSON form of a `double` (NaN/inf have none: null, as before).
+fn double_json(bits: u64) -> Value {
+    match serde_json::Number::from_f64(f64::from_bits(bits)) {
+        Some(n) => Value::Number(n),
+        None => Value::Null,
+    }
+}
+
+/// Decode a packed repeated scalar payload (wire type 2) of Int/Bool
+/// (varints) or Double (fixed64), element by element as the generated
+/// Unmarshal's packed branch does. An element may not run past the buffer
+/// (`io.ErrUnexpectedEOF`); an empty payload yields no elements.
+fn decode_packed(inner: &FieldType, payload: &[u8]) -> Result<Vec<Value>, DecodeError> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < payload.len() {
+        if matches!(inner, FieldType::Double) {
+            let end = pos + 8;
+            if end > payload.len() {
+                return Err(DecodeError::unexpected_eof());
+            }
+            out.push(double_json(u64::from_le_bytes(
+                payload[pos..end].try_into().unwrap(),
+            )));
+            pos = end;
+        } else {
+            let (v, new_pos) = read_varint_checked(payload, pos)?;
+            pos = new_pos;
+            out.push(match inner {
+                FieldType::Bool => Value::Bool(v != 0),
+                _ => json!(v as i64),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Wire type 3 (start group) / 4 (end group): proto2 groups, only ever skipped.
+const WIRE_START_GROUP: u8 = 3;
+const WIRE_END_GROUP: u8 = 4;
+
+/// Read a varint exactly as the generated `Unmarshal` loop does: a continuation
+/// bit on the 10th byte is `ErrIntOverflowGenerated` (`shift >= 64`, checked
+/// before reading), running out of bytes is `io.ErrUnexpectedEOF`.
+fn read_varint_checked(data: &[u8], mut pos: usize) -> Result<(u64, usize), DecodeError> {
+    let mut value: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        if shift >= 64 {
+            return Err(DecodeError::int_overflow());
+        }
+        let Some(&b) = data.get(pos) else {
+            return Err(DecodeError::unexpected_eof());
+        };
+        pos += 1;
+        value |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Ok((value, pos));
+        }
+        shift += 7;
+    }
+}
+
+/// Read a length prefix at `pos` and bounds-check it as the generated code
+/// does: `intLen < 0 || postIndex < 0` -> `ErrInvalidLengthGenerated`,
+/// `postIndex > l` -> `io.ErrUnexpectedEOF`. Returns `(start, end)` of the body.
+fn read_length_delimited(data: &[u8], pos: usize) -> Result<(usize, usize), DecodeError> {
+    let (len, start) = read_varint_checked(data, pos)?;
+    // `int(len) < 0` on a 64-bit Go int.
+    if len > i64::MAX as u64 {
+        return Err(DecodeError::invalid_length());
+    }
+    let end = start
+        .checked_add(len as usize)
+        .filter(|e| *e <= i64::MAX as usize)
+        .ok_or_else(DecodeError::invalid_length)?;
+    if end > data.len() {
+        return Err(DecodeError::unexpected_eof());
+    }
+    Ok((start, end))
+}
+
+/// Port of `skipGenerated` (k8s.io/apimachinery/pkg/apis/meta/v1/generated.pb.go):
+/// returns the byte length of the first field of `data`, tracking group
+/// nesting depth (wire types 3/4). Wire types 6 and 7 are
+/// `proto: illegal wireType N`.
+fn skip_generated(data: &[u8]) -> Result<usize, DecodeError> {
+    let l = data.len() as i64;
+    let mut idx: i64 = 0;
+    let mut depth = 0u32;
+    // Go reads each varint with `shift >= 64` -> overflow, `idx >= l` -> EOF.
+    let varint = |idx: &mut i64| -> Result<u64, DecodeError> {
+        let mut v: u64 = 0;
+        let mut shift = 0u32;
+        loop {
+            if shift >= 64 {
+                return Err(DecodeError::int_overflow());
+            }
+            if *idx >= l {
+                return Err(DecodeError::unexpected_eof());
+            }
+            let b = data[*idx as usize];
+            *idx += 1;
+            v |= u64::from(b & 0x7f) << shift;
+            if b < 0x80 {
+                return Ok(v);
+            }
+            shift += 7;
+        }
+    };
+    while idx < l {
+        let wire = varint(&mut idx)?;
+        match (wire & 0x7) as u8 {
+            WIRE_VARINT => {
+                varint(&mut idx)?;
+            }
+            WIRE_64BIT => idx = idx.wrapping_add(8),
+            WIRE_LENGTH_DELIMITED => {
+                let length = varint(&mut idx)? as i64;
+                if length < 0 {
+                    return Err(DecodeError::invalid_length());
+                }
+                idx = idx.wrapping_add(length);
+            }
+            WIRE_START_GROUP => depth += 1,
+            WIRE_END_GROUP => {
+                if depth == 0 {
+                    return Err(DecodeError::unexpected_end_of_group());
+                }
+                depth -= 1;
+            }
+            WIRE_32BIT => idx = idx.wrapping_add(4),
+            w => return Err(DecodeError::illegal_wire_type(w)),
+        }
+        if idx < 0 {
+            return Err(DecodeError::invalid_length());
+        }
+        if depth == 0 {
+            return Ok(idx as usize);
+        }
+    }
+    Err(DecodeError::unexpected_eof())
+}
+
+/// The `default:` arm shared by every generated `Unmarshal`: rewind to the
+/// field's tag at `tag_start`, `skipGenerated`, and require the skipped bytes
+/// to end within `limit` (`io.ErrUnexpectedEOF`). Returns the new position.
+fn skip_field(data: &[u8], tag_start: usize, limit: usize) -> Result<usize, DecodeError> {
+    let skippy = skip_generated(&data[tag_start..])?;
+    let new_pos = tag_start
+        .checked_add(skippy)
+        .ok_or_else(DecodeError::invalid_length)?;
+    if new_pos > limit {
+        return Err(DecodeError::unexpected_eof());
+    }
+    Ok(new_pos)
+}
+
+/// Walk a map entry `data[start..end]` the way the generated `Unmarshal` does
+/// for `map<K,V>` fields (e.g. ObjectMeta.Labels): field number 1 is the key
+/// and 2 the value, both read as length-delimited WITHOUT checking the wire
+/// type; any other field number (including 0) is `skipGenerated`'d and may not
+/// run past `end`. The length bound for key/value is the whole buffer, not
+/// `end` (`postStringIndexmapkey > l`), as upstream. `f(1|2, body)` is called
+/// per key/value, last one wins in the caller.
+fn map_entry_fields(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    mut f: impl FnMut(u32, &[u8]) -> Result<(), DecodeError>,
+) -> Result<(), DecodeError> {
+    let mut pos = start;
+    while pos < end {
+        let entry_pre = pos;
+        let (tag, new_pos) = read_varint_checked(data, pos)?;
+        pos = new_pos;
+        let field_num = (tag >> 3) as u32;
+        if field_num == 1 || field_num == 2 {
+            let (s, e) = read_length_delimited(data, pos)?;
+            f(field_num, &data[s..e])?;
+            pos = e;
+        } else {
+            pos = skip_field(data, entry_pre, end)?;
+        }
+    }
+    Ok(())
+}
+
+/// Wire types the generated `Unmarshal` accepts for a known field of this
+/// type (anything else is `proto: wrong wireType = N for field X`). Repeated
+/// numeric scalars additionally accept packed (length-delimited) form, as
+/// the generated `wireType == 0 ... else if wireType == 2` branches do.
+fn wire_type_matches(field_type: &FieldType, wire_type: u8) -> bool {
+    match field_type {
+        FieldType::Int | FieldType::Bool => wire_type == WIRE_VARINT,
+        FieldType::Double => wire_type == WIRE_64BIT,
+        FieldType::Repeated(inner) => match inner.as_ref() {
+            FieldType::Int | FieldType::Bool => {
+                wire_type == WIRE_VARINT || wire_type == WIRE_LENGTH_DELIMITED
+            }
+            FieldType::Double => wire_type == WIRE_64BIT || wire_type == WIRE_LENGTH_DELIMITED,
+            _ => wire_type == WIRE_LENGTH_DELIMITED,
+        },
+        _ => wire_type == WIRE_LENGTH_DELIMITED,
+    }
+}
+
+/// Go struct field name for the error text: the JSON name with its first
+/// letter upper-cased (`name` -> `Name`). Approximation: acronym fields
+/// (`uid` -> `UID`) are not reproduced.
+fn go_field_name(json_name: &str) -> String {
+    let mut c = json_name.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A value read by [`walk_known_fields`].
+enum Wire<'a> {
+    Varint(u64),
+    Bytes(&'a [u8]),
+}
+
+/// The generated `Unmarshal` loop for a small message with a fixed set of
+/// known fields (`(number, wire type, Go field name)`): end group is
+/// `proto: <msg>: wiretype end group for non-group`, field number 0 is
+/// `illegal tag`, a known field with another wire type is `proto: wrong
+/// wireType = N for field X`, varints and lengths are bounds-checked
+/// (`unexpected EOF`, `integer overflow`, negative length) and any other field is
+/// `skipGenerated`'d. Used for the messages that bypass the schema decoder:
+/// `IntOrString` (util/intstr/generated.pb.go), `Quantity`
+/// (api/resource/quantity_proto.go), `Timestamp` (meta/v1/generated.pb.go,
+/// behind `Time` / `MicroTime`) and `RawExtension` / `JSON`.
+fn walk_known_fields<'a>(
+    msg: &str,
+    data: &'a [u8],
+    known: &[(u32, u8, &str)],
+    mut f: impl FnMut(u32, Wire<'a>),
+) -> Result<(), DecodeError> {
     let mut pos = 0;
     while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
+        let tag_start = pos;
+        let (tag, new_pos) = read_varint_checked(data, pos)?;
         pos = new_pos;
         let field_num = (tag >> 3) as u32;
         let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
+        if wire_type == WIRE_END_GROUP {
+            return Err(DecodeError::end_group_for_non_group(msg));
+        }
+        // `fieldNum := int32(wire >> 3); if fieldNum <= 0`.
+        if field_num == 0 || (tag >> 3) as i32 <= 0 {
+            return Err(DecodeError::illegal_tag(msg, field_num, tag));
+        }
+        let Some(&(_, want, name)) = known.iter().find(|k| k.0 == field_num) else {
+            pos = skip_field(data, tag_start, data.len())?;
+            continue;
+        };
+        if wire_type != want {
+            return Err(DecodeError::wrong_wire_type(wire_type, name));
+        }
+        if want == WIRE_VARINT {
+            let (v, new_pos) = read_varint_checked(data, pos)?;
             pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if field_num == 1 {
-                // Field 1 is the canonical string form of the quantity
-                return String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
+            f(field_num, Wire::Varint(v));
         } else {
-            break;
+            let (s, e) = read_length_delimited(data, pos)?;
+            pos = e;
+            f(field_num, Wire::Bytes(&data[s..e]));
         }
     }
-    String::new()
+    Ok(())
+}
+
+/// Decode a K8s `resource.Quantity` protobuf message to its canonical string form
+/// (`Quantity.Unmarshal`, `api/resource/quantity_proto.go`: a single `string`
+/// field 1, Go name `String_`; the last occurrence wins).
+fn decode_quantity(data: &[u8]) -> Result<String, DecodeError> {
+    let mut s = String::new();
+    walk_known_fields(
+        "Quantity",
+        data,
+        &[(1, WIRE_LENGTH_DELIMITED, "String_")],
+        |_, v| {
+            if let Wire::Bytes(b) = v {
+                s = String::from_utf8_lossy(b).to_string();
+            }
+        },
+    )?;
+    Ok(s)
 }
 
 /// Decode a protobuf map entry where the value is a Quantity message.
 /// Returns (key_string, quantity_string).
-fn decode_quantity_map_entry(data: &[u8]) -> (String, String) {
+fn decode_quantity_map_entry(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(String, String), DecodeError> {
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            match field_num {
-                1 => {
-                    key = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-                }
-                2 => {
-                    // Value is a Quantity protobuf message — decode field 1 of that message
-                    val = decode_quantity(&data[pos..pos + len]);
-                }
-                _ => {}
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
+    map_entry_fields(data, start, end, |field_num, body| {
+        if field_num == 1 {
+            key = String::from_utf8_lossy(body).to_string();
         } else {
-            break;
+            // Value is a Quantity protobuf message — decode field 1 of that message
+            val = decode_quantity(body)?;
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    Ok((key, val))
 }
 
 /// Decode a `map<string, ExtraValue>` entry. MapEntry field 1 is the key and
 /// field 2 the `ExtraValue` message, whose `repeated string items = 1` becomes
 /// the JSON string array. An absent/empty value decodes to `[]` (Go would yield
 /// a nil slice; the Rust resource types model it as `Vec<String>`).
-fn decode_string_list_map_entry(data: &[u8]) -> (String, Vec<Value>) {
+fn decode_string_list_map_entry(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(String, Vec<Value>), DecodeError> {
     let mut key = String::new();
     let mut items = Vec::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let Some((tag, new_pos)) = read_varint(data, pos) else {
-            break;
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        match (tag & 0x07) as u8 {
-            WIRE_LENGTH_DELIMITED => {
-                let Some((len, new_pos)) = read_varint(data, pos) else {
-                    break;
-                };
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, data.len()) {
-                    break;
-                }
-                let body = &data[pos..pos + len];
-                match field_num {
-                    1 => key = String::from_utf8_lossy(body).to_string(),
-                    2 => items = decode_extra_value_items(body),
-                    _ => {}
-                }
-                pos = pos.saturating_add(len);
-            }
-            WIRE_VARINT => match read_varint(data, pos) {
-                Some((_, new_pos)) => pos = new_pos,
-                None => break,
-            },
-            _ => break,
+    map_entry_fields(data, start, end, |field_num, body| {
+        if field_num == 1 {
+            key = String::from_utf8_lossy(body).to_string();
+        } else {
+            items = decode_extra_value_items(body)?;
         }
-    }
-    (key, items)
+        Ok(())
+    })?;
+    Ok((key, items))
 }
 
 /// Decode `ExtraValue { repeated string items = 1; }` to its strings.
-fn decode_extra_value_items(data: &[u8]) -> Vec<Value> {
+fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
+    // ExtraValue is `type ExtraValue []string`; its generated Unmarshal
+    // (k8s.io/api/authentication/v1/generated.pb.go) reads field 1 as a
+    // string and skipGenerated's every other field.
     let mut items = Vec::new();
     let mut pos = 0;
     while pos < data.len() {
-        let Some((tag, new_pos)) = read_varint(data, pos) else {
-            break;
-        };
+        let tag_start = pos;
+        let (tag, new_pos) = read_varint_checked(data, pos)?;
         pos = new_pos;
-        match (tag & 0x07) as u8 {
-            WIRE_LENGTH_DELIMITED => {
-                let Some((len, new_pos)) = read_varint(data, pos) else {
-                    break;
-                };
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, data.len()) {
-                    break;
-                }
-                if tag >> 3 == 1 {
-                    items.push(Value::String(
-                        String::from_utf8_lossy(&data[pos..pos + len]).to_string(),
-                    ));
-                }
-                pos = pos.saturating_add(len);
+        let wire_type = (tag & 0x07) as u8;
+        if wire_type == WIRE_END_GROUP {
+            return Err(DecodeError::end_group_for_non_group("ExtraValue"));
+        }
+        if tag >> 3 == 0 {
+            return Err(DecodeError::illegal_tag("ExtraValue", 0, tag));
+        }
+        if tag >> 3 == 1 {
+            if wire_type != WIRE_LENGTH_DELIMITED {
+                return Err(DecodeError::wrong_wire_type(wire_type, "Items"));
             }
-            WIRE_VARINT => match read_varint(data, pos) {
-                Some((_, new_pos)) => pos = new_pos,
-                None => break,
-            },
-            _ => break,
+            let (start, end) = read_length_delimited(data, pos)?;
+            items.push(Value::String(
+                String::from_utf8_lossy(&data[start..end]).to_string(),
+            ));
+            pos = end;
+        } else {
+            pos = skip_field(data, tag_start, data.len())?;
         }
     }
-    items
+    Ok(items)
 }
 
 /// Decode a `map<string, bytes>` entry. MapEntry messages have field 1
 /// (key string) and field 2 (value bytes). The value is base64-encoded
 /// for the JSON representation, matching what typed K8s clients expect
 /// for `Secret.data` and `ConfigMap.binaryData`.
-fn decode_bytes_map_entry(data: &[u8]) -> (String, String) {
+fn decode_bytes_map_entry(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(String, String), DecodeError> {
     use base64::Engine;
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            match field_num {
-                1 => {
-                    key = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-                }
-                2 => {
-                    val = base64::engine::general_purpose::STANDARD.encode(&data[pos..pos + len]);
-                }
-                _ => {}
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
+    map_entry_fields(data, start, end, |field_num, body| {
+        if field_num == 1 {
+            key = String::from_utf8_lossy(body).to_string();
         } else {
-            break;
+            val = base64::engine::general_purpose::STANDARD.encode(body);
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    Ok((key, val))
 }
 
-fn decode_map_entry(data: &[u8]) -> (String, String) {
+/// Decode a `map<string, string>` entry (field 1 = key, field 2 = value).
+fn decode_map_entry(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Result<(String, String), DecodeError> {
     let mut key = String::new();
     let mut val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if let Ok(s) = std::str::from_utf8(&data[pos..pos + len]) {
-                match field_num {
-                    1 => key = s.to_string(),
-                    2 => val = s.to_string(),
-                    _ => {}
-                }
-            }
-            pos = pos.saturating_add(len);
-        } else if wire_type == WIRE_VARINT {
-            let (_, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
+    map_entry_fields(data, start, end, |field_num, body| {
+        let s = String::from_utf8_lossy(body).to_string();
+        if field_num == 1 {
+            key = s;
         } else {
-            break;
+            val = s;
         }
-    }
-    (key, val)
+        Ok(())
+    })?;
+    Ok((key, val))
 }
 
 /// Decode a K8s Timestamp protobuf to RFC3339 string (second precision).
-fn decode_timestamp(data: &[u8]) -> Value {
+fn decode_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
     decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%SZ")
 }
 
 /// Decode a K8s MicroTime protobuf to RFC3339 string with microsecond
 /// precision. Same wire layout as `Time`; differs only in JSON output
 /// granularity (`metav1.MicroTime.MarshalJSON` keeps fractional seconds).
-fn decode_micro_timestamp(data: &[u8]) -> Value {
+fn decode_micro_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
     decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%S%.6fZ")
 }
 
-fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Value {
+/// `Time.Unmarshal` / `MicroTime.Unmarshal` (`meta/v1/time_proto.go`,
+/// `micro_time_proto.go`): empty is the zero time, anything else goes through
+/// `Timestamp.Unmarshal` (`Seconds` int64, `Nanos` int32, both varints).
+fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Result<Value, DecodeError> {
     let mut seconds: i64 = 0;
     let mut nanos: i32 = 0;
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_VARINT {
-            let (val, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            match field_num {
-                1 => seconds = val as i64,
-                2 => nanos = val as i32,
-                _ => {}
+    walk_known_fields(
+        "Timestamp",
+        data,
+        &[(1, WIRE_VARINT, "Seconds"), (2, WIRE_VARINT, "Nanos")],
+        |field, v| {
+            if let Wire::Varint(val) = v {
+                match field {
+                    1 => seconds = val as i64,
+                    _ => nanos = val as i32,
+                }
             }
-        } else {
-            break;
-        }
-    }
+        },
+    )?;
     if seconds == 0 && nanos == 0 {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     // Convert to RFC3339
     let dt = chrono::DateTime::from_timestamp(seconds, nanos as u32);
-    match dt {
+    Ok(match dt {
         Some(dt) => Value::String(dt.format(fmt).to_string()),
         None => Value::String(format!("{}s", seconds)),
-    }
+    })
 }
 
 /// Decode K8s IntOrString protobuf message
-/// Proto: message IntOrString { int64 type = 1; int32 intVal = 2; string strVal = 3; }
-fn decode_int_or_string(data: &[u8]) -> Value {
+/// (`IntOrString.Unmarshal`, `util/intstr/generated.pb.go`):
+/// `int64 type = 1; int32 intVal = 2; string strVal = 3;`
+fn decode_int_or_string(data: &[u8]) -> Result<Value, DecodeError> {
     let mut kind: i64 = 0; // 0 = int, 1 = string
     let mut int_val: i64 = 0;
     let mut str_val = String::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let (tag, new_pos) = match read_varint(data, pos) {
-            Some(v) => v,
-            None => break,
-        };
-        pos = new_pos;
-        let field_num = (tag >> 3) as u32;
-        let wire_type = (tag & 0x07) as u8;
-        if wire_type == WIRE_VARINT {
-            let (val, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            match field_num {
-                1 => kind = val as i64,
-                2 => int_val = val as i64,
-                _ => {}
-            }
-        } else if wire_type == WIRE_LENGTH_DELIMITED {
-            let (len, new_pos) = match read_varint(data, pos) {
-                Some(v) => v,
-                None => break,
-            };
-            pos = new_pos;
-            let len = len as usize;
-            if len_exceeds(pos, len, data.len()) {
-                break;
-            }
-            if field_num == 3 {
-                str_val = String::from_utf8_lossy(&data[pos..pos + len]).to_string();
-            }
-            pos = pos.saturating_add(len);
-        } else {
-            break;
-        }
-    }
-    if kind == 1 {
+    walk_known_fields(
+        "IntOrString",
+        data,
+        &[
+            (1, WIRE_VARINT, "Type"),
+            (2, WIRE_VARINT, "IntVal"),
+            (3, WIRE_LENGTH_DELIMITED, "StrVal"),
+        ],
+        |field, v| match (field, v) {
+            (1, Wire::Varint(val)) => kind = val as i64,
+            (2, Wire::Varint(val)) => int_val = i64::from(val as i32),
+            (3, Wire::Bytes(b)) => str_val = String::from_utf8_lossy(b).to_string(),
+            _ => {}
+        },
+    )?;
+    Ok(if kind == 1 {
         Value::String(str_val)
     } else {
         json!(int_val)
-    }
+    })
 }
 
 // Placeholder schemas for types we handle but don't need full detail
@@ -16238,5 +16520,74 @@ mod tests {
         let b = reg.encode_message("ExtraValue", &v).unwrap();
         assert_eq!(b, vec![0x0a, 0x01, b'a', 0x0a, 0x01, b'b']);
         assert_eq!(reg.decode_message("ExtraValue", &b).unwrap(), v);
+    }
+
+    /// Repeated numeric scalars decode in both forms the generated Unmarshal
+    /// accepts (core/v1 generated.pb.go, PodSecurityContext.SupplementalGroups:
+    /// `wireType == 0` appends one, `wireType == 2` loops over the packed
+    /// payload), and every element is kept.
+    #[test]
+    fn repeated_scalars_unpacked_and_packed() {
+        let mut reg = ProtoRegistry::new();
+        let mut fields = HashMap::new();
+        for (n, name, t) in [
+            (1u32, "ints", FieldType::Int),
+            (2, "bools", FieldType::Bool),
+            (3, "doubles", FieldType::Double),
+        ] {
+            fields.insert(n, (name.to_string(), FieldType::Repeated(Box::new(t))));
+        }
+        reg.schemas
+            .insert("RepScalars".into(), MessageSchema { fields });
+        let d = |data: &[u8]| reg.decode_message_checked("RepScalars", data);
+        let one = 1.5f64.to_le_bytes();
+        let two = 2.5f64.to_le_bytes();
+
+        // Unpacked: one tag per element.
+        let mut v = vec![0x08, 1, 0x08, 2, 0x10, 1, 0x10, 0, 0x10, 1, 0x19];
+        v.extend_from_slice(&one);
+        v.push(0x19);
+        v.extend_from_slice(&two);
+        let got = d(&v).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2]));
+        assert_eq!(got["bools"], json!([true, false, true]));
+        assert_eq!(got["doubles"], json!([1.5, 2.5]));
+
+        // Packed.
+        let mut v = vec![0x0a, 2, 1, 2, 0x12, 3, 1, 0, 1, 0x1a, 16];
+        v.extend_from_slice(&one);
+        v.extend_from_slice(&two);
+        let got = d(&v).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2]));
+        assert_eq!(got["bools"], json!([true, false, true]));
+        assert_eq!(got["doubles"], json!([1.5, 2.5]));
+
+        // Mixed packed + unpacked accumulate, in order.
+        let got = d(&[0x08, 1, 0x0a, 2, 2, 3, 0x08, 4]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([1, 2, 3, 4]));
+
+        // Empty packed payload: no elements, not an error.
+        let got = d(&[0x0a, 0]).unwrap().unwrap();
+        assert!(got.get("ints").is_none(), "empty-only stays absent");
+        // An empty packed occurrence never erases earlier elements.
+        let got = d(&[0x08, 7, 0x0a, 0, 0x08, 8]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([7, 8]));
+        let got = d(&[0x0a, 2, 5, 6, 0x0a, 0]).unwrap().unwrap();
+        assert_eq!(got["ints"], json!([5, 6]));
+
+        // Packed element truncated by the payload bound / fixed64 short.
+        assert_eq!(
+            d(&[0x0a, 1, 0x80]).unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+        assert_eq!(
+            d(&[0x1a, 4, 1, 2, 3, 4]).unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+        // Fixed32 is not a valid form for a repeated int.
+        assert_eq!(
+            d(&[0x0d, 1, 2, 3, 4]).unwrap_err().to_string(),
+            "proto: wrong wireType = 5 for field Ints"
+        );
     }
 }

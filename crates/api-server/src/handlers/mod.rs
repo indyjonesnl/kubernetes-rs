@@ -1,6 +1,7 @@
 pub mod admission_webhook;
 pub mod authentication;
 pub mod authorization;
+pub mod authorization_review;
 pub mod cel_validation;
 pub mod certificates;
 pub mod clustertrustbundle;
@@ -38,6 +39,7 @@ pub mod ingressclass;
 pub mod ipaddress;
 pub mod job;
 pub mod lease;
+pub mod leasecandidate;
 pub mod limitrange;
 pub mod metrics;
 pub mod mutating_admission_policy;

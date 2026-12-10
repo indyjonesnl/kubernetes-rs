@@ -19,10 +19,14 @@ pub mod authorization_reload;
 pub mod authorization_webhook;
 pub mod authorization_webhook_metrics;
 pub mod authorizer;
+pub mod encryption_config;
+pub mod lifecycle;
 pub mod negotiated_error;
 pub mod node_graph_populator;
 pub mod request_scope;
 pub mod request_timeout;
+pub mod trace_provider;
+pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
 pub mod aggregated_discovery;
 pub mod aggregator_mux;
@@ -44,6 +48,7 @@ pub mod egress_selector;
 pub mod endpoints;
 pub mod flow_control;
 pub mod flow_control_conc_alloc;
+pub mod flow_control_debug;
 pub mod flow_control_filter;
 pub mod flow_control_integrator;
 pub mod flow_control_metrics;
@@ -54,9 +59,11 @@ pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
 pub mod gnostic;
 pub mod handlers;
+pub mod konnectivity;
 pub mod max_in_flight_filter;
 pub use kubernetes_rs_middleware as middleware;
 pub mod bootstrap_token_authenticator;
+pub mod oidc_authenticator;
 pub mod openapi;
 pub mod openapi_aggregator;
 pub mod openapiconv;
@@ -75,9 +82,11 @@ pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
 pub mod cache_metrics;
 pub mod cache_watcher;
+pub mod debug_socket;
 pub mod fieldmanager;
 pub mod response;
 pub mod router;
+pub mod server_debug;
 pub mod ssa;
 pub mod startup;
 pub mod state;
@@ -514,6 +523,12 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     log_openid_metadata_status(&token_manager);
 
     install_server_options(&config)?;
+    // `matchPolicy: Equivalent` over CRD served versions (generic/webhook.go `ShouldCallHook`).
+    kubernetes_rs_admission_webhook::equivalent::set_equivalence_provider(std::sync::Arc::new(
+        conversion::CrdEquivalence {
+            storage: storage.clone(),
+        },
+    ));
 
     if config.skip_auth {
         warn!("Authentication and authorization disabled - insecure mode");

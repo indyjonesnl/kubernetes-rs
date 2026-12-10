@@ -98,6 +98,7 @@ async fn admit_and_validate_observe_the_step_metrics() {
         user: &user,
         dry_run: false,
         forbid_create: false,
+        options: Default::default(),
     };
     let cm: ConfigMap = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "ConfigMap",
@@ -160,6 +161,7 @@ fn cm_admission<'a>(
         user,
         dry_run: false,
         forbid_create: false,
+        options: Default::default(),
     }
 }
 
@@ -452,6 +454,7 @@ fn pod_chain_fits_a_small_stack() {
                         user: &user,
                         dry_run: false,
                         forbid_create: false,
+                        options: Default::default(),
                     };
                     let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(json!({
                         "apiVersion": "v1", "kind": "Pod",

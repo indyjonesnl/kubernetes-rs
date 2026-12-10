@@ -5,6 +5,7 @@ pub mod clustertrustbundle;
 pub mod cm_helpers;
 pub mod config;
 pub mod container_log_manager;
+pub mod container_statuses;
 pub mod cpuset;
 pub mod credentialprovider;
 pub mod credentialprovider_plugin;
@@ -12,6 +13,7 @@ pub mod cri_runtime;
 pub mod downward_api;
 pub mod events;
 pub mod eviction;
+pub mod eviction_notifier;
 pub mod flowcontrol;
 #[cfg(target_os = "linux")]
 pub mod fsquota;
@@ -33,13 +35,18 @@ pub mod node_status;
 pub mod nodeshutdown;
 pub mod oom_watcher;
 pub mod pluginmanager;
+pub mod pod_conditions;
 pub mod pod_dirs;
+pub mod pod_phase;
 pub mod pod_status;
 pub mod podcertificate;
+pub mod podresources;
 pub mod poll;
+pub mod preemption;
 pub mod qos_policy;
 pub mod removeall;
 pub mod reservation;
+pub mod resize_action;
 pub mod runtime;
 pub mod runtime_state;
 pub mod server;
@@ -223,6 +230,8 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
             external_cloud_provider,
             kubelet::service_account_token_manager(&config.service_account)?,
         )
+        .await?
+        .with_image_pull_manager(&config::KubeletConfiguration::default())
         .await?
         .with_hostname(&hostname)
         // Upstream defaults (imageGC{High,Low}ThresholdPercent 85/80,

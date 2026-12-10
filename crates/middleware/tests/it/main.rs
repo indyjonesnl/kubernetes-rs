@@ -30,8 +30,13 @@ mod mw_unit;
 mod retry_after_filter;
 mod secure_serving;
 mod secure_serving_sni_ip;
+mod table_printer_meta;
+mod table_printer_pod;
+mod table_printers_core;
+mod token_auth_file;
 mod upstream_golden;
 mod warning_request_recorder;
+mod webhook_token_authn_config;
 
 /// Serializes the tests that read or flip the process-global
 /// `UnauthenticatedHTTP2DOSMitigation` gate (read per request, like upstream).

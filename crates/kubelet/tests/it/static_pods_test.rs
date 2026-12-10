@@ -241,6 +241,32 @@ async fn unchanged_manifest_does_not_clobber_mirror_status() {
     );
 }
 
+/// A mirror with a terminal phase is replaced: upstream never gives a static
+/// pod one (kubelet_pods.go:1841, TODO(#116484)) and the storage-side
+/// terminal-phase guards would keep refusing the pod's real status (#5403).
+#[tokio::test]
+async fn recreates_mirror_that_has_a_terminal_phase() {
+    use kubernetes_rs_common::types::Phase;
+    let storage = MemoryStorage::new();
+    let desired = vec![static_pod("sch", ":v1")];
+    reconcile_mirror_pods(&storage, "node-1", &desired)
+        .await
+        .unwrap();
+    let key = build_key("pods", Some("kube-system"), "sch-node-1");
+    let mut mirror: kubernetes_rs_common::resources::Pod = storage.get(&key).await.unwrap();
+    mirror.status = Some(kubernetes_rs_common::resources::PodStatus {
+        phase: Some(Phase::Failed),
+        ..Default::default()
+    });
+    storage.update(&key, &mirror).await.unwrap();
+
+    reconcile_mirror_pods(&storage, "node-1", &desired)
+        .await
+        .unwrap();
+    let mirror: kubernetes_rs_common::resources::Pod = storage.get(&key).await.unwrap();
+    assert_eq!(mirror.status.as_ref().and_then(|s| s.phase.clone()), None);
+}
+
 #[tokio::test]
 async fn deletes_stale_mirror_when_manifest_removed() {
     let storage = MemoryStorage::new();
@@ -296,6 +322,139 @@ fn merge_prefers_file_version_and_drops_mirror_duplicates() {
         .find(|p| p.metadata.name == "sch-node-1")
         .unwrap();
     assert!(!is_mirror_pod(sch));
+}
+
+/// #5403: the file-sourced pod has no status, so it starts from its stored
+/// mirror's (status manager `GetPodStatus` for the mirror UID,
+/// status_manager.go:418-423). Without it a restarted kubelet treats a
+/// Running static pod as Pending and never reports its containers.
+#[test]
+fn merge_seeds_static_pod_status_from_its_mirror() {
+    use kubernetes_rs_common::{resources::PodStatus, types::Phase};
+    let file_pod = static_pod("sch", ":v1");
+    assert!(file_pod.status.is_none());
+    let mut mirror = make_mirror_pod(&file_pod);
+    mirror.status = Some(PodStatus {
+        phase: Some(Phase::Running),
+        ..Default::default()
+    });
+
+    let merged = merge_node_pods(&[mirror], vec![file_pod], "node-1");
+    let sch = merged
+        .iter()
+        .find(|p| p.metadata.name == "sch-node-1")
+        .unwrap();
+    assert!(!is_mirror_pod(sch));
+    assert_eq!(
+        sch.status.as_ref().and_then(|s| s.phase.clone()),
+        Some(Phase::Running)
+    );
+}
+
+fn mirror_with_phase(
+    file_pod: &kubernetes_rs_common::resources::Pod,
+    phase: kubernetes_rs_common::types::Phase,
+) -> kubernetes_rs_common::resources::Pod {
+    let mut mirror = make_mirror_pod(file_pod);
+    mirror.status = Some(kubernetes_rs_common::resources::PodStatus {
+        phase: Some(phase),
+        ..Default::default()
+    });
+    mirror
+}
+
+fn merged_phase(
+    mirror: kubernetes_rs_common::resources::Pod,
+    file_pod: kubernetes_rs_common::resources::Pod,
+) -> Option<kubernetes_rs_common::types::Phase> {
+    merge_node_pods(&[mirror], vec![file_pod], "node-1")
+        .into_iter()
+        .find(|p| p.metadata.name == "sch-node-1")
+        .unwrap()
+        .status
+        .and_then(|s| s.phase)
+}
+
+/// A mirror of an older manifest (different config hash) is not a mirror of
+/// the new static pod (`IsMirrorPodOf`, pod_manager.go:306): its terminal
+/// status must not reach the new incarnation.
+#[test]
+fn merge_ignores_mirror_of_an_older_manifest() {
+    use kubernetes_rs_common::types::Phase;
+    let old = static_pod("sch", ":v1");
+    let new = static_pod("sch", ":v2");
+    assert_ne!(
+        old.metadata.annotations.as_ref().unwrap()[CONFIG_HASH_ANNOTATION],
+        new.metadata.annotations.as_ref().unwrap()[CONFIG_HASH_ANNOTATION]
+    );
+    assert_eq!(
+        merged_phase(mirror_with_phase(&old, Phase::Failed), new),
+        None
+    );
+}
+
+/// A mirror being deleted is replaced by `reconcile_mirror_pods`; it must not
+/// seed status meanwhile.
+#[test]
+fn merge_ignores_mirror_with_deletion_timestamp() {
+    use kubernetes_rs_common::types::Phase;
+    let file_pod = static_pod("sch", ":v1");
+    let mut mirror = mirror_with_phase(&file_pod, Phase::Running);
+    mirror.metadata.deletion_timestamp = Some(chrono::Utc::now());
+    assert_eq!(merged_phase(mirror, file_pod), None);
+}
+
+/// A terminal phase is not inherited (upstream never assigns one to a static
+/// pod: kubelet_pods.go:1841, status_manager.go:784, TODO(#116484)): a
+/// restartPolicy=Always static pod whose mirror says Failed must be seen as
+/// not terminal so the sync restarts its containers. The rest of the mirror's
+/// status is kept as the previous status.
+#[test]
+fn merge_does_not_inherit_a_terminal_phase_from_the_mirror() {
+    use kubernetes_rs_common::types::Phase;
+    let file_pod = static_pod("sch", ":v1");
+    // restartPolicy unset means Always.
+    assert_eq!(file_pod.spec.as_ref().unwrap().restart_policy, None);
+    let mut mirror = mirror_with_phase(&file_pod, Phase::Failed);
+    {
+        let st = mirror.status.as_mut().unwrap();
+        st.reason = Some("Evicted".into());
+        st.message = Some("gone".into());
+        st.pod_ip = Some("10.0.0.7".into());
+    }
+    let merged = merge_node_pods(&[mirror], vec![file_pod], "node-1");
+    let st = merged
+        .iter()
+        .find(|p| p.metadata.name == "sch-node-1")
+        .unwrap()
+        .status
+        .as_ref()
+        .unwrap();
+    assert_eq!(st.phase, None);
+    assert_eq!(st.reason, None);
+    assert_eq!(st.message, None);
+    assert_eq!(st.pod_ip.as_deref(), Some("10.0.0.7"));
+    assert!(!kubernetes_rs_kubelet::kubelet::terminal_phase_requires_termination(&merged[0]));
+}
+
+/// The mirror's status wins over a status carried by the manifest; the
+/// manifest status is only the fallback (kubelet_pods.go:1903-1905).
+#[test]
+fn merge_prefers_mirror_status_over_manifest_status() {
+    use kubernetes_rs_common::{resources::PodStatus, types::Phase};
+    let mut file_pod = static_pod("sch", ":v1");
+    file_pod.status = Some(PodStatus {
+        phase: Some(Phase::Pending),
+        ..Default::default()
+    });
+    let mirror = mirror_with_phase(&file_pod, Phase::Running);
+    assert_eq!(merged_phase(mirror, file_pod.clone()), Some(Phase::Running));
+    // no valid mirror: the manifest status stays
+    let other = static_pod("sch", ":v9");
+    assert_eq!(
+        merged_phase(mirror_with_phase(&other, Phase::Running), file_pod),
+        Some(Phase::Pending)
+    );
 }
 
 #[test]

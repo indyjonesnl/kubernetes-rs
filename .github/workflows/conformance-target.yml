@@ -32,10 +32,10 @@ on:
         type: string
         default: ''
       image-tag:
-        description: "GHCR image tag to test, 'local' to build this ref from source, or empty (same as 'local')."
+        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; 'local' = build this ref from source. Moving tags (main) are discouraged."
         required: false
         type: string
-        default: main
+        default: ""
       publish-badge:
         description: "Publish the target badge on a full run (ignored for focused runs)."
         required: false
@@ -58,10 +58,10 @@ on:
         type: string
         default: ''
       image-tag:
-        description: "GHCR image tag to test, 'local' to build this ref from source, or empty (same as 'local')."
+        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; 'local' = build this ref from source. Moving tags (main) are discouraged."
         required: false
         type: string
-        default: main
+        default: ""
       publish-badge:
         description: "Publish the target badge on a full run (ignored for focused runs)."
         required: false
@@ -75,7 +75,7 @@ env:
 jobs:
   target:
     name: ${{ inputs.target }}${{ inputs.focus != '' && ' (focused)' || '' }}
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-conformance
     # contents:write lets the badge step push to the orphan `badges` branch
     # (best-effort; never fails the run).
     permissions:
@@ -106,6 +106,9 @@ jobs:
           REQUESTED: ${{ inputs.image-tag }}
         run: |
           set -euo pipefail
+          if [ -z "$REQUESTED" ]; then
+            REQUESTED="sha-${GITHUB_SHA}"
+          fi
           if [ "$REQUESTED" = "local" ]; then
             echo "value=" >> "$GITHUB_OUTPUT"
             echo "image-tag=local -> building this ref from source" >> "$GITHUB_STEP_SUMMARY"
@@ -119,7 +122,7 @@ jobs:
         # nightly may test old binaries. Record the digest under test and warn
         # when `main` != the immutable sha-<main HEAD> tag. Warn-only.
         env:
-          REQUESTED: ${{ inputs.image-tag }}
+          REQUESTED: ${{ inputs.image-tag || format('sha-{0}', github.sha) }}
         run: |
           main_sha="$(git ls-remote origin refs/heads/main | cut -f1)"
           {

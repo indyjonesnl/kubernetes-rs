@@ -1,3 +1,4 @@
+pub mod accept;
 pub mod authentication_metrics;
 pub mod cbor;
 pub mod compression;
@@ -7,11 +8,17 @@ pub mod healthz;
 pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
+pub mod printers_core;
+pub mod printers_meta;
+pub mod printers_node;
+pub mod printers_pod;
+pub mod ratelimited_waitgroup;
 pub mod request_header;
 pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod tokenfile;
 pub mod warning;
 
 use axum::{
@@ -344,12 +351,78 @@ pub fn set_bootstrap_token_authenticator(a: Arc<dyn BootstrapTokenAuthenticate>)
     let _ = BOOTSTRAP_TOKEN_AUTHENTICATOR.set(a);
 }
 
+static TOKEN_FILE_AUTHENTICATOR: std::sync::OnceLock<Arc<tokenfile::TokenFileAuthenticator>> =
+    std::sync::OnceLock::new();
+
+/// Install the `--token-auth-file` authenticator (first token authenticator
+/// in the chain, `pkg/kubeapiserver/authenticator/config.go:134`).
+pub fn set_token_file_authenticator(a: Arc<tokenfile::TokenFileAuthenticator>) {
+    let _ = TOKEN_FILE_AUTHENTICATOR.set(a);
+}
+
 async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
     let a = BOOTSTRAP_TOKEN_AUTHENTICATOR.get()?;
     match a.authenticate_token(storage, token).await {
         Ok(user) => user,
         Err(e) => {
             warn!("bootstrap token authenticator error: {e}");
+            None
+        }
+    }
+}
+
+static OIDC_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
+    Arc<dyn secure_serving::authn::TokenAuthenticator>,
+> = std::sync::OnceLock::new();
+
+/// Add the OIDC JWT authenticator (`--oidc-issuer-url`, config.go:~170
+/// `config.AuthenticationConfig.JWT`) to the chain; it sits after the
+/// bootstrap-token authenticator and before the webhook (set once at startup).
+pub fn set_oidc_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAuthenticator>) {
+    let _ = OIDC_TOKEN_AUTHENTICATOR.set(a);
+}
+
+/// An error fails closed (401), like every other token authenticator error here.
+async fn authenticate_oidc_token(token: &str) -> Option<UserInfo> {
+    let a = OIDC_TOKEN_AUTHENTICATOR.get()?;
+    match a.authenticate_token(token).await {
+        Ok(r) => r.map(|r| r.user),
+        Err(e) => {
+            warn!("oidc token authenticator error: {e}");
+            None
+        }
+    }
+}
+
+static WEBHOOK_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
+    Arc<dyn secure_serving::authn::TokenAuthenticator>,
+> = std::sync::OnceLock::new();
+
+/// Add the webhook token authenticator
+/// (`--authentication-token-webhook-config-file`, config.go:195-201) to the
+/// chain, after the bootstrap-token authenticator (set once at startup).
+pub fn set_webhook_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAuthenticator>) {
+    let _ = WEBHOOK_TOKEN_AUTHENTICATOR.set(a);
+}
+
+/// An error is logged and fails closed (a 401), like every other token
+/// authenticator error here.
+///
+/// `api_audiences` is `authenticator.AudiencesFrom(ctx)` (`WithAuthentication`
+/// sets it from `--api-audiences`); the response audiences are returned too, as
+/// the filter's `audiencesAreAcceptable` check reads them.
+async fn authenticate_webhook_token(
+    token: &str,
+    api_audiences: &[String],
+) -> Option<(UserInfo, Vec<String>)> {
+    let a = WEBHOOK_TOKEN_AUTHENTICATOR.get()?;
+    match a
+        .authenticate_token_with_audiences(token, api_audiences)
+        .await
+    {
+        Ok(r) => r.map(|r| (r.user, r.audiences)),
+        Err(e) => {
+            warn!("webhook token authenticator error: {e}");
             None
         }
     }
@@ -1009,13 +1082,16 @@ pub async fn validate_service_account_claims(
     };
 
     let kube = claims.kubernetes.as_ref();
-    let namespace = kube
-        .map(|k| k.namespace.clone())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| claims.namespace.clone());
+    // A token with the `kubernetes.io` private claims is looked up by exactly
+    // those (claims.go:144-263): an empty namespace or name is a NotFound, not
+    // a reason to skip the lookup.
+    let namespace = match kube {
+        Some(k) => k.namespace.clone(),
+        None => claims.namespace.clone(),
+    };
     let (sa_name, sa_uid) = match kube {
-        Some(k) if !k.svcacct.name.is_empty() => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
-        _ => (
+        Some(k) => (k.svcacct.name.clone(), k.svcacct.uid.clone()),
+        None => (
             claims
                 .sub
                 .strip_prefix("system:serviceaccount:")
@@ -1025,7 +1101,7 @@ pub async fn validate_service_account_claims(
             claims.uid.clone(),
         ),
     };
-    if sa_name.is_empty() || namespace.is_empty() {
+    if kube.is_none() && (sa_name.is_empty() || namespace.is_empty()) {
         // not a service-account-shaped token; nothing to look up
         return Ok(());
     }
@@ -1249,16 +1325,38 @@ pub async fn auth_middleware(
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
         // Skip "Bearer "
 
-        // Try to validate as a service account token first
-        let sa_result = token_manager.authenticate_token_observed(token, None, &mut |c| {
-            observations.observe_legacy_token(&c.sub)
-        });
+        // Static token file (`--token-auth-file`): the first token
+        // authenticator (config.go:134), audience-agnostic, wrapped by the
+        // authenticated-group adder like the rest of the chain.
+        let file_user = TOKEN_FILE_AUTHENTICATOR
+            .get()
+            .and_then(|a| a.authenticate_token(token));
+
+        // A token-file hit ends the chain (union.New returns on the first ok);
+        // only a miss falls through to the service account authenticator.
+        let sa_result = if file_user.is_some() {
+            None
+        } else {
+            Some(
+                token_manager.authenticate_token_observed(token, None, &mut |c| {
+                    observations.observe_legacy_token(&c.sub)
+                }),
+            )
+        };
         // A token that passes `hasCorrectIssuer` but is then rejected makes
         // `AuthenticateToken` return an error (jwt.go:334-411), which
         // `recordAuthenticationMetrics` labels `error`; a token that is not
         // ours at all is `(nil, false, nil)`, labelled `failure`.
-        let sa_errored = sa_result.is_err() && token_manager.has_correct_issuer(token);
-        if let Ok((claims, matched)) = sa_result {
+        let sa_errored =
+            matches!(sa_result, Some(Err(_))) && token_manager.has_correct_issuer(token);
+        if let Some(user) = file_user {
+            debug!("Authenticated user (token file): {}", user.username);
+            // `WrapAudienceAgnosticToken` (authenticator/audagnostic.go:26-45):
+            // the response audiences are implicit ∩ target; WithAuthentication
+            // puts the API audiences in the context, so both are `api_audiences`.
+            matched_audiences = api_audiences.clone();
+            add_authenticated_group(user)
+        } else if let Some(Ok((claims, matched))) = sa_result {
             matched_audiences = matched;
             // Upstream parity: a JWT that decodes is not sufficient; the
             // ServiceAccount and every bound object must still exist
@@ -1291,6 +1389,18 @@ pub async fn auth_middleware(
         // the service account tokens. Fails closed: a miss or an error is a 401.
         else if let Some(user) = authenticate_bootstrap_token(&storage, token).await {
             debug!("Authenticated user (bootstrap token): {}", user.username);
+            add_authenticated_group(user)
+        }
+        // OIDC / JWT (`config.AuthenticationConfig.JWT`): `--oidc-*` flags.
+        else if let Some(user) = authenticate_oidc_token(token).await {
+            debug!("Authenticated user (oidc): {}", user.username);
+            add_authenticated_group(user)
+        }
+        // Webhook token (`config.WebhookTokenAuthnConfigFile`, config.go:195):
+        // last token authenticator in the chain.
+        else if let Some((user, auds)) = authenticate_webhook_token(token, &api_audiences).await {
+            debug!("Authenticated user (webhook token): {}", user.username);
+            matched_audiences = auds;
             add_authenticated_group(user)
         }
         // Invalid token
@@ -1411,6 +1521,7 @@ pub async fn normalize_content_type_middleware(
         || request.method() == axum::http::Method::PATCH
         || request.method() == axum::http::Method::DELETE
     {
+        let scope_gvk = request.extensions().get::<RequestScopeGvk>().cloned();
         let content_type = request
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -1501,7 +1612,22 @@ pub async fn normalize_content_type_middleware(
                 Err(resp) => return Err(resp),
             };
 
-            let json_body = decode_k8s_protobuf_request_body(&body_bytes);
+            // DELETE decodes its `DeleteOptions` only `if len(body) > 0`
+            // (handlers/delete.go:95 single, :272 collection): an empty body is
+            // valid and leaves the options at their zero value. POST / PUT
+            // decode regardless, so an empty body stays "empty data" there.
+            let json_body = if parts.method == axum::http::Method::DELETE && body_bytes.is_empty() {
+                Vec::new()
+            } else {
+                // `errors.NewBadRequest(err.Error())` (handlers/create.go:105).
+                match decode_k8s_protobuf_request_body_with_default(
+                    &body_bytes,
+                    scope_gvk.as_ref().map(|g| &g.0),
+                ) {
+                    Ok(b) => b,
+                    Err(msg) => return Err(bad_request(&msg)),
+                }
+            };
 
             let mut new_request = Request::from_parts(parts, axum::body::Body::from(json_body));
             new_request.headers_mut().insert(
@@ -1612,6 +1738,19 @@ pub async fn normalize_content_type_middleware(
     let wants_status_protobuf = accept_header.contains("application/vnd.kubernetes.protobuf");
 
     let mut response = next.run(request).await;
+
+    // `NegotiateOutputMediaType` -> `NewNotAcceptableError`
+    // (negotiation/negotiate.go:51-56, errors.go:37-39): every Accept clause
+    // asks for `as=Table` over protobuf, which `AllowsMediaTypeTransform`
+    // refuses, so no clause is satisfiable.
+    if response.status().is_success() && crate::accept::refused_transformation(&accept_header) {
+        return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
+            "only the following media types are accepted: application/json, application/yaml, \
+             application/vnd.kubernetes.protobuf"
+                .to_string(),
+        )
+        .into_response());
+    }
 
     // Wrap response in CBOR if the client negotiated it. We only wrap
     // successful 2xx responses with `application/json` bodies — error
@@ -1939,6 +2078,7 @@ pub async fn normalize_content_type_middleware(
                                 });
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
+                                let mut yaml_error: Option<String> = None;
                                 let (new_body, new_ct) = kubernetes_rs_common::latency_trackers::track_serialize_response_object_latency_sync(|| {
                                 let converted_json = serde_json::to_vec(&converted)
                                     .unwrap_or_else(|_| json_bytes.to_vec());
@@ -1947,6 +2087,22 @@ pub async fn normalize_content_type_middleware(
                                         converted_json,
                                         format!(
                                             "application/json;as={};v=v1;g=meta.k8s.io",
+                                            neg.target.name()
+                                        ),
+                                    ),
+                                    AsWire::Yaml => (
+                                        // A serialization failure is a server
+                                        // error, never JSON bytes under a YAML
+                                        // Content-Type.
+                                        match serde_yaml::to_string(&converted) {
+                                            Ok(y) => y.into_bytes(),
+                                            Err(e) => {
+                                                yaml_error = Some(e.to_string());
+                                                Vec::new()
+                                            }
+                                        },
+                                        format!(
+                                            "application/yaml;as={};v=v1;g=meta.k8s.io",
                                             neg.target.name()
                                         ),
                                     ),
@@ -1986,6 +2142,12 @@ pub async fn normalize_content_type_middleware(
                                     }
                                 }
                                 });
+                                if let Some(e) = yaml_error {
+                                    return Ok(kubernetes_rs_common::error::Error::Internal(
+                                        format!("failed to encode YAML: {e}"),
+                                    )
+                                    .into_response());
+                                }
                                 let mut resp = Response::from_parts(parts, Body::from(new_body));
                                 if let Ok(hv) = axum::http::HeaderValue::from_str(&new_ct) {
                                     resp.headers_mut()
@@ -2041,6 +2203,7 @@ impl AsTarget {
 #[derive(Debug, Clone, Copy)]
 enum AsWire {
     Json,
+    Yaml,
     Protobuf,
 }
 
@@ -2052,39 +2215,25 @@ struct AsNegotiation {
     wire: AsWire,
 }
 
-/// Scan an Accept header for the first recognized `as=<Target>` parameter.
-/// Matches the upstream apiserver logic in
-/// `staging/src/k8s.io/apimachinery/pkg/runtime/serializer/negotiated_codec_factory.go`:
-/// the parameter is looked up per media-range and must accompany an
-/// `application/json` or `application/vnd.kubernetes.protobuf` base media
-/// type. The wildcard `*/*` is treated as JSON for backward compatibility
-/// with the original Table negotiation path.
+/// The `as=<Target>` conversion the negotiated Accept clause asks for.
+/// Delegates to [`crate::accept::negotiate`], the port of
+/// `NegotiateMediaTypeOptions` + `AllowsMediaTypeTransform`: the first
+/// acceptable clause wins, a conversion needs `g=meta.k8s.io` and `v=v1` or
+/// `v1beta1`, and Table has no protobuf form.
 fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
-    for range in accept.split(',') {
-        let mut parts = range.split(';');
-        let base = parts.next().unwrap_or("").trim();
-        let wire = if base.starts_with("application/vnd.kubernetes.protobuf") {
-            AsWire::Protobuf
-        } else if base.starts_with("application/json") || base == "*/*" {
-            AsWire::Json
-        } else {
-            continue;
-        };
-        for param in parts {
-            let trimmed = param.trim();
-            if let Some(value) = trimmed.strip_prefix("as=") {
-                let value = value.trim_matches('"');
-                let target = match value {
-                    "Table" => AsTarget::Table,
-                    "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
-                    "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,
-                    _ => return None,
-                };
-                return Some(AsNegotiation { target, wire });
-            }
-        }
-    }
-    None
+    let n = crate::accept::negotiate(accept)?;
+    let target = match n.convert?.kind.as_str() {
+        "Table" => AsTarget::Table,
+        "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
+        "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,
+        _ => return None,
+    };
+    let wire = match n.wire {
+        crate::accept::Wire::Json => AsWire::Json,
+        crate::accept::Wire::Yaml => AsWire::Yaml,
+        crate::accept::Wire::Protobuf => AsWire::Protobuf,
+    };
+    Some(AsNegotiation { target, wire })
 }
 
 /// Convert a single object or List into a `meta.k8s.io/v1.Table`.
@@ -2128,11 +2277,12 @@ fn convert_to_table(value: serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// Minimal NAME/AGE columns for kinds without a dedicated printer.
+/// `defaultTableConvertor` columns (apiserver pkg/registry/rest/table.go) for
+/// kinds upstream registers no printer for (ClusterRole, CRD, ...).
 fn generic_table_columns() -> serde_json::Value {
     serde_json::json!([
-        {"name": "Name", "type": "string", "format": "name", "description": "Name of the resource", "priority": 0},
-        {"name": "Age", "type": "string", "format": "", "description": "Time since creation", "priority": 0},
+        {"name": "Name", "type": "string", "format": "name", "description": crate::table::OBJECT_META_NAME_DOC, "priority": 0},
+        {"name": "Created At", "type": "date", "format": "", "description": crate::table::OBJECT_META_CREATION_TIMESTAMP_DOC, "priority": 0},
     ])
 }
 
@@ -2406,240 +2556,287 @@ fn encode_protobuf_varint(buf: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-/// Extract JSON from a Kubernetes protobuf envelope.
-/// K8s protobuf format: "k8s\0" + protobuf Unknown { raw: bytes, contentType: string }
-/// The `raw` field (protobuf field 2, wire type 2 = length-delimited) contains the JSON.
-pub fn extract_json_from_k8s_protobuf(data: &[u8]) -> Option<Vec<u8>> {
-    // Skip the 4-byte magic "k8s\0"
-    if data.len() < 5 || &data[0..4] != b"k8s\0" {
-        return None;
-    }
-    let data = &data[4..];
+/// `Serializer.prefix` (`protobuf.go:84-85`): `k8s\0`, printed by `%v` as bytes.
+const K8S_PROTOBUF_PREFIX_ERR: &str =
+    "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]";
 
-    // Parse the protobuf Unknown message looking for field 2 (raw bytes)
-    // Field 2, wire type 2 (length-delimited) = tag byte 0x12
-    let mut pos = 0;
-    // Set once we see a top-level `raw` (field 2) that is present but NOT literal
-    // JSON — i.e. a native-protobuf resource body. Then we must defer to the
-    // schema decoder rather than brace-scanning, because the raw may itself embed
-    // a nested `k8s\0`+JSON Unknown (e.g. a ControllerRevision whose `data`
-    // RawExtension carries a JSON-serialized DaemonSet). A greedy scan would
-    // wrongly surface that inner object as the whole request body (#1667).
-    let mut found_native_raw = false;
-    while pos < data.len() {
-        // Read tag as varint (supports field numbers > 15)
-        let mut tag: u64 = 0;
-        let mut shift = 0;
-        while pos < data.len() {
-            let b = data[pos] as u64;
-            pos += 1;
-            tag |= (b & 0x7f) << shift;
-            if b & 0x80 == 0 {
-                break;
-            }
-            shift += 7;
+const ERR_EOF: &str = "unexpected EOF";
+const ERR_INT_OVERFLOW: &str = "proto: integer overflow";
+const ERR_INVALID_LENGTH: &str = "proto: negative length found during unmarshaling";
+const ERR_END_OF_GROUP: &str = "proto: unexpected end of group";
+
+/// The varint loop every generated `Unmarshal` inlines
+/// (`runtime/generated.pb.go`, e.g. `Unknown.Unmarshal`): at most ten bytes
+/// (`shift >= 64` is `ErrIntOverflowGenerated`), a truncated one is
+/// `io.ErrUnexpectedEOF`. The tenth byte is NOT range-checked: its high bits
+/// are shifted out, exactly as the generated code does.
+fn go_varint(data: &[u8], idx: &mut usize) -> Result<u64, String> {
+    let mut v: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        if shift >= 64 {
+            return Err(ERR_INT_OVERFLOW.to_string());
         }
-        let field_number = tag >> 3;
-        let wire_type = tag & 0x07;
+        let Some(&b) = data.get(*idx) else {
+            return Err(ERR_EOF.to_string());
+        };
+        *idx += 1;
+        v |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Ok(v);
+        }
+        shift += 7;
+    }
+}
 
-        match wire_type {
+/// `skipGenerated` (`runtime/generated.pb.go:633`), with Go's signed `int`
+/// arithmetic: returns the byte length of the field (or group) at the start of
+/// `data`. Fixed-width fields are not bounds-checked here; the caller does.
+fn go_skip(data: &[u8]) -> Result<i64, String> {
+    let l = data.len() as i64;
+    let mut idx: i64 = 0;
+    let mut depth = 0;
+    while idx < l {
+        let mut pos = idx as usize;
+        let wire = go_varint(data, &mut pos)?;
+        idx = pos as i64;
+        match wire & 7 {
             0 => {
-                // Varint — skip
-                while pos < data.len() && data[pos] & 0x80 != 0 {
+                let mut pos = idx as usize;
+                let mut shift = 0u32;
+                loop {
+                    if shift >= 64 {
+                        return Err(ERR_INT_OVERFLOW.to_string());
+                    }
+                    let Some(&b) = data.get(pos) else {
+                        return Err(ERR_EOF.to_string());
+                    };
                     pos += 1;
-                }
-                if pos < data.len() {
-                    pos += 1;
-                }
-            }
-            1 => {
-                // 64-bit fixed — skip 8 bytes
-                pos += 8;
-            }
-            2 => {
-                // Length-delimited — read length then data
-                let mut len: usize = 0;
-                let mut shift = 0;
-                while pos < data.len() {
-                    let b = data[pos] as usize;
-                    pos += 1;
-                    len |= (b & 0x7f) << shift;
-                    if b & 0x80 == 0 {
+                    if b < 0x80 {
                         break;
                     }
                     shift += 7;
                 }
-                if field_number == 2 && pos + len <= data.len() {
-                    // Field 2 contains the raw bytes (serialized resource)
-                    let raw = &data[pos..pos + len];
-                    if !raw.is_empty() && (raw[0] == b'{' || raw[0] == b'[') {
-                        return Some(raw.to_vec());
+                idx = pos as i64;
+            }
+            1 => idx = idx.wrapping_add(8),
+            2 => {
+                let mut pos = idx as usize;
+                let mut length: i64 = 0;
+                let mut shift = 0u32;
+                loop {
+                    if shift >= 64 {
+                        return Err(ERR_INT_OVERFLOW.to_string());
                     }
-                    // A present-but-non-JSON top-level raw is a native-protobuf
-                    // body: defer to the schema decoder, never brace-scan into it.
-                    if !raw.is_empty() {
-                        found_native_raw = true;
+                    let Some(&b) = data.get(pos) else {
+                        return Err(ERR_EOF.to_string());
+                    };
+                    pos += 1;
+                    length |= i64::from(b & 0x7f) << shift;
+                    if b < 0x80 {
+                        break;
                     }
-                    // Log what field 2 contains if it's not JSON
-                    if field_number == 2 && !raw.is_empty() {
-                        let preview: String = raw
-                            .iter()
-                            .take(40)
-                            .map(|b| format!("{:02x}", b))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        tracing::debug!(
-                            "Protobuf field 2 ({} bytes, not JSON): first bytes: {}",
-                            len,
-                            preview
-                        );
-                    }
+                    shift += 7;
                 }
-                if pos + len > data.len() {
-                    return None;
+                idx = pos as i64;
+                if length < 0 {
+                    return Err(ERR_INVALID_LENGTH.to_string());
                 }
-                pos += len;
+                idx = idx.wrapping_add(length);
             }
-            5 => {
-                // 32-bit fixed — skip 4 bytes
-                pos += 4;
+            3 => depth += 1,
+            4 => {
+                if depth == 0 {
+                    return Err(ERR_END_OF_GROUP.to_string());
+                }
+                depth -= 1;
             }
-            _ => {
-                // Unknown wire type — can't parse further, try fallback
-                break;
-            }
+            5 => idx = idx.wrapping_add(4),
+            w => return Err(format!("proto: illegal wireType {w}")),
+        }
+        if idx < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        if depth == 0 {
+            return Ok(idx);
         }
     }
-
-    // If a native-protobuf top-level `raw` was present, do NOT brace-scan: the
-    // schema decoder must handle it, or a nested JSON Unknown inside the raw
-    // (e.g. a ControllerRevision's `data`) would be mis-surfaced (#1667).
-    if found_native_raw {
-        return None;
-    }
-
-    // Fallback: scan for the first valid JSON object in the data.
-    // Guard with `looks_like_k8s_resource_json` so we don't mistake an
-    // embedded JSON fragment from a string field value (e.g. a container
-    // command arg like `--post-data={"Source": "prestop"}`, issue #495) for
-    // the resource body — that fragment parses as valid JSON but isn't a
-    // resource and would fail strict validation with a bogus "unknown field".
-    for i in 0..data.len() {
-        if data[i] == b'{' {
-            if let Some(candidate) = scan_balanced_braces(&data[i..]) {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&candidate) {
-                    if looks_like_k8s_resource_json(&val) {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-    }
-    None
+    Err(ERR_EOF.to_string())
 }
 
-/// Heuristic: does this parsed JSON value look like a top-level Kubernetes
-/// resource (as opposed to an arbitrary JSON fragment that happened to be
-/// embedded in a protobuf string field)?
-///
-/// A real resource body carries either TypeMeta (`apiVersion` + `kind`) or a
-/// `metadata` object with a `name` alongside a `spec`. An embedded fragment
-/// like `{"Source": "prestop"}` from a command-line arg has neither.
-fn looks_like_k8s_resource_json(val: &serde_json::Value) -> bool {
-    let has_api_version = val.get("apiVersion").is_some();
-    let has_kind = val.get("kind").is_some();
-    let has_metadata_name = val.get("metadata").and_then(|m| m.get("name")).is_some();
-    let has_spec = val.get("spec").is_some();
-    (has_api_version && has_kind) || (has_metadata_name && has_spec)
+/// One generated message: its name and its length-delimited fields as
+/// `(number, Go field name, nested message)`.
+struct GoMessage {
+    name: &'static str,
+    fields: &'static [(i32, &'static str, Option<&'static GoMessage>)],
+}
+
+/// `runtime.TypeMeta.Unmarshal` (`runtime/generated.pb.go:338`).
+static GO_TYPE_META: GoMessage = GoMessage {
+    name: "TypeMeta",
+    fields: &[(1, "APIVersion", None), (2, "Kind", None)],
+};
+
+/// `runtime.Unknown.Unmarshal` (`runtime/generated.pb.go:452`).
+static GO_UNKNOWN: GoMessage = GoMessage {
+    name: "Unknown",
+    fields: &[
+        (1, "TypeMeta", Some(&GO_TYPE_META)),
+        (2, "Raw", None),
+        (3, "ContentEncoding", None),
+        (4, "ContentType", None),
+    ],
+};
+
+/// Port of the generated `Unmarshal` loop for `msg`: wire type 4 is rejected
+/// first, then a non-positive field number, then each known field must be wire
+/// type 2 (nested messages recurse), and any other field is skipped with
+/// [`go_skip`] (which accepts well-formed groups). Values are not interpreted.
+fn go_unmarshal(msg: &GoMessage, data: &[u8]) -> Result<(), String> {
+    let l = data.len();
+    let mut idx = 0usize;
+    while idx < l {
+        let pre = idx;
+        let wire = go_varint(data, &mut idx)?;
+        let field = (wire >> 3) as i32;
+        let wire_type = (wire & 7) as i32;
+        if wire_type == 4 {
+            return Err(format!(
+                "proto: {}: wiretype end group for non-group",
+                msg.name
+            ));
+        }
+        if field <= 0 {
+            return Err(format!(
+                "proto: {}: illegal tag {field} (wire type {wire})",
+                msg.name
+            ));
+        }
+        let Some(&(_, fname, nested)) = msg.fields.iter().find(|f| f.0 == field) else {
+            let skippy = go_skip(&data[pre..])?;
+            if skippy < 0 || (pre as i64).wrapping_add(skippy) < 0 {
+                return Err(ERR_INVALID_LENGTH.to_string());
+            }
+            if pre as i64 + skippy > l as i64 {
+                return Err(ERR_EOF.to_string());
+            }
+            idx = pre + skippy as usize;
+            continue;
+        };
+        if wire_type != 2 {
+            return Err(format!(
+                "proto: wrong wireType = {wire_type} for field {fname}"
+            ));
+        }
+        let len = go_varint(data, &mut idx)? as i64;
+        if len < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        let post = (idx as i64).wrapping_add(len);
+        if post < 0 {
+            return Err(ERR_INVALID_LENGTH.to_string());
+        }
+        if post > l as i64 {
+            return Err(ERR_EOF.to_string());
+        }
+        if let Some(n) = nested {
+            go_unmarshal(n, &data[idx..post as usize])?;
+        }
+        idx = post as usize;
+    }
+    Ok(())
 }
 
 /// Decode a `Content-Type: application/vnd.kubernetes.protobuf` request body to
 /// JSON bytes. This is the exact cascade the request middleware runs, factored
 /// out as a pure function so it can be exercised directly (see the roundtrip
-/// fuzz harness in `tests/protobuf_roundtrip_fuzz.rs`):
+/// fuzz harness in `tests/protobuf_roundtrip_fuzz.rs`).
 ///
-/// 1. `k8s\0` envelope → try to extract literal JSON from the `raw` field, else
+/// The envelope checks are `Serializer.Decode` (`apimachinery/pkg/runtime/
+/// serializer/protobuf/protobuf.go:115-137`): "empty data", a body without the
+/// `k8s\0` prefix, "empty body", and a malformed `Unknown`. The handlers turn
+/// the error into a 400 (`handlers/create.go:105`, `update.go`
+/// `errors.NewBadRequest(err.Error())`). After them:
+///
+/// 1. extract literal JSON from the `raw` field, else
 /// 2. the schema-registry protobuf decoder (handles every registered kind), else
 /// 3. the CRD-specific protobuf decoder, else
-/// 4. brace-scan / TypeMeta reconstruction as a last resort.
+/// 4. an error. There is no brace-scan or TypeMeta-only `{}` fallback: a body
+///    that cannot be decoded is rejected rather than stored as an empty object.
 ///
-/// A non-enveloped body that is already JSON is passed through; anything else
-/// falls back to a brace scan. Issue #495 lived in step 1's fallback, which is
-/// why having this path under test matters.
-pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Vec<u8> {
-    if body_bytes.starts_with(b"k8s\0") {
-        // K8s protobuf envelope — extract the JSON from the `raw` field.
-        if let Some(json) = extract_json_from_k8s_protobuf(body_bytes) {
-            return json;
-        }
-        // Extraction failed — the `raw` field contains native protobuf, not JSON.
-        // First try the structured protobuf-to-JSON decoder.
-        // Then fall back to brace-scanning, but always validate the result.
-        use std::fmt::Write as _;
-        let mut hex_preview = String::with_capacity(80 * 3);
-        for b in body_bytes.iter().skip(4).take(80) {
-            let _ = write!(hex_preview, "{:02x} ", b);
-        }
-        if hex_preview.ends_with(' ') {
-            hex_preview.pop();
-        }
-        debug!(
-            "Protobuf body has no JSON in raw field ({} bytes). Hex after k8s\\0: {}",
-            body_bytes.len(),
-            hex_preview
-        );
+/// A body that is already JSON (`{`/`[`) is rejected like any other body
+/// without the `k8s\0` prefix: `Serializer.Decode` has no JSON passthrough.
+///
+/// Deviation: a kind the schema registry does not know (`notRegisteredErr`)
+/// still falls back to the best-effort CRD decoder, which upstream has no
+/// equivalent for (custom resources do not accept protobuf there).
+pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    decode_k8s_protobuf_request_body_with_default(body_bytes, None)
+}
 
-        // Try the generic proto schema-based decoder first.
-        // This handles ALL standard K8s types (Deployment, Pod, Service, etc.)
-        // by using field number → name mappings from the K8s .proto definitions.
-        if let Some(json_bytes) = PROTO_REGISTRY.decode_k8s_resource(body_bytes) {
-            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                info!(
-                    "Decoded K8s protobuf via schema registry ({} bytes)",
-                    json_bytes.len()
-                );
-                return json_bytes;
-            }
-            warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
-            // Fall through to CRD-specific decoder
-            if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
-                if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                    info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
-                    return json_bytes;
-                }
-            }
-            return try_brace_scan_or_type_meta(body_bytes);
-        }
-        // Schema-based decode returned None (unknown kind) — try CRD decoder
-        if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
-            if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
-                info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
-                return json_bytes;
-            }
-            warn!("Decoded protobuf produced invalid JSON, trying brace scan");
-        }
-        // Both decoders failed — try brace scan, then TypeMeta
-        try_brace_scan_or_type_meta(body_bytes)
-    } else if body_bytes.starts_with(b"{") || body_bytes.starts_with(b"[") {
-        // Already JSON despite protobuf Content-Type
-        body_bytes.to_vec()
-    } else {
-        // Unknown binary format — might be K8s protobuf without k8s\0 magic,
-        // or CBOR, or another encoding.
-        // Try brace scan but validate the result is actual JSON.
-        for i in 0..body_bytes.len() {
-            if body_bytes[i] == b'{' {
-                // Try to extract a balanced JSON object
-                if let Some(c) = scan_balanced_braces(&body_bytes[i..]) {
-                    if serde_json::from_slice::<serde_json::Value>(&c).is_ok() {
-                        return c;
-                    }
-                }
-                // This `{` wasn't valid JSON start, try next one
-            }
-        }
-        b"{}".to_vec()
+/// The request scope's kind (`RequestScope.Kind`, `fqKindToRegister` in
+/// `installer.go`), inserted as a request extension by the layer in front of
+/// [`normalize_content_type_middleware`]. It is the `gvk` default upstream's
+/// create / update / delete handlers pass to `Serializer.Decode`
+/// (`handlers/create.go:127` `decoder.Decode(body, &defaultGVK, original)`;
+/// for DELETE the scope's `meta.k8s.io/v1 DeleteOptions`, `delete.go:103`).
+/// PATCH has none: its body is a patch document, not a decoded object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestScopeGvk(pub kubernetes_rs_protobuf::DefaultGvk);
+
+/// [`decode_k8s_protobuf_request_body`] with `Serializer.Decode`'s default
+/// `gvk`: an envelope with an empty kind / version takes the request scope's
+/// (`copyKindDefaults`, `protobuf.go:292-304`) before the missing Kind /
+/// Version checks. Known fields are decoded with the generated `Unmarshal`
+/// checks (wire types, lengths, varints), and their errors are returned as is.
+pub fn decode_k8s_protobuf_request_body_with_default(
+    body_bytes: &[u8],
+    default_gvk: Option<&kubernetes_rs_protobuf::DefaultGvk>,
+) -> Result<Vec<u8>, String> {
+    if body_bytes.is_empty() {
+        return Err("empty data".to_string());
     }
+    if !body_bytes.starts_with(b"k8s\0") {
+        return Err(K8S_PROTOBUF_PREFIX_ERR.to_string());
+    }
+    if body_bytes.len() == 4 {
+        return Err("empty body".to_string());
+    }
+    go_unmarshal(&GO_UNKNOWN, &body_bytes[4..])?;
+
+    // `Unknown.Raw` is the resource's native protobuf encoding (`unmarshalToObject`).
+    // The generic proto schema-based decoder handles ALL standard K8s types
+    // (Deployment, Pod, Service, etc.) from the field number -> name mappings
+    // of the K8s .proto definitions.
+    // `unmarshalToObject` returns the decoding error as-is; keep the schema
+    // decoder's so the 400 carries it if the CRD decoder cannot help either.
+    let schema_err =
+        match PROTO_REGISTRY.try_decode_k8s_resource_with_default(body_bytes, default_gvk) {
+            Ok(json_bytes) => {
+                if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+                    info!(
+                        "Decoded K8s protobuf via schema registry ({} bytes)",
+                        json_bytes.len()
+                    );
+                    return Ok(json_bytes);
+                }
+                warn!("Schema-decoded protobuf produced invalid JSON, trying CRD decoder");
+                "schema-decoded protobuf produced invalid JSON".to_string()
+            }
+            // A malformed or otherwise rejected body is the answer: `Serializer.
+            // Decode` does not retry it with a more lenient decoder.
+            Err(kubernetes_rs_protobuf::TryDecodeError::Failed(msg)) => return Err(msg),
+            Err(kubernetes_rs_protobuf::TryDecodeError::NotRegistered(msg)) => msg,
+        };
+    // Unknown kind (or invalid schema output) — try the CRD decoder.
+    if let Some(json_bytes) = decode_k8s_protobuf_to_json(body_bytes) {
+        if serde_json::from_slice::<serde_json::Value>(&json_bytes).is_ok() {
+            info!("Decoded K8s protobuf to JSON ({} bytes)", json_bytes.len());
+            return Ok(json_bytes);
+        }
+        warn!("Decoded protobuf produced invalid JSON");
+    }
+    Err(schema_err)
 }
 
 /// Extract TypeMeta (apiVersion, kind) from a K8s protobuf envelope.
@@ -3220,96 +3417,6 @@ pub fn decode_k8s_protobuf_to_json(data: &[u8]) -> Option<Vec<u8>> {
     });
 
     serde_json::to_vec(&json).ok()
-}
-
-/// Scan for a balanced JSON object starting from data[0] which must be `{`.
-/// Returns the balanced slice as a Vec, or None if unbalanced.
-pub fn scan_balanced_braces(data: &[u8]) -> Option<Vec<u8>> {
-    if data.is_empty() || data[0] != b'{' {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escape = false;
-    for j in 0..data.len() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        match data[j] {
-            b'\\' if in_string => escape = true,
-            b'"' => in_string = !in_string,
-            b'{' if !in_string => depth += 1,
-            b'}' if !in_string => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(data[..=j].to_vec());
-                }
-            }
-            _ => {}
-        }
-    }
-    // Unbalanced — return from { to end as a last resort
-    Some(data.to_vec())
-}
-
-/// Try brace-scanning to find embedded JSON in a protobuf body, validating the
-/// result with serde_json. If no valid JSON is found, fall back to extracting
-/// TypeMeta (apiVersion/kind) to construct a minimal JSON object.
-pub fn try_brace_scan_or_type_meta(body_bytes: &[u8]) -> Vec<u8> {
-    // Scan for a valid JSON object embedded in the binary data.
-    // We must validate that the JSON looks like a K8s resource (has apiVersion/kind/metadata
-    // or at least metadata with a name) — protobuf binary can contain accidental JSON
-    // fragments (like string field values) that parse as valid JSON but aren't the resource.
-    let skip = if body_bytes.starts_with(b"k8s\0") {
-        4
-    } else {
-        0
-    };
-    // First pass: look for JSON that looks like a K8s resource
-    for i in skip..body_bytes.len() {
-        if body_bytes[i] == b'{' {
-            if let Some(candidate) = scan_balanced_braces(&body_bytes[i..]) {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&candidate) {
-                    // Validate this looks like a K8s resource object, not a
-                    // random fragment — protobuf string field values can contain
-                    // accidental JSON (e.g. a command arg) that parses but isn't
-                    // the resource (issue #495).
-                    if looks_like_k8s_resource_json(&val) {
-                        info!(
-                            "Found valid K8s JSON via brace scan at offset {} ({} bytes)",
-                            i,
-                            candidate.len()
-                        );
-                        return candidate;
-                    }
-                    debug!(
-                        "Skipping non-resource JSON at offset {} ({} bytes)",
-                        i,
-                        candidate.len()
-                    );
-                }
-            }
-            // This `{` wasn't valid K8s JSON, try next occurrence
-        }
-    }
-
-    // No valid resource JSON found — extract TypeMeta to construct minimal JSON
-    let type_meta = extract_type_meta_from_protobuf(body_bytes);
-    if let Some((api_version, kind)) = type_meta {
-        let minimal = format!(
-            r#"{{"apiVersion":"{}","kind":"{}","metadata":{{}}}}"#,
-            api_version, kind
-        );
-        info!(
-            "Extracted TypeMeta from protobuf: apiVersion={}, kind={}",
-            api_version, kind
-        );
-        minimal.into_bytes()
-    } else {
-        warn!("Could not extract TypeMeta from protobuf, using empty object");
-        b"{}".to_vec()
-    }
 }
 
 // ============================================================================
@@ -3926,4 +4033,33 @@ pub async fn delete_options_middleware(req: Request, next: Next) -> Response {
     let mut req = Request::from_parts(parts, Body::from(bytes));
     req.extensions_mut().insert(opts);
     next.run(req).await
+}
+
+#[cfg(test)]
+mod accept_media_type_tests {
+    use super::*;
+
+    const GV: &str = "v=v1;g=meta.k8s.io";
+
+    /// `AllowsMediaTypeTransform` (rest.go:128-157) compares the parsed MIME
+    /// type and subtype exactly and wants the `meta.k8s.io` group version.
+    #[test]
+    fn as_table_needs_the_exact_media_type() {
+        let j = format!("application/json;as=Table;{GV}");
+        let y = format!("application/yaml;as=Table;{GV}");
+        assert!(crate::table::wants_table(Some(&j)));
+        assert!(crate::table::wants_table(Some(&y)));
+        assert!(!crate::table::wants_table(Some(&format!(
+            "application/jsonp;as=Table;{GV}"
+        ))));
+        assert!(!crate::table::wants_table(Some(
+            "application/json;as=Table"
+        )));
+        assert!(parse_accept_as_target(&format!("application/jsonp;as=Table;{GV}")).is_none());
+        assert!(parse_accept_as_target(&j).is_some());
+        assert!(matches!(
+            parse_accept_as_target(&y).unwrap().wire,
+            AsWire::Yaml
+        ));
+    }
 }

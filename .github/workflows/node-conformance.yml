@@ -16,13 +16,13 @@ on:
         required: false
         default: "v1.35.0"
       image-tag:
-        description: "GHCR image tag to pull (default main; empty = build locally)"
+        description: "GHCR image tag to pull (default: the immutable sha-<this commit> tag; 'local' = build from source)"
         required: false
-        default: main
+        default: ""
 
 jobs:
   node-conformance:
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-conformance
     # contents:write lets the "Update badge" step push the latest pass-rate
     # JSON to the orphan `badges` branch (best-effort; never fails the run).
     permissions:
@@ -72,13 +72,7 @@ jobs:
           KUBELET_VOLUMES_PATH: ${{ github.workspace }}/.kubernetes-rs/volumes
           FOCUS: ${{ github.event.inputs.focus || '\[NodeConformance\]' }}
           K8S_VERSION: ${{ github.event.inputs.k8s_version || 'v1.35.0' }}
-          KUBERNETES_RS_IMAGE_TAG: ${{ github.event_name == 'schedule' && 'main' || github.event.inputs.image-tag }}
-          # Nightly uses the `main` tag, which must be pullable once the GHCR
-          # packages are public. A miss there means the visibility flip was
-          # forgotten — hard-fail rather than silently compile locally forever
-          # (#1108). Manual dispatch keeps the soft fallback (an arbitrary or
-          # empty image-tag input is a legitimate "build locally" request).
-          REQUIRE_PREBUILT: ${{ github.event_name == 'schedule' }}
+          KUBERNETES_RS_IMAGE_TAG: ${{ github.event.inputs.image-tag || format('sha-{0}', github.sha) }}
         run: bash scripts/run-node-conformance.sh
 
       - name: Upload ginkgo log

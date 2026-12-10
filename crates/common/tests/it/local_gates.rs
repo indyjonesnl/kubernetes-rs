@@ -54,3 +54,22 @@ fn unknown_and_locked_gates_are_rejected() {
         "cannot set feature gate AnyVolumeDataSource to false, feature is locked to true"
     );
 }
+
+/// `CoordinatedLeaderElection` (apiserver kube_features.go:379-382): Beta since
+/// 1.33 but default off; typed gate agrees with the named upstream table entry.
+#[test]
+#[serial_test::serial]
+fn coordinated_leader_election_gate_is_beta_off() {
+    feature_gates::reset_to_defaults();
+    assert!(!feature_gates::enabled(Feature::CoordinatedLeaderElection));
+    assert_eq!(
+        feature_gates::gate_enabled("CoordinatedLeaderElection"),
+        Some(false)
+    );
+    assert_eq!(
+        feature_gates::feature_by_name("CoordinatedLeaderElection"),
+        Some(Feature::CoordinatedLeaderElection)
+    );
+    let _guard = feature_gates::with_feature(Feature::CoordinatedLeaderElection, true);
+    assert!(feature_gates::enabled(Feature::CoordinatedLeaderElection));
+}

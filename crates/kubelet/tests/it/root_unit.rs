@@ -1,8 +1,10 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod allocation_actuation;
 mod allocation_manager;
 mod allocation_resize;
 mod allocation_state;
+mod allocation_wiring;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;
@@ -22,6 +24,7 @@ mod image_gc_cri;
 mod image_manager;
 mod image_pull_manager_cache;
 mod image_pull_manager_core;
+mod image_pull_manager_wiring;
 mod image_pull_metrics;
 mod image_pull_policies;
 mod image_pull_policy_verify;

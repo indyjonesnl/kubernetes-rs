@@ -18,13 +18,15 @@ use kubernetes_rs_common::validation::metav1::{
 };
 use kubernetes_rs_common::{Error, Result};
 
-use super::admission::{Admission, CreateValidation, MutatingAdmission, UpdateValidation};
+use super::admission::{
+    Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,
+};
 use super::rest::{
     check_name, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, ApplyFn, RequestScope,
 };
 use crate::fieldmanager::manager_or_user_agent;
-use crate::patch::{apply_patch_with_schema, PatchSchema, PatchType};
+use crate::patch::{apply_patch_with_body, PatchSchema, PatchType};
 use crate::registry::generic;
 use crate::registry::rest::{
     conflict, ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
@@ -122,6 +124,11 @@ pub async fn patch_resource<T: Object>(
         user,
         dry_run,
         forbid_create: scope.forbid_create,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
 
     let create_validation = CreateValidation {
@@ -253,15 +260,20 @@ impl<T: Object> Patcher<'_, T> {
         // the stored one: strictness is judged there (patch.go:331-363).
         let mut versioned_patched: Option<Vec<u8>> = None;
         let patched = match self.scope.patch_conversion {
-            None => {
-                apply_patch_with_schema(&current_json, &patch, patch_type.clone(), schema.as_ref())
-                    .map_err(|e| patch_error(e, patch_type))?
-            }
+            None => apply_patch_with_body(
+                &current_json,
+                &patch,
+                Some(self.body),
+                patch_type.clone(),
+                schema.as_ref(),
+            )
+            .map_err(|e| patch_error(e, patch_type))?,
             Some(conversion) => {
                 let versioned = (conversion.to_request_version)(&current_json);
-                let patched = apply_patch_with_schema(
+                let patched = apply_patch_with_body(
                     &versioned,
                     &patch,
+                    Some(self.body),
                     patch_type.clone(),
                     schema.as_ref(),
                 )
@@ -490,7 +502,7 @@ pub fn patch_invalid(patched_js: String, msg: String) -> Error {
 /// http.StatusUnprocessableEntity, "", schema.GroupResource{}, "",
 /// err.Error(), 0, false)` — 422 / `Invalid` with the canned message and no
 /// `causes`, NOT a `field.NotFound`.
-fn patch_error(e: crate::patch::PatchError, patch_type: &PatchType) -> Error {
+pub fn patch_error(e: crate::patch::PatchError, patch_type: &PatchType) -> Error {
     use crate::patch::PatchError;
     match (patch_type, e) {
         (PatchType::JsonPatch, PatchError::DecodeFailed(msg)) => Error::BadRequest(msg),
@@ -531,7 +543,7 @@ fn patch_error(e: crate::patch::PatchError, patch_type: &PatchType) -> Error {
 ///   Patch".
 /// * Strategic merge patch: `strategicPatchObject` returns
 ///   `NewBadRequest(err.Error())` for both decoders (:561-570).
-fn decode_patch_document(
+pub fn decode_patch_document(
     params: &HashMap<String, String>,
     patch_type: &PatchType,
     body: &[u8],
@@ -541,10 +553,33 @@ fn decode_patch_document(
         FieldValidationMode::from_query(params),
         FieldValidationMode::Ignore
     );
-    serde_json::from_slice(body).map_err(|e| match patch_type {
-        PatchType::StrategicMergePatch => Error::BadRequest(e.to_string()),
-        PatchType::JsonMergePatch if !strict => Error::BadRequest("Invalid JSON Patch".to_string()),
-        _ if !strict => Error::BadRequest(e.to_string()),
-        _ => Error::BadRequest(format!("error decoding patch: {e}")),
-    })
+    let decoded: serde_json::Value =
+        serde_json::from_slice(body).map_err(|e| match patch_type {
+            PatchType::StrategicMergePatch => Error::BadRequest(e.to_string()),
+            PatchType::JsonMergePatch if !strict => {
+                Error::BadRequest("Invalid JSON Patch".to_string())
+            }
+            _ if !strict => Error::BadRequest(e.to_string()),
+            _ => Error::BadRequest(format!("error decoding patch: {e}")),
+        })?;
+    if matches!(patch_type, PatchType::StrategicMergePatch) {
+        // `kjson.Unmarshal...(patchBytes, &patchMap)` into a
+        // `map[string]interface{}` (patch.go:559-570): a body that is not an
+        // object is a decode error (NewBadRequest); `null` leaves the map
+        // nil, an empty patch.
+        return match decoded {
+            serde_json::Value::Object(_) => Ok(decoded),
+            serde_json::Value::Null => Ok(serde_json::json!({})),
+            other => Err(Error::BadRequest(format!(
+                "json: cannot unmarshal {} into Go value of type map[string]interface {{}}",
+                match other {
+                    serde_json::Value::Array(_) => "array",
+                    serde_json::Value::String(_) => "string",
+                    serde_json::Value::Bool(_) => "bool",
+                    _ => "number",
+                }
+            ))),
+        };
+    }
+    Ok(decoded)
 }

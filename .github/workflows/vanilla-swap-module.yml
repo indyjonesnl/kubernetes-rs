@@ -24,7 +24,7 @@ on:
         description: "GHCR kubernetes-rs image tag to swap in"
         required: false
         type: string
-        default: main
+        default: ""
       k8s-version:
         description: "Vanilla baseline Kubernetes version"
         required: false
@@ -51,7 +51,7 @@ on:
         description: "GHCR kubernetes-rs image tag to swap in"
         required: false
         type: string
-        default: main
+        default: ""
       k8s-version:
         description: "Vanilla baseline Kubernetes version"
         required: false
@@ -71,7 +71,7 @@ on:
 jobs:
   swap:
     name: ${{ inputs.module }}
-    runs-on: [self-hosted, kubernetes-rs]
+    runs-on: arc-runner-set-conformance
     # contents:write lets the badge step push to the orphan `badges` branch
     # (best-effort; never fails the run).
     permissions:
@@ -122,7 +122,7 @@ jobs:
         env:
           MODULE: ${{ inputs.module }}
           K8S_VERSION: ${{ inputs.k8s-version }}
-          KUBERNETES_RS_IMAGE_TAG: ${{ inputs.image-tag }}
+          KUBERNETES_RS_IMAGE_TAG: ${{ inputs.image-tag || format('sha-{0}', github.sha) }}
           # Single-test proof (#1648); empty keeps the registry focus. Read by
           # scripts/vanilla-swap-run.sh (VS_FOCUS_OVERRIDE).
           VS_FOCUS_OVERRIDE: ${{ inputs.focus }}

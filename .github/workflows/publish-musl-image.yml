@@ -28,6 +28,8 @@ name: Publish musl image
 #   * musl          — moving alias for the latest successful publish.
 # A pull_request run BUILDS both arches but pushes nothing: it is the proof
 # that the arm64 build still compiles, which is the only thing that can rot.
+# The paths filter below does not match Rust-only changes, so a PR that fixes
+# a musl-only compile error must touch this file to get that proof.
 
 on:
   pull_request:

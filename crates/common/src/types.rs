@@ -209,15 +209,20 @@ impl ObjectMeta {
 }
 
 /// TypeMeta describes the type of the object
+///
+/// Both fields are `omitempty` upstream (`staging/src/k8s.io/apimachinery/pkg/
+/// apis/meta/v1/types.go` `TypeMeta`: `json:"kind,omitempty"`,
+/// `json:"apiVersion,omitempty"`), e.g. a StatefulSet's embedded
+/// `volumeClaimTemplates[]` carry no `kind`/`apiVersion` unless set.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeMeta {
     /// Kind is the object's type
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
 
     /// APIVersion defines the versioned schema of the object
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_version: String,
 }
 
@@ -353,13 +358,25 @@ impl LabelSelector {
                 _ => None,
             };
             if let Some(msg) = count_error {
-                errs.push(Error::invalid(&values_path, values.to_vec(), msg));
+                // `LabelSelectorAsSelector` hands `NewRequirement`
+                // `append([]string(nil), expr.Values...)` (helpers.go:76), a
+                // nil slice when there are no values, which `field.Invalid`
+                // prints as `null`, not `[]`.
+                let bad: crate::validation::field::BadValue = if values.is_empty() {
+                    crate::validation::field::BadValue::Json(serde_json::Value::Null)
+                } else {
+                    values.to_vec().into()
+                };
+                errs.push(Error::invalid(&values_path, bad, msg));
             }
-            for value in values {
+            // `validateLabelValue(key, vals[i], valuePath.Index(i))`
+            // (labels/selector.go:221-224, :936-941) keys the path by the
+            // label: `values[0][a]`.
+            for (i, value) in values.iter().enumerate() {
                 let value_errs = is_valid_label_value(value);
                 if !value_errs.is_empty() {
                     errs.push(Error::invalid(
-                        &values_path.key(key),
+                        &values_path.index(i).key(key),
                         value.as_str(),
                         value_errs.join("; "),
                     ));

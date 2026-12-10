@@ -7,16 +7,6 @@
 
 # --- crdtyped: typed CRD status lacks observedGeneration (status and status.conditions[]); typed-wire also hits the JSONSchemaProps codec gap
 
-# --- vct: typed StatefulSet volumeClaimTemplates[] serialises an empty apiVersion/kind (TypeMeta has no skip-if-empty)
-typed | apps.v1.StatefulSet | #2958 | typed StatefulSet volumeClaimTemplates[] serialises an empty apiVersion/kind (TypeMeta has no skip-if-empty)
-
-
-# --- node: typed Node does not model deprecated spec.configSource, spec.externalID, status.phase
-typed,typed-wire | core.v1.Node | #2958 | typed Node does not model deprecated spec.configSource, spec.externalID, status.phase
 
 # --- pdb: typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode
 typed,typed-wire | policy.v1.PodDisruptionBudget | #2958 | typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode
-
-# --- dra: typed DRA models lack DeviceClass.spec.extendedResourceName, ResourceClaim.status.allocation.allocationTimestamp and status.devices[].conditions[].observedGeneration
-typed,typed-wire | resource.k8s.io.v1.DeviceClass | #2958 | typed DRA models lack DeviceClass.spec.extendedResourceName, ResourceClaim.status.allocation.allocationTimestamp and status.devices[].conditions[].observedGeneration
-typed,typed-wire | resource.k8s.io.v1.ResourceClaim | #2958 | typed DRA models lack DeviceClass.spec.extendedResourceName, ResourceClaim.status.allocation.allocationTimestamp and status.devices[].conditions[].observedGeneration

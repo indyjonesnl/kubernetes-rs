@@ -122,7 +122,9 @@ fn gvr() -> kubernetes_rs_common::admission::GroupVersionResource {
 #[async_trait::async_trait]
 impl crate::registry::core::service::ipallocator::IpAddressClient for Loopback {
     async fn create(&self, ip: IPAddress) -> kubernetes_rs_common::Result<()> {
-        use crate::endpoints::handlers::admission::{Admission, CreateValidation};
+        use crate::endpoints::handlers::admission::{
+            Admission, CreateValidation, OperationOptions,
+        };
         use kubernetes_rs_common::admission::Operation;
         let state = self.state.upgrade().ok_or_else(|| {
             kubernetes_rs_common::Error::Internal("api-server state is gone".to_string())
@@ -137,6 +139,7 @@ impl crate::registry::core::service::ipallocator::IpAddressClient for Loopback {
             user: &user,
             dry_run: false,
             forbid_create: false,
+            options: OperationOptions::Write(Default::default()),
         };
         let ctx = RequestContext::new(None)
             .with_user(&user)
@@ -158,7 +161,9 @@ impl crate::registry::core::service::ipallocator::IpAddressClient for Loopback {
     }
 
     async fn delete(&self, name: &str) -> kubernetes_rs_common::Result<()> {
-        use crate::endpoints::handlers::admission::{Admission, DeleteValidation};
+        use crate::endpoints::handlers::admission::{
+            Admission, DeleteValidation, OperationOptions,
+        };
         let state = self.state.upgrade().ok_or_else(|| {
             kubernetes_rs_common::Error::Internal("api-server state is gone".to_string())
         })?;
@@ -172,6 +177,7 @@ impl crate::registry::core::service::ipallocator::IpAddressClient for Loopback {
             user: &user,
             dry_run: false,
             forbid_create: false,
+            options: OperationOptions::Delete(serde_json::json!({})),
         };
         let ctx = RequestContext::new(None).with_group_version(&kind.group, &kind.version);
         let validation = DeleteValidation {

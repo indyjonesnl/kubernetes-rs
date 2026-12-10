@@ -69,6 +69,8 @@ on:
       - 'deploy/addons/**'
       - 'ci/mirror/addon-images.txt'
       - 'scripts/tests/test-dockerfile-crate-enumeration.sh'
+      - 'scripts/tests/test-packaging-no-cargo.sh'
+      - 'scripts/ci/verify-image-revision.sh'
       - 'scripts/tests/test-dockerfile-multiarch.sh'
       - 'scripts/tests/test-dockerfile-kube-symlinks.sh'
       - 'scripts/tests/test-kubelet-image-mount-deps.sh'
@@ -137,6 +139,8 @@ jobs:
         run: bash scripts/tests/test-ghcr-overlays.sh
       - name: Dockerfile crate-enumeration sync test
         run: bash scripts/tests/test-dockerfile-crate-enumeration.sh
+      - name: Runtime images package from `binaries` without cargo
+        run: bash scripts/tests/test-packaging-no-cargo.sh
       # Multi-arch guard: no hardcoded-arch release downloads, and the static
       # musl image (#1041) stays arch-neutral + built for both arches. This
       # test existed but was wired into no workflow at all.

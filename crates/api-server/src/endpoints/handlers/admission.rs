@@ -63,10 +63,93 @@ pub struct Admission<'a> {
     /// chain: `Handles(Create)` is true and both `Admit` and `Validate` refuse
     /// an `admission.Create`.
     pub forbid_create: bool,
+    /// The operation options the handler decoded: `NewAttributesRecord`'s
+    /// `operationOptions` (admission/attributes.go:57-65).
+    pub options: OperationOptions,
+}
+
+/// The decoded options a handler passes to `admission.NewAttributesRecord`.
+/// The write verbs share one set of fields and the options *kind* follows the
+/// admitted operation: an update (or patch) that creates sends `CreateOptions`
+/// (`updateToCreateOptions`, update.go:176,214,285-296; `patchToCreateOptions`,
+/// patch.go:826-835), an update or patch sends `UpdateOptions`
+/// (`patchToUpdateOptions`, patch.go:811-822). CONNECT carries none
+/// (rest.go:203,210), which is `None`.
+#[derive(Debug, Clone, Default)]
+pub enum OperationOptions {
+    #[default]
+    None,
+    /// `CreateOptions` / `UpdateOptions` / `PatchOptions` fields.
+    Write(WriteOptions),
+    /// The decoded `DeleteOptions` as JSON (TypeMeta added on use).
+    Delete(serde_json::Value),
+}
+
+/// `DryRun`, `FieldManager` and `FieldValidation`: the fields `CreateOptions`,
+/// `UpdateOptions` and `PatchOptions` have in common (and the only ones the
+/// patch conversions copy).
+#[derive(Debug, Clone, Default)]
+pub struct WriteOptions {
+    pub dry_run: Option<Vec<String>>,
+    pub field_manager: Option<String>,
+    pub field_validation: Option<String>,
+}
+
+impl OperationOptions {
+    pub fn write(
+        dry_run: Option<Vec<String>>,
+        field_manager: Option<String>,
+        field_validation: Option<String>,
+    ) -> Self {
+        Self::Write(WriteOptions {
+            dry_run,
+            field_manager,
+            field_validation,
+        })
+    }
+
+    pub fn delete(options: &kubernetes_rs_common::deletion::DeleteOptions) -> Self {
+        Self::Delete(serde_json::to_value(options).unwrap_or_default())
+    }
+
+    /// `attr.GetOperationOptions()` for `op`, with the TypeMeta the handlers
+    /// set (`options.TypeMeta.SetGroupVersionKind(metav1.SchemeGroupVersion.
+    /// WithKind(...))`, create.go:114, update.go:97, delete.go:136).
+    pub fn for_operation(&self, op: &Operation) -> Option<serde_json::Value> {
+        let (kind, mut value) = match (self, op) {
+            (Self::Write(w), Operation::Create | Operation::Update) => {
+                let kind = if *op == Operation::Create {
+                    "CreateOptions"
+                } else {
+                    "UpdateOptions"
+                };
+                let mut m = serde_json::Map::new();
+                if let Some(d) = w.dry_run.as_ref().filter(|d| !d.is_empty()) {
+                    m.insert("dryRun".into(), serde_json::json!(d));
+                }
+                if let Some(f) = w.field_manager.as_ref().filter(|f| !f.is_empty()) {
+                    m.insert("fieldManager".into(), f.clone().into());
+                }
+                if let Some(f) = w.field_validation.as_ref().filter(|f| !f.is_empty()) {
+                    m.insert("fieldValidation".into(), f.clone().into());
+                }
+                (kind, serde_json::Value::Object(m))
+            }
+            (Self::Delete(v), Operation::Delete) => ("DeleteOptions", v.clone()),
+            _ => return None,
+        };
+        if let Some(m) = value.as_object_mut() {
+            m.insert("kind".into(), kind.into());
+            m.insert("apiVersion".into(), "meta.k8s.io/v1".into());
+        }
+        Some(value)
+    }
 }
 
 fn denied(reason: &str) -> Error {
-    Error::Forbidden(format!("admission webhook denied the request: {reason}"))
+    // The webhook dispatchers already built the `ToStatusErr` message
+    // (`admission webhook "<name>" denied the request: ...`).
+    Error::Forbidden(reason.to_string())
 }
 
 /// The object the admission chain works on, type-erased. The chain runs for
@@ -1248,7 +1331,7 @@ impl Admission<'_> {
             old_object: old.map(to_value).transpose()?,
             user_info: Some(self.user.clone()),
             dry_run: self.dry_run,
-            operation_options: None,
+            operation_options: self.options.for_operation(op),
         };
         // `WithControllerMetrics(plugin, "MutatingAdmissionPolicy")`
         // (metrics.go:63-66, :89-100).
@@ -1376,23 +1459,27 @@ impl Admission<'_> {
         // dispatcher.go:106-113: this plugin's context lives in the shared
         // reinvocation context, so it survives into the second pass.
         let mut webhook_ctx = reinvocation.take_webhook_context();
-        let result = self
-            .state
-            .webhook_manager
-            .run_mutating_webhooks_pass(
-                op,
-                self.kind,
-                &self.request_resource(),
-                self.namespace,
-                &name,
-                Some(before_webhooks.clone()),
-                old.map(to_value).transpose()?,
-                &self.user_info(),
-                self.dry_run,
-                reinvocation.is_reinvoke(),
-                &mut webhook_ctx,
-            )
-            .await;
+        let old_value = old.map(to_value).transpose()?;
+        let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+            Box::pin(kubernetes_rs_admission_webhook::operation_options::scope(
+                self.options.for_operation(op),
+                self.state.webhook_manager.run_mutating_webhooks_pass(
+                    op,
+                    self.kind,
+                    &self.request_resource(),
+                    self.namespace,
+                    &name,
+                    Some(before_webhooks.clone()),
+                    old_value,
+                    &self.user_info(),
+                    self.dry_run,
+                    reinvocation.is_reinvoke(),
+                    &mut webhook_ctx,
+                ),
+            )),
+        )
+        .await;
+        forward_webhook_side_effects(side_effects);
         let (response, mutated, changed) = match result {
             Ok(r) => r,
             Err(e) => {
@@ -1473,23 +1560,28 @@ impl Admission<'_> {
         }
         let name = old.meta().name.clone();
         let mut webhook_ctx = kubernetes_rs_admission_webhook::WebhookReinvokeContext::default();
-        let (response, _, _) = self
-            .state
-            .webhook_manager
-            .run_mutating_webhooks_pass(
-                &op,
-                self.kind,
-                &self.request_resource(),
-                self.namespace,
-                &name,
-                None,
-                Some(to_value(old)?),
-                &self.user_info(),
-                self.dry_run,
-                false,
-                &mut webhook_ctx,
-            )
-            .await?;
+        let old_value = Some(to_value(old)?);
+        let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+            Box::pin(kubernetes_rs_admission_webhook::operation_options::scope(
+                self.options.for_operation(&op),
+                self.state.webhook_manager.run_mutating_webhooks_pass(
+                    &op,
+                    self.kind,
+                    &self.request_resource(),
+                    self.namespace,
+                    &name,
+                    None,
+                    old_value,
+                    &self.user_info(),
+                    self.dry_run,
+                    false,
+                    &mut webhook_ctx,
+                ),
+            )),
+        )
+        .await;
+        forward_webhook_side_effects(side_effects);
+        let (response, _, _) = result?;
         if let AdmissionResponse::Deny(reason) = &response {
             return Err(denied(reason));
         }
@@ -1586,22 +1678,27 @@ impl Admission<'_> {
         }
 
         if plugin_enabled("ValidatingAdmissionWebhook") {
-            if let AdmissionResponse::Deny(reason) = self
-                .state
-                .webhook_manager
-                .run_validating_webhooks_with_dryrun(
-                    &op,
-                    self.kind,
-                    &self.request_resource(),
-                    self.namespace,
-                    &name,
-                    obj.clone(),
-                    old.clone(),
-                    &self.user_info(),
-                    self.dry_run,
-                )
-                .await?
-            {
+            let (response, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
+                Box::pin(kubernetes_rs_admission_webhook::operation_options::scope(
+                    self.options.for_operation(&op),
+                    self.state
+                        .webhook_manager
+                        .run_validating_webhooks_with_dryrun(
+                            &op,
+                            self.kind,
+                            &self.request_resource(),
+                            self.namespace,
+                            &name,
+                            obj.clone(),
+                            old.clone(),
+                            &self.user_info(),
+                            self.dry_run,
+                        ),
+                )),
+            )
+            .await;
+            forward_webhook_side_effects(side_effects);
+            if let AdmissionResponse::Deny(reason) = response? {
                 return Err(denied(&reason));
             }
         }
@@ -1771,5 +1868,20 @@ impl<T: Object> TransformFunc<T> for MutatingAdmission<'_, T> {
         // update.go:185-189 and patch.go:691-697 (`patch` only dedups here).
         super::rest::dedup_owner_references_and_add_warning(&mut obj, ctx, true);
         Ok(obj)
+    }
+}
+
+/// Hands the warnings and audit annotations a webhook dispatch recorded to the
+/// request: `warning.AddWarning(ctx, "", w)` and `attr.AddAnnotation`
+/// (validating/dispatcher.go:233-244, mutating/dispatcher.go:333-345).
+fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effects::SideEffects) {
+    for w in &fx.warnings {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request("", w);
+    }
+    if !fx.audit_annotations.is_empty() {
+        crate::audit::add_audit_annotations(&fx.audit_annotations);
+    }
+    if !fx.request_level_annotations.is_empty() {
+        crate::audit::add_audit_annotations_at_request_level(&fx.request_level_annotations);
     }
 }

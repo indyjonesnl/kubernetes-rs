@@ -23,6 +23,8 @@ api-client = ["dep:kubernetes-rs-client"]
 
 [dependencies]
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-protobuf = { path = "../protobuf" }
+prost.workspace = true
 kubernetes-rs-client = { path = "../client", optional = true }
 # Pinned by commit; Cargo.lock holds the same rev. Bump both this and
 # `ARG RHINO_REV` in rhino.Dockerfile together (scripts/check-rhino-rev.sh
@@ -32,12 +34,14 @@ rhino = { git = "https://github.com/indyjonesnl/rhino.git", rev = "5e07b3ca7d2b0
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 anyhow.workspace = true
 etcd-client.workspace = true
 # gRPC status codes, to detect etcd's compaction error by code rather than by
 # matching on the message text. Same tonic release etcd-client links.
 tonic.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 async-stream.workspace = true
 tracing.workspace = true
 futures.workspace = true
@@ -55,6 +59,10 @@ tokio = { workspace = true, features = ["test-util"] }
 testcontainers = "0.23"
 criterion = "0.5"
 tempfile = "3.27.0"
+# In-process mTLS server for the etcd client TLS handshake tests.
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 # Holds a real SQLite write lock from a second connection in the
 # busy-contention test (#3877); same sqlx rhino links.
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }

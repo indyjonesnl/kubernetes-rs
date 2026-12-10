@@ -370,6 +370,24 @@ fn is_attr_like(e: &IdedExpr) -> bool {
     }
 }
 
+/// The type identifiers every CEL environment declares
+/// (`checker/standard.go` `StandardTypes`: the `typeParamIdent`s).
+fn is_type_identifier(n: &str) -> bool {
+    matches!(
+        n,
+        "int"
+            | "uint"
+            | "double"
+            | "bool"
+            | "string"
+            | "bytes"
+            | "list"
+            | "map"
+            | "null_type"
+            | "type"
+    )
+}
+
 /// `overloads.IsTypeConversionFunction`.
 fn is_type_conversion(f: &str) -> bool {
     matches!(
@@ -503,6 +521,10 @@ impl Tracker<'_> {
         }
         match &e.expr {
             // `InterpretableAttribute`: `SelectAndIdentCost` per attribute.
+            // A standard type identifier (`int`, `string`, ...) is rewritten by
+            // the checker to a type constant, so it costs nothing
+            // (`checker/env.go` `typeIdent`s; `decorators.go` `decOptimize`).
+            Expr::Ident(n) if is_type_identifier(n) => resolve(ctx, e),
             Expr::Ident(_) => {
                 self.add(SELECT_AND_IDENT_COST)?;
                 resolve(ctx, e)
@@ -552,6 +574,27 @@ impl Tracker<'_> {
             return self.walk_index(e, c, ctx);
         }
 
+        // A call on the qualified name `format` (`format.named(..)`,
+        // `format.dns1123Label()`) is a call of the global function
+        // `format.<name>` (cel-go `resolveFunction`): the namespace is not an
+        // operand, and the cost is that of the dotted function.
+        if matches!(c.target.as_deref().map(|t| &t.expr), Some(Expr::Ident(n)) if n == "format")
+            && crate::cel_format::is_format_function(f)
+        {
+            let mut global = c.clone();
+            global.target = None;
+            global.func_name = format!("format.{f}");
+            let mut out = e.clone();
+            out.expr = Expr::Call(global);
+            return self.walk_call(
+                &out,
+                match &out.expr {
+                    Expr::Call(g) => g,
+                    _ => unreachable!(),
+                },
+                ctx,
+            );
+        }
         let mut operands: Vec<&IdedExpr> = Vec::new();
         if let Some(t) = &c.target {
             operands.push(t);
@@ -814,6 +857,18 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
         "isSorted" | "sum" | "max" | "min" | "indexOf" | "lastIndexOf" => {
             Some(args.first().map(traversal_cost).unwrap_or(0))
         }
+        // cel-go `ext/sets.go` `trackSetsCost(costFactor)`:
+        // `callCost + uint64(float64(lhsSize*rhsSize)*costFactor)`, factor 1
+        // for contains/intersects and 2 for equivalent.
+        "sets.contains" | "sets.intersects" | "sets.equivalent" if args.len() >= 2 => {
+            let factor = if function == "sets.equivalent" { 2 } else { 1 };
+            Some(
+                actual_size(&args[0])
+                    .saturating_mul(actual_size(&args[1]))
+                    .saturating_mul(factor)
+                    .saturating_add(1),
+            )
+        }
         "url" | "lowerAscii" | "upperAscii" | "substring" | "trim" | "jsonpatch.escapeKey"
             if !args.is_empty() =>
         {
@@ -878,6 +933,10 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
             actual_size(&args[0]),
             STRING_TRAVERSAL_COST_FACTOR,
         )),
+        // `validate` (cost.go:211-234): the string traversal times the format's
+        // `MaxRegexSize`, as `matches` charges a regex.
+        "validate" if args.len() >= 2 => crate::cel_format::max_regex_size(&args[0])
+            .map(|max| regex_cost(actual_size(&args[1]), max)),
         "format.named" => Some(1),
         "sign" | "asInteger" | "isInteger" | "asApproximateFloat" | "isGreaterThan"
         | "isLessThan" | "compareTo" | "add" | "sub" | "major" | "minor" | "patch" => Some(1),

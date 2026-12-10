@@ -15,6 +15,60 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
+/// `/api` and `/apis` answer through `WriteObjectNegotiated`
+/// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
+/// `ServeHTTP`, root.go `rootAPIHandler.ServeHTTP`; the root and legacy codecs
+/// also carry the protobuf serializer for `APIVersions` / `APIGroupList`), so a
+/// client that negotiates `application/vnd.kubernetes.protobuf` gets the
+/// protobuf envelope. `/version` is not negotiated upstream
+/// (`routes/version.go` `WriteRawJSON`).
+async fn negotiate_discovery(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use kubernetes_rs_discovery::negotiation::{
+        negotiate_output_media_type, DefaultEndpointRestrictions, SUPPORTED_MEDIA_TYPES,
+    };
+    let header = |headers: &axum::http::HeaderMap, name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let accept = header(req.headers(), axum::http::header::ACCEPT);
+    let user_agent = header(req.headers(), axum::http::header::USER_AGENT);
+    let query = req.uri().query().unwrap_or("").to_string();
+    let resp = next.run(req).await;
+    // The aggregated handler answers first when the Accept header names
+    // `apidiscovery.k8s.io/v2 APIGroupDiscoveryList` (aggregated/wrapper.go
+    // `WrappedHandler.ServeHTTP`); that document is JSON and is not re-encoded.
+    let aggregated = resp
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("APIGroupDiscoveryList"));
+    if aggregated {
+        return resp;
+    }
+    // `WriteObjectNegotiated` -> `NegotiateOutputMediaType` with
+    // `DefaultEndpointRestrictions` (negotiation/negotiate.go:49-63): the
+    // first Accept clause (by q-value, then specificity) that a supported
+    // serializer satisfies wins; protobuf only when it is that choice.
+    match negotiate_output_media_type(
+        &accept,
+        &query,
+        &user_agent,
+        &SUPPORTED_MEDIA_TYPES,
+        &DefaultEndpointRestrictions,
+    ) {
+        Ok((_, info, _)) if info.media_type == "application/vnd.kubernetes.protobuf" => {
+            crate::endpoints::handlers::rest::encode_protobuf(resp).await
+        }
+        _ => resp,
+    }
+}
+
 /// Serve the `/apis` discovery document, then (for the aggregated
 /// `apidiscovery.k8s.io/v2` inline-resources format) inline each
 /// aggregated/extension API group's resources.
@@ -1022,8 +1076,16 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // K8s ref: aggregated discovery uses ETag + `public` (kept below);
     // everything else defaults to no-cache (WithCacheControl).
     let discovery_routes = Router::new()
-        .route("/api", get(handlers::discovery::get_core_api))
-        .route("/api/", get(handlers::discovery::get_core_api))
+        .route(
+            "/api",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
+        .route(
+            "/api/",
+            get(handlers::discovery::get_core_api)
+                .layer(axum::middleware::from_fn(negotiate_discovery)),
+        )
         .route("/api/v1", get(handlers::discovery::get_core_resources))
         .route("/api/v1/", get(handlers::discovery::get_core_resources))
         .route(
@@ -1032,7 +1094,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/",
@@ -1040,7 +1103,8 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 |State(s): State<Arc<ApiServerState>>, headers: axum::http::HeaderMap| async move {
                     api_groups_with_aggregated_resources(s, headers).await
                 },
-            ),
+            )
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/apis/:group/",
@@ -1210,7 +1274,6 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 },
             )),
         )
-        .route("/swagger.json", get(handlers::openapi::get_swagger_spec))
         .layer(axum_middleware::map_response(
             |mut response: Response| async move {
                 // `WithCacheControl` (filters/cachecontrol.go:25-35): only a
@@ -2178,6 +2241,31 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         // Coordination v1 API - Leases (namespace-scoped)
         .route(
+            "/apis/coordination.k8s.io/v1beta1/namespaces/:namespace/leasecandidates",
+            get(handlers::leasecandidate::list)
+                .post(handlers::leasecandidate::create)
+                .delete(handlers::leasecandidate::deletecollection_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/namespaces/:namespace/leasecandidates/:name",
+            get(handlers::leasecandidate::get)
+                .put(handlers::leasecandidate::update)
+                .patch(handlers::leasecandidate::patch)
+                .delete(handlers::leasecandidate::delete_leasecandidate),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/leasecandidates",
+            get(handlers::leasecandidate::list_all_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/watch/namespaces/:namespace/leasecandidates",
+            get(handlers::leasecandidate::watch_leasecandidates),
+        )
+        .route(
+            "/apis/coordination.k8s.io/v1beta1/watch/leasecandidates",
+            get(handlers::leasecandidate::watch_all_leasecandidates),
+        )
+        .route(
             "/apis/coordination.k8s.io/v1/namespaces/:namespace/leases",
             get(handlers::lease::list).post(handlers::lease::create).delete(handlers::lease::deletecollection_leases),
         )
@@ -2995,6 +3083,39 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
+    // `cfgCtlr.Install(c)` (apf_controller_debug.go:41): the APF dump routes,
+    // present only when flow control is enabled.
+    protected_routes =
+        crate::flow_control_debug::install(protected_routes, state.apf_debug.clone());
+
+    // `--runtime-config`: a disabled group/version/resource has no route
+    // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage
+    // provider), so it is a 404 after authn/authz. Innermost layer.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
+    // Disabled resources are also absent from the per-version resource lists.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(
+        runtime_config_filter_resource_list,
+    ));
+    // `/debug/pprof` and `/debug/flags` (apiserver/pkg/server/config.go:
+    // 1103-1112, `installAPI`): in protected_routes so they are authenticated
+    // and authorized; no routes at all when --profiling=false.
+    protected_routes = crate::server_debug::install_profiling_handler(
+        protected_routes,
+        state.profiling_enabled,
+        state.contention_profiling_enabled,
+        std::sync::Arc::new(crate::server_debug::glog_setter),
+    );
+
+    // `installAPI` (config.go:1114-1123): with --profiling the metrics handler is
+    // `MetricsWithReset` (adds DELETE, which resets the metrics); otherwise
+    // `DefaultMetrics` (GET only). DELETE sits in protected_routes so it is
+    // authenticated and authorized; GET /metrics stays on its existing route.
+    if state.profiling_enabled {
+        protected_routes = protected_routes.route(
+            "/metrics",
+            axum::routing::delete(handlers::health::metrics_reset),
+        );
+    }
 
     // Conditionally apply authentication middleware
     if skip_auth {
@@ -3081,6 +3202,9 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             ))
             .layer(axum_middleware::from_fn(
                 middleware::normalize_content_type_middleware,
+            ))
+            .layer(axum_middleware::from_fn(
+                crate::request_scope::request_scope_gvk_middleware,
             ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content
@@ -3185,6 +3309,9 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
             .layer(axum_middleware::from_fn(
                 middleware::normalize_content_type_middleware,
             ))
+            .layer(axum_middleware::from_fn(
+                crate::request_scope::request_scope_gvk_middleware,
+            ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content
             // negotiation above so it sees the final body.
@@ -3219,42 +3346,103 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         app = app.nest_service("/console", serve_dir);
     }
 
-    app.layer(axum_middleware::map_request(
-        |mut req: axum::extract::Request| async move {
-            let path = req.uri().path();
-            // Strip trailing slash for non-root paths (but not /console/ paths,
-            // which are handled by ServeDir and need trailing slashes intact)
-            if path.len() > 1 && path.ends_with('/') && !path.starts_with("/console") {
-                let new_path = path.trim_end_matches('/');
-                if let Ok(new_uri) = axum::http::Uri::builder()
-                    .path_and_query(if let Some(q) = req.uri().query() {
-                        format!("{}?{}", new_path, q)
-                    } else {
-                        new_path.to_string()
-                    })
-                    .build()
+    let app = app
+        .layer(axum_middleware::map_request(
+            |mut req: axum::extract::Request| async move {
+                let path = req.uri().path();
+                // Strip trailing slash for non-root paths (but not /console/ paths,
+                // which are handled by ServeDir and need trailing slashes intact,
+                // and not /debug/pprof or /debug/flags: the upstream debug routes
+                // distinguish the bare path (302 to the trailing-slash form) from
+                // the trailing-slash form (the index), so the slash carries meaning)
+                if path.len() > 1
+                    && path.ends_with('/')
+                    && !path.starts_with("/console")
+                    && !path.starts_with("/debug/pprof")
+                    && !path.starts_with("/debug/flags")
                 {
-                    *req.uri_mut() = new_uri;
+                    let new_path = path.trim_end_matches('/');
+                    if let Ok(new_uri) = axum::http::Uri::builder()
+                        .path_and_query(if let Some(q) = req.uri().query() {
+                            format!("{}?{}", new_path, q)
+                        } else {
+                            new_path.to_string()
+                        })
+                        .build()
+                    {
+                        *req.uri_mut() = new_uri;
+                    }
                 }
-            }
-            req
-        },
-    ))
-    .layer(TraceLayer::new_for_http())
-    .with_state(state)
-    // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
-    // shared by the route's AddWarningsHandler and every `AddWarning`; inside
-    // the timeout filter, outside authentication.
-    .layer(axum::middleware::from_fn(
-        kubernetes_rs_middleware::warning::with_warning_recorder,
-    ))
-    // `WithRequestDeadline` + `WithTimeoutForNonLongRunningRequests`: inside
-    // request-info, outside every other filter (server/config.go:1065-1071).
-    .layer(axum::middleware::from_fn(
-        crate::request_timeout::request_timeout_middleware,
-    ))
-    .layer(axum::middleware::from_fn(
+                req
+            },
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state.clone())
+        // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
+        // outside authentication; absent when `--cors-allowed-origins` is empty.
+        .layer(axum::middleware::from_fn_with_state(
+            state.cors.clone(),
+            |axum::extract::State(cors): axum::extract::State<
+                Option<Arc<kubernetes_rs_middleware::cors::Cors>>,
+            >,
+             req: axum::extract::Request,
+             next: axum::middleware::Next| async move {
+                match cors {
+                    Some(cors) => {
+                        kubernetes_rs_middleware::cors::with_cors(
+                            axum::extract::State(cors),
+                            req,
+                            next,
+                        )
+                        .await
+                    }
+                    None => next.run(req).await,
+                }
+            },
+        ))
+        // `WithWarningRecorder` (server/config.go:1061): one recorder per request,
+        // shared by the route's AddWarningsHandler and every `AddWarning`; inside
+        // the timeout filter, outside authentication.
+        .layer(axum::middleware::from_fn(
+            kubernetes_rs_middleware::warning::with_warning_recorder,
+        ))
+        // `WithRequestDeadline` + `WithTimeoutForNonLongRunningRequests`: inside
+        // request-info, outside every other filter (server/config.go:1065-1071).
+        .layer(axum::middleware::from_fn(
+            crate::request_timeout::request_timeout_middleware,
+        ));
+
+    // `WithWaitGroup` is unconditional; `WithWatchTerminationDuringShutdown`
+    // is installed only when `ShutdownWatchTerminationGracePeriod > 0` and
+    // `WithRetryAfter` only when `ShutdownSendRetryAfter`
+    // (`DefaultBuildHandlerChain`, server/config.go:1072-1082). Inside
+    // request-info, outside the timeout filters; inactive until the
+    // shutdown sequence signals them.
+    let mut app = app.layer(axum::middleware::from_fn(
+        crate::lifecycle::wait_group_middleware,
+    ));
+    if crate::lifecycle::lifecycle().watch_termination_enabled() {
+        app = app.layer(axum::middleware::from_fn(
+            crate::lifecycle::watch_termination_middleware,
+        ));
+    }
+    if crate::lifecycle::lifecycle().send_retry_after() {
+        app = app.layer(axum::middleware::from_fn(
+            crate::lifecycle::retry_after_middleware,
+        ));
+    }
+    app.layer(axum::middleware::from_fn(
         crate::middleware::capture_payload,
+    ))
+    // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent
+    // when `--strict-transport-security-directives` is empty.
+    .layer(axum::middleware::from_fn_with_state(
+        state.hsts.clone(),
+        |axum::extract::State(hsts): axum::extract::State<Option<Arc<axum::http::HeaderValue>>>,
+         req: axum::extract::Request,
+         next: axum::middleware::Next| async move {
+            kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
+        },
     ))
     // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
     // (#3159).
@@ -3294,4 +3482,194 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
                 .into_response()
         },
     ))
+}
+
+/// 404 for requests naming a version or resource disabled by `--runtime-config`.
+async fn runtime_config_gate(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if crate::request_scope::runtime_config_serves_request(
+        req.method(),
+        req.uri().path(),
+        req.uri().query(),
+    ) {
+        next.run(req).await
+    } else {
+        kubernetes_rs_common::Error::NotFound(
+            "the server could not find the requested resource".to_string(),
+        )
+        .into_response()
+    }
+}
+
+/// Remove `--runtime-config`-disabled resources from the JSON `APIResourceList`
+/// of `/api/<v>` and `/apis/<g>/<v>` (upstream never installs, so never lists,
+/// them: `APIGroupVersion.InstallREST` after `NewRESTStorage`'s `ResourceEnabled`).
+async fn runtime_config_filter_resource_list(
+    req: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_string();
+    let gv = kubernetes_rs_discovery::resource_list_path_gv(&path)
+        .map(|(g, v)| (g.to_string(), v.to_string()));
+    let resp = next.run(req).await;
+    let Some((group, version)) = gv else {
+        return resp;
+    };
+    let is_json = resp.status().is_success()
+        && resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"));
+    if !is_json {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut out = bytes.to_vec();
+    if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if kubernetes_rs_discovery::filter_resource_list(&group, &version, &mut doc) {
+            if let Ok(v) = serde_json::to_vec(&doc) {
+                out = v;
+            }
+        }
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    axum::response::Response::from_parts(parts, axum::body::Body::from(out))
+}
+
+#[cfg(test)]
+mod discovery_negotiation_tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn get(accept: &str) -> Response {
+        let app = Router::new().route(
+            "/api",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "kind": "APIVersions",
+                    "versions": ["v1"],
+                    "serverAddressByClientCIDRs": [{"clientCIDR": "0.0.0.0/0", "serverAddress": "10.0.0.1:6443"}]
+                }))
+            })
+            .layer(axum::middleware::from_fn(negotiate_discovery)),
+        );
+        app.oneshot(
+            axum::http::Request::builder()
+                .uri("/api")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn api_versions_negotiates_protobuf() {
+        let resp = get("application/vnd.kubernetes.protobuf").await;
+        assert_eq!(
+            resp.headers()["content-type"],
+            "application/vnd.kubernetes.protobuf"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..4], b"k8s\0");
+    }
+
+    #[tokio::test]
+    async fn json_stays_json() {
+        let resp = get("application/json").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
+    }
+    async fn get_with(path: &str, accept: &str, handler: axum::routing::MethodRouter) -> Response {
+        Router::new()
+            .route(
+                path,
+                handler.layer(axum::middleware::from_fn(negotiate_discovery)),
+            )
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(path)
+                    .header("accept", accept)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    const PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
+
+    // negotiate.go `NegotiateMediaTypeOptions`: clauses are tried in
+    // preference order, so an earlier JSON clause beats a later protobuf one.
+    #[tokio::test]
+    async fn earlier_json_clause_beats_later_protobuf() {
+        for accept in [
+            "application/json, application/vnd.kubernetes.protobuf",
+            "application/vnd.kubernetes.protobuf;q=0.5, application/json",
+        ] {
+            let resp = get(accept).await;
+            assert_eq!(
+                resp.headers()["content-type"],
+                "application/json",
+                "{accept}"
+            );
+        }
+        let resp = get("application/vnd.kubernetes.protobuf, application/json").await;
+        assert_eq!(resp.headers()["content-type"], PROTOBUF);
+    }
+
+    // kubectl/client-go send the aggregated-discovery clause first with
+    // protobuf only as a fallback; the aggregated JSON document is served
+    // (aggregated/wrapper.go `WrappedHandler.ServeHTTP`).
+    #[tokio::test]
+    async fn aggregated_clause_keeps_json_with_protobuf_fallback() {
+        let accept = "application/json;as=APIGroupDiscoveryList;v=v2;g=apidiscovery.k8s.io, \
+                      application/vnd.kubernetes.protobuf";
+        let resp = get_with(
+            "/api",
+            accept,
+            axum::routing::get(handlers::discovery::get_core_api),
+        )
+        .await;
+        let ct = resp.headers()["content-type"].to_str().unwrap().to_string();
+        assert!(ct.starts_with("application/json"), "{ct}");
+        assert!(ct.contains("APIGroupDiscoveryList"), "{ct}");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(doc["kind"], "APIGroupDiscoveryList");
+    }
+
+    // `/apis` answers `APIGroupList` as protobuf when that is negotiated.
+    #[tokio::test]
+    async fn apis_group_list_negotiates_protobuf() {
+        let resp = get_with(
+            "/apis",
+            PROTOBUF,
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "kind": "APIGroupList", "apiVersion": "v1",
+                    "groups": [{"name": "apps", "versions": [{"groupVersion": "apps/v1", "version": "v1"}],
+                                "preferredVersion": {"groupVersion": "apps/v1", "version": "v1"}}]
+                }))
+            }),
+        )
+        .await;
+        assert_eq!(resp.headers()["content-type"], PROTOBUF);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..4], b"k8s\0");
+    }
 }

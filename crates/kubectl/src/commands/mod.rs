@@ -7,6 +7,7 @@ pub mod auth;
 pub mod autoscale;
 pub mod certificate;
 pub mod cluster_info;
+pub mod complete;
 pub mod completion;
 pub mod config;
 pub mod cp;

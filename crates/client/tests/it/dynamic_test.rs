@@ -411,7 +411,7 @@ async fn patch() {
             .patch(
                 name,
                 "application/strategic-merge-patch+json",
-                &want,
+                want.to_string().as_bytes(),
                 &[],
                 &sub,
             )
@@ -426,6 +426,27 @@ async fn patch() {
         );
         assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(), want);
     }
+}
+
+/// `Patch(pt, data []byte)`: the bytes go out as they are with the patch type as
+/// the Content-Type; a YAML document is not re-encoded as JSON.
+#[tokio::test]
+async fn patch_sends_raw_bytes() {
+    let (c, seen) = rc(obj("p").to_string(), "nstest").await;
+    let yaml = b"metadata:\n  labels:\n    a: \"b\"\n";
+    c.patch("p", "application/merge-patch+yaml", yaml, &[], &[])
+        .await
+        .unwrap();
+    let r = one(&seen);
+    assert_eq!(r.method, "PATCH");
+    assert_eq!(r.headers["content-type"], "application/merge-patch+yaml");
+    assert_eq!(r.body.as_bytes(), yaml);
+    // arbitrary bytes, not valid UTF-8 JSON, are not altered either
+    let (c, seen) = rc(obj("p").to_string(), "").await;
+    c.patch("p", "application/json-patch+json", b"[]\n", &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(one(&seen).body, "[]\n");
 }
 
 /// TestWatch: a GET on the collection with watch=true, events decoded.
@@ -654,13 +675,10 @@ async fn invalid_segments() {
     bad!(nsd.list(&[]), "invalid namespace");
     bad_watch!(nsd.watch(&[]), "invalid namespace");
     bad!(
-        plain.patch(name, sm, &json!({}), &[], &[]),
+        plain.patch(name, sm, b"{}", &[], &[]),
         "invalid resource name"
     );
-    bad!(
-        nsd.patch(name, sm, &json!({}), &[], &[]),
-        "invalid namespace"
-    );
+    bad!(nsd.patch(name, sm, b"{}", &[], &[]), "invalid namespace");
     bad!(plain.apply(name, &o, &ap, &[]), "invalid resource name");
     bad!(nsd.apply(name, &o, &ap, &[]), "invalid namespace");
     bad!(plain.apply_status(name, &o, &ap), "invalid resource name");
@@ -674,7 +692,7 @@ async fn name_is_required() {
     let (c, seen) = rc("{}".into(), "").await;
     bad_name(c.get("", &[], &[]).await);
     bad_name(c.delete("", &json!({}), &[]).await.map(|_| Value::Null));
-    bad_name(c.patch("", "x", &json!({}), &[], &[]).await);
+    bad_name(c.patch("", "x", b"{}", &[], &[]).await);
     bad_name(c.update(&json!({"metadata": {}}), &[], &[]).await);
     assert!(seen.lock().unwrap().is_empty());
 }

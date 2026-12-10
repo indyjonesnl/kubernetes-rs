@@ -20,7 +20,7 @@
 //! - Results are `serde_json::Value`, not `unstructured.Unstructured`/
 //!   `UnstructuredList`.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use futures::Stream;
 use serde_json::Value;
 
@@ -414,12 +414,13 @@ impl ResourceClient {
         crate::watch::watch_stream::<Value>(&self.client, &path, None).await
     }
 
-    /// `Patch` with the given `Content-Type` (`types.PatchType`).
+    /// `Patch` with the given `Content-Type` (`types.PatchType`); `data` is
+    /// sent as is (`Body(data []byte)`), so a non-JSON patch document works.
     pub async fn patch(
         &self,
         name: &str,
         patch_type: &str,
-        data: &Value,
+        data: &[u8],
         opts: &[(&str, &str)],
         sub: &[&str],
     ) -> Result<Value> {
@@ -428,7 +429,9 @@ impl ResourceClient {
         }
         validate(&self.namespace, Some(name))?;
         let path = format!("{}{}", self.url_path(name, sub), query(opts));
-        self.client.patch(&path, data, patch_type).await
+        self.client
+            .patch_bytes(&path, data.to_vec(), patch_type)
+            .await
     }
 
     /// `Apply`: server-side apply of `obj` (`apply.NewRequest`: a PATCH of the
@@ -459,8 +462,10 @@ impl ResourceClient {
             self.url_path(name, sub),
             query(&opts.to_patch_query())
         );
+        // `apply.NewRequest`: `json.Marshal(obj)` is the body.
+        let body = serde_json::to_vec(obj).context("failed to marshal apply configuration")?;
         self.client
-            .patch(&path, obj, "application/apply-patch+yaml")
+            .patch_bytes(&path, body, "application/apply-patch+yaml")
             .await
     }
 

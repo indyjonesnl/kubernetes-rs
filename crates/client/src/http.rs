@@ -1476,13 +1476,27 @@ impl ApiClient {
         body: &T,
         content_type: &str,
     ) -> Result<R> {
+        let bytes = serde_json::to_vec(body).context("Failed to serialize PATCH body")?;
+        self.patch_bytes(path, bytes, content_type).await
+    }
+
+    /// `PATCH` with a raw body and the given `Content-Type`, as client-go's
+    /// `Patch(pt).Body(data []byte)` sends it (`dynamic.Interface.Patch`): the
+    /// bytes are not re-encoded, so a YAML or any other patch document goes out
+    /// as is.
+    pub async fn patch_bytes<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self
             .client
             .patch(&url)
             .header("Content-Type", content_type)
-            .json(body);
+            .body(body);
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);

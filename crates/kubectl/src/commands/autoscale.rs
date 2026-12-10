@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::{json, Value};
 
+use super::create_common::DryRunStrategy;
+
 /// Create a HorizontalPodAutoscaler for a deployment, replica set, stateful set,
 /// or replication controller.
 ///
@@ -16,6 +18,37 @@ pub async fn execute(
     max: i32,
     cpu_percent: Option<i32>,
     hpa_name: Option<&str>,
+) -> Result<()> {
+    execute_with(
+        client,
+        resource_type,
+        name,
+        namespace,
+        min,
+        max,
+        cpu_percent,
+        hpa_name,
+        DryRunStrategy::None,
+        None,
+    )
+    .await
+}
+
+/// `AutoscaleOptions.Run` / `handleHPA` (kubectl/pkg/cmd/autoscale/autoscale.go):
+/// `--dry-run=client` prints without creating, `--dry-run=server` sends
+/// `dryRun=All`, `--field-manager` sets `CreateOptions.FieldManager`.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_with(
+    client: &ApiClient,
+    resource_type: &str,
+    name: &str,
+    namespace: &str,
+    min: Option<i32>,
+    max: i32,
+    cpu_percent: Option<i32>,
+    hpa_name: Option<&str>,
+    dry_run: DryRunStrategy,
+    field_manager: Option<&str>,
 ) -> Result<()> {
     if max < 1 {
         anyhow::bail!(
@@ -123,17 +156,30 @@ pub async fn execute(
         }
     }
 
+    let suffix = match dry_run {
+        DryRunStrategy::Client => " (dry run)",
+        DryRunStrategy::Server => " (server dry run)",
+        DryRunStrategy::None => "",
+    };
+    if dry_run == DryRunStrategy::Client {
+        // autoscale.go handleHPA: client dry-run prints the generated HPA via
+        // ToPrinter("created") without submitting it.
+        print!("{}", super::create_common::print_obj(&hpa, "", dry_run)?);
+        return Ok(());
+    }
+    let query = create_query(dry_run, field_manager);
+
     let hpa_path = format!(
-        "/apis/autoscaling/v2/namespaces/{}/horizontalpodautoscalers",
-        namespace
+        "/apis/autoscaling/v2/namespaces/{}/horizontalpodautoscalers{}",
+        namespace, query
     );
 
     let result: Result<Value> = client.post(&hpa_path, &hpa).await;
     match result {
         Ok(_) => {
             println!(
-                "horizontalpodautoscaler.autoscaling/{} autoscaled",
-                hpa_name
+                "horizontalpodautoscaler.autoscaling/{} autoscaled{}",
+                hpa_name, suffix
             );
         }
         Err(e) => {
@@ -149,20 +195,26 @@ pub async fn execute(
                 cpu_percent,
             );
             let hpa_v1_path = format!(
-                "/apis/autoscaling/v1/namespaces/{}/horizontalpodautoscalers",
-                namespace
+                "/apis/autoscaling/v1/namespaces/{}/horizontalpodautoscalers{}",
+                namespace, query
             );
             let _result: Value = client.post(&hpa_v1_path, &hpa_v1).await.with_context(|| {
                 format!("failed to create HPA (v2 error: {}, v1 also failed)", e)
             })?;
             println!(
-                "horizontalpodautoscaler.autoscaling/{} autoscaled",
-                hpa_name
+                "horizontalpodautoscaler.autoscaling/{} autoscaled{}",
+                hpa_name, suffix
             );
         }
     }
 
     Ok(())
+}
+
+/// `CreateOptions` query: `dryRun=All` for server dry run, `fieldManager`.
+pub fn create_query(dry_run: DryRunStrategy, field_manager: Option<&str>) -> String {
+    // Shared with create.go's CreateOptions encoding (URL-escapes the manager).
+    super::create_common::create_query(field_manager.unwrap_or(""), "", dry_run)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1575,13 +1575,7 @@ impl ApiClient {
 /// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte
 /// that is not a legal header-key byte, and `%` itself.
 pub fn header_key_escape(key: &str) -> String {
-    let legal = |b: u8| {
-        b.is_ascii_alphanumeric()
-            || b"!#
-#[cfg(test)]
-mod tests {'*+-.^_`|~"
-                .contains(&b)
-    };
+    let legal = |b: u8| b.is_ascii_alphanumeric() || b"!#$&'*+-.^_`|~".contains(&b);
     key.bytes()
         .map(|b| {
             if legal(b) {

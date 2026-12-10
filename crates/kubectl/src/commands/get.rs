@@ -456,6 +456,12 @@ async fn watch_resources(
         }
     }
 
+    // get.go:663-676: the initial objects are printed as ordinary objects
+    // (not watch events; only --output-watch-events wraps them in ADDED).
+    for object in &initial {
+        print!("{}", printer.print_object(object, "")?);
+    }
+
     let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
         let kind = object
             .get("kind")
@@ -488,9 +494,6 @@ async fn watch_resources(
         );
         Ok(())
     };
-    for object in &initial {
-        print_event("ADDED", object)?;
-    }
 
     let sep = if watch_query.is_empty() { '?' } else { '&' };
     let watch_path = format!(

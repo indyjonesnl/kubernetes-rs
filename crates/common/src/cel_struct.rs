@@ -266,6 +266,7 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     crate::cel_ext_sets::register(&mut ctx);
     crate::cel_k8s_libs::register(&mut ctx);
     crate::cel_semver::register(&mut ctx);
+    crate::cel_urls::register(&mut ctx);
     ctx
 }
 

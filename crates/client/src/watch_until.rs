@@ -16,17 +16,23 @@ use tokio::sync::mpsc::Receiver;
 /// `Status`) is `Err(ApiStatusError)`, as `parse_watch_line` yields it, so a
 /// condition sees it exactly as the Go `ConditionFunc` does (until.go:40: the
 /// condition, not `UntilWithoutRetry`, interprets event types).
+///
+/// [`crate::watch::parse_watch_line`] returns an `anyhow::Error` for an `ERROR`
+/// envelope; recover the status with `err.downcast::<ApiStatusError>()` (or
+/// `downcast_ref`) to build a `WatchItem`.
 pub type WatchItem<T> = Result<WatchEvent<T>, ApiStatusError>;
 
 /// Why [`until_without_retry`] stopped without satisfying every condition.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum UntilError {
     /// `ErrWatchClosed`: "watch closed before UntilWithoutRetry timeout".
     WatchClosed,
     /// `wait.ErrorInterrupted(nil)`: the deadline passed.
     Interrupted,
-    /// A condition returned an error; it terminates the watch.
-    Condition(String),
+    /// A condition returned an error; it terminates the watch. The error is
+    /// returned unchanged, as Go does (until.go:60-62, :85-87), so callers can
+    /// `downcast_ref` it.
+    Condition(anyhow::Error),
 }
 
 impl std::fmt::Display for UntilError {
@@ -34,15 +40,22 @@ impl std::fmt::Display for UntilError {
         match self {
             UntilError::WatchClosed => f.write_str("watch closed before UntilWithoutRetry timeout"),
             UntilError::Interrupted => f.write_str("timed out waiting for the condition"),
-            UntilError::Condition(e) => f.write_str(e),
+            UntilError::Condition(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }
 
-impl std::error::Error for UntilError {}
+impl std::error::Error for UntilError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            UntilError::Condition(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// `ConditionFunc`: `Ok(true)` when satisfied, `Err` to abort.
-pub type ConditionFunc<T> = Box<dyn FnMut(&WatchItem<T>) -> Result<bool, String> + Send>;
+pub type ConditionFunc<T> = Box<dyn FnMut(&WatchItem<T>) -> anyhow::Result<bool> + Send>;
 
 /// `UntilWithoutRetry`. Returns the last event seen (the event is returned
 /// alongside an error too, as in Go) and the outcome. Conditions are

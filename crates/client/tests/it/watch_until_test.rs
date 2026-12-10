@@ -1,6 +1,7 @@
 //! Ports of client-go tools/watch/until_test.go (`TestUntil`,
 //! `TestUntilMultipleConditions`, `TestUntilMultipleConditionsFail`,
 //! `TestUntilTimeout`, `TestUntilErrorCondition`, `TestUntilWatchClosed`).
+use kubernetes_rs_client::api_status::ApiStatusError;
 use kubernetes_rs_client::watch::WatchEvent;
 use kubernetes_rs_client::watch_until::{
     until_without_retry, ConditionFunc, UntilError, WatchItem,
@@ -9,6 +10,13 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 type Ev = WatchItem<u32>;
+
+fn cond_msg(res: Result<(), UntilError>) -> String {
+    match res {
+        Err(UntilError::Condition(e)) => e.to_string(),
+        other => panic!("expected condition error, got {other:?}"),
+    }
+}
 
 fn added() -> ConditionFunc<u32> {
     Box::new(|e| Ok(matches!(e, Ok(WatchEvent::Added(_)))))
@@ -27,7 +35,7 @@ async fn until_runs_conditions_in_order() {
     tx.send(Ok(WatchEvent::Modified(1))).await.unwrap();
     let (last, res) =
         until_without_retry(rx, Some(Duration::from_secs(60)), vec![added(), modified()]).await;
-    assert_eq!(res, Ok(()));
+    assert!(res.is_ok());
     assert!(matches!(last, Some(Ok(WatchEvent::Modified(1)))));
 }
 
@@ -37,7 +45,7 @@ async fn until_checks_next_condition_against_previous_event() {
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let (last, res) =
         until_without_retry(rx, Some(Duration::from_secs(60)), vec![added(), added()]).await;
-    assert_eq!(res, Ok(()));
+    assert!(res.is_ok());
     assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
 }
 
@@ -51,7 +59,7 @@ async fn until_times_out_with_last_event() {
         vec![added(), added(), deleted()],
     )
     .await;
-    assert_eq!(res, Err(UntilError::Interrupted));
+    assert!(matches!(res, Err(UntilError::Interrupted)));
     assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
     drop(tx);
 }
@@ -60,9 +68,9 @@ async fn until_times_out_with_last_event() {
 async fn until_condition_error_stops_and_returns_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
-    let boom: ConditionFunc<u32> = Box::new(|_| Err("boom".to_string()));
+    let boom: ConditionFunc<u32> = Box::new(|_| Err(anyhow::anyhow!("boom")));
     let (last, res) = until_without_retry(rx, None, vec![boom]).await;
-    assert_eq!(res, Err(UntilError::Condition("boom".into())));
+    assert_eq!(cond_msg(res), "boom");
     assert!(last.is_some());
 }
 
@@ -72,7 +80,7 @@ async fn until_reports_watch_closed() {
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     drop(tx);
     let (last, res) = until_without_retry(rx, None, vec![deleted()]).await;
-    assert_eq!(res, Err(UntilError::WatchClosed));
+    assert!(matches!(res, Err(UntilError::WatchClosed)));
     assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
 }
 
@@ -89,11 +97,18 @@ async fn until_delivers_error_event_to_condition() {
     };
     tx.send(Err(status)).await.unwrap();
     let c: ConditionFunc<u32> = Box::new(|e| match e {
-        Err(s) => Err(format!("watch error {}", s.code)),
+        Err(s) => Err(anyhow::Error::new(s.clone())),
         Ok(_) => Ok(false),
     });
     let (last, res) = until_without_retry(rx, None, vec![c]).await;
-    assert_eq!(res, Err(UntilError::Condition("watch error 410".into())));
+    match res {
+        Err(UntilError::Condition(e)) => {
+            // The condition's error comes back unchanged (until.go:60-62).
+            let st = e.downcast_ref::<ApiStatusError>().expect("ApiStatusError");
+            assert_eq!(st.code, 410);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
     assert!(matches!(last, Some(Err(_))));
 }
 
@@ -102,9 +117,9 @@ async fn until_previous_event_error_condition_stops() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let ok: ConditionFunc<u32> = Box::new(|_| Ok(true));
-    let boom: ConditionFunc<u32> = Box::new(|_| Err("boom".to_string()));
+    let boom: ConditionFunc<u32> = Box::new(|_| Err(anyhow::anyhow!("boom")));
     let (last, res) = until_without_retry(rx, None, vec![ok, boom]).await;
-    assert_eq!(res, Err(UntilError::Condition("boom".into())));
+    assert_eq!(cond_msg(res), "boom");
     assert!(last.is_some());
 }
 
@@ -112,6 +127,6 @@ async fn until_previous_event_error_condition_stops() {
 async fn until_no_conditions_returns_immediately() {
     let (_tx, rx) = mpsc::channel::<Ev>(4);
     let (last, res) = until_without_retry(rx, None, vec![]).await;
-    assert_eq!(res, Ok(()));
+    assert!(res.is_ok());
     assert!(last.is_none());
 }

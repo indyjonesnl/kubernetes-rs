@@ -82,6 +82,33 @@ mod tests {
             .expect("issued leaf must be signed by the CA key");
     }
 
+    /// `--cluster-signing-duration` is the cap and the default lifetime
+    /// (signer.go `duration`).
+    #[test]
+    fn cluster_signing_duration_caps_lifetime() {
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ca = CertificateAuthority::from_pem(&ca_cert_pem, &ca_key_pem)
+            .unwrap()
+            .with_cert_ttl(std::time::Duration::from_secs(24 * 3600));
+        let csr = make_csr("system:node:node-1");
+        let usages = [KeyUsage::DigitalSignature, KeyUsage::ClientAuth];
+        for (requested, want) in [
+            (None, 24 * 3600),
+            (Some(90 * 24 * 3600), 24 * 3600),
+            (Some(3600), 3600),
+        ] {
+            let issued = ca.sign(&csr, &usages, requested).unwrap();
+            let pem = ::pem::parse(&issued).unwrap();
+            let leaf = parse(&pem);
+            let v = leaf.validity();
+            // PermissiveSigningPolicy: NotBefore is backdated 5m; NotAfter
+            // only for lifetimes of 8h or more (policies.go:68-96).
+            let span = v.not_after.timestamp() - v.not_before.timestamp();
+            let extra = if want < 8 * 3600 { 300 } else { 0 };
+            assert_eq!(span, want + extra, "requested {requested:?}");
+        }
+    }
+
     #[test]
     fn sign_applies_usages_from_spec_not_csr() {
         let (ca_cert_pem, ca_key_pem) = make_ca();

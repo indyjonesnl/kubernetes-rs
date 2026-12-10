@@ -646,17 +646,29 @@ impl PodCgroupParent {
     /// appended when `cgroupsPerQOS` is on; `QOSContainersInfo` hangs off it
     /// (`qosContainerManagerImpl.Start`). Returns `None` when `cgroupsPerQOS` is
     /// off (the stub pod container manager).
-    pub fn new(cgroup_root: &str, cgroups_per_qos: bool, cgroup_driver: &str) -> Option<Self> {
+    ///
+    /// An empty `--cgroup-root` with `cgroupsPerQOS` on is an error, as in
+    /// `NewContainerManager` (`container_manager_linux.go:260-263`). Upstream's
+    /// check that the root exists on the node (`cgroupManager.Validate`) belongs
+    /// to the container manager and is not done here.
+    pub fn new(
+        cgroup_root: &str,
+        cgroups_per_qos: bool,
+        cgroup_driver: &str,
+    ) -> Result<Option<Self>, String> {
         if !cgroups_per_qos {
-            return None;
+            return Ok(None);
+        }
+        if cgroup_root.is_empty() {
+            return Err("invalid configuration: cgroups-per-qos was specified and cgroup-root was not specified. To enable the QoS cgroup hierarchy you need to specify a valid cgroup-root".to_string());
         }
         let mut root = crate::cgroup_name::CgroupName::parse_cgroupfs(cgroup_root);
         root.0
             .push(crate::cgroup_name::DEFAULT_NODE_ALLOCATABLE_CGROUP_NAME.to_string());
-        Some(Self {
+        Ok(Some(Self {
             qos: crate::cgroup_name::QosContainersInfo::new(&root),
             use_systemd: cgroup_driver == "systemd",
-        })
+        }))
     }
 
     /// `Kubelet.GetPodCgroupParent` (`kubelet_pods.go:621`): the literal

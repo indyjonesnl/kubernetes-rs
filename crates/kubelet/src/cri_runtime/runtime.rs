@@ -787,16 +787,15 @@ impl CriContainerRuntime {
 
     /// Set the sandbox `cgroup_parent` placement from the kubelet cgroup flags
     /// (`cgroupRoot`, `cgroupsPerQOS`, `cgroupDriver`).
-    #[must_use]
     pub fn with_cgroup_config(
         mut self,
         cgroup_root: &str,
         cgroups_per_qos: bool,
         cgroup_driver: &str,
-    ) -> Self {
+    ) -> std::result::Result<Self, String> {
         self.pod_cgroup_parent =
-            translate::PodCgroupParent::new(cgroup_root, cgroups_per_qos, cgroup_driver);
-        self
+            translate::PodCgroupParent::new(cgroup_root, cgroups_per_qos, cgroup_driver)?;
+        Ok(self)
     }
 
     /// Set the node name used as the involved object of node-scoped DNS events.

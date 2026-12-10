@@ -60,7 +60,7 @@ mod tests {
     }
 
     fn cgroup_parent_of(pod: &Pod, root: &str, per_qos: bool, driver: &str) -> String {
-        let parent = PodCgroupParent::new(root, per_qos, driver);
+        let parent = PodCgroupParent::new(root, per_qos, driver).unwrap();
         sandbox_config_with_cgroup_parent(pod, "/log", parent.as_ref())
             .unwrap()
             .linux
@@ -101,18 +101,39 @@ mod tests {
         );
     }
 
-    /// A pod cgroup name `ToSystemd` cannot expand is an error, never the root
-    /// cgroup (upstream panics there, `cgroup_manager_linux.go:93-95`).
+    /// `GetPodContainerName` builds the pod name with `NewCgroupName`, which
+    /// rejects `/` and `_` in the component whatever the driver, so such a pod
+    /// UID is an error and never a path or the root cgroup (upstream panics,
+    /// `cgroup_manager_linux.go`).
     #[test]
-    fn sandbox_cgroup_parent_unexpandable_name_is_an_error() {
-        let mut pod = pod_with(PodSpec::default());
-        pod.metadata.uid = "a/b".to_string();
-        let parent = PodCgroupParent::new("/", true, "systemd");
-        assert!(parent.as_ref().unwrap().for_pod(&pod).is_err());
-        assert!(sandbox_config_with_cgroup_parent(&pod, "/log", parent.as_ref()).is_err());
-        // The cgroupfs driver has no slice expansion to fail.
-        let fs = PodCgroupParent::new("/", true, "cgroupfs");
-        assert!(sandbox_config_with_cgroup_parent(&pod, "/log", fs.as_ref()).is_ok());
+    fn sandbox_cgroup_parent_invalid_pod_uid_is_an_error() {
+        for uid in ["a/b", "a_b"] {
+            let mut pod = pod_with(PodSpec::default());
+            pod.metadata.uid = uid.to_string();
+            for driver in ["systemd", "cgroupfs"] {
+                let parent = PodCgroupParent::new("/", true, driver).unwrap();
+                assert!(
+                    parent.as_ref().unwrap().for_pod(&pod).is_err(),
+                    "{uid} {driver}"
+                );
+                assert!(
+                    sandbox_config_with_cgroup_parent(&pod, "/log", parent.as_ref()).is_err(),
+                    "{uid} {driver}"
+                );
+            }
+        }
+    }
+
+    /// `NewContainerManager` (`container_manager_linux.go:260-263`): an empty
+    /// cgroup root with cgroupsPerQOS is an invalid configuration; without
+    /// cgroupsPerQOS the root is not consulted.
+    #[test]
+    fn pod_cgroup_parent_rejects_empty_root_with_cgroups_per_qos() {
+        let e = PodCgroupParent::new("", true, "cgroupfs").unwrap_err();
+        assert!(e.contains("cgroup-root was not specified"), "{e}");
+        assert!(PodCgroupParent::new("", false, "cgroupfs")
+            .unwrap()
+            .is_none());
     }
 
     /// Burstable pod, systemd driver: `ToSystemd` escapes `-` as `_` and

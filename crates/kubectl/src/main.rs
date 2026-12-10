@@ -1379,6 +1379,35 @@ fn parse_cli_or_plugin() -> Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // cobra's hidden `__complete` / `__completeNoDesc` command
+    // (completions.go:231): the rest of argv is the command line being
+    // completed.
+    if let Some(name @ ("__complete" | "__completeNoDesc")) = std::env::args().nth(1).as_deref() {
+        use clap::CommandFactory;
+        use commands::complete as comp;
+        let words: Vec<String> = std::env::args().skip(2).collect();
+        let getenv = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        // `getEnvConfig` + `ParseBool`: KUBECTL_COMPLETION_DESCRIPTIONS, then
+        // COBRA_COMPLETION_DESCRIPTIONS.
+        let descriptions = name == comp::REQUEST_CMD
+            && comp::descriptions_from_env("kubectl", &getenv).unwrap_or(true);
+        match comp::run(
+            &Cli::command(),
+            &words,
+            &comp::env::ClusterEnv,
+            descriptions,
+        ) {
+            Ok(out) => {
+                print!("{}", out.stdout);
+                eprint!("{}", out.stderr);
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let cli = parse_cli_or_plugin();
     // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
     // stderr is the default handler for every request.

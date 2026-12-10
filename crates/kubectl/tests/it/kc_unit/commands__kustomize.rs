@@ -209,4 +209,23 @@ mod tests {
         ]);
         assert_eq!(build(&root).unwrap().len(), 1);
     }
+
+    #[test]
+    fn native_build_validates_metadata_strictly() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        for body in [
+            "metadata:\n  name: 123\nresources: []\n",
+            "metadata:\n  unknownField: true\nresources: []\n",
+            "metadata:\n  labels:\n    a: 1\nresources: []\n",
+        ] {
+            let (_d, root) = kz(&[("root/kustomization.yaml", body)]);
+            let e = build(&root).unwrap_err().to_string();
+            assert!(e.starts_with("invalid Kustomization"), "{body}: {e}");
+        }
+        let (_d, root) = kz(&[(
+            "root/kustomization.yaml",
+            "metadata:\n  name: n\n  labels:\n    a: b\nresources: []\n",
+        )]);
+        assert!(build(&root).unwrap().is_empty());
+    }
 }

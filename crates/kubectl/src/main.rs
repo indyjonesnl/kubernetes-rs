@@ -1656,7 +1656,8 @@ async fn main() -> Result<()> {
                 if !file.is_empty() || recursive {
                     anyhow::bail!("only one of -f or -k can be specified");
                 }
-                let yaml = commands::kustomize::build_yaml(std::path::Path::new(dir))?;
+                let yaml =
+                    commands::kustomize::build_yaml_preferring_external(std::path::Path::new(dir))?;
                 let mut tmp = tempfile::Builder::new()
                     .prefix("kustomize-")
                     .suffix(".yaml")

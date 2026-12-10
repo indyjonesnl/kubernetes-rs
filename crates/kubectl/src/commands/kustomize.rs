@@ -100,8 +100,29 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
     };
     let kind = str_field("kind")?;
     let api_version = str_field("apiVersion")?;
+    // `metadata` decodes into `*types.ObjectMeta` with DisallowUnknownFields
+    // (api/types/objectmeta.go).
     match map.get("metadata") {
-        None | Some(Value::Null) | Some(Value::Mapping(_)) => {}
+        None | Some(Value::Null) => {}
+        Some(Value::Mapping(m)) => {
+            for (mk, mv) in m {
+                let mk = mk.as_str().unwrap_or_default();
+                match (mk, mv) {
+                    ("name" | "namespace", Value::String(_) | Value::Null) => {}
+                    ("labels" | "annotations", Value::Null) => {}
+                    ("labels" | "annotations", Value::Mapping(kv))
+                        if kv
+                            .iter()
+                            .all(|(k, v)| k.is_string() && matches!(v, Value::String(_))) => {}
+                    ("name" | "namespace" | "labels" | "annotations", _) => anyhow::bail!(
+                        "invalid Kustomization: json: cannot unmarshal into Kustomization.metadata.{mk} of the wrong type"
+                    ),
+                    _ => anyhow::bail!(
+                        "invalid Kustomization: json: unknown field \"{mk}\""
+                    ),
+                }
+            }
+        }
         Some(_) => anyhow::bail!(
             "invalid Kustomization: cannot unmarshal non-object into Kustomization.metadata of type types.ObjectMeta"
         ),
@@ -229,6 +250,18 @@ pub fn build_yaml(dir: &Path) -> Result<String> {
         s.push_str(&serde_yaml::to_string(d)?);
     }
     Ok(s)
+}
+
+/// Build for `apply -k`: an installed external `kustomize` (full krusty
+/// pipeline) takes precedence, as in `execute`; the native builder is used
+/// only when it is not installed. Failures are explicit, never a partially
+/// transformed result.
+pub fn build_yaml_preferring_external(dir: &Path) -> Result<String> {
+    match Command::new("kustomize").arg("build").arg(dir).output() {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => anyhow::bail!("{}", String::from_utf8_lossy(&o.stderr).trim_end()),
+        Err(_) => build_yaml(dir),
+    }
 }
 
 /// Build a set of KRM resources using a kustomization.yaml file.

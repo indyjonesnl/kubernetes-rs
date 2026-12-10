@@ -100,57 +100,67 @@ fn string_literals(expression: &str) -> HashSet<String> {
 }
 
 /// Whether the parsed expression reads the `capacity` member of the device:
-/// `x.capacity` or `x["capacity"]` where `x` is not itself below
-/// `.attributes` (so `device.attributes["capacity"]`, an attribute domain,
-/// is not an access). `x` is not required to be `device`: `cel.bind` and
-/// macros can alias it, and an alias must not be missed. An AST walk, as the
-/// `cel` crate keeps variable, not member, references.
+/// `x.capacity` or `x["capacity"]` where `x` is the `device` variable or
+/// an alias of it. `cel.bind(d, device, ..)` is rewritten to
+/// `[device].map(d, ..)`, so a comprehension variable ranging over a list
+/// whose element is the device is an alias; anything else (for example
+/// `device.attributes["capacity"]` or a bound attribute map) is not.
+/// An AST walk, as the `cel` crate keeps variable, not member, references.
 fn references_capacity(expr: &IdedExpr) -> bool {
-    fn below_attributes(e: &IdedExpr) -> bool {
-        match &e.expr {
-            Expr::Select(s) => s.field == "attributes" || below_attributes(&s.operand),
-            Expr::Call(c) if c.func_name == INDEX_OP => c.args.first().is_some_and(|a| {
-                matches!(&a.expr, Expr::Select(s) if s.field == "attributes") || below_attributes(a)
-            }),
-            _ => false,
-        }
-    }
-    fn entries(es: &[cel::common::ast::IdedEntryExpr]) -> bool {
+    walk_capacity(expr, &mut vec!["device".to_owned()])
+}
+
+fn is_device(e: &IdedExpr, aliases: &[String]) -> bool {
+    matches!(&e.expr, Expr::Ident(n) if aliases.iter().any(|a| a == n))
+}
+
+fn walk_capacity(expr: &IdedExpr, aliases: &mut Vec<String>) -> bool {
+    fn entries(es: &[cel::common::ast::IdedEntryExpr], al: &mut Vec<String>) -> bool {
         es.iter().any(|e| match &e.expr {
-            EntryExpr::StructField(f) => references_capacity(&f.value),
-            EntryExpr::MapEntry(m) => references_capacity(&m.key) || references_capacity(&m.value),
+            EntryExpr::StructField(f) => walk_capacity(&f.value, al),
+            EntryExpr::MapEntry(m) => walk_capacity(&m.key, al) || walk_capacity(&m.value, al),
         })
     }
     match &expr.expr {
         Expr::Select(s) => {
-            (s.field == "capacity" && !below_attributes(&s.operand))
-                || references_capacity(&s.operand)
+            (s.field == "capacity" && is_device(&s.operand, aliases))
+                || walk_capacity(&s.operand, aliases)
         }
         Expr::Call(c) => {
             if c.func_name == INDEX_OP || c.func_name == OPT_INDEX_OP {
                 if let [operand, key] = c.args.as_slice() {
                     let is_cap = matches!(&key.expr,
                         Expr::Literal(LiteralValue::String(k)) if k.as_ref() as &str == "capacity");
-                    if is_cap && !below_attributes(operand) {
+                    if is_cap && is_device(operand, aliases) {
                         return true;
                     }
                 }
             }
-            c.target.as_deref().is_some_and(references_capacity)
-                || c.args.iter().any(references_capacity)
+            c.target
+                .as_deref()
+                .is_some_and(|t| walk_capacity(t, aliases))
+                || c.args.iter().any(|a| walk_capacity(a, aliases))
         }
-        Expr::Comprehension(c) => [
-            &c.iter_range,
-            &c.accu_init,
-            &c.loop_cond,
-            &c.loop_step,
-            &c.result,
-        ]
-        .into_iter()
-        .any(references_capacity),
-        Expr::List(l) => l.elements.iter().any(references_capacity),
-        Expr::Map(m) => entries(&m.entries),
-        Expr::Struct(st) => entries(&st.entries),
+        Expr::Comprehension(c) => {
+            if walk_capacity(&c.iter_range, aliases) || walk_capacity(&c.accu_init, aliases) {
+                return true;
+            }
+            let aliased = matches!(&c.iter_range.expr, Expr::List(l)
+                if l.elements.iter().any(|e| is_device(e, aliases)));
+            if aliased {
+                aliases.push(c.iter_var.clone());
+            }
+            let found = [&c.loop_cond, &c.loop_step, &c.result]
+                .into_iter()
+                .any(|e| walk_capacity(e, aliases));
+            if aliased {
+                aliases.pop();
+            }
+            found
+        }
+        Expr::List(l) => l.elements.iter().any(|e| walk_capacity(e, aliases)),
+        Expr::Map(m) => entries(&m.entries, aliases),
+        Expr::Struct(st) => entries(&st.entries, aliases),
         Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => false,
     }
 }
@@ -319,6 +329,20 @@ mod tests {
             CompilationResult::compile("device.attributes.capacity.memory == 'gpu'").unwrap();
         let e = attr_dom2.device_matches(&dev).unwrap_err();
         assert!(!e.contains("quantity()"), "{e}");
+        // cel.bind of an attribute map: .capacity is an attribute, not device capacity.
+        let bound_attr = CompilationResult::compile(
+            "cel.bind(attrs, device.attributes['example.com'], attrs.capacity == 'gpu')",
+        )
+        .unwrap();
+        let e = bound_attr.device_matches(&dev).unwrap_err();
+        assert!(!e.contains("quantity()"), "{e}");
+        // cel.bind of the device itself aliases it.
+        let bound_dev =
+            CompilationResult::compile("cel.bind(d, device, d.capacity.size() == 0)").unwrap();
+        assert!(bound_dev
+            .device_matches(&dev)
+            .unwrap_err()
+            .contains("quantity()"));
         let lit2 = CompilationResult::compile("device.driver != \"capacity\"").unwrap();
         assert_eq!(lit2.device_matches(&dev), Ok(true));
     }

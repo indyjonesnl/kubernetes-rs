@@ -16,7 +16,7 @@
 //! write, and [`kubernetes_rs_common::affinity::matches_node_selector`] is the
 //! matcher the sibling plugins use.
 
-use kubernetes_rs_common::affinity::matches_node_selector;
+use kubernetes_rs_common::affinity::{matches_node_selector, node_selector_error};
 use kubernetes_rs_common::resources::{Node, NodeSelector, ResourceSlice};
 use std::collections::BTreeMap;
 
@@ -56,25 +56,28 @@ pub struct Pool<'a> {
     pub slices: Vec<&'a ResourceSlice>,
 }
 
-/// `NodeMatches` (pools_stable.go:30-44).
+/// `NodeMatches` (pools_stable.go:30-44): an invalid node selector is an
+/// error (`nodeaffinity.NewNodeSelector`), not a non-match.
 pub fn node_matches(
     node: Option<&Node>,
     node_name_to_match: &str,
     all_nodes_match: bool,
     node_selector: Option<&NodeSelector>,
-) -> bool {
+) -> Result<bool, String> {
     if !node_name_to_match.is_empty() {
-        return node.is_some_and(|n| n.metadata.name == node_name_to_match);
+        return Ok(node.is_some_and(|n| n.metadata.name == node_name_to_match));
     }
     if all_nodes_match {
-        return true;
+        return Ok(true);
     }
-    match (node_selector, node) {
-        (Some(selector), Some(node)) => matches_node_selector(node, selector),
-        // `selector.Match(node)` with a nil node matches nothing meaningful.
-        (Some(_), None) => false,
-        (None, _) => false,
+    let Some(selector) = node_selector else {
+        return Ok(false);
+    };
+    if let Some(e) = node_selector_error(selector) {
+        return Err(format!("failed to parse node selector: {e}"));
     }
+    // `selector.Match(node)` with a nil node matches nothing meaningful.
+    Ok(node.is_some_and(|node| matches_node_selector(node, selector)))
 }
 
 /// `GatherPools` (pools_stable.go:55-136): all resource pools which provide
@@ -84,7 +87,7 @@ pub fn gather_pools<'a>(
     slices: &'a [ResourceSlice],
     node: Option<&Node>,
     features: Features,
-) -> Vec<Pool<'a>> {
+) -> Result<Vec<Pool<'a>>, String> {
     let mut pools: BTreeMap<PoolId, Vec<&'a ResourceSlice>> = BTreeMap::new();
 
     for slice in slices {
@@ -95,17 +98,31 @@ pub fn gather_pools<'a>(
         let node_name = spec.node_name.as_deref().unwrap_or("");
         let all_nodes = spec.all_nodes.unwrap_or(false);
         if !node_name.is_empty() || all_nodes || spec.node_selector.is_some() {
-            if node_matches(node, node_name, all_nodes, spec.node_selector.as_ref()) {
+            let matched = node_matches(node, node_name, all_nodes, spec.node_selector.as_ref())
+                .map_err(|e| {
+                    format!(
+                        "failed to perform node selection for slice {}: {e}",
+                        slice.metadata.name
+                    )
+                })?;
+            if matched {
                 add_slice(&mut pools, slice);
             }
         } else if spec.per_device_node_selection.unwrap_or(false) {
             for device in &spec.devices {
-                if node_matches(
+                let matched = node_matches(
                     node,
                     device.node_name.as_deref().unwrap_or(""),
                     device.all_nodes.unwrap_or(false),
                     device.node_selector.as_ref(),
-                ) {
+                )
+                .map_err(|e| {
+                    format!(
+                        "failed to perform node selection for device {} in slice {}: {e}",
+                        device.name, slice.metadata.name
+                    )
+                })?;
+                if matched {
                     add_slice(&mut pools, slice);
                     break;
                 }
@@ -139,7 +156,7 @@ pub fn gather_pools<'a>(
             slices: pool_slices,
         });
     }
-    result
+    Ok(result)
 }
 
 /// `addSlice` (pools_stable.go:138-169).
@@ -220,21 +237,16 @@ mod tests {
     #[test]
     fn node_name_all_nodes_and_selector_match() {
         let n = node("n1", json!({"zone": "a"}));
-        assert!(node_matches(Some(&n), "n1", false, None));
-        assert!(!node_matches(Some(&n), "n2", false, None));
-        assert!(!node_matches(None, "n1", false, None));
-        assert!(node_matches(None, "", true, None));
+        assert!(node_matches(Some(&n), "n1", false, None).unwrap());
+        assert!(!node_matches(Some(&n), "n2", false, None).unwrap());
+        assert!(!node_matches(None, "n1", false, None).unwrap());
+        assert!(node_matches(None, "", true, None).unwrap());
         let sel: NodeSelector = serde_json::from_value(json!({"nodeSelectorTerms": [
             {"matchExpressions": [{"key": "zone", "operator": "In", "values": ["a"]}]}]}))
         .unwrap();
-        assert!(node_matches(Some(&n), "", false, Some(&sel)));
-        assert!(!node_matches(
-            Some(&node("n3", json!({}))),
-            "",
-            false,
-            Some(&sel)
-        ));
-        assert!(!node_matches(Some(&n), "", false, None));
+        assert!(node_matches(Some(&n), "", false, Some(&sel)).unwrap());
+        assert!(!node_matches(Some(&node("n3", json!({}))), "", false, Some(&sel)).unwrap());
+        assert!(!node_matches(Some(&n), "", false, None).unwrap());
     }
 
     #[test]
@@ -248,7 +260,8 @@ mod tests {
                 "pool": {"name": "q", "generation": 1, "resourceSliceCount": 1}}}),
             ),
         ];
-        let pools = gather_pools(&slices, Some(&node("n1", json!({}))), Features::default());
+        let pools =
+            gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert_eq!(pools.len(), 1);
         assert_eq!(pools[0].id.to_string(), "d/p");
         assert!(!pools[0].is_incomplete && !pools[0].is_invalid);
@@ -261,7 +274,8 @@ mod tests {
             slice(s("old", "p", 1, 1, &["x"])),
             slice(s("new1", "p", 2, 2, &["y"])),
         ];
-        let pools = gather_pools(&slices, Some(&node("n1", json!({}))), Features::default());
+        let pools =
+            gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert_eq!(pools.len(), 1);
         assert_eq!(pools[0].slices.len(), 1);
         assert_eq!(pools[0].slices[0].metadata.name, "new1");
@@ -280,7 +294,8 @@ mod tests {
                 "pool": {"name": "p", "generation": 2, "resourceSliceCount": 1}}}),
             ),
         ];
-        let pools = gather_pools(&slices, Some(&node("n1", json!({}))), Features::default());
+        let pools =
+            gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert!(pools.is_empty());
     }
 
@@ -295,7 +310,8 @@ mod tests {
                 "pool": {"name": "p", "generation": 1, "resourceSliceCount": 2}}}),
             ),
         ];
-        let pools = gather_pools(&slices, Some(&node("n1", json!({}))), Features::default());
+        let pools =
+            gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert_eq!(pools.len(), 1);
         assert!(!pools[0].is_incomplete);
     }
@@ -306,7 +322,8 @@ mod tests {
             slice(s("a", "p", 1, 2, &["x"])),
             slice(s("b", "p", 1, 2, &["x"])),
         ];
-        let pools = gather_pools(&slices, Some(&node("n1", json!({}))), Features::default());
+        let pools =
+            gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert!(pools[0].is_invalid);
         assert_eq!(pools[0].invalid_reason, "duplicate device name x");
     }
@@ -318,12 +335,14 @@ mod tests {
             "pool": {"name": "p", "generation": 1, "resourceSliceCount": 1},
             "devices": [{"name": "x", "nodeName": "n2"}, {"name": "y", "allNodes": true}]}}))];
         let n = node("n1", json!({}));
-        assert!(gather_pools(&slices, Some(&n), Features::default()).is_empty());
+        assert!(gather_pools(&slices, Some(&n), Features::default())
+            .unwrap()
+            .is_empty());
         let on = Features {
             partitionable_devices: true,
             ..Default::default()
         };
         // The second device is available everywhere, so the slice is relevant.
-        assert_eq!(gather_pools(&slices, Some(&n), on).len(), 1);
+        assert_eq!(gather_pools(&slices, Some(&n), on).unwrap().len(), 1);
     }
 }

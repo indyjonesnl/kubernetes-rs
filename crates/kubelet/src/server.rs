@@ -174,6 +174,32 @@ fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
     (values, err)
 }
 
+/// Header bytes as a string without losing distinct invalid bytes: Go's
+/// `mime.ParseMediaType` keeps parameter values as raw bytes, so two different
+/// non-UTF-8 values stay different (duplicate-parameter check). Each invalid
+/// byte maps to its own private-use char (U+F700 + byte), which is neither a
+/// token char nor whitespace, like Go's `RuneError` handling.
+fn lossless_header(mut b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len());
+    loop {
+        match std::str::from_utf8(b) {
+            Ok(s) => {
+                out.push_str(s);
+                return out;
+            }
+            Err(e) => {
+                let (good, rest) = b.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(good).expect("validated prefix"));
+                let bad = e.error_len().unwrap_or(rest.len());
+                for &byte in &rest[..bad] {
+                    out.push(char::from_u32(0xF700 + byte as u32).expect("private use"));
+                }
+                b = &rest[bad..];
+            }
+        }
+    }
+}
+
 /// `mime.ParseMediaType` (`mime/mediatype.go`) as `parsePostForm`
 /// (`net/http/request.go:1263-1297`) uses it: returns the lower-cased,
 /// trimmed media type and the first error. Go's error paths are kept (an
@@ -320,7 +346,7 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     let ct = req
         .headers()
         .get(header::CONTENT_TYPE)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .map(|v| lossless_header(v.as_bytes()))
         .unwrap_or_default();
     let (media_type, media_err) = parse_media_type(if ct.is_empty() {
         "application/octet-stream"
@@ -1153,6 +1179,11 @@ mod media_type_tests {
         assert!(ok("text").1.is_none());
         assert!(ok("text/").1.is_some());
         assert!(ok("/x").1.is_some());
+        // Distinct invalid bytes stay distinct (Go compares raw bytes).
+        let h = super::lossless_header(b"text/plain; x=\"\x80\"; x=\"\x81\"");
+        assert!(ok(&h).1.is_some());
+        let h = super::lossless_header(b"text/plain; x=\"\x80\"; x=\"\x80\"");
+        assert!(ok(&h).1.is_none());
         assert_ne!(
             ok("application/x-www-form-urlencoded-evil").0,
             "application/x-www-form-urlencoded"

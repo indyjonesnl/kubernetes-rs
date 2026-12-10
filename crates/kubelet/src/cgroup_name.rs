@@ -50,9 +50,14 @@ impl CgroupName {
     /// `ToSystemd`: e.g. `{kubepods, burstable, pod1234-abcd}` becomes
     /// `/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1234_abcd.slice`.
     /// Always expands to the full cgroupfs form.
-    pub fn to_systemd(&self) -> String {
+    ///
+    /// Upstream panics when `ExpandSlice` fails
+    /// (`cgroup_manager_linux.go:93-95`); a Rust port must not fall back to
+    /// `/` (the root cgroup), so the error is returned for the caller to
+    /// propagate.
+    pub fn to_systemd(&self) -> Result<String, String> {
         if self.0.is_empty() || (self.0.len() == 1 && self.0[0].is_empty()) {
-            return "/".to_string();
+            return Ok("/".to_string());
         }
         let joined = self
             .0
@@ -60,9 +65,12 @@ impl CgroupName {
             .map(|p| p.replace('-', "_"))
             .collect::<Vec<_>>()
             .join("-");
-        // ExpandSlice errors "should never happen" upstream (panic); a
-        // malformed name falls back to the root.
-        expand_slice(&format!("{joined}{SYSTEMD_SUFFIX}")).unwrap_or_else(|_| "/".to_string())
+        expand_slice(&format!("{joined}{SYSTEMD_SUFFIX}")).map_err(|e| {
+            format!(
+                "error converting cgroup name [{:?}] to systemd format: {e}",
+                self.0
+            )
+        })
     }
 
     /// `ToCgroupfs`: `"/" + path.Join(components...)`.
@@ -72,7 +80,7 @@ impl CgroupName {
 
     /// `ParseSystemdToCgroupName`.
     pub fn parse_systemd(name: &str) -> Self {
-        let base = name.rsplit('/').next().unwrap_or("");
+        let base = go_path_base(name);
         let base = base.strip_suffix(SYSTEMD_SUFFIX).unwrap_or(base);
         CgroupName(base.split('-').map(|p| p.replace('_', "-")).collect())
     }
@@ -87,11 +95,11 @@ impl CgroupName {
     }
 
     /// `cgroupCommon.Name`: driver-specific literal cgroupfs path.
-    pub fn name_for_driver(&self, use_systemd: bool) -> String {
+    pub fn name_for_driver(&self, use_systemd: bool) -> Result<String, String> {
         if use_systemd {
             self.to_systemd()
         } else {
-            self.to_cgroupfs()
+            Ok(self.to_cgroupfs())
         }
     }
 
@@ -110,15 +118,63 @@ pub fn is_systemd_style_name(name: &str) -> bool {
     name.ends_with(SYSTEMD_SUFFIX)
 }
 
-/// Go `path.Join` over components: empty elements are dropped and the result
-/// is cleaned (`//` collapsed). Sufficient for cgroup names (no `.`/`..`).
+/// Go `path.Join`: joins the non-empty elements with `/` and applies
+/// [`go_path_clean`] (`path/path.go`, `Join`).
 fn path_join(parts: &[String]) -> String {
-    parts
+    let joined = parts
         .iter()
         .filter(|p| !p.is_empty())
         .cloned()
         .collect::<Vec<_>>()
-        .join("/")
+        .join("/");
+    // Go: all-empty elements yield "" without cleaning.
+    if joined.is_empty() {
+        return joined;
+    }
+    go_path_clean(&joined)
+}
+
+/// Go `path.Clean` (`path/path.go`): lexical shortest equivalent path.
+/// Collapses `//`, drops `.` and resolves `..`; `..` at the root of a
+/// rooted path is dropped, and an empty result is `.`.
+fn go_path_clean(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let rooted = path.starts_with('/');
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(out.last(), Some(l) if *l != "..") {
+                    out.pop();
+                } else if !rooted {
+                    out.push("..");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let body = out.join("/");
+    match (rooted, body.is_empty()) {
+        (true, _) => format!("/{body}"),
+        (false, true) => ".".to_string(),
+        (false, false) => body,
+    }
+}
+
+/// Go `path.Base` (`path/path.go`): the last element after stripping
+/// trailing slashes; `.` for an empty path, `/` for all slashes.
+fn go_path_base(path: &str) -> &str {
+    if path.is_empty() {
+        return ".";
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/";
+    }
+    trimmed.rsplit('/').next().unwrap_or(trimmed)
 }
 
 /// `systemd.ExpandSlice` (opencontainers/cgroups systemd/common.go:61):
@@ -168,7 +224,7 @@ pub fn node_allocatable_root(
     cgroup_root: &str,
     cgroups_per_qos: bool,
     cgroup_driver: &str,
-) -> String {
+) -> Result<String, String> {
     let mut root = CgroupName::parse_cgroupfs(cgroup_root);
     if cgroups_per_qos {
         root.0
@@ -211,12 +267,16 @@ impl QosContainersInfo {
 
     /// `podContainerManagerImpl.GetPodContainerName`: the pod's CgroupName and
     /// its literal cgroupfs form for the given driver.
-    pub fn pod_container_name(&self, pod: &Pod, use_systemd: bool) -> (CgroupName, String) {
+    pub fn pod_container_name(
+        &self,
+        pod: &Pod,
+        use_systemd: bool,
+    ) -> Result<(CgroupName, String), String> {
         let uid = pod.metadata.uid.as_str();
         let mut name = self.parent(get_pod_qos(pod)).clone();
         name.0.push(pod_cgroup_name_suffix(uid));
-        let literal = name.name_for_driver(use_systemd);
-        (name, literal)
+        let literal = name.name_for_driver(use_systemd)?;
+        Ok((name, literal))
     }
 
     /// `podContainerManagerImpl.IsPodCgroup`: a pod cgroup is a direct child of
@@ -290,7 +350,7 @@ mod tests {
             ),
         ];
         for (input, expected) in cases {
-            let full = input.to_systemd();
+            let full = input.to_systemd().unwrap();
             assert_eq!(
                 full.rsplit('/').next().unwrap_or(""),
                 if expected == "/" { "" } else { expected }
@@ -302,10 +362,13 @@ mod tests {
     #[test]
     fn to_systemd_full() {
         let r = CgroupName::root();
-        assert_eq!(r.to_systemd(), "/");
-        assert_eq!(n(&r, &["Burstable"]).to_systemd(), "/Burstable.slice");
+        assert_eq!(r.to_systemd().unwrap(), "/");
         assert_eq!(
-            n(&r, &["Burstable", "pod-123"]).to_systemd(),
+            n(&r, &["Burstable"]).to_systemd().unwrap(),
+            "/Burstable.slice"
+        );
+        assert_eq!(
+            n(&r, &["Burstable", "pod-123"]).to_systemd().unwrap(),
             "/Burstable.slice/Burstable-pod_123.slice"
         );
         assert_eq!(
@@ -313,10 +376,14 @@ mod tests {
                 &r,
                 &["BestEffort", "pod-6c1a4e95-6bb6-11e6-bc26-28d2444e470d"]
             )
-            .to_systemd(),
+            .to_systemd()
+            .unwrap(),
             "/BestEffort.slice/BestEffort-pod_6c1a4e95_6bb6_11e6_bc26_28d2444e470d.slice"
         );
-        assert_eq!(n(&r, &["kubepods"]).to_systemd(), "/kubepods.slice");
+        assert_eq!(
+            n(&r, &["kubepods"]).to_systemd().unwrap(),
+            "/kubepods.slice"
+        );
     }
 
     /// TestCgroupNameToCgroupfs (:130).
@@ -325,6 +392,46 @@ mod tests {
         let r = CgroupName::root();
         assert_eq!(r.to_cgroupfs(), "/");
         assert_eq!(n(&r, &["Burstable"]).to_cgroupfs(), "/Burstable");
+    }
+
+    /// A name ExpandSlice rejects must surface as an error, never as `/`.
+    #[test]
+    fn to_systemd_error_is_not_root() {
+        // NewCgroupName rejects '/', so build the invalid name directly.
+        let bad = CgroupName(vec!["a/b".to_string()]);
+        assert!(bad.to_systemd().is_err());
+        assert!(bad.name_for_driver(true).is_err());
+    }
+
+    /// Go `path.Join` / `path.Clean` semantics for `ToCgroupfs`.
+    #[test]
+    fn go_path_join_and_clean() {
+        let j = |p: &[&str]| path_join(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(j(&["a", "", "b"]), "a/b");
+        assert_eq!(j(&["a", ".", "b"]), "a/b");
+        assert_eq!(j(&["a", "..", "b"]), "b");
+        assert_eq!(j(&["..", "a"]), "../a");
+        assert_eq!(j(&[]), "");
+        assert_eq!(go_path_clean("/../a"), "/a");
+        assert_eq!(go_path_clean("//a//b/"), "/a/b");
+        assert_eq!(go_path_clean("/"), "/");
+    }
+
+    /// Go `path.Base` semantics for `ParseSystemdToCgroupName`.
+    #[test]
+    fn go_path_base_cases() {
+        assert_eq!(go_path_base("/kubepods.slice/"), "kubepods.slice");
+        assert_eq!(
+            go_path_base("/kubepods/burstable.slice/"),
+            "burstable.slice"
+        );
+        assert_eq!(go_path_base("/"), "/");
+        assert_eq!(go_path_base(""), ".");
+        assert_eq!(go_path_base("a"), "a");
+        assert_eq!(
+            CgroupName::parse_systemd("/kubepods.slice/").0,
+            ["kubepods"]
+        );
     }
 
     /// TestParseSystemdToCgroupName (:151).
@@ -340,7 +447,7 @@ mod tests {
             &CgroupName::root(),
             &["kubepods", "burstable", "pod1234-abcd"],
         );
-        let literal = name.to_systemd();
+        let literal = name.to_systemd().unwrap();
         assert_eq!(
             literal,
             "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1234_abcd.slice"
@@ -380,13 +487,19 @@ mod tests {
 
     #[test]
     fn node_allocatable_root_names() {
-        assert_eq!(node_allocatable_root("/", true, "cgroupfs"), "/kubepods");
         assert_eq!(
-            node_allocatable_root("/", true, "systemd"),
+            node_allocatable_root("/", true, "cgroupfs").unwrap(),
+            "/kubepods"
+        );
+        assert_eq!(
+            node_allocatable_root("/", true, "systemd").unwrap(),
             "/kubepods.slice"
         );
-        assert_eq!(node_allocatable_root("/", false, "cgroupfs"), "/");
-        assert_eq!(node_allocatable_root("/a", true, "cgroupfs"), "/a/kubepods");
+        assert_eq!(node_allocatable_root("/", false, "cgroupfs").unwrap(), "/");
+        assert_eq!(
+            node_allocatable_root("/a", true, "cgroupfs").unwrap(),
+            "/a/kubepods"
+        );
     }
 
     fn pod(uid: &str, with_requests: bool) -> Pod {
@@ -406,12 +519,14 @@ mod tests {
         let info = QosContainersInfo::new(&root);
         assert_eq!(info.burstable.0, ["kubepods", "burstable"]);
 
-        let (name, lit) = info.pod_container_name(&pod("abc-1", false), false);
+        let (name, lit) = info
+            .pod_container_name(&pod("abc-1", false), false)
+            .unwrap();
         assert_eq!(name.0, ["kubepods", "besteffort", "podabc-1"]);
         assert_eq!(lit, "/kubepods/besteffort/podabc-1");
         assert_eq!(info.is_pod_cgroup(&lit, false).as_deref(), Some("abc-1"));
 
-        let (name, lit) = info.pod_container_name(&pod("abc-1", true), true);
+        let (name, lit) = info.pod_container_name(&pod("abc-1", true), true).unwrap();
         assert_eq!(name.0, ["kubepods", "burstable", "podabc-1"]);
         assert_eq!(
             lit,

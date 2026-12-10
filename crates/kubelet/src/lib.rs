@@ -1,6 +1,7 @@
 pub mod allocation;
 pub mod atomic_writer;
 pub mod certificate;
+pub mod cgroup_name;
 pub mod clustertrustbundle;
 pub mod cm_helpers;
 pub mod config;

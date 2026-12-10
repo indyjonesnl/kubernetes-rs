@@ -76,7 +76,10 @@ jobs:
   clippy:
     name: cargo clippy
     # ARC scale set `arc-runner-set` (see docs/CI.md).
-    runs-on: arc-runner-set
+    # Label list, not the bare scale-set name: a list is matched by ordinary
+    # self-hosted runners (docs/CI.md, "Local Docker runners"); a bare name is
+    # routed only to the ARC scale set.
+    runs-on: [self-hosted, arc-runner-set]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.
@@ -153,7 +156,10 @@ jobs:
     name: cargo nextest
     # ARC scale set `arc-runner-set` (see docs/CI.md). A full-workspace
     # nextest build is the heaviest job.
-    runs-on: arc-runner-set
+    # Label list, not the bare scale-set name: a list is matched by ordinary
+    # self-hosted runners (docs/CI.md, "Local Docker runners"); a bare name is
+    # routed only to the ARC scale set.
+    runs-on: [self-hosted, arc-runner-set]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.

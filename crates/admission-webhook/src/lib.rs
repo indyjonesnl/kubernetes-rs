@@ -2890,7 +2890,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         let mut skipped_policies: std::collections::HashSet<&str> =
             std::collections::HashSet::new();
         for policy in policies.iter() {
-            if policy.pointer("/spec/matchConstraints").is_some() {
+            // `GetMatchConstraints() == nil`: absent or JSON null.
+            if policy
+                .pointer("/spec/matchConstraints")
+                .is_some_and(|v| !v.is_null())
+            {
                 continue;
             }
             let policy_name = policy
@@ -2919,6 +2923,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 continue;
             }
 
+            let mut vap_equivalent: Option<equivalent::EquivalentMatch> = None;
             // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
             // resourceRules (apiVersions, scope, subresource, resourceNames,
             // matchPolicy) for the policy's `matchConstraints` and the
@@ -2946,7 +2951,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         rule_gvr.resource
                     ))
                 };
-                if !equivalent::criteria_resources_match(
+                // `DefinitionMatches` returns the matched resource and kind
+                // (policy_matcher.go:67-81); `BindingMatches` only a bool.
+                let provider = self.equivalence();
+                let defn = equivalent::criteria_resources_match(
+                    provider.as_ref(),
                     policy.pointer("/spec/matchConstraints"),
                     operation,
                     &rule_gvr,
@@ -2954,8 +2963,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     rule_name,
                 )
                 .await
-                .map_err(internal)?
+                .map_err(internal)?;
+                if !defn.matched()
                     || !equivalent::criteria_resources_match(
+                        provider.as_ref(),
                         binding.pointer("/spec/matchResources"),
                         operation,
                         &rule_gvr,
@@ -2964,8 +2975,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     )
                     .await
                     .map_err(internal)?
+                    .matched()
                 {
                     continue;
+                }
+                if let equivalent::RuleMatch::Equivalent(eq) = defn {
+                    vap_equivalent = Some(eq);
                 }
             }
 
@@ -2987,6 +3002,59 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             {
                 continue;
             }
+
+            // `admission.NewVersionedAttributes(a, matchKind, o)`
+            // (validating/dispatcher.go:166-173): CEL sees the object converted
+            // to the matched kind; a conversion failure is a configuration
+            // error (`addConfigError`: Ignore skips, Fail denies).
+            let (eff_gvk, eff_object, eff_old_object, eff_resource);
+            let (gvk, object, old_object, derived_resource) = match &vap_equivalent {
+                None => (gvk, object, old_object, derived_resource.clone()),
+                Some(eq) => {
+                    let converted = async {
+                        let Some(p) = self.equivalence() else {
+                            return Err("no equivalence provider".to_string());
+                        };
+                        let mut out = Vec::new();
+                        for o in [object, old_object] {
+                            out.push(match o {
+                                None => None,
+                                Some(v) => Some(p.convert(v.clone(), &eq.gvk).await?),
+                            });
+                        }
+                        let old = out.pop().flatten();
+                        let new = out.pop().flatten();
+                        Ok((new, old))
+                    }
+                    .await;
+                    match converted {
+                        Ok((n, o)) => {
+                            eff_gvk = eq.gvk.clone();
+                            eff_object = n;
+                            eff_old_object = o;
+                            eff_resource = eq.gvr.resource.clone();
+                            (
+                                &eff_gvk,
+                                eff_object.as_ref(),
+                                eff_old_object.as_ref(),
+                                eff_resource.clone(),
+                            )
+                        }
+                        Err(e) => {
+                            if policy
+                                .pointer("/spec/failurePolicy")
+                                .and_then(|f| f.as_str())
+                                == Some("Ignore")
+                            {
+                                continue;
+                            }
+                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: failed to convert object version: {e}"
+                            )));
+                        }
+                    }
+                }
+            };
 
             // Check matchConditions from the policy spec.
             // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
@@ -4898,10 +4966,20 @@ mod tests {
     /// configuration error; Fail denies, Ignore skips.
     #[tokio::test]
     async fn test_vap_missing_match_constraints_is_a_config_error() {
-        for (fp, denied) in [(None, true), (Some("Fail"), true), (Some("Ignore"), false)] {
+        for (fp, denied, null) in [
+            (None, true, false),
+            (Some("Fail"), true, false),
+            (Some("Ignore"), false, false),
+            // `GetMatchConstraints()` is nil for an explicit JSON null too.
+            (Some("Fail"), true, true),
+            (Some("Ignore"), false, true),
+        ] {
             let storage = Arc::new(MemoryStorage::new());
             let manager = AdmissionWebhookManager::new(storage.clone());
             let mut spec = json!({"validations": [{"expression": "true"}]});
+            if null {
+                spec["matchConstraints"] = Value::Null;
+            }
             if let Some(f) = fp {
                 spec["failurePolicy"] = json!(f);
             }

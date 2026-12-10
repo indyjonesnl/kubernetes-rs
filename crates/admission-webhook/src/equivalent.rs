@@ -152,19 +152,37 @@ pub fn match_equivalent(
     None
 }
 
+/// Outcome of `matchesResourceRules` (matching.go): no match, a match on the
+/// request's own resource (`matchKind = attr.GetKind()`), or a match through
+/// an equivalent resource carrying its GVR and kind.
+pub enum RuleMatch {
+    No,
+    Exact,
+    Equivalent(EquivalentMatch),
+}
+
+impl RuleMatch {
+    pub fn matched(&self) -> bool {
+        !matches!(self, RuleMatch::No)
+    }
+}
+
 /// `matchesResourceRules` (policy/matching/matching.go): the rules of a
 /// `NamedRuleWithOperations` list (as JSON), each honouring `resourceNames`,
 /// first against the request's own resource and, when `matchPolicy` is
-/// `Equivalent`, against its equivalents. `matchPolicy` nil is Exact here, as
-/// upstream (defaulting to Equivalent is the API's job).
+/// `Equivalent`, against its equivalents (returning the equivalent GVR and
+/// GVK, which `DefinitionMatches` hands to the dispatcher for
+/// `NewVersionedAttributes`). `matchPolicy` nil is Exact here, as upstream
+/// (defaulting to Equivalent is the API's job).
 pub async fn matches_named_rules(
+    provider: Option<&Arc<dyn EquivalenceProvider>>,
     rules: &[Value],
     match_policy: Option<&str>,
     operation: &Operation,
     gvr: &GroupVersionResource,
     namespace: Option<&str>,
     name: &str,
-) -> Result<bool, String> {
+) -> Result<RuleMatch, String> {
     let parsed: Vec<(RuleWithOperations, Vec<String>)> = rules
         .iter()
         .filter_map(|r| {
@@ -186,41 +204,58 @@ pub async fn matches_named_rules(
     let attr = rule_attributes(gvr, namespace, operation);
     for (rule, names) in &parsed {
         if rules_matcher::matches(rule, &attr) && name_ok(names) {
-            return Ok(true);
+            return Ok(RuleMatch::Exact);
         }
     }
     if match_policy != Some("Equivalent") {
-        return Ok(false);
+        return Ok(RuleMatch::No);
     }
-    let Some(provider) = equivalence_provider() else {
-        return Ok(false);
+    let Some(provider) = provider else {
+        return Ok(RuleMatch::No);
     };
+    let subresource = gvr.resource.split_once('/').map_or("", |(_, s)| s);
     let equivalents = provider.equivalents(&base_resource(gvr)).await?;
     for (rule, names) in &parsed {
-        for (egvr, _) in &equivalents {
+        for (egvr, egvk) in &equivalents {
             let mut eattr = attr.clone();
             eattr.group = egvr.group.clone();
             eattr.version = egvr.version.clone();
             eattr.resource = egvr.resource.clone();
             if rules_matcher::matches(rule, &eattr) && name_ok(names) {
-                return Ok(true);
+                let full = if subresource.is_empty() {
+                    egvr.resource.clone()
+                } else {
+                    format!("{}/{}", egvr.resource, subresource)
+                };
+                return Ok(RuleMatch::Equivalent(EquivalentMatch {
+                    gvk: egvk.clone(),
+                    gvr: GroupVersionResource {
+                        group: egvr.group.clone(),
+                        version: egvr.version.clone(),
+                        resource: full,
+                    },
+                }));
             }
         }
     }
-    Ok(false)
+    Ok(RuleMatch::No)
 }
 
 /// `Matcher.Matches` resource half (matching.go:73-110) for one criteria
 /// object (`matchConstraints` / `matchResources`): excluded by
-/// `excludeResourceRules`, else matched by `resourceRules` (none = everything).
+/// `excludeResourceRules`, else matched by `resourceRules` (none = everything,
+/// `matchKind = attr.GetKind()`).
 pub async fn criteria_resources_match(
+    provider: Option<&Arc<dyn EquivalenceProvider>>,
     criteria: Option<&Value>,
     operation: &Operation,
     gvr: &GroupVersionResource,
     namespace: Option<&str>,
     name: &str,
-) -> Result<bool, String> {
-    let Some(c) = criteria else { return Ok(true) };
+) -> Result<RuleMatch, String> {
+    let Some(c) = criteria else {
+        return Ok(RuleMatch::Exact);
+    };
     let policy = c.get("matchPolicy").and_then(|v| v.as_str());
     let list = |k: &str| -> Vec<Value> {
         c.get(k)
@@ -230,13 +265,17 @@ pub async fn criteria_resources_match(
     };
     let exclude = list("excludeResourceRules");
     if !exclude.is_empty()
-        && matches_named_rules(&exclude, policy, operation, gvr, namespace, name).await?
+        && matches_named_rules(provider, &exclude, policy, operation, gvr, namespace, name)
+            .await?
+            .matched()
     {
-        return Ok(false);
+        return Ok(RuleMatch::No);
     }
     let include = list("resourceRules");
-    Ok(include.is_empty()
-        || matches_named_rules(&include, policy, operation, gvr, namespace, name).await?)
+    if include.is_empty() {
+        return Ok(RuleMatch::Exact);
+    }
+    matches_named_rules(provider, &include, policy, operation, gvr, namespace, name).await
 }
 
 #[cfg(test)]
@@ -394,7 +433,10 @@ mod tests {
         ns: Option<&str>,
         name: &str,
     ) -> bool {
-        criteria_resources_match(c, op, g, ns, name).await.unwrap()
+        criteria_resources_match(None, c, op, g, ns, name)
+            .await
+            .unwrap()
+            .matched()
     }
 
     fn crit(v: serde_json::Value) -> Option<serde_json::Value> {

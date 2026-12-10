@@ -186,10 +186,18 @@ mod kubelet_bootstrap {
         let d = tempfile::tempdir().unwrap();
         let store = FileStore::new(d.path()).unwrap();
         let (a, b) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+        // an existing valid current pair survives a mismatched update
         store
-            .update(self_signed(3600, &a).as_bytes(), &b.serialize_pem())
+            .update(self_signed(3600, &a).as_bytes(), &a.serialize_pem())
             .unwrap();
-        assert!(store.current_key_pem().is_none());
+        let before = std::fs::read_link(store.current_path()).unwrap();
+        // file names carry a one-second timestamp; avoid reusing the first file
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(store
+            .update(self_signed(3600, &a).as_bytes(), &b.serialize_pem())
+            .is_err());
+        assert_eq!(std::fs::read_link(store.current_path()).unwrap(), before);
+        assert!(store.current_key_pem().is_some());
     }
 
     #[test]

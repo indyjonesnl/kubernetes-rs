@@ -130,6 +130,12 @@ impl FileStore {
         f.sync_all()
             .with_context(|| format!("failed to sync certificate data to disk (file: {path:?})"))?;
 
+        // loadFile(certPath) (:239) before updateSymlink: a pair that does not
+        // load (tls.X509KeyPair) is never made current.
+        let written = std::fs::read(&path)?;
+        x509_key_pair(&written, &written)
+            .with_context(|| format!("could not load the written pair {path:?}"))?;
+
         // updateSymlink (:253): `updated` symlink, renamed over `current`.
         let current = self.current_path();
         if let Ok(md) = std::fs::symlink_metadata(&current) {

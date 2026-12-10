@@ -174,113 +174,115 @@ fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
     (values, err)
 }
 
-/// Header bytes as a string without losing distinct invalid bytes: Go's
-/// `mime.ParseMediaType` keeps parameter values as raw bytes, so two different
-/// non-UTF-8 values stay different (duplicate-parameter check). Each invalid
-/// byte maps to its own private-use char (U+F700 + byte), which is neither a
-/// token char nor whitespace, like Go's `RuneError` handling.
-fn lossless_header(mut b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len());
-    loop {
-        match std::str::from_utf8(b) {
-            Ok(s) => {
-                out.push_str(s);
-                return out;
-            }
-            Err(e) => {
-                let (good, rest) = b.split_at(e.valid_up_to());
-                out.push_str(std::str::from_utf8(good).expect("validated prefix"));
-                let bad = e.error_len().unwrap_or(rest.len());
-                for &byte in &rest[..bad] {
-                    out.push(char::from_u32(0xF700 + byte as u32).expect("private use"));
-                }
-                b = &rest[bad..];
-            }
-        }
-    }
-}
-
 /// `mime.ParseMediaType` (`mime/mediatype.go`) as `parsePostForm`
 /// (`net/http/request.go:1263-1297`) uses it: returns the lower-cased,
 /// trimmed media type and the first error. Go's error paths are kept (an
 /// invalid media type, an invalid or duplicate parameter, all of which make
-/// `ParseForm` fail), the RFC 2231 value stitching is not needed because only
-/// the media type is consumed.
-fn parse_media_type(v: &str) -> (String, Option<String>) {
-    fn is_tspecial(c: char) -> bool {
-        "()<>@,;:\\\"/[]?=".contains(c)
+/// `ParseForm` fail); the RFC 2231 value stitching is not needed because only
+/// the media type is consumed. Works on raw header bytes, as Go does, so
+/// parameter values are compared byte for byte.
+fn parse_media_type(v: &[u8]) -> (String, Option<String>) {
+    fn is_tspecial(c: u8) -> bool {
+        b"()<>@,;:\\\"/[]?=".contains(&c)
     }
-    fn is_token_char(c: char) -> bool {
-        c > ' ' && c < '\u{7f}' && !is_tspecial(c)
+    fn is_token_char(c: u8) -> bool {
+        c > b' ' && c < 0x7f && !is_tspecial(c)
     }
-    fn consume_token(v: &str) -> (&str, &str) {
-        let end = v.find(|c| !is_token_char(c)).unwrap_or(v.len());
+    fn consume_token(v: &[u8]) -> (&[u8], &[u8]) {
+        let end = v.iter().position(|&c| !is_token_char(c)).unwrap_or(v.len());
         v.split_at(end)
     }
-    fn ltrim(v: &str) -> &str {
-        v.trim_start_matches(char::is_whitespace)
+    // `unicode.IsSpace` over the UTF-8 rune at the start of `v`: byte length of
+    // the leading space rune, 0 if none (an invalid byte is RuneError, not space).
+    fn space_len(v: &[u8]) -> usize {
+        let head = &v[..v.len().min(4)];
+        let valid = match std::str::from_utf8(head) {
+            Ok(s) => s,
+            Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        };
+        match valid.chars().next() {
+            Some(c) if c.is_whitespace() => c.len_utf8(),
+            _ => 0,
+        }
+    }
+    fn ltrim(mut v: &[u8]) -> &[u8] {
+        loop {
+            let n = space_len(v);
+            if n == 0 {
+                return v;
+            }
+            v = &v[n..];
+        }
+    }
+    // `strings.TrimSpace(rest) == ";"`: only equality with ";" matters, so a lossy
+    // decode is exact (an invalid byte is never space nor equal to ";").
+    fn is_lone_semicolon(v: &[u8]) -> bool {
+        String::from_utf8_lossy(v).trim() == ";"
     }
     // `consumeValue`: a token or a quoted-string.
-    fn consume_value(v: &str) -> (String, &str) {
+    fn consume_value(v: &[u8]) -> (Vec<u8>, &[u8]) {
         if v.is_empty() {
-            return (String::new(), v);
+            return (Vec::new(), v);
         }
-        if !v.starts_with('"') {
+        if v[0] != b'"' {
             let (t, r) = consume_token(v);
-            return (t.to_string(), r);
+            return (t.to_vec(), r);
         }
-        let b = v.as_bytes();
         let mut out = Vec::new();
         let mut i = 1;
-        while i < b.len() {
-            let r = b[i];
+        while i < v.len() {
+            let r = v[i];
             if r == b'"' {
-                return (String::from_utf8_lossy(&out).into_owned(), &v[i + 1..]);
+                return (out, &v[i + 1..]);
             }
-            if r == b'\\' && i + 1 < b.len() && is_tspecial(b[i + 1] as char) {
-                out.push(b[i + 1]);
+            if r == b'\\' && i + 1 < v.len() && is_tspecial(v[i + 1]) {
+                out.push(v[i + 1]);
                 i += 2;
                 continue;
             }
             if r == b'\r' || r == b'\n' {
-                return (String::new(), v);
+                return (Vec::new(), v);
             }
             out.push(r);
             i += 1;
         }
-        (String::new(), v)
+        (Vec::new(), v)
     }
     // `consumeMediaParam`.
-    fn consume_param(v: &str) -> (String, String, &str) {
-        let rest = ltrim(v);
-        let Some(rest) = rest.strip_prefix(';') else {
-            return (String::new(), String::new(), v);
+    fn consume_param(v: &[u8]) -> (Vec<u8>, Vec<u8>, &[u8]) {
+        let none = (Vec::new(), Vec::new(), v);
+        let Some(rest) = ltrim(v).strip_prefix(b";") else {
+            return none;
         };
         let (param, rest) = consume_token(ltrim(rest));
         if param.is_empty() {
-            return (String::new(), String::new(), v);
+            return none;
         }
-        let Some(rest) = ltrim(rest).strip_prefix('=') else {
-            return (String::new(), String::new(), v);
+        let Some(rest) = ltrim(rest).strip_prefix(b"=") else {
+            return none;
         };
         let rest = ltrim(rest);
         let (value, rest2) = consume_value(rest);
         if value.is_empty() && rest2 == rest {
-            return (String::new(), String::new(), v);
+            return none;
         }
         (param.to_ascii_lowercase(), value, rest2)
     }
 
-    let base = v.split(';').next().unwrap_or("");
-    let media_type = base.to_lowercase().trim().to_string();
+    let cut = v.iter().position(|&c| c == b';').unwrap_or(v.len());
+    let base = &v[..cut];
+    let media_type = String::from_utf8_lossy(base)
+        .to_lowercase()
+        .trim()
+        .to_string();
 
     // `checkMediaTypeDisposition`.
-    let (typ, rest) = consume_token(&media_type);
+    let (typ, rest) = consume_token(media_type.as_bytes());
     let check = if typ.is_empty() {
         Some("mime: no media type")
     } else if rest.is_empty() {
         None
-    } else if !rest.starts_with('/') {
+    } else if rest[0] != b'/' {
         Some("mime: expected slash after first token")
     } else {
         let (sub, rest) = consume_token(&rest[1..]);
@@ -296,8 +298,8 @@ fn parse_media_type(v: &str) -> (String, Option<String>) {
         return (String::new(), Some(e.to_string()));
     }
 
-    let mut params = std::collections::HashMap::new();
-    let mut v = &v[base.len()..];
+    let mut params: std::collections::HashMap<Vec<u8>, Vec<u8>> = Default::default();
+    let mut v = &v[cut..];
     while !v.is_empty() {
         v = ltrim(v);
         if v.is_empty() {
@@ -305,7 +307,7 @@ fn parse_media_type(v: &str) -> (String, Option<String>) {
         }
         let (key, value, rest) = consume_param(v);
         if key.is_empty() {
-            if rest.trim() == ";" {
+            if is_lone_semicolon(rest) {
                 break;
             }
             return (media_type, Some("mime: invalid media parameter".into()));
@@ -346,12 +348,12 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     let ct = req
         .headers()
         .get(header::CONTENT_TYPE)
-        .map(|v| lossless_header(v.as_bytes()))
+        .map(|v| v.as_bytes())
         .unwrap_or_default();
     let (media_type, media_err) = parse_media_type(if ct.is_empty() {
-        "application/octet-stream"
+        b"application/octet-stream"
     } else {
-        &ct
+        ct
     });
     let is_form_body = media_type == "application/x-www-form-urlencoded";
     let query = req.uri().query().unwrap_or("").to_string();
@@ -1166,7 +1168,7 @@ mod media_type_tests {
 
     #[test]
     fn matches_go_parse_media_type() {
-        let ok = |v: &str| parse_media_type(v);
+        let ok = |v: &str| parse_media_type(v.as_bytes());
         assert_eq!(
             ok("Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
             ("application/x-www-form-urlencoded".into(), None)
@@ -1180,10 +1182,18 @@ mod media_type_tests {
         assert!(ok("text/").1.is_some());
         assert!(ok("/x").1.is_some());
         // Distinct invalid bytes stay distinct (Go compares raw bytes).
-        let h = super::lossless_header(b"text/plain; x=\"\x80\"; x=\"\x81\"");
-        assert!(ok(&h).1.is_some());
-        let h = super::lossless_header(b"text/plain; x=\"\x80\"; x=\"\x80\"");
-        assert!(ok(&h).1.is_none());
+        assert!(parse_media_type(b"text/plain; x=\"\x80\"; x=\"\x81\"")
+            .1
+            .is_some());
+        assert!(parse_media_type(b"text/plain; x=\"\x80\"; x=\"\x80\"")
+            .1
+            .is_none());
+        // Invalid byte 0x80 vs the valid UTF-8 encoding of U+F780 (EF 9E 80).
+        assert!(
+            parse_media_type(b"text/plain; x=\"\x80\"; x=\"\xEF\x9E\x80\"")
+                .1
+                .is_some()
+        );
         assert_ne!(
             ok("application/x-www-form-urlencoded-evil").0,
             "application/x-www-form-urlencoded"

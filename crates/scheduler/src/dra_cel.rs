@@ -24,7 +24,8 @@
 //! and `cel.bind(x, device.attributes["d"], ..)`; a domain built at runtime
 //! from a non-literal still errors with "no such key".
 
-use cel::{Context, Program, Value};
+use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+use cel::{Context, IdedExpr, Program, Value};
 use kubernetes_rs_common::resources::dra::DeviceAttribute;
 use std::collections::{BTreeMap, HashSet};
 
@@ -98,52 +99,64 @@ fn string_literals(expression: &str) -> HashSet<String> {
     out
 }
 
-/// Whether the expression accesses the `capacity` member of the device
-/// (`device.capacity` or `device["capacity"]`), looking at tokens: a string
-/// literal that merely says "capacity" is not an access. Lexical stand-in for
-/// walking the AST (the `cel` crate keeps variable, not member, references).
-fn references_capacity(expression: &str) -> bool {
-    let chars: Vec<char> = expression.chars().collect();
-    let (mut i, mut prev) = (0, None::<char>);
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '"' || c == '\'' {
-            let mut j = i + 1;
-            let mut s = String::new();
-            while j < chars.len() && chars[j] != c {
-                if chars[j] == '\\' {
-                    j += 1;
-                }
-                if let Some(d) = chars.get(j) {
-                    s.push(*d);
-                }
-                j += 1;
-            }
-            // `x["capacity"]`: a literal directly after an opening bracket.
-            if s == "capacity" && prev == Some('[') {
-                return true;
-            }
-            i = j + 1;
-            prev = Some(c);
-        } else if c.is_alphanumeric() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            if word == "capacity" && prev == Some('.') {
-                return true;
-            }
-            prev = Some('a');
-        } else {
-            if !c.is_whitespace() {
-                prev = Some(c);
-            }
-            i += 1;
+/// Whether the parsed expression reads the `capacity` member of the device:
+/// `x.capacity` or `x["capacity"]` where `x` is not itself below
+/// `.attributes` (so `device.attributes["capacity"]`, an attribute domain,
+/// is not an access). `x` is not required to be `device`: `cel.bind` and
+/// macros can alias it, and an alias must not be missed. An AST walk, as the
+/// `cel` crate keeps variable, not member, references.
+fn references_capacity(expr: &IdedExpr) -> bool {
+    fn below_attributes(e: &IdedExpr) -> bool {
+        match &e.expr {
+            Expr::Select(s) => s.field == "attributes" || below_attributes(&s.operand),
+            Expr::Call(c) if c.func_name == INDEX_OP => c.args.first().is_some_and(|a| {
+                matches!(&a.expr, Expr::Select(s) if s.field == "attributes") || below_attributes(a)
+            }),
+            _ => false,
         }
     }
-    false
+    fn entries(es: &[cel::common::ast::IdedEntryExpr]) -> bool {
+        es.iter().any(|e| match &e.expr {
+            EntryExpr::StructField(f) => references_capacity(&f.value),
+            EntryExpr::MapEntry(m) => references_capacity(&m.key) || references_capacity(&m.value),
+        })
+    }
+    match &expr.expr {
+        Expr::Select(s) => {
+            (s.field == "capacity" && !below_attributes(&s.operand))
+                || references_capacity(&s.operand)
+        }
+        Expr::Call(c) => {
+            if c.func_name == INDEX_OP || c.func_name == OPT_INDEX_OP {
+                if let [operand, key] = c.args.as_slice() {
+                    let is_cap = matches!(&key.expr,
+                        Expr::Literal(LiteralValue::String(k)) if k.as_ref() as &str == "capacity");
+                    if is_cap && !below_attributes(operand) {
+                        return true;
+                    }
+                }
+            }
+            c.target.as_deref().is_some_and(references_capacity)
+                || c.args.iter().any(references_capacity)
+        }
+        Expr::Comprehension(c) => [
+            &c.iter_range,
+            &c.accu_init,
+            &c.loop_cond,
+            &c.loop_step,
+            &c.result,
+        ]
+        .into_iter()
+        .any(references_capacity),
+        Expr::List(l) => l.elements.iter().any(references_capacity),
+        Expr::Map(m) => entries(&m.entries),
+        Expr::Struct(st) => entries(&st.entries),
+        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => false,
+    }
 }
+
+const INDEX_OP: &str = "_[_]";
+const OPT_INDEX_OP: &str = "_[?_]";
 
 /// Rewrite every `cel.bind(v, init, body)` to `[init].map(v, body)[0]`
 /// (`ext.Bindings`, compile.go:174-186): `bind` is `let`, and a one-element
@@ -205,10 +218,11 @@ impl CompilationResult {
     /// Parse `expression`.
     pub fn compile(expression: &str) -> Result<Self, String> {
         let program = Program::compile(&rewrite_bind(expression)).map_err(|e| e.to_string())?;
+        let uses_capacity = references_capacity(program.expression());
         Ok(Self {
             program,
             literals: string_literals(expression),
-            uses_capacity: references_capacity(expression),
+            uses_capacity,
         })
     }
 
@@ -296,6 +310,15 @@ mod tests {
         // A string literal that only says "capacity" is not an access.
         let literal = CompilationResult::compile("'capacity' == 'capacity'").unwrap();
         assert_eq!(literal.device_matches(&dev), Ok(true));
+        // An attribute domain called "capacity" is not device capacity.
+        let attr_dom =
+            CompilationResult::compile("device.attributes['capacity'].memory == 'gpu'").unwrap();
+        let e = attr_dom.device_matches(&dev).unwrap_err();
+        assert!(!e.contains("quantity()"), "{e}");
+        let attr_dom2 =
+            CompilationResult::compile("device.attributes.capacity.memory == 'gpu'").unwrap();
+        let e = attr_dom2.device_matches(&dev).unwrap_err();
+        assert!(!e.contains("quantity()"), "{e}");
         let lit2 = CompilationResult::compile("device.driver != \"capacity\"").unwrap();
         assert_eq!(lit2.device_matches(&dev), Ok(true));
     }

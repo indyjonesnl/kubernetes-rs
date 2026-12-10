@@ -174,6 +174,14 @@ fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
     (values, err)
 }
 
+/// `parsePostForm` (`net/http/request.go:1263-1297`) compares the media type
+/// returned by `mime.ParseMediaType` (lower-cased, parameters such as
+/// `charset` stripped) for equality with `application/x-www-form-urlencoded`.
+fn is_form_urlencoded(content_type: &str) -> bool {
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
 /// The `only_cpu_and_memory` check of `(*handler).handleSummary`
 /// (`pkg/kubelet/server/stats/handler.go:148-151`): true only when the form
 /// carries the key exactly once and its value is `true`.
@@ -198,7 +206,7 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.starts_with("application/x-www-form-urlencoded"))
+        .map(is_form_urlencoded)
         .unwrap_or(false);
     let query = req.uri().query().unwrap_or("").to_string();
     let mut form = Vec::new();

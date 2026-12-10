@@ -366,6 +366,43 @@ async fn stats_summary_accepts_post_and_only_cpu_and_memory() {
     assert_eq!(v["node"]["nodeName"], "node-1");
     assert!(v["pods"][0].get("volume").is_none());
 
+    // Media type matching is case-insensitive and ignores parameters
+    // (`mime.ParseMediaType`, `net/http/request.go:1274`).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/stats/summary")
+                .header(
+                    "content-type",
+                    "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
+                )
+                .body(Body::from("only_cpu_and_memory=true"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(v["pods"][0].get("volume").is_none());
+
+    // A different media type is not a form body: the parameter is ignored,
+    // so volume stats are not suppressed and no parse error is raised.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/stats/summary")
+                .header("content-type", "application/x-www-form-urlencoded-evil")
+                .body(Body::from("%zz"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
     // ParseForm failure -> 500 "Internal Error: parse form failed: ...".
     let resp = app
         .oneshot(

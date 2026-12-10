@@ -2083,6 +2083,46 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_secret_survives_dollar_var_expansion() {
+        use kubernetes_rs_common::resources::pod::{EnvFromSource, EnvVar, SecretEnvSource};
+        // Upstream expands against tmpEnv built from string(secretBytes), which
+        // keeps arbitrary bytes (kubelet_pods.go makeEnvironmentVariables).
+        let raw = vec![0xff, 0xfe, b'a'];
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: Some("P_".to_string()),
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        c.env = Some(vec![EnvVar {
+            name: "ORIGINAL".to_string(),
+            value: Some("x$(P_bin)y".to_string()),
+            value_from: None,
+        }]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+        let cfg =
+            container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets).unwrap();
+        let kv = cfg.envs.iter().find(|e| e.key == "ORIGINAL").unwrap();
+        let mut want = b"x".to_vec();
+        want.extend_from_slice(&raw);
+        want.push(b'y');
+        assert_eq!(kv.value, want);
+    }
+
+    #[test]
     fn env_from_bulk_imports_configmap_and_secret_with_prefix() {
         use kubernetes_rs_common::resources::pod::{
             ConfigMapEnvSource, EnvFromSource, SecretEnvSource,

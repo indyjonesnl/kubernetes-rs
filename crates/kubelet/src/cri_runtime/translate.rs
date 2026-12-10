@@ -716,14 +716,31 @@ fn expand_with<F>(input: &str, mut lookup: F) -> String
 where
     F: FnMut(&str) -> Option<String>,
 {
+    let out = expand_bytes_with(input, |name| lookup(name).map(String::into_bytes));
+    // Input and every substituted value are valid UTF-8, so this is lossless.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Byte-preserving `$(VAR)` expansion for env values. Go strings carry
+/// arbitrary bytes, so upstream `makeEnvironmentVariables` expands against
+/// `tmpEnv` built from `string(secretBytes)` without altering them
+/// (`pkg/kubelet/kubelet_pods.go` `MappingFuncFor(tmpEnv, serviceEnv)`).
+pub(crate) fn expand_bytes(input: &str, mapping: &HashMap<String, Vec<u8>>) -> Vec<u8> {
+    expand_bytes_with(input, |name| mapping.get(name).cloned())
+}
+
+fn expand_bytes_with<F>(input: &str, mut lookup: F) -> Vec<u8>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
     let b = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out: Vec<u8> = Vec::with_capacity(input.len());
     let mut cursor = 0;
     while cursor < b.len() {
         if b[cursor] == b'$' && cursor + 1 < b.len() {
             match b[cursor + 1] {
                 b'$' => {
-                    out.push('$');
+                    out.push(b'$');
                     cursor += 2;
                     continue;
                 }
@@ -731,30 +748,32 @@ where
                     if let Some(rel) = b[cursor + 2..].iter().position(|&c| c == b')') {
                         let name = &input[cursor + 2..cursor + 2 + rel];
                         match lookup(name) {
-                            Some(v) => out.push_str(&v),
+                            Some(v) => out.extend_from_slice(&v),
                             // Unknown var: leave the whole `$(name)` verbatim.
-                            None => out.push_str(&input[cursor..cursor + 2 + rel + 1]),
+                            None => out.extend_from_slice(&b[cursor..cursor + 2 + rel + 1]),
                         }
                         cursor = cursor + 2 + rel + 1;
                         continue;
                     }
                     // Incomplete reference `$(` → literal.
-                    out.push_str("$(");
+                    out.extend_from_slice(b"$(");
                     cursor += 2;
                     continue;
                 }
                 _ => {
                     // `$` not starting an expression: emit `$` + the next char.
-                    out.push('$');
+                    out.push(b'$');
                     let ch = input[cursor + 1..].chars().next().unwrap();
-                    out.push(ch);
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     cursor += 1 + ch.len_utf8();
                     continue;
                 }
             }
         }
         let ch = input[cursor..].chars().next().unwrap();
-        out.push(ch);
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
         cursor += ch.len_utf8();
     }
     out
@@ -858,7 +877,7 @@ fn env_vars(
     let mut out: Vec<v1::KeyValue> = Vec::new();
     // Mirror of `out` for `$(VAR)` lookups: upstream expands each literal env
     // value against the vars defined so far (`makeEnvironmentVariables`).
-    let mut seen: HashMap<String, String> = HashMap::new();
+    let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
 
     // 1. envFrom: bulk-expand referenced ConfigMaps/Secrets (declared order),
     //    each key optionally prefixed. A later source overrides an earlier one.
@@ -869,7 +888,7 @@ fn env_vars(
                 if let Some(data) = config_maps.get(&cmr.name).and_then(|cm| cm.data.as_ref()) {
                     for (k, v) in data {
                         let key = format!("{prefix}{k}");
-                        seen.insert(key.clone(), v.clone());
+                        seen.insert(key.clone(), v.clone().into_bytes());
                         upsert_env(&mut out, key, v.clone().into_bytes());
                     }
                 }
@@ -878,10 +897,10 @@ fn env_vars(
                 if let Some(data) = secrets.get(&skr.name).and_then(|s| s.data.as_ref()) {
                     for (k, v) in data {
                         // Secret data is raw bytes; upstream casts []byte→string
-                        // and back, so the CRI value keeps the exact bytes. Only
-                        // the `$(VAR)` expansion map needs a (lossy) string.
+                        // and back, so the CRI value and the `$(VAR)` expansion
+                        // map both keep the exact bytes.
                         let key = format!("{prefix}{k}");
-                        seen.insert(key.clone(), String::from_utf8_lossy(v).into_owned());
+                        seen.insert(key.clone(), v.clone());
                         upsert_env(&mut out, key, v.clone());
                     }
                 }
@@ -896,7 +915,7 @@ fn env_vars(
             let value: Option<Vec<u8>> = if let Some(v) = e.value.as_ref() {
                 // Literal values get `$(VAR)` expanded against vars defined so
                 // far (upstream `makeEnvironmentVariables`); `valueFrom` does not.
-                Some(expand(v, &seen).into_bytes())
+                Some(expand_bytes(v, &seen))
             } else if let Some(src) = e.value_from.as_ref() {
                 if let Some(fr) = src.field_ref.as_ref() {
                     pod_field_value(pod, &fr.field_path).map(String::into_bytes)
@@ -925,7 +944,7 @@ fn env_vars(
                 None
             };
             if let Some(v) = value {
-                seen.insert(e.name.clone(), String::from_utf8_lossy(&v).into_owned());
+                seen.insert(e.name.clone(), v.clone());
                 upsert_env(&mut out, e.name.clone(), v);
             }
         }
@@ -1865,7 +1884,9 @@ pub fn container_config_with_mounts(
 
     let envs = env_vars(pod, container, config_maps, secrets, node_allocatable);
     // command/args expand `$(VAR)` against the full container env (upstream
-    // `expandContainerCommandAndArgs`).
+    // `expandContainerCommandAndArgs`). CRI `command`/`args` are proto3
+    // `string`, which must be valid UTF-8 (upstream's marshal rejects
+    // anything else), so a lossy string map is the faithful bound there.
     let env_map: HashMap<String, String> = envs
         .iter()
         .map(|kv| {

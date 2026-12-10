@@ -29,7 +29,9 @@ pub struct Watcher<T> {
 
 impl<T> Watcher<T> {
     /// `rx` is `ResultChan()`; `stop` is `Stop()`, run once when the watcher
-    /// is dropped (after the receiver is released).
+    /// is dropped. `Drop::drop` runs before the struct's fields are dropped,
+    /// so the receiver is still alive while `stop` runs, as in Go where
+    /// `Stop()` precedes the channel closing.
     pub fn new(rx: Receiver<WatchItem<T>>, stop: impl FnOnce() + Send + 'static) -> Self {
         Self {
             rx,

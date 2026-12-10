@@ -183,7 +183,7 @@ mod kubelet_bootstrap {
     #[test]
     fn kubelet_bootstrap_file_store_update_and_current_key() {
         let d = tempfile::tempdir().unwrap();
-        let store = FileStore::new(d.path());
+        let store = FileStore::new(d.path()).unwrap();
         assert!(store.current_key_pem().is_none());
         let key = KeyPair::generate().unwrap();
         let path = store

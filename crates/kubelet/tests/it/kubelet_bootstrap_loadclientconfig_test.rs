@@ -60,6 +60,24 @@ contexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: 
         assert!(a.bearer_token.is_empty() && a.impersonate_user.is_empty());
     }
 
+    /// `fileStore.recover` (certificate_store.go:112-140), as `TestRecover`:
+    /// an interrupted rotation leaves `updated` and no `current`.
+    #[test]
+    fn file_store_new_recovers_interrupted_rotation() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("kubelet-client-2020-01-01-00-00-00.pem");
+        std::fs::write(&target, "x").unwrap();
+        let updated = d.path().join("kubelet-client-updated.pem");
+        symlink(&target, &updated).unwrap();
+        let s = FileStore::new(d.path()).unwrap();
+        assert!(!updated.exists() && s.current_path().exists());
+        // a regular file in place of the symlink is an error
+        std::fs::remove_file(s.current_path()).unwrap();
+        std::fs::write(&updated, "x").unwrap();
+        assert!(FileStore::new(d.path()).is_err());
+    }
+
     fn setup() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (n, c) in [
@@ -103,6 +121,7 @@ contexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: 
         let s = |n: &str| p(n).to_string_lossy().into_owned();
         let certs = tempfile::tempdir().unwrap();
         let store_path = FileStore::new(certs.path())
+            .unwrap()
             .current_path()
             .to_string_lossy()
             .into_owned();

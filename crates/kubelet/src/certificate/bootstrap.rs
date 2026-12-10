@@ -41,10 +41,36 @@ pub struct FileStore {
 }
 
 impl FileStore {
-    pub fn new(dir: &Path) -> Self {
-        Self {
+    /// `NewFileStore("kubelet-client", dir, dir, "", "")`
+    /// (certificate_store.go:73-105): builds the store, then `recover()`s an
+    /// interrupted rotation.
+    pub fn new(dir: &Path) -> Result<Self> {
+        let s = Self {
             dir: dir.to_path_buf(),
+        };
+        s.recover()?;
+        Ok(s)
+    }
+
+    /// `fileStore.recover` (certificate_store.go:112-140): when `current` does
+    /// not exist but the `updated` symlink does, rename it to `current`.
+    fn recover(&self) -> Result<()> {
+        // fileExists: os.Stat, "not exist" is false, any other error stops.
+        match std::fs::metadata(self.current_path()) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
+        let updated = self.filename("updated");
+        match std::fs::symlink_metadata(&updated) {
+            Ok(md) if md.file_type().is_symlink() => {}
+            Ok(_) => bail!("expected {updated:?} to be a symlink but it is a file"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let current = self.current_path();
+        std::fs::rename(&updated, &current)
+            .map_err(|e| anyhow!("unable to rename {updated:?} to {current:?}: {e}"))
     }
 
     fn filename(&self, qualifier: &str) -> PathBuf {
@@ -296,7 +322,8 @@ pub fn load_client_config(
         tracing::debug!("No bootstrapping requested, will use kubeconfig");
         return Ok((c.clone(), c));
     };
-    let store = FileStore::new(cert_dir);
+    let store =
+        FileStore::new(cert_dir).map_err(|_| anyhow!("unable to build bootstrap cert store"))?;
     if is_client_config_still_valid(kubeconfig_path)? {
         let c = load_rest_client_config(kubeconfig_path)
             .map_err(|e| anyhow!("unable to load kubeconfig: {e}"))?;
@@ -832,7 +859,8 @@ pub async fn load_client_cert(
         .map_err(|e| anyhow!("unable to load bootstrap kubeconfig: {e}"))?;
     let client =
         api_client(&bootstrap).context("unable to create certificates signing request client")?;
-    let store = FileStore::new(cert_dir);
+    let store =
+        FileStore::new(cert_dir).map_err(|_| anyhow!("unable to build bootstrap cert store"))?;
 
     // Reuse the key of the current pair, else the cached tmp key, else a new one
     // (LoadOrGenerateKeyFile keeps the key across restarts until the CSR succeeds).

@@ -99,8 +99,11 @@ struct Args {
 
     /// Deprecated and rejected: upstream removed runonce mode
     /// (options.go:466, validation.go:153-155).
-    #[arg(long)]
-    runonce: bool,
+    /// pflag bool semantics: `--runonce` and `--runonce=false` both parse, and
+    /// only an explicitly set flag overrides the config file
+    /// (server.go kubeletConfigFlagPrecedence, fs.Visit).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    runonce: Option<bool>,
 
     /// Log level (trace, debug, info, warn, error)
     #[arg(long)]
@@ -398,7 +401,10 @@ fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
     kubernetes_rs_common::feature_gates::set_from_map(&from_file)
         .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
     // options.go: --runonce overrides the file's runOnce before validation.
-    config.run_once |= args.runonce;
+    // server.go kubeletConfigFlagPrecedence: only an explicitly set flag wins.
+    if let Some(v) = args.runonce {
+        config.run_once = v;
+    }
     config.validate()?;
     Ok(config)
 }
@@ -435,9 +441,9 @@ async fn main() -> Result<()> {
         // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
         // or without a config file: run the same validation on the flag-built
         // default config rather than an early exit.
-        if args.runonce {
+        if let Some(v) = args.runonce {
             KubeletConfiguration {
-                run_once: true,
+                run_once: v,
                 ..Default::default()
             }
             .validate()?;
@@ -1124,6 +1130,13 @@ mod feature_gates_flag_tests {
             write_cfg("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n");
         let err = load_config_file(&parse("--runonce"), f.path().to_str().unwrap()).unwrap_err();
         assert_eq!(err.to_string(), config::RUN_ONCE_DEPRECATED);
+        // Explicit --runonce=false overrides runOnce: true from the file.
+        let f2 = write_cfg(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nrunOnce: true\n",
+        );
+        assert!(load_config_file(&parse("--feature-gates="), f2.path().to_str().unwrap()).is_err());
+        let cfg = load_config_file(&parse("--runonce=false"), f2.path().to_str().unwrap()).unwrap();
+        assert!(!cfg.run_once);
         reset_to_defaults();
     }
 

@@ -97,6 +97,13 @@ impl KubeSchedulerConfiguration {
     /// `SetDefaults_KubeSchedulerConfiguration` (v1/defaults.go:105-171) plus
     /// `RecommendedDefaultLeaderElectionConfiguration`.
     pub fn set_defaults(&mut self) {
+        // Invalid profile input is rejected by `from_yaml` (try_set_defaults).
+        let _ = self.try_set_defaults();
+    }
+
+    /// `set_defaults`, reporting malformed `plugins` / `pluginConfig` as the
+    /// typed decode of `UniversalDecoder` does (configfile.go loadConfig).
+    pub fn try_set_defaults(&mut self) -> Result<(), String> {
         if self.api_version.is_empty() {
             self.api_version = API_VERSION.to_owned();
         }
@@ -120,8 +127,11 @@ impl KubeSchedulerConfiguration {
             }
         }
         // "Add the default set of plugins and apply the configuration."
-        for prof in &mut self.profiles {
-            set_defaults_profile(prof);
+        let mut profile_err = Ok(());
+        for (i, prof) in self.profiles.iter_mut().enumerate() {
+            if let Err(e) = set_defaults_profile(prof) {
+                profile_err = profile_err.and(Err(format!("profiles[{i}]: {e}")));
+            }
         }
         if self.percentage_of_nodes_to_score.is_none() {
             // config.DefaultPercentageOfNodesToScore
@@ -172,13 +182,14 @@ impl KubeSchedulerConfiguration {
         if self.enable_profiling == Some(true) && self.enable_contention_profiling.is_none() {
             self.enable_contention_profiling = Some(true);
         }
+        profile_err
     }
 
     /// Decode a YAML/JSON document and apply defaults (`loadConfig`, whose
     /// UniversalDecoder defaults on decode).
     pub fn from_yaml(data: &str) -> Result<Self, String> {
         let mut cfg: Self = serde_yaml::from_str(data).map_err(|e| e.to_string())?;
-        cfg.set_defaults();
+        cfg.try_set_defaults()?;
         Ok(cfg)
     }
 
@@ -189,33 +200,40 @@ impl KubeSchedulerConfiguration {
 }
 
 /// `setDefaults_KubeSchedulerProfile` (v1/defaults.go:67-103).
-fn set_defaults_profile(prof: &mut serde_yaml::Value) {
+fn set_defaults_profile(prof: &mut serde_yaml::Value) -> Result<(), String> {
     use crate::framework_runtime::{default_plugins, merge_plugins, Plugins};
     use serde_yaml::Value;
-    let Value::Mapping(m) = prof else { return };
+    let Value::Mapping(m) = prof else {
+        return Err("profile must be a mapping".to_owned());
+    };
     let key = |s: &str| Value::String(s.to_owned());
     // prof.Plugins = mergePlugins(getDefaultPlugins(), prof.Plugins)
-    let custom: Option<Plugins> = m
-        .get(key("plugins"))
-        .and_then(|v| serde_yaml::from_value(v.clone()).ok());
+    let custom: Option<Plugins> = match m.get(key("plugins")) {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_yaml::from_value(v.clone()).map_err(|e| format!("plugins: {e}"))?),
+    };
     let merged = merge_plugins(default_plugins(), custom.as_ref());
-    if let Ok(v) = serde_yaml::to_value(&merged) {
-        m.insert(key("plugins"), v);
-    }
+    m.insert(
+        key("plugins"),
+        serde_yaml::to_value(&merged).map_err(|e| e.to_string())?,
+    );
     // Default the args of explicitly configured plugins; unknown (out-of-tree)
     // args are skipped, as upstream skips runtime.Unknown.
     let mut configs: Vec<Value> = match m.remove(key("pluginConfig")) {
         Some(Value::Sequence(s)) => s,
-        _ => Vec::new(),
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => return Err("pluginConfig: must be a list".to_owned()),
     };
     let mut existing = std::collections::BTreeSet::new();
-    for pc in &mut configs {
+    for (i, pc) in configs.iter_mut().enumerate() {
         let Some(name) = pc.get("name").and_then(|n| n.as_str()).map(str::to_owned) else {
-            continue;
+            return Err(format!("pluginConfig[{i}]: name is required"));
         };
         existing.insert(name.clone());
         if let Some(args) = pc.get("args").cloned() {
-            if let Some(d) = default_args(&name, args) {
+            if let Some(d) =
+                default_args(&name, args).map_err(|e| format!("pluginConfig[{i}].args: {e}"))?
+            {
                 pc["args"] = d;
             }
         }
@@ -247,7 +265,7 @@ fn set_defaults_profile(prof: &mut serde_yaml::Value) {
         if existing.contains(&name) {
             continue;
         }
-        if let Some(args) = default_args(&name, Value::Mapping(Default::default())) {
+        if let Some(args) = default_args(&name, Value::Mapping(Default::default()))? {
             let mut pc = serde_yaml::Mapping::new();
             pc.insert(key("name"), Value::String(name));
             pc.insert(key("args"), args);
@@ -257,23 +275,32 @@ fn set_defaults_profile(prof: &mut serde_yaml::Value) {
     if !configs.is_empty() {
         m.insert(key("pluginConfig"), Value::Sequence(configs));
     }
+    Ok(())
 }
 
 /// `scheme.Default(args)` for the registered `<Plugin>Args` kinds
 /// (kube-scheduler/config/v1/register.go:41-48), with the apiVersion/kind
 /// upstream sets on the object. `None` for a plugin that takes no args.
-fn default_args(name: &str, args: serde_yaml::Value) -> Option<serde_yaml::Value> {
+fn default_args(name: &str, args: serde_yaml::Value) -> Result<Option<serde_yaml::Value>, String> {
     use crate::scheduler_config::*;
     use kubernetes_rs_common::feature_gates::{enabled, Feature};
     fn go<T: serde::de::DeserializeOwned + Serialize>(
         args: serde_yaml::Value,
         f: impl FnOnce(&mut T),
-    ) -> Option<serde_yaml::Value> {
-        let mut a: T = serde_yaml::from_value(args).ok()?;
+    ) -> Result<Option<serde_yaml::Value>, String> {
+        let mut a: T = serde_yaml::from_value(args).map_err(|e| e.to_string())?;
         f(&mut a);
-        serde_yaml::to_value(&a).ok()
+        serde_yaml::to_value(&a)
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
-    let mut v = match name {
+    // TypeMeta of the args object (set by a prior encode); not an args field.
+    let mut args = args;
+    if let serde_yaml::Value::Mapping(m) = &mut args {
+        m.remove("apiVersion");
+        m.remove("kind");
+    }
+    let Some(mut v) = (match name {
         "DefaultPreemption" => go::<DefaultPreemptionArgs>(args, |a| a.set_defaults()),
         "InterPodAffinity" => go::<InterPodAffinityArgs>(args, |a| a.set_defaults()),
         "NodeAffinity" => go::<NodeAffinityArgs>(args, |_| {}),
@@ -288,16 +315,19 @@ fn default_args(name: &str, args: serde_yaml::Value) -> Option<serde_yaml::Value
         "DynamicResources" => go::<DynamicResourcesArgs>(args, |a| {
             a.set_defaults(DynamicResourcesFeatures::from_gates())
         }),
-        _ => None,
-    }?;
+        _ => Ok(None),
+    })?
+    else {
+        return Ok(None);
+    };
     if let serde_yaml::Value::Mapping(m) = &mut v {
         let mut out = serde_yaml::Mapping::new();
         out.insert("apiVersion".into(), API_VERSION.into());
         out.insert("kind".into(), format!("{name}Args").into());
         out.extend(std::mem::take(m));
-        return Some(serde_yaml::Value::Mapping(out));
+        return Ok(Some(serde_yaml::Value::Mapping(out)));
     }
-    Some(v)
+    Ok(Some(v))
 }
 
 /// `LogOrWriteConfig` write half: write the defaulted configuration to `file`.
@@ -384,6 +414,18 @@ mod tests {
             .count();
         assert_eq!(n, 1);
         assert!(cfg.to_yaml().unwrap().contains("hardPodAffinityWeight: 1"));
+    }
+
+    #[test]
+    fn malformed_plugins_and_plugin_config_are_rejected() {
+        for bad in [
+            "profiles:\n- plugins: invalid\n",
+            "profiles:\n- pluginConfig: nope\n",
+            "profiles:\n- pluginConfig:\n  - name: NodeResourcesFit\n    args: 5\n",
+            "profiles:\n- pluginConfig:\n  - args: {}\n",
+        ] {
+            assert!(KubeSchedulerConfiguration::from_yaml(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

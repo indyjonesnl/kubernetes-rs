@@ -203,6 +203,12 @@ pub fn is_forbidden(err: &anyhow::Error) -> bool {
     reason_or_code(err, "Forbidden", 403)
 }
 
+/// `IsUnauthorized` (errors.go:661-670): reason `Unauthorized`, or code 401 when
+/// the reason is not a known one.
+pub fn is_unauthorized(err: &anyhow::Error) -> bool {
+    reason_or_code(err, "Unauthorized", 401)
+}
+
 /// `IsMethodNotSupported` (errors.go:621-630).
 pub fn is_method_not_supported(err: &anyhow::Error) -> bool {
     reason_or_code(err, "MethodNotAllowed", 405)

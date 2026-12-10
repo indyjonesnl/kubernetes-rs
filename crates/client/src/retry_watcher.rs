@@ -163,7 +163,7 @@ fn internal_error(err: &str) -> anyhow::Error {
         "code": 500,
         "reason": "InternalError",
         "message": format!("Internal error occurred: {err}"),
-        "details": {"causes": [{"reason": "UnexpectedServerResponse", "message": err}]},
+        "details": {"causes": [{"message": err}]},
     }))
     .map(anyhow::Error::from)
     .unwrap_or_else(|e| e)
@@ -185,8 +185,7 @@ where
         Ok(s) => s,
         Err(e) => {
             // Forbidden / Unauthorized are unrecoverable (retrywatcher.go:112-143).
-            let code = api_status::reason_and_code_for_error(&e).1;
-            if api_status::is_forbidden(&e) || code == 401 {
+            if api_status::is_forbidden(&e) || api_status::is_unauthorized(&e) {
                 let _ = tx.send(Err(e)).await;
                 return (true, Duration::ZERO);
             }

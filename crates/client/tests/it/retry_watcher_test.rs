@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures::stream::{self, BoxStream, StreamExt};
-use kubernetes_rs_client::api_status::{from_status_object, reason_and_code_for_error};
+use kubernetes_rs_client::api_status::{
+    from_status_object, has_status_cause, is_unauthorized, reason_and_code_for_error,
+    ApiStatusError,
+};
 use kubernetes_rs_client::retry_watcher::RetryWatcher;
 use kubernetes_rs_client::watch::WatchEvent;
 use serde_json::{json, Value};
@@ -388,6 +391,53 @@ async fn finishes_with_unread_events() {
     assert!(rw.recv().await.is_none(), "ResultChan is not closed");
 }
 
+/// `IsUnauthorized` (errors.go:661-670): the reason `Unauthorized`, or code 401
+/// when the reason is not a known one; a known other reason wins over the code.
+#[test]
+fn is_unauthorized_follows_errors_go() {
+    for (code, reason, want) in [
+        (401, "Unauthorized", true),
+        (401, "", true),
+        (500, "Unauthorized", true),
+        (401, "InternalError", false),
+        (401, "Forbidden", false),
+        (403, "Forbidden", false),
+    ] {
+        let err: anyhow::Error = status(code, reason).into();
+        assert_eq!(is_unauthorized(&err), want, "{code} {reason:?}");
+    }
+    assert!(!is_unauthorized(&anyhow::anyhow!("not a status")));
+}
+
+/// The watch call failing with a 401 whose reason is a known other one is not
+/// an authentication failure: the watcher retries; with an unknown reason it
+/// is, and the status is forwarded.
+#[tokio::test]
+async fn unauthorized_stops_only_for_unauthorized_status() {
+    run_case(Case {
+        name: "401 with a known other reason retries",
+        initial_rv: "5",
+        behaviour: Arc::new(|call, _| {
+            if call == 0 {
+                Err(status(401, "InternalError").into())
+            } else {
+                Ok((vec![Src::Added(6)], None))
+            }
+        }),
+        watch_count: 2,
+        expected: vec![Exp::Added(6)],
+    })
+    .await;
+    run_case(Case {
+        name: "401 with an unknown reason stops",
+        initial_rv: "5",
+        behaviour: Arc::new(|_, _| Err(status(401, "").into())),
+        watch_count: 1,
+        expected: vec![Exp::Err(401)],
+    })
+    .await;
+}
+
 /// A missing resourceVersion aborts with a NewInternalError Status
 /// (retrywatcher.go:203-211): 500 / InternalError.
 #[tokio::test]
@@ -400,6 +450,15 @@ async fn missing_resource_version_is_an_internal_error_status() {
         ("InternalError".to_string(), 500)
     );
     assert!(err.to_string().contains("retryWatcher:"), "{err}");
+    // NewInternalError (errors.go:387-397): one cause with a message and no
+    // type; there is no UnexpectedServerResponse cause.
+    assert!(!has_status_cause(&err, "UnexpectedServerResponse"));
+    let s = err.downcast_ref::<ApiStatusError>().unwrap();
+    assert_eq!(s.causes, [""]);
+    assert_eq!(
+        s.cause_messages,
+        ["retryWatcher: object doesn't support resourceVersion"]
+    );
     assert!(rw.recv().await.is_none());
 }
 

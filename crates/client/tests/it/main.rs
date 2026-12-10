@@ -9,6 +9,7 @@
 //! reintroduces a separate binary, which is what this layout avoids.
 mod compression_test;
 mod config_test;
+mod dynamic_test;
 mod events_test;
 mod exec_credential;
 mod exec_credential_cache;

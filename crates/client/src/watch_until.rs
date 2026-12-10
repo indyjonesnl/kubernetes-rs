@@ -12,6 +12,45 @@ use crate::watch::WatchEvent;
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
 
+/// `watch.Interface`: the result channel plus `Stop()`. Go's
+/// `UntilWithoutRetry` does `defer watcher.Stop()` (until.go:64), so the
+/// watcher is stopped on every exit path. Dropping a `Watcher` runs its stop
+/// callback exactly once, which gives [`until_without_retry`] the same
+/// guarantee (it owns the watcher). A producer that has to release a stream
+/// or task when the consumer is done registers that here via
+/// [`Watcher::with_stop`] instead of relying on receiver closure alone.
+pub struct Watcher<T> {
+    rx: Receiver<WatchItem<T>>,
+    stop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl<T> Watcher<T> {
+    /// A watcher with no explicit stop work: only the receiver is dropped.
+    pub fn new(rx: Receiver<WatchItem<T>>) -> Self {
+        Self { rx, stop: None }
+    }
+
+    /// Run `stop` when the watcher is stopped (`watch.Interface.Stop`).
+    pub fn with_stop(mut self, stop: impl FnOnce() + Send + 'static) -> Self {
+        self.stop = Some(Box::new(stop));
+        self
+    }
+
+    /// `ResultChan()`.
+    pub fn result_chan(&mut self) -> &mut Receiver<WatchItem<T>> {
+        &mut self.rx
+    }
+}
+
+impl<T> Drop for Watcher<T> {
+    fn drop(&mut self) {
+        // Stop() (idempotent: the callback is taken, so it runs once).
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+    }
+}
+
 /// One `watch.Event`. Go's `watch.Error` event (an `ERROR` envelope carrying a
 /// `Status`) is `Err(ApiStatusError)`, as `parse_watch_line` yields it, so a
 /// condition sees it exactly as the Go `ConditionFunc` does (until.go:40: the
@@ -61,11 +100,13 @@ pub type ConditionFunc<T> = Box<dyn FnMut(&WatchItem<T>) -> anyhow::Result<bool>
 /// alongside an error too, as in Go) and the outcome. Conditions are
 /// satisfied sequentially: the next condition is first checked against the
 /// previous event (until.go:56-65).
-pub async fn until_without_retry<T: Clone>(
-    mut rx: Receiver<WatchItem<T>>,
+pub async fn until_without_retry<T>(
+    mut watcher: Watcher<T>,
     timeout: Option<Duration>,
     mut conditions: Vec<ConditionFunc<T>>,
 ) -> (Option<WatchItem<T>>, Result<(), UntilError>) {
+    // `defer watcher.Stop()`: `watcher` is owned and dropped on every return.
+    let rx = watcher.result_chan();
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     let mut last: Option<WatchItem<T>> = None;
     for condition in conditions.iter_mut() {

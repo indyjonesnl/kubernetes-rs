@@ -1256,7 +1256,23 @@ impl Kubelet {
             // `--node-ip` flag value, not the computed addresses.
             .with_node_ips(node_ips.iter().map(|ip| ip.to_string()).collect())
             .with_host_ips(host_ips.clone())
-            .with_shared_node_allocatable(node_allocatable.clone());
+            .with_shared_node_allocatable(node_allocatable.clone())
+            // `kubeGenericRuntimeManager.{machineInfo,getSwapControllerAvailable,
+            // memorySwapBehavior}`; the behavior defaults to NoSwap until
+            // `with_memory_swap_behavior` applies `memorySwap.swapBehavior`.
+            .with_swap_environment(crate::swap_util::SwapEnvironment {
+                behavior: crate::swap_util::SwapBehavior::NoSwap,
+                swap_controller_available: crate::swap_util::swap_controller_available(),
+                cgroup2_unified: crate::swap_util::is_cgroup2_unified_mode(),
+                memory_capacity: node_capacity_info
+                    .machine_info
+                    .as_ref()
+                    .map_or(0, |m| m.memory_capacity),
+                swap_capacity: node_capacity_info
+                    .machine_info
+                    .as_ref()
+                    .map_or(0, |m| m.swap_capacity),
+            });
 
         // Resolve the runtime identity once via the CRI Version RPC so
         // NodeStatus reports the runtime actually behind CONTAINER_RUNTIME_ENDPOINT
@@ -1700,6 +1716,19 @@ impl Kubelet {
             .expect("runtime handle is unshared at construction time");
         let updated = rt.clone().with_runtime_request_timeout(d);
         *rt = updated;
+        self
+    }
+
+    /// Apply `KubeletConfiguration.memorySwap.swapBehavior` ("", "NoSwap" or
+    /// "LimitedSwap") to the container swap configuration
+    /// (`kubeGenericRuntimeManager.memorySwapBehavior`). Must be called right
+    /// after construction, before the runtime handle is shared.
+    pub fn with_memory_swap_behavior(mut self, swap_behavior: &str) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        if let Some(env) = rt.swap_environment.as_mut() {
+            env.behavior = crate::swap_util::SwapBehavior::from_config(swap_behavior);
+        }
         self
     }
 

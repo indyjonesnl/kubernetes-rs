@@ -1664,9 +1664,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     }
                     // `CreateAdmissionObjects` failing returns the
                     // `ErrCallingWebhook` before the request is built or
-                    // tracked (validating/dispatcher.go:258-261).
+                    // tracked (validating/dispatcher.go:258-261). Its
+                    // `Status` is the 400 `NewBadRequest`, which only the
+                    // metrics see (`code`); failing closed returns
+                    // `apierrors.NewInternalError(err)` (:205-206), a 500.
                     Err(msg) => Err(CallFailure {
-                        error: kubernetes_rs_common::Error::BadRequest(msg.clone()),
+                        error: kubernetes_rs_common::Error::Internal(format!(
+                            "failed calling webhook \"{webhook_name}\": {msg}"
+                        )),
                         code: 400,
                         canceled: false,
                     }),
@@ -2275,9 +2280,15 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         }
                         // `CreateAdmissionObjects` failing returns the
                         // `ErrCallingWebhook` before the request is built or
-                        // tracked (mutating/dispatcher.go).
+                        // tracked (mutating/dispatcher.go). Its 400 `Status`
+                        // is only seen by the metrics (`code`); failing
+                        // closed returns `apierrors.NewInternalError(err)`,
+                        // a 500.
                         Err(msg) => Err(CallFailure {
-                            error: kubernetes_rs_common::Error::BadRequest(msg.clone()),
+                            error: kubernetes_rs_common::Error::Internal(format!(
+                                "failed calling webhook \"{}\": {msg}",
+                                webhook.name
+                            )),
                             code: 400,
                             canceled: false,
                         }),
@@ -5666,10 +5677,15 @@ mod tests {
             })
             .await;
             assert_eq!(result.is_err(), denied, "{result:?}");
+            // Failing closed is `apierrors.NewInternalError(err)`
+            // (validating/dispatcher.go:205-206): a 500, not the 400 of the
+            // `ErrCallingWebhook`'s own Status.
             if let Err(e) = &result {
+                assert_eq!(e.status_code(), 500, "{e}");
                 assert!(
-                    e.to_string().contains("error creating admission objects")
-                        || e.to_string().contains("could not create admission objects"),
+                    e.to_string().contains(
+                        "could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)"
+                    ),
                     "{e}"
                 );
             }
@@ -5727,6 +5743,15 @@ mod tests {
             })
             .await;
             assert_eq!(result.is_err(), denied, "{result:?}");
+            if let Err(e) = &result {
+                assert_eq!(e.status_code(), 500, "{e}");
+                assert!(
+                    e.to_string().contains(
+                        "could not create admission objects: webhook does not accept known AdmissionReview versions (v1, v1beta1)"
+                    ),
+                    "{e}"
+                );
+            }
             assert!(trackers.mutating_webhook.get_latency().is_zero());
         }
     }

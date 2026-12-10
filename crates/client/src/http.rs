@@ -127,6 +127,9 @@ struct BaseTls {
     insecure_skip_tls_verify: bool,
     ca_pem: Option<Vec<u8>>,
     identity: Option<reqwest::Identity>,
+    /// `tls-server-name` override: the name the URL host was rewritten to and
+    /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
+    pinned: Option<(String, std::net::SocketAddr)>,
 }
 
 /// CRUD and stream clients presenting one exec-provided client certificate.
@@ -165,6 +168,12 @@ fn build_reqwest_client(
     }
     if let Some(t) = total_timeout {
         builder = builder.timeout(t);
+    }
+    if let Some((name, addr)) = &tls.pinned {
+        // The URL host is the override name, so HTTP/2's `:authority` (taken
+        // from the URL, not the `Host` header) would be wrong. HTTP/1.1 only:
+        // no ALPN h2, and the `Host` header keeps the original authority.
+        builder = builder.resolve(name, *addr).http1_only();
     }
     builder.build().context("Failed to build HTTP client")
 }
@@ -643,6 +652,67 @@ impl ApiClient {
         client_key_pem: Option<Vec<u8>>,
         token: Option<String>,
     ) -> Result<Self> {
+        Self::with_tls_server_name(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            None,
+        )
+    }
+
+    /// [`Self::with_tls`] with a `tls-server-name` override
+    /// (`rest.TLSClientConfig.ServerName`, client-go rest/config.go; kubeconfig
+    /// `cluster.tls-server-name`; kubectl `--tls-server-name`). client-go sets
+    /// `tls.Config.ServerName` (transport/transport.go `TLSConfigFor`), which is
+    /// both the SNI and the name the server certificate is verified against,
+    /// while the request URL and `Host` stay the configured server's.
+    ///
+    /// reqwest cannot set that name independently of the URL host, so the URL
+    /// host becomes `server_name`, DNS for that name is pinned to the original
+    /// host's address (`ClientBuilder::resolve`; the URL keeps the original
+    /// port, as resolve ignores the port of the address) and the original
+    /// authority is sent as the `Host` header. HTTP/2 takes `:authority` from
+    /// the URL, so these clients speak HTTP/1.1 only (see
+    /// `build_reqwest_client`): the one difference from Go, which negotiates h2.
+    /// An empty `server_name` is "unset", as upstream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_tls_server_name(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        tls_server_name: Option<&str>,
+    ) -> Result<Self> {
+        let mut pinned: Option<(String, std::net::SocketAddr)> = None;
+        let mut host_header: Option<String> = None;
+        let mut base_url = base_url.to_string();
+        if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
+            let mut url = reqwest::Url::parse(&base_url)
+                .with_context(|| format!("parsing server URL {base_url:?}"))?;
+            if url.host_str() != Some(name) {
+                let addr = url
+                    .socket_addrs(|| Some(if url.scheme() == "http" { 80 } else { 443 }))
+                    .with_context(|| format!("resolving {base_url:?} for tls-server-name"))?
+                    .into_iter()
+                    .next()
+                    .with_context(|| format!("no address for {base_url:?}"))?;
+                let host = url.host_str().unwrap_or_default();
+                host_header = Some(match url.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host.to_string(),
+                });
+                url.set_host(Some(name))
+                    .with_context(|| format!("invalid tls-server-name {name:?}"))?;
+                pinned = Some((name.to_string(), addr));
+                base_url = url.as_str().trim_end_matches('/').to_string();
+            }
+        }
+        let base_url = base_url.as_str();
         // Resolve the optional client identity up front so a cert/key mismatch
         // fails fast (and only once, not per build_client call). A client cert
         // and its key must be supplied together.
@@ -677,6 +747,7 @@ impl ApiClient {
             insecure_skip_tls_verify,
             ca_pem,
             identity,
+            pinned,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -695,7 +766,9 @@ impl ApiClient {
             default_user_agent: None,
             user_agent: None,
             basic_auth: None,
-            extra_headers: Vec::new(),
+            extra_headers: host_header
+                .map(|h| vec![("Host".to_string(), h)])
+                .unwrap_or_default(),
             exec_auth: None,
             warning_handler: None,
             token_source: None,
@@ -820,7 +893,8 @@ impl ApiClient {
     /// (`Impersonate-User`, `Impersonate-Uid`, `Impersonate-Group`,
     /// `Impersonate-Extra-*`). Repeated names are all sent.
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
-        self.extra_headers = headers;
+        // Extend: the `tls-server-name` `Host` header must survive.
+        self.extra_headers.extend(headers);
         self
     }
 

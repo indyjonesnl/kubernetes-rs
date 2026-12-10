@@ -1,0 +1,141 @@
+//! `tls-server-name` (rest.TLSClientConfig.ServerName, client-go
+//! transport/transport.go `TLSConfigFor`): the TLS SNI and the name the server
+//! certificate is verified against are the override, the TCP connection goes
+//! to the configured server and the request keeps the original authority.
+
+use std::sync::{Arc, Mutex};
+
+use kubernetes_rs_client::http::ApiClient;
+use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[derive(Default, Debug)]
+struct Seen {
+    sni: Option<String>,
+    alpn: Option<Vec<u8>>,
+    request: String,
+}
+
+/// Server presenting a leaf certificate valid only for `leaf_names`, signed by
+/// a CA. Returns (port, CA PEM, what the server saw).
+async fn spawn(leaf_names: &[&str]) -> (u16, Vec<u8>, Arc<Mutex<Seen>>) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(leaf_names.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        .unwrap()
+        .signed_by(&leaf_key, &ca, &ca_key)
+        .unwrap();
+    let mut cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+        )
+        .unwrap();
+    // Offer h2 so an h2-capable client would negotiate it.
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let seen = s2.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                {
+                    let (_, conn) = tls.get_ref();
+                    let mut s = seen.lock().unwrap();
+                    s.sni = conn.server_name().map(str::to_string);
+                    s.alpn = conn.alpn_protocol().map(<[u8]>::to_vec);
+                }
+                let mut buf = vec![0u8; 4096];
+                let n = tls.read(&mut buf).await.unwrap_or(0);
+                seen.lock().unwrap().request = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let _ = tls
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                    .await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (port, ca.pem().into_bytes(), seen)
+}
+
+fn client(port: u16, ca: Vec<u8>, name: Option<&str>) -> ApiClient {
+    ApiClient::with_tls_server_name(
+        &format!("https://127.0.0.1:{port}"),
+        false,
+        Some(ca),
+        None,
+        None,
+        None,
+        name,
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn override_sets_sni_and_verification_name_and_keeps_host() {
+    // Certificate valid only for the override name, not for 127.0.0.1.
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let c = client(port, ca, Some("kube.example.test"));
+    let v: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(v, serde_json::json!({}));
+    let s = seen.lock().unwrap();
+    assert_eq!(s.sni.as_deref(), Some("kube.example.test"));
+    // HTTP/1.1 only: HTTP/2 would send the override as `:authority`.
+    assert_ne!(s.alpn.as_deref(), Some(&b"h2"[..]), "{s:?}");
+    assert!(s.request.starts_with("get /version"), "{}", s.request);
+    assert!(
+        s.request.contains(&format!("host: 127.0.0.1:{port}")),
+        "{}",
+        s.request
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn certificate_matching_only_the_original_host_is_rejected() {
+    // Valid for the original host only: verification must use the override.
+    let (port, ca, _) = spawn(&["127.0.0.1"]).await;
+    let c = client(port, ca, Some("kube.example.test"));
+    let r: Result<serde_json::Value, _> = c.get("/version").await;
+    assert!(
+        r.is_err(),
+        "verified against the original host, not the override"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_override_the_url_host_is_verified() {
+    let (port, ca, _) = spawn(&["kube.example.test"]).await;
+    let c = client(port, ca, None);
+    let r: Result<serde_json::Value, _> = c.get("/version").await;
+    assert!(r.is_err());
+}
+
+#[test]
+fn empty_server_name_is_unset() {
+    assert!(ApiClient::with_tls_server_name(
+        "http://127.0.0.1:1",
+        false,
+        None,
+        None,
+        None,
+        None,
+        Some("")
+    )
+    .is_ok());
+}

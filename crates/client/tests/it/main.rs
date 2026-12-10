@@ -25,6 +25,7 @@ mod reflector_live_test;
 mod reflector_test;
 mod register_node_insecure_https_test;
 mod synctrack_test;
+mod tls_server_name_test;
 mod token_file_test;
 mod token_source_test;
 mod urlbackoff_test;

@@ -2123,6 +2123,35 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_secret_in_command_or_subpath_expr_is_an_error() {
+        use kubernetes_rs_common::resources::pod::{EnvFromSource, SecretEnvSource};
+        let mut c = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        c.env_from = Some(vec![EnvFromSource {
+            prefix: None,
+            config_map_ref: None,
+            secret_ref: Some(SecretEnvSource {
+                name: "creds".to_string(),
+                optional: None,
+            }),
+        }]);
+        c.command = Some(vec!["echo".to_string(), "$(bin)".to_string()]);
+        let pod = pod_with(PodSpec {
+            containers: vec![c.clone()],
+            ..Default::default()
+        });
+        let mut secret = Secret::new("creds", "prod");
+        secret.data = Some(HashMap::from([("bin".to_string(), vec![0xff, b'a'])]));
+        let secrets = HashMap::from([("creds".to_string(), secret)]);
+        let err = container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets)
+            .unwrap_err();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+    }
+
+    #[test]
     fn env_from_bulk_imports_configmap_and_secret_with_prefix() {
         use kubernetes_rs_common::resources::pod::{
             ConfigMapEnvSource, EnvFromSource, SecretEnvSource,

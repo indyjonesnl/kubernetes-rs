@@ -779,6 +779,26 @@ where
     out
 }
 
+/// Validate that `$(VAR)` expansion of `input` against the byte-exact env stays
+/// valid UTF-8. CRI `command`/`args`/`Mount.host_path` are proto3 `string`
+/// fields; upstream expands over Go strings (arbitrary bytes) and the protobuf
+/// marshal of the CreateContainerRequest then fails on invalid UTF-8
+/// (`pkg/kubelet/container/helpers.go` `ExpandContainerCommandAndArgs` /
+/// `ExpandContainerVolumeMounts`). Fail the same way instead of substituting
+/// U+FFFD and running a different command.
+fn check_expansion_utf8(
+    what: &str,
+    input: &str,
+    env: &HashMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    if std::str::from_utf8(&expand_bytes(input, env)).is_err() {
+        return Err(format!(
+            "failed to marshal CreateContainerRequest: {what} {input:?} expands to a string field that is not valid UTF-8"
+        ));
+    }
+    Ok(())
+}
+
 /// Expand `$(VAR)` in every element of a command/args vector against `env`.
 fn expand_all(items: Vec<String>, env: &HashMap<String, String>) -> Vec<String> {
     items.iter().map(|s| expand(s, env)).collect()
@@ -1884,9 +1904,27 @@ pub fn container_config_with_mounts(
 
     let envs = env_vars(pod, container, config_maps, secrets, node_allocatable);
     // command/args expand `$(VAR)` against the full container env (upstream
-    // `expandContainerCommandAndArgs`). CRI `command`/`args` are proto3
-    // `string`, which must be valid UTF-8 (upstream's marshal rejects
-    // anything else), so a lossy string map is the faithful bound there.
+    // `expandContainerCommandAndArgs`).
+    let env_bytes: HashMap<String, Vec<u8>> = envs
+        .iter()
+        .map(|kv| (kv.key.clone(), kv.value.clone()))
+        .collect();
+    for s in container.command.iter().flatten() {
+        check_expansion_utf8("command", s, &env_bytes)?;
+    }
+    for s in container.args.iter().flatten() {
+        check_expansion_utf8("args", s, &env_bytes)?;
+    }
+    for e in container
+        .volume_mounts
+        .iter()
+        .flatten()
+        .filter_map(|vm| vm.sub_path_expr.as_deref())
+    {
+        check_expansion_utf8("subPathExpr", e, &env_bytes)?;
+    }
+    // Every expansion is now known to be valid UTF-8, so the lossy map below
+    // never substitutes anything.
     let env_map: HashMap<String, String> = envs
         .iter()
         .map(|kv| {

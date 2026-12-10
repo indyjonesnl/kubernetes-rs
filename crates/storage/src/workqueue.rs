@@ -368,8 +368,14 @@ impl WorkQueue {
             // Check if this key was dequeued recently — if so, delay to
             // prevent self-write feedback loops (controller writes status,
             // which triggers watch event, which re-enqueues same key).
+            //
+            // client-go's `Done` has no such cooldown (queue.go:289-305): it
+            // re-pushes a dirty key at once. The HPA queue's fixed-interval
+            // limiter (`When` = the sync period, zero meaning "now") must not
+            // gain an extra 200ms when a matured requeue lands while its key is
+            // still being processed, so the cooldown is skipped for it.
             let now = Instant::now();
-            if let Some(dequeued_at) = last_dequeued {
+            if let Some(dequeued_at) = last_dequeued.filter(|_| self.fixed_interval.is_none()) {
                 let elapsed = now - dequeued_at;
                 if elapsed < MIN_REPROCESS_INTERVAL {
                     // Too soon — delay the re-queue

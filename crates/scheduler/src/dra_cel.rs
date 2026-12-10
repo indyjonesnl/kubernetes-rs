@@ -147,15 +147,20 @@ fn walk_capacity(expr: &IdedExpr, aliases: &mut Vec<String>) -> bool {
             }
             let aliased = matches!(&c.iter_range.expr, Expr::List(l)
                 if l.elements.iter().any(|e| is_device(e, aliases)));
+            // Lexical scope: the loop variables shadow an outer alias of the
+            // same name inside the body, and alias the device only when the
+            // iteration ranges over it.
+            let saved = aliases.clone();
+            aliases.retain(|a| {
+                a != &c.iter_var && Some(a) != c.iter_var2.as_ref() && a != &c.accu_var
+            });
             if aliased {
                 aliases.push(c.iter_var.clone());
             }
             let found = [&c.loop_cond, &c.loop_step, &c.result]
                 .into_iter()
                 .any(|e| walk_capacity(e, aliases));
-            if aliased {
-                aliases.pop();
-            }
+            *aliases = saved;
             found
         }
         Expr::List(l) => l.elements.iter().any(|e| walk_capacity(e, aliases)),
@@ -343,6 +348,12 @@ mod tests {
             .device_matches(&dev)
             .unwrap_err()
             .contains("quantity()"));
+        // A nested binding that reuses the alias name shadows it.
+        let shadow = CompilationResult::compile(
+            "cel.bind(d, device, [{'capacity': 'gpu'}].exists(d, d.capacity == 'gpu'))",
+        )
+        .unwrap();
+        assert_eq!(shadow.device_matches(&dev), Ok(true));
         let lit2 = CompilationResult::compile("device.driver != \"capacity\"").unwrap();
         assert_eq!(lit2.device_matches(&dev), Ok(true));
     }

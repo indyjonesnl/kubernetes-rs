@@ -136,6 +136,23 @@ struct BaseTls {
     pinned: Option<Arc<OriginalHostResolver>>,
     /// `rest.Config.DisableCompression`: no `Accept-Encoding: gzip`.
     disable_compression: bool,
+    /// A non-empty `TLSClientConfig.ServerName` was given.
+    server_name_set: bool,
+}
+
+impl BaseTls {
+    /// The inverse of `TLSConfigFor` returning nil
+    /// (client-go transport/transport.go:78: HasCA, HasCertAuth, Insecure or
+    /// ServerName set). Without one, `tlsTransportCache.get` returns the shared
+    /// `http.DefaultTransport` (transport/cache.go:103-105) before
+    /// `DisableCompression` is applied (cache.go:140), so gzip stays on. No
+    /// proxy-url, dialer or exec-cert callback is wired into this client.
+    fn has_custom_tls_config(&self) -> bool {
+        self.insecure_skip_tls_verify
+            || self.ca_pem.is_some()
+            || self.identity.is_some()
+            || self.server_name_set
+    }
 }
 
 /// A client certificate and key (PEM, certificate chain first) as reqwest's
@@ -389,8 +406,9 @@ fn build_reqwest_client(
     // `DisableCompression` is set (client-go rest/transport.go
     // `TransportConfig` -> transport/transport.go `New`:
     // `DisableCompression: config.DisableCompression`). reqwest's `gzip`
-    // feature does the same by default; `no_gzip` is the opt-out.
-    if tls.disable_compression {
+    // feature does the same by default; `no_gzip` is the opt-out. Only a
+    // dedicated (custom-TLS) transport honours it: see `has_custom_tls_config`.
+    if tls.disable_compression && tls.has_custom_tls_config() {
         builder = builder.no_gzip();
     }
     if let Some(resolver) = &tls.pinned {
@@ -1019,6 +1037,7 @@ impl ApiClient {
             ip_override,
             pinned,
             disable_compression: opts.disable_compression,
+            server_name_set: tls_server_name.is_some_and(|n| !n.is_empty()),
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)

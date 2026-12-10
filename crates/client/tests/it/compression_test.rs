@@ -5,7 +5,7 @@ use kubernetes_rs_client::http::{ApiClient, TransportOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-async fn request_headers(disable: bool) -> String {
+async fn request_headers(disable: bool, insecure: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
@@ -21,7 +21,7 @@ async fn request_headers(disable: bool) -> String {
     });
     let client = ApiClient::with_transport_options(
         &format!("http://127.0.0.1:{port}"),
-        false,
+        insecure,
         None,
         None,
         None,
@@ -38,14 +38,25 @@ async fn request_headers(disable: bool) -> String {
 
 #[tokio::test]
 async fn gzip_is_requested_by_default() {
-    assert!(request_headers(false)
+    assert!(request_headers(false, false)
         .await
         .contains("accept-encoding: gzip"));
 }
 
 #[tokio::test]
-async fn disable_compression_sends_no_accept_encoding_gzip() {
-    assert!(!request_headers(true)
+async fn disable_compression_with_custom_tls_sends_no_gzip() {
+    // insecure-skip-tls-verify makes TLSConfigFor non-nil: a dedicated
+    // transport with DisableCompression (transport/cache.go:140).
+    assert!(!request_headers(true, true)
+        .await
+        .contains("accept-encoding: gzip"));
+}
+
+#[tokio::test]
+async fn disable_compression_without_tls_config_keeps_gzip_like_default_transport() {
+    // TLSConfigFor == nil -> http.DefaultTransport (transport/cache.go:103-105),
+    // which ignores DisableCompression.
+    assert!(request_headers(true, false)
         .await
         .contains("accept-encoding: gzip"));
 }

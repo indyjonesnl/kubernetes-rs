@@ -81,3 +81,65 @@ async fn watch_reports_undecodable_value_as_error() {
     // ...and the watch ends, as upstream's does after sendError.
     assert!(watch.next().await.is_none());
 }
+
+/// `EventBus::publish_failure` ends the streams whose prefix covers the key
+/// with an error (they relist), and leaves other subscribers alone.
+#[tokio::test]
+async fn bus_failure_ends_only_covering_subscribers() {
+    use futures::StreamExt;
+    use kubernetes_rs_storage::{EventBus, WatchEvent};
+
+    let bus = EventBus::new(16);
+    let mut cm = bus.subscribe("/registry/configmaps/");
+    let mut pods = bus.subscribe("/registry/pods/");
+
+    bus.publish_failure("/registry/configmaps/ns/x", "cannot decode".to_string());
+    bus.publish(WatchEvent::Added("/registry/pods/ns/p".into(), "{}".into()));
+
+    assert!(matches!(cm.next().await, Some(Err(_))));
+    assert!(cm.next().await.is_none(), "the covering stream must end");
+    // The pods subscriber never saw the failure and still gets its event.
+    assert!(matches!(pods.next().await, Some(Ok(WatchEvent::Added(..)))));
+}
+
+/// A committed delete of a value the codec cannot decode must not publish a
+/// fabricated empty Deleted event, and must not leave bus subscribers with
+/// stale state: they get a terminal error and relist.
+#[tokio::test]
+async fn delete_of_undecodable_value_fails_bus_subscribers() {
+    use futures::StreamExt;
+    use kubernetes_rs_storage::rhino::RhinoStorage;
+    use kubernetes_rs_storage::EventBus;
+    use rhino::backend::Backend;
+    use rhino::SqliteBackend;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("del.sqlite").to_string_lossy().into_owned();
+    let mut storage = RhinoStorage::<SqliteBackend>::new(&path)
+        .await
+        .expect("backend");
+    let bus = EventBus::new(16);
+    storage.set_event_bus(bus.clone());
+    let mut watch = bus.subscribe("/registry/configmaps/");
+
+    let mut bad = kubernetes_rs_storage::codec::PROTO_MAGIC.to_vec();
+    bad.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff]);
+    let key = "/registry/configmaps/ns/bad";
+    storage
+        .backend
+        .create(key, &bad, 0)
+        .await
+        .expect("raw create");
+
+    // The delete itself succeeds: the row is gone.
+    storage.delete(key).await.expect("delete commits");
+
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), watch.next())
+        .await
+        .expect("bus subscriber saw nothing");
+    assert!(
+        matches!(first, Some(Err(_))),
+        "subscriber must be told to relist, got {first:?}"
+    );
+    assert!(watch.next().await.is_none());
+}

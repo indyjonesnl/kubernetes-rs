@@ -162,10 +162,26 @@ pub fn encode_value(json: &str) -> Vec<u8> {
     encode_for_storage(storage_media_type(), json.as_bytes())
 }
 
+/// Start of the message of every error [`decode_value`] returns.
+pub const DECODE_ERROR_PREFIX: &str = "storage decode error";
+
+/// Whether `e` is a stored-value decode failure from [`decode_value`]. Such an
+/// error is terminal for a watch: upstream's `prepareObjs` returns it and
+/// `serialProcessEvents` `sendError`s it and stops (`etcd3/watcher.go`).
+pub fn is_decode_error(e: &crate::Error) -> bool {
+    matches!(e, crate::Error::Storage(m) if m.starts_with(DECODE_ERROR_PREFIX))
+}
+
 /// The JSON text of a persisted value, whichever media type wrote it.
 pub fn decode_value(stored: &[u8]) -> crate::Result<String> {
-    let json = decode_from_storage(stored)
-        .ok_or_else(|| crate::Error::Storage("failed to decode stored protobuf value".into()))?;
-    String::from_utf8(json)
-        .map_err(|e| crate::Error::Storage(format!("Invalid UTF-8 in value: {e}")))
+    let json = decode_from_storage(stored).ok_or_else(|| {
+        crate::Error::Storage(format!(
+            "{DECODE_ERROR_PREFIX}: failed to decode stored protobuf value"
+        ))
+    })?;
+    String::from_utf8(json).map_err(|e| {
+        crate::Error::Storage(format!(
+            "{DECODE_ERROR_PREFIX}: invalid UTF-8 in value: {e}"
+        ))
+    })
 }

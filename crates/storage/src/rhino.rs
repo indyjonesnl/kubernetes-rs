@@ -229,19 +229,28 @@ impl<B: Backend> RhinoStorage<B> {
                             sizes.delete_key(&event.kv.key, rev);
                             let prev = event.prev_kv.as_ref().unwrap_or(&event.kv);
                             // An undecodable value must not become a fabricated
-                            // empty DELETE (upstream's watcher.go `prepareObjs`
-                            // fails the watch on a decode error): log and skip.
+                            // empty DELETE. Upstream's watcher.go `prepareObjs`
+                            // fails the watch on a decode error, so tell the
+                            // subscribers to this key to relist.
                             match crate::codec::decode_value(&prev.value) {
                                 Ok(raw) => {
                                     let prev_value = Self::inject_resource_version(&raw, rev);
                                     forward_bus
                                         .publish(WatchEvent::Deleted(event.kv.key, prev_value));
                                 }
-                                Err(e) => error!(
-                                    "TTL expiry of {}: cannot decode the expired value, \
-                                     no Deleted event published: {e}",
-                                    event.kv.key
-                                ),
+                                Err(e) => {
+                                    error!(
+                                        "TTL expiry of {}: cannot decode the expired value: {e}",
+                                        event.kv.key
+                                    );
+                                    forward_bus.publish_failure(
+                                        &event.kv.key,
+                                        format!(
+                                            "TTL expiry of {}: cannot produce the Deleted event: {e}",
+                                            event.kv.key
+                                        ),
+                                    );
+                                }
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -292,7 +301,10 @@ impl<B: Backend> RhinoStorage<B> {
         // entirely when no bus is attached — keep the guard, don't simplify to a
         // bare `self.publish(...)` which would do that work unconditionally.
         if self.bus.is_some() {
-            match prev_kv.as_ref().map(|kv| crate::codec::decode_value(&kv.value)) {
+            match prev_kv
+                .as_ref()
+                .map(|kv| crate::codec::decode_value(&kv.value))
+            {
                 Some(Ok(raw)) => {
                     // Stamp the DELETE's revision, not the object's last
                     // write (etcd3/watcher.go parseEvent stamps `e.rev`), so
@@ -301,10 +313,18 @@ impl<B: Backend> RhinoStorage<B> {
                     self.publish(WatchEvent::Deleted(key.to_string(), prev_value));
                 }
                 // No fabricated empty DELETE for a value the codec cannot
-                // decode (see the TTL forwarder in `set_event_bus`).
-                Some(Err(e)) => error!(
-                    "delete of {key}: cannot decode the deleted value, no Deleted event published: {e}"
-                ),
+                // decode. The delete itself committed, so it still succeeds;
+                // the watchers are told to relist (see the TTL forwarder in
+                // `set_event_bus`).
+                Some(Err(e)) => {
+                    error!("delete of {key}: cannot decode the deleted value: {e}");
+                    if let Some(bus) = &self.bus {
+                        bus.publish_failure(
+                            key,
+                            format!("delete of {key}: cannot produce the Deleted event: {e}"),
+                        );
+                    }
+                }
                 None => self.publish(WatchEvent::Deleted(key.to_string(), String::new())),
             }
         }

@@ -206,6 +206,11 @@ pub(crate) fn compacted_watch_error() -> Error {
 /// `startWatching` does (`etcd3/watcher.go:389-400`): on `wres.Err()` it calls
 /// `wc.sendError(err)` and `return`s, so no event with a higher
 /// resourceVersion than the error is ever delivered.
+///
+/// A stored value the codec cannot decode ends the stream the same way: the
+/// watcher's `prepareObjs` returns the transformer/codec error and
+/// `serialProcessEvents` calls `sendError` and returns (`etcd3/watcher.go`), so
+/// neither later events of the same response nor later responses are delivered.
 pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
     Box::pin(futures::stream::unfold(
         (stream, false),
@@ -214,7 +219,10 @@ pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
                 return None;
             }
             let item = stream.next().await?;
-            let done = matches!(&item, Err(e) if e.reason() == "Expired");
+            let done = matches!(
+                &item,
+                Err(e) if e.reason() == "Expired" || crate::codec::is_decode_error(e)
+            );
             Some((item, (stream, done)))
         },
     ))
@@ -1711,6 +1719,21 @@ mod watch_compaction_tests {
         assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
         let err = out[1].as_ref().unwrap_err();
         assert_eq!((err.status_code(), err.reason()), (410, "Expired"));
+    }
+
+    /// A decode failure is terminal like a compaction error: neither later
+    /// events of the same response nor later responses follow it.
+    #[tokio::test]
+    async fn stream_ends_after_decode_error() {
+        let bad = crate::codec::decode_value(b"k8s\0\xff\xff").unwrap_err();
+        assert!(crate::codec::is_decode_error(&bad));
+        let items = vec![ev("a"), Err(bad), ev("after"), ev("after2")];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
+        assert!(crate::codec::is_decode_error(out[1].as_ref().unwrap_err()));
     }
 
     /// Without a compaction error every event passes, including other errors.

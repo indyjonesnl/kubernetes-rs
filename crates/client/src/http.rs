@@ -261,18 +261,19 @@ fn ip_override_tls_config(
 ) -> Result<rustls::ClientConfig> {
     use rustls::pki_types::pem::PemObject;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(ca) = ca_pem {
-        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
-            roots
-                .add(cert.context("parsing kubeconfig CA certificate")?)
-                .context("adding kubeconfig CA certificate")?;
-        }
-    }
     let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+        // The CA is not even parsed, as in the non-override path.
         Arc::new(AcceptAnyVerifier(provider.clone()))
     } else {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(ca) = ca_pem {
+            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+                roots
+                    .add(cert.context("parsing kubeconfig CA certificate")?)
+                    .context("adding kubeconfig CA certificate")?;
+            }
+        }
         Arc::new(FixedNameVerifier {
             inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
                 Arc::new(roots),

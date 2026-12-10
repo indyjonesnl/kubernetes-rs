@@ -202,7 +202,8 @@ async fn ip_literal_override_with_insecure_skip_verify_sends_no_sni() {
     let c = ApiClient::with_tls_server_name(
         &format!("https://localhost:{port}"),
         true,
-        None,
+        // Ignored when insecure, as in the non-override path.
+        Some(b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n".to_vec()),
         None,
         None,
         None,

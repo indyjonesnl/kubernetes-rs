@@ -29,6 +29,16 @@ pub trait RequestAccessor {
     fn tolerations(&self) -> &[DeviceToleration];
 }
 
+/// Count defaulting shared by SetDefaults_ExactDeviceRequest and
+/// SetDefaults_DeviceSubRequest (pkg/apis/resource/v1/defaults.go).
+fn default_count(mode: DeviceAllocationMode, count: i64) -> i64 {
+    if mode == DeviceAllocationMode::ExactCount && count == 0 {
+        1
+    } else {
+        count
+    }
+}
+
 fn mode(m: &Option<DeviceAllocationMode>) -> DeviceAllocationMode {
     // API defaulting: SetDefaults_ExactDeviceRequest.
     m.clone().unwrap_or(DeviceAllocationMode::ExactCount)
@@ -61,11 +71,15 @@ impl RequestAccessor for ExactDeviceRequestAccessor<'_> {
         )
     }
     fn count(&self) -> i64 {
-        self.request
+        // SetDefaults_ExactDeviceRequest (pkg/apis/resource/v1/defaults.go:31-39):
+        // count 0 becomes 1 only for ExactCount; All keeps 0.
+        let count = self
+            .request
             .exactly
             .as_ref()
             .and_then(|e| e.count)
-            .unwrap_or(1)
+            .unwrap_or(0);
+        default_count(self.allocation_mode(), count)
     }
     fn admin_access(&self) -> bool {
         self.request
@@ -107,7 +121,8 @@ impl RequestAccessor for DeviceSubRequestAccessor<'_> {
         mode(&self.sub_request.allocation_mode)
     }
     fn count(&self) -> i64 {
-        self.sub_request.count.unwrap_or(1)
+        // SetDefaults_DeviceSubRequest (pkg/apis/resource/v1/defaults.go:41-49).
+        default_count(self.allocation_mode(), self.sub_request.count.unwrap_or(0))
     }
     fn admin_access(&self) -> bool {
         false
@@ -317,5 +332,34 @@ mod tests {
         let b = DeviceSubRequestAccessor { sub_request: &s };
         assert_eq!(b.count(), 3);
         assert!(!b.admin_access() && !b.has_admin_access());
+    }
+
+    #[test]
+    fn count_defaulting_matches_set_defaults() {
+        let sub = |v| -> DeviceSubRequest {
+            let mut o = json!({"name": "s", "deviceClassName": "c"});
+            o.as_object_mut().unwrap().extend(v);
+            serde_json::from_value(o).unwrap()
+        };
+        let m = |j: serde_json::Value| j.as_object().unwrap().clone();
+        let count = |s: &DeviceSubRequest| DeviceSubRequestAccessor { sub_request: s }.count();
+        assert_eq!(count(&sub(m(json!({"count": 0})))), 1);
+        assert_eq!(count(&sub(m(json!({})))), 1);
+        assert_eq!(count(&sub(m(json!({"allocationMode": "All"})))), 0);
+        assert_eq!(
+            count(&sub(m(json!({"allocationMode": "All", "count": 0})))),
+            0
+        );
+        let ex = |v: serde_json::Value| -> DeviceRequest {
+            serde_json::from_value(json!({"name": "r", "exactly": v})).unwrap()
+        };
+        let c = |r: &DeviceRequest| ExactDeviceRequestAccessor { request: r }.count();
+        assert_eq!(c(&ex(json!({"deviceClassName": "c", "count": 0}))), 1);
+        assert_eq!(
+            c(&ex(
+                json!({"deviceClassName": "c", "allocationMode": "All"})
+            )),
+            0
+        );
     }
 }

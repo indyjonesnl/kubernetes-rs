@@ -245,6 +245,9 @@ fn ip_override_tls_config(
         }
         None => builder.with_no_client_auth(),
     };
+    // Go sends no SNI when `ServerName` is an IP; the URL host (possibly a DNS
+    // name) must not leak into the ClientHello.
+    cfg.enable_sni = false;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(cfg)
 }

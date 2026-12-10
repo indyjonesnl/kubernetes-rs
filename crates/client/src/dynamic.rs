@@ -107,6 +107,82 @@ fn validate(namespace: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// `path.Clean` (path/path.go:72-138), a lexical port: collapses `//`, drops `.`
+/// elements, resolves `..` against the preceding element (a rooted path cannot
+/// go above `/`), and returns `.` for an empty result.
+fn go_path_clean(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let p = path.as_bytes();
+    let rooted = p[0] == b'/';
+    let n = p.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let (mut r, mut dotdot) = (0usize, 0usize);
+    if rooted {
+        out.push(b'/');
+        r = 1;
+        dotdot = 1;
+    }
+    while r < n {
+        if p[r] == b'/' {
+            // empty path element
+            r += 1;
+        } else if p[r] == b'.' && (r + 1 == n || p[r + 1] == b'/') {
+            // . element
+            r += 1;
+        } else if p[r] == b'.' && r + 1 < n && p[r + 1] == b'.' && (r + 2 == n || p[r + 2] == b'/')
+        {
+            // .. element: remove to the last /
+            r += 2;
+            if out.len() > dotdot {
+                let mut w = out.len() - 1;
+                while w > dotdot && out[w] != b'/' {
+                    w -= 1;
+                }
+                out.truncate(w);
+            } else if !rooted {
+                if !out.is_empty() {
+                    out.push(b'/');
+                }
+                out.extend_from_slice(b"..");
+                dotdot = out.len();
+            }
+        } else {
+            // a real path element
+            if (rooted && out.len() != 1) || (!rooted && !out.is_empty()) {
+                out.push(b'/');
+            }
+            while r < n && p[r] != b'/' {
+                out.push(p[r]);
+                r += 1;
+            }
+        }
+    }
+    if out.is_empty() {
+        return ".".to_string();
+    }
+    String::from_utf8(out).expect("path.Clean keeps whole UTF-8 elements")
+}
+
+/// `path.Join` (path/path.go:155-173): empty elements are ignored, the rest
+/// joined with `/` and cleaned; no elements, or only empty ones, give `""`.
+fn go_path_join(elems: &[&str]) -> String {
+    if elems.iter().all(|e| e.is_empty()) {
+        return String::new();
+    }
+    let mut buf = String::new();
+    for e in elems {
+        if !buf.is_empty() || !e.is_empty() {
+            if !buf.is_empty() {
+                buf.push('/');
+            }
+            buf.push_str(e);
+        }
+    }
+    go_path_clean(&buf)
+}
+
 /// `url.URL.EscapedPath` for a `URL.Path` (url.go:719-730, `escape(path,
 /// encodePath)`; `shouldEscape` url.go:103-170): ASCII letters, digits and
 /// `-_.~` stay, so do the reserved `$&+,/:;=@` (only `?` of those is escaped),
@@ -230,7 +306,10 @@ impl ResourceClient {
             segs.push(name);
         }
         segs.extend(subresources.iter().copied());
-        path_escape(&format!("/{}", segs.join("/")))
+        // `AbsPath` (rest/request.go:380): `path.Join(base.Path, path.Join(segments...))`
+        // with the base path `/` (RESTClient adds the trailing slash).
+        let rel = go_path_join(&segs);
+        path_escape(&go_path_join(&["/", &rel]))
     }
 
     fn name_of(obj: &Value) -> Result<String> {

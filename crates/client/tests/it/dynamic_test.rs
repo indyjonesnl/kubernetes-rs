@@ -582,6 +582,35 @@ async fn path_segments_are_escaped_like_url_escaped_path() {
     assert_eq!(r.query(), "k=v");
 }
 
+/// `AbsPath` joins with `path.Join`, which cleans (path/path.go:72-173): an empty
+/// subresource and repeated or `.` and `..` elements do not survive into the
+/// request path. Names and namespaces cannot be `.`/`..`; subresources are not
+/// validated upstream either.
+#[test]
+fn url_path_is_cleaned_like_path_join() {
+    let d = DynamicClient::new(ApiClient::new("http://127.0.0.1:1", false, None).unwrap());
+    let r = d.resource(gvr()).namespace("ns");
+    let base = "/apis/gtest/vtest/namespaces/ns/rtest";
+    for (name, sub, want) in [
+        ("n", vec!["", "status"], format!("{base}/n/status")),
+        ("n", vec!["status", ""], format!("{base}/n/status")),
+        ("n", vec!["a//b"], format!("{base}/n/a/b")),
+        ("n", vec!["./x"], format!("{base}/n/x")),
+        ("n", vec!["a", "..", "b"], format!("{base}/n/b")),
+        ("n", vec![".."], base.to_string()),
+        (
+            "",
+            vec![".."],
+            "/apis/gtest/vtest/namespaces/ns".to_string(),
+        ),
+        ("n", vec!["../../../../../../../../x"], "/x".to_string()),
+        ("n", vec![".", ".."], base.to_string()),
+        ("n", vec!["sub/"], format!("{base}/n/sub")),
+    ] {
+        assert_eq!(r.url_path(name, &sub), want, "{name} {sub:?}");
+    }
+}
+
 /// TestInvalidSegments: every call, with a bad name and/or namespace, fails
 /// before any request; the namespace is checked first.
 #[tokio::test]

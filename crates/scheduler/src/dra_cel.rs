@@ -98,6 +98,53 @@ fn string_literals(expression: &str) -> HashSet<String> {
     out
 }
 
+/// Whether the expression accesses the `capacity` member of the device
+/// (`device.capacity` or `device["capacity"]`), looking at tokens: a string
+/// literal that merely says "capacity" is not an access. Lexical stand-in for
+/// walking the AST (the `cel` crate keeps variable, not member, references).
+fn references_capacity(expression: &str) -> bool {
+    let chars: Vec<char> = expression.chars().collect();
+    let (mut i, mut prev) = (0, None::<char>);
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            let mut j = i + 1;
+            let mut s = String::new();
+            while j < chars.len() && chars[j] != c {
+                if chars[j] == '\\' {
+                    j += 1;
+                }
+                if let Some(d) = chars.get(j) {
+                    s.push(*d);
+                }
+                j += 1;
+            }
+            // `x["capacity"]`: a literal directly after an opening bracket.
+            if s == "capacity" && prev == Some('[') {
+                return true;
+            }
+            i = j + 1;
+            prev = Some(c);
+        } else if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word == "capacity" && prev == Some('.') {
+                return true;
+            }
+            prev = Some('a');
+        } else {
+            if !c.is_whitespace() {
+                prev = Some(c);
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
 /// Rewrite every `cel.bind(v, init, body)` to `[init].map(v, body)[0]`
 /// (`ext.Bindings`, compile.go:174-186): `bind` is `let`, and a one-element
 /// `map` binds the variable the same way. Arguments are split at top-level
@@ -161,7 +208,7 @@ impl CompilationResult {
         Ok(Self {
             program,
             literals: string_literals(expression),
-            uses_capacity: expression.contains("capacity"),
+            uses_capacity: references_capacity(expression),
         })
     }
 
@@ -244,6 +291,13 @@ mod tests {
             CompilationResult::compile("device.capacity['x'].memory.isGreaterThan(quantity('1'))")
                 .unwrap();
         assert!(uses_cap.device_matches(&dev).is_err());
+        let indexed = CompilationResult::compile("device['capacity'].size() == 0").unwrap();
+        assert!(indexed.device_matches(&dev).is_err());
+        // A string literal that only says "capacity" is not an access.
+        let literal = CompilationResult::compile("'capacity' == 'capacity'").unwrap();
+        assert_eq!(literal.device_matches(&dev), Ok(true));
+        let lit2 = CompilationResult::compile("device.driver != \"capacity\"").unwrap();
+        assert_eq!(lit2.device_matches(&dev), Ok(true));
     }
 
     #[test]

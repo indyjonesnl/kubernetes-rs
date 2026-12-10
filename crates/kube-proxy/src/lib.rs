@@ -168,6 +168,16 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
+    // validateKubeProxyIPTablesConfiguration MasqueradeBit (validation.go:94-116):
+    // enforce [0, 31] here too, not only in the CLI, and before any blocking
+    // startup (iptables check, NodeCIDR wait), since `1 << bit` overflows.
+    if config.masquerade_bit > 31 {
+        anyhow::bail!(
+            "invalid iptables masquerade bit {}: must be within the range [0, 31]",
+            config.masquerade_bit
+        );
+    }
+
     info!(
         "Starting kubernetes-rs Kube-proxy for node: {}",
         config.node_name
@@ -227,15 +237,6 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         &config.pod_bridge_interface,
         &config.pod_interface_name_prefix,
     );
-
-    // validateKubeProxyIPTablesConfiguration MasqueradeBit (validation.go:94-116):
-    // enforce [0, 31] here too, not only in the CLI, since `1 << bit` overflows.
-    if config.masquerade_bit > 31 {
-        anyhow::bail!(
-            "invalid iptables masquerade bit {}: must be within the range [0, 31]",
-            config.masquerade_bit
-        );
-    }
 
     let kube_proxy = Arc::new(tokio::sync::Mutex::new(
         KubeProxy::new_with_nodeport_addresses(

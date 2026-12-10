@@ -138,6 +138,7 @@ fn test_resourceclaim_status() {
                     config: vec![],
                 },
                 node_selector: None,
+                ..Default::default()
             }),
             devices: vec![],
             reserved_for: vec![],
@@ -250,6 +251,7 @@ fn test_deviceclass_serialization() {
             ],
             config: vec![],
             suitable_nodes: None,
+            ..Default::default()
         },
     };
 
@@ -303,6 +305,7 @@ fn test_deviceclass_with_suitable_nodes() {
                     match_fields: None,
                 }],
             }),
+            ..Default::default()
         },
     };
 
@@ -467,6 +470,7 @@ fn test_deviceclass_empty_selectors() {
             selectors: vec![],
             config: vec![],
             suitable_nodes: None,
+            ..Default::default()
         },
     };
 
@@ -498,6 +502,7 @@ fn test_deviceclass_with_config() {
                 ),
             }],
             suitable_nodes: None,
+            ..Default::default()
         },
     };
 

@@ -1290,10 +1290,15 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value = event
-                                    .kv()
-                                    .map(|kv| crate::codec::decode_value(kv.value()).unwrap_or_default())
-                                    .unwrap_or_default();
+                                // A value the codec cannot decode is an error for
+                                // the watch, not an empty object: upstream's
+                                // `prepareObjs` returns the decode error and
+                                // `serialProcessEvents` `sendError`s it
+                                // (storage/etcd3/watcher.go).
+                                let raw_value = match event.kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
                                 let mod_revision = event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let value = Self::inject_resource_version(&raw_value, mod_revision);
                                 // Distinguish create from update the way
@@ -1324,7 +1329,7 @@ impl Storage for EtcdStorage {
                                 // minimal JSON object with just metadata so watchers
                                 // can still deliver the DELETE event.
                                 let prev_value = if let Some(prev_kv) = event.prev_kv() {
-                                    let raw = crate::codec::decode_value(prev_kv.value()).unwrap_or_default();
+                                    let raw = crate::codec::decode_value(prev_kv.value())?;
                                     Self::inject_resource_version(&raw, mod_revision)
                                 } else {
                                     // Extract name from key: /registry/{type}/{ns}/{name}
@@ -1397,10 +1402,12 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value = event
-                                    .kv()
-                                    .and_then(|kv| crate::codec::decode_value(kv.value()).ok())
-                                    .unwrap_or_default();
+                                // See `watch_from_revision`: a decode failure is
+                                // sent as an error, not an empty object.
+                                let raw_value = match event.kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
 
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
@@ -1423,10 +1430,10 @@ impl Storage for EtcdStorage {
                                 }
                             }
                             etcd_client::EventType::Delete => {
-                                let raw_prev = event
-                                    .prev_kv()
-                                    .and_then(|kv| crate::codec::decode_value(kv.value()).ok())
-                                    .unwrap_or_default();
+                                let raw_prev = match event.prev_kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =

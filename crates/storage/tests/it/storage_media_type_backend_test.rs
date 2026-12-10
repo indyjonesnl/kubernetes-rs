@@ -41,3 +41,43 @@ async fn rows_stay_readable_across_media_type_switch() {
     let all: Vec<Value> = storage.list("/registry/configmaps/").await.unwrap();
     assert_eq!(all.len(), 2);
 }
+
+/// A stored value that carries the protobuf magic but cannot be decoded must
+/// end the watch with an error, never reach the consumer as an empty object:
+/// upstream's `prepareObjs` returns the decode error and `serialProcessEvents`
+/// `sendError`s it (`storage/etcd3/watcher.go`).
+#[tokio::test]
+async fn watch_reports_undecodable_value_as_error() {
+    use futures::StreamExt;
+    use kubernetes_rs_storage::rhino::RhinoStorage;
+    use rhino::backend::Backend;
+    use rhino::SqliteBackend;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bad.sqlite").to_string_lossy().into_owned();
+    let storage = RhinoStorage::<SqliteBackend>::new(&path)
+        .await
+        .expect("backend");
+
+    let mut watch = storage.watch("/registry/configmaps/").await.unwrap();
+
+    // Raw write, bypassing the codec: magic followed by bytes that are not a
+    // protobuf Unknown envelope.
+    let mut bad = kubernetes_rs_storage::codec::PROTO_MAGIC.to_vec();
+    bad.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff]);
+    storage
+        .backend
+        .create("/registry/configmaps/ns/bad", &bad, 0)
+        .await
+        .expect("raw create");
+
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), watch.next())
+        .await
+        .expect("watch produced nothing");
+    assert!(
+        matches!(first, Some(Err(_))),
+        "an undecodable value must surface as a watch error, got {first:?}"
+    );
+    // ...and the watch ends, as upstream's does after sendError.
+    assert!(watch.next().await.is_none());
+}

@@ -228,9 +228,21 @@ impl<B: Backend> RhinoStorage<B> {
                             let rev = event.kv.mod_revision;
                             sizes.delete_key(&event.kv.key, rev);
                             let prev = event.prev_kv.as_ref().unwrap_or(&event.kv);
-                            let raw = crate::codec::decode_value(&prev.value).unwrap_or_default();
-                            let prev_value = Self::inject_resource_version(&raw, rev);
-                            forward_bus.publish(WatchEvent::Deleted(event.kv.key, prev_value));
+                            // An undecodable value must not become a fabricated
+                            // empty DELETE (upstream's watcher.go `prepareObjs`
+                            // fails the watch on a decode error): log and skip.
+                            match crate::codec::decode_value(&prev.value) {
+                                Ok(raw) => {
+                                    let prev_value = Self::inject_resource_version(&raw, rev);
+                                    forward_bus
+                                        .publish(WatchEvent::Deleted(event.kv.key, prev_value));
+                                }
+                                Err(e) => error!(
+                                    "TTL expiry of {}: cannot decode the expired value, \
+                                     no Deleted event published: {e}",
+                                    event.kv.key
+                                ),
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             error!("TTL expiry forwarder lagged, {n} Deleted events dropped");
@@ -280,17 +292,21 @@ impl<B: Backend> RhinoStorage<B> {
         // entirely when no bus is attached — keep the guard, don't simplify to a
         // bare `self.publish(...)` which would do that work unconditionally.
         if self.bus.is_some() {
-            let prev_value = prev_kv
-                .as_ref()
-                .map(|kv| {
-                    let raw = crate::codec::decode_value(&kv.value).unwrap_or_default();
+            match prev_kv.as_ref().map(|kv| crate::codec::decode_value(&kv.value)) {
+                Some(Ok(raw)) => {
                     // Stamp the DELETE's revision, not the object's last
                     // write (etcd3/watcher.go parseEvent stamps `e.rev`), so
                     // a watch snapshot can dedupe DELETED by rv (#2223).
-                    Self::inject_resource_version(&raw, del_rev)
-                })
-                .unwrap_or_default();
-            self.publish(WatchEvent::Deleted(key.to_string(), prev_value));
+                    let prev_value = Self::inject_resource_version(&raw, del_rev);
+                    self.publish(WatchEvent::Deleted(key.to_string(), prev_value));
+                }
+                // No fabricated empty DELETE for a value the codec cannot
+                // decode (see the TTL forwarder in `set_event_bus`).
+                Some(Err(e)) => error!(
+                    "delete of {key}: cannot decode the deleted value, no Deleted event published: {e}"
+                ),
+                None => self.publish(WatchEvent::Deleted(key.to_string(), String::new())),
+            }
         }
         Ok(None)
     }
@@ -674,15 +690,29 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
                     if event.delete {
                         // For deletes, use prev_kv value if available, otherwise use kv value
-                        let raw_prev = event
-                            .prev_kv
-                            .as_ref()
-                            .map(|pk| crate::codec::decode_value(&pk.value).unwrap_or_default())
-                            .unwrap_or_default();
+                        // A decode failure ends the watch with an error, as
+                        // upstream's `sendError` does, instead of delivering an
+                        // empty object (storage/etcd3/watcher.go).
+                        let raw_prev = match event.prev_kv.as_ref() {
+                            Some(pk) => match crate::codec::decode_value(&pk.value) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    yield Err(e);
+                                    return;
+                                }
+                            },
+                            None => String::new(),
+                        };
                         let prev_value = Self::inject_resource_version(&raw_prev, mod_revision);
                         yield Ok(WatchEvent::Deleted(key, prev_value));
                     } else {
-                        let raw_value = crate::codec::decode_value(&event.kv.value).unwrap_or_default();
+                        let raw_value = match crate::codec::decode_value(&event.kv.value) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                yield Err(e);
+                                return;
+                            }
+                        };
                         let value = Self::inject_resource_version(&raw_value, mod_revision);
                         if event.create {
                             yield Ok(WatchEvent::Added(key, value));

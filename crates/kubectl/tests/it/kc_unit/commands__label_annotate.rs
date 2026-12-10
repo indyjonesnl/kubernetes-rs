@@ -181,3 +181,18 @@ fn label_annotate_update_annotations() {
     let mut obj = pod("annotations", &[("a", "b")]);
     assert!(update_annotations(&mut obj, false, "", &m(&[("a", "c")]), &[]).is_err());
 }
+
+/// `--resource-version` handling of `updateAnnotations` (annotate.go:481).
+mod annotate_flags {
+    use kubernetes_rs_kubectl::commands::annotate::{parse_annotations, update_annotations};
+    use serde_json::json;
+
+    #[test]
+    fn resource_version_is_set_on_the_edited_object() {
+        let mut obj = json!({"metadata": {"name": "p", "resourceVersion": ""}});
+        let (new, remove) = parse_annotations(&["a=b".to_string()]).unwrap();
+        update_annotations(&mut obj, false, "7", &new, &remove).unwrap();
+        assert_eq!(obj["metadata"]["resourceVersion"], "7");
+        assert_eq!(obj["metadata"]["annotations"]["a"], "b");
+    }
+}

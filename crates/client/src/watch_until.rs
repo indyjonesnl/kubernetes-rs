@@ -2,13 +2,15 @@
 //! from a watch until each condition succeeds, in order.
 //!
 //! The Go `watch.Interface` result channel is a tokio mpsc `Receiver`; a
-//! closed channel is `ErrWatchClosed`, and the context deadline/cancellation
-//! is an optional `timeout` (`wait.ErrorInterrupted`). `Until` /
+//! closed channel is `ErrWatchClosed`, and the context
+//! (deadline and/or cancellation, `wait.ErrorInterrupted`) is [`Context`]. `Until` /
 //! `UntilWithSync` (RetryWatcher / informer based, until.go:104-170) are not
 //! ported yet (tracked in #4961).
 
 use crate::api_status::ApiStatusError;
 use crate::watch::WatchEvent;
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
 
@@ -95,18 +97,54 @@ impl std::error::Error for UntilError {
 /// `ConditionFunc`: `Ok(true)` when satisfied, `Err` to abort.
 pub type ConditionFunc<T> = Box<dyn FnMut(&WatchItem<T>) -> anyhow::Result<bool> + Send>;
 
+/// The `context.Context` of `UntilWithoutRetry`: an optional deadline
+/// (`context.WithTimeout`) and an optional `Done()` signal (caller
+/// cancellation). Either one interrupts the wait (until.go:77-79,
+/// `wait.ErrorInterrupted(nil)`). `Context::background()` never ends.
+///
+/// `Done()` is any future that resolves on cancellation, so a caller can pass
+/// a cancellation token's own future (e.g. `token.cancelled_owned()`).
+pub struct Context {
+    deadline: Option<tokio::time::Instant>,
+    done: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl Context {
+    /// `context.Background()`.
+    pub fn background() -> Self {
+        Self {
+            deadline: None,
+            done: None,
+        }
+    }
+
+    /// `context.WithTimeout`: the deadline starts counting now.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        let d = tokio::time::Instant::now() + timeout;
+        // A parent deadline that is earlier wins, as in Go.
+        self.deadline = Some(self.deadline.map_or(d, |p| p.min(d)));
+        self
+    }
+
+    /// `context.WithCancel`: `done` resolves when the caller cancels.
+    pub fn with_cancel(mut self, done: impl Future<Output = ()> + Send + 'static) -> Self {
+        self.done = Some(Box::pin(done));
+        self
+    }
+}
+
 /// `UntilWithoutRetry`. Returns the last event seen (the event is returned
 /// alongside an error too, as in Go) and the outcome. Conditions are
 /// satisfied sequentially: the next condition is first checked against the
-/// previous event (until.go:56-65).
+/// previous event (until.go:56-65). Waits until the context deadline or
+/// until the context is cancelled (until.go:76-79).
 pub async fn until_without_retry<T>(
+    mut ctx: Context,
     mut watcher: Watcher<T>,
-    timeout: Option<Duration>,
     mut conditions: Vec<ConditionFunc<T>>,
 ) -> (Option<WatchItem<T>>, Result<(), UntilError>) {
     // `defer watcher.Stop()`: `watcher` is owned and dropped on every return.
     let rx = watcher.result_chan();
-    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     let mut last: Option<WatchItem<T>> = None;
     for condition in conditions.iter_mut() {
         // Check the next condition against the previous event first.
@@ -118,12 +156,21 @@ pub async fn until_without_retry<T>(
             }
         }
         loop {
-            let next = match deadline {
-                Some(d) => match tokio::time::timeout_at(d, rx.recv()).await {
-                    Ok(v) => v,
-                    Err(_) => return (last, Err(UntilError::Interrupted)),
-                },
-                None => rx.recv().await,
+            // `select { case event, ok := <-ch: ... case <-ctx.Done(): ... }`
+            let next = tokio::select! {
+                v = rx.recv() => v,
+                _ = async {
+                    match ctx.deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => return (last, Err(UntilError::Interrupted)),
+                _ = async {
+                    match ctx.done.as_mut() {
+                        Some(done) => done.as_mut().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => return (last, Err(UntilError::Interrupted)),
             };
             let Some(event) = next else {
                 return (last, Err(UntilError::WatchClosed));

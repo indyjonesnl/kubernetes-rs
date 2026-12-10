@@ -653,8 +653,8 @@ fn bearer_token(a: &AuthInfo) -> Option<String> {
 ///
 /// `--request-timeout` sets the per-request timeout. `--tls-server-name`
 /// overrides the SNI and certificate-verification name
-/// (`rest.TLSClientConfig.ServerName`). Not carried over:
-/// `--disable-compression` (a no-op: compression is never negotiated).
+/// (`rest.TLSClientConfig.ServerName`). `--disable-compression` sets
+/// `rest.Config.DisableCompression` (no `Accept-Encoding: gzip`).
 pub fn build_api_client(
     r: &ResolvedConfig,
 ) -> Result<kubernetes_rs_client::http::ApiClient, String> {
@@ -693,14 +693,17 @@ pub fn build_api_client(
         let name = p.get("name").and_then(|n| n.as_str()).unwrap_or_default();
         return Err(format!("no Auth Provider found for name {name:?}"));
     }
-    let mut client = kubernetes_rs_client::http::ApiClient::with_tls_server_name(
+    let mut client = kubernetes_rs_client::http::ApiClient::with_transport_options(
         &server,
         c.insecure_skip_tls_verify,
         ca,
         cert,
         key,
         token,
-        Some(c.tls_server_name.as_str()),
+        &kubernetes_rs_client::http::TransportOptions {
+            tls_server_name: Some(c.tls_server_name.clone()),
+            disable_compression: c.disable_compression,
+        },
     )
     .map_err(|e| format!("{e:#}"))?
     .with_extra_headers(a.impersonation_headers());

@@ -134,6 +134,28 @@ struct BaseTls {
     /// `tls-server-name` override: the name the URL host was rewritten to and
     /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
     pinned: Option<Arc<OriginalHostResolver>>,
+    /// `rest.Config.DisableCompression`: no `Accept-Encoding: gzip`.
+    disable_compression: bool,
+    /// A non-empty `TLSClientConfig.ServerName` was given.
+    server_name_set: bool,
+}
+
+impl BaseTls {
+    /// The inverse of `TLSConfigFor` returning nil
+    /// (client-go transport/transport.go:78: HasCA, HasCertAuth, Insecure or
+    /// ServerName set). Without one, `tlsTransportCache.get` returns the shared
+    /// `http.DefaultTransport` (transport/cache.go:103-105) before
+    /// `DisableCompression` is applied (cache.go:140), so gzip stays on. No
+    /// proxy-url or dialer is wired into this client.
+    ///
+    /// `identity` is the effective client identity of the client being built:
+    /// the static one, or an exec-plugin certificate (`HasCertCallback`).
+    fn has_custom_tls_config(&self, identity: Option<&ClientIdentity>) -> bool {
+        self.insecure_skip_tls_verify
+            || self.ca_pem.is_some()
+            || identity.is_some()
+            || self.server_name_set
+    }
 }
 
 /// A client certificate and key (PEM, certificate chain first) as reqwest's
@@ -382,6 +404,15 @@ fn build_reqwest_client(
     }
     if let Some(t) = total_timeout {
         builder = builder.timeout(t);
+    }
+    // Go's http.Transport requests and transparently decodes gzip unless
+    // `DisableCompression` is set (client-go rest/transport.go
+    // `TransportConfig` -> transport/transport.go `New`:
+    // `DisableCompression: config.DisableCompression`). reqwest's `gzip`
+    // feature does the same by default; `no_gzip` is the opt-out. Only a
+    // dedicated (custom-TLS) transport honours it: see `has_custom_tls_config`.
+    if tls.disable_compression && tls.has_custom_tls_config(identity) {
+        builder = builder.no_gzip();
     }
     if let Some(resolver) = &tls.pinned {
         // The URL host is the override name, so HTTP/2's `:authority` (taken
@@ -807,6 +838,15 @@ fn format_status_error(
     })
 }
 
+/// Per-client transport settings of `rest.Config` that `with_tls` does not cover.
+#[derive(Debug, Clone, Default)]
+pub struct TransportOptions {
+    /// `TLSClientConfig.ServerName`.
+    pub tls_server_name: Option<String>,
+    /// `Config.DisableCompression`.
+    pub disable_compression: bool,
+}
+
 impl ApiClient {
     /// Ergonomic constructor without a CA (system trust store / insecure).
     /// Used widely by tests; production wiring uses [`Self::with_tls`].
@@ -902,6 +942,34 @@ impl ApiClient {
         token: Option<String>,
         tls_server_name: Option<&str>,
     ) -> Result<Self> {
+        Self::with_transport_options(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            &TransportOptions {
+                tls_server_name: tls_server_name.map(str::to_string),
+                disable_compression: false,
+            },
+        )
+    }
+
+    /// [`Self::with_tls_server_name`] plus `rest.Config.DisableCompression`
+    /// (kubeconfig `cluster.disable-compression`; kubectl
+    /// `--disable-compression`). Without it gzip is negotiated, as Go does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_transport_options(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        opts: &TransportOptions,
+    ) -> Result<Self> {
+        let tls_server_name = opts.tls_server_name.as_deref();
         let mut pinned: Option<Arc<OriginalHostResolver>> = None;
         let mut ip_override: Option<std::net::IpAddr> = None;
         let mut host_header: Option<String> = None;
@@ -971,6 +1039,8 @@ impl ApiClient {
             identity,
             ip_override,
             pinned,
+            disable_compression: opts.disable_compression,
+            server_name_set: tls_server_name.is_some_and(|n| !n.is_empty()),
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -1950,6 +2020,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An exec-plugin client certificate is `HasCertCallback`: `TLSConfigFor`
+    /// is non-nil, so a dedicated transport applies `DisableCompression`
+    /// (transport.go:78, cache.go:140) even with no static TLS config.
+    #[tokio::test]
+    async fn exec_identity_client_honours_disable_compression() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .self_signed(&kp)
+            .unwrap();
+        let client_cert = crate::exec_auth::ClientCert {
+            certificate_pem: cert.pem(),
+            key_pem: kp.serialize_pem(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let client = ApiClient::with_transport_options(
+            "http://127.0.0.1:1",
+            false,
+            None,
+            None,
+            None,
+            None,
+            &TransportOptions {
+                tls_server_name: None,
+                disable_compression: true,
+            },
+        )
+        .unwrap();
+        let c = client.exec_identity_client(&client_cert, false).unwrap();
+        c.get(&url).send().await.unwrap();
+        assert!(!server.await.unwrap().contains("accept-encoding: gzip"));
     }
 
     /// `with_request_timeout` replaces the built-in timeout: from 100ms to

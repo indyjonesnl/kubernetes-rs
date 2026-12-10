@@ -481,6 +481,15 @@ enum Commands {
         /// Output format (json or yaml)
         #[arg(short = 'o', long, default_value = "yaml")]
         output: String,
+
+        /// Defaults to the line ending native to your platform.
+        #[arg(long, default_value_t = cfg!(windows), num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+        windows_line_endings: bool,
+
+        /// If specified, edit will operate on the subresource of the
+        /// requested object.
+        #[arg(long)]
+        subresource: Option<String>,
     },
 
     /// Patch a resource
@@ -1799,13 +1808,19 @@ async fn main() -> Result<()> {
             name,
             namespace,
             output,
+            windows_line_endings,
+            subresource,
         } => {
-            commands::edit::execute(
+            commands::edit::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &output,
+                &commands::edit::EditFlags {
+                    windows_line_endings,
+                    subresource,
+                },
             )
             .await?;
         }

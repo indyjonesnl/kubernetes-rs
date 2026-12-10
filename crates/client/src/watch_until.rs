@@ -16,24 +16,23 @@ use tokio::sync::mpsc::Receiver;
 /// `UntilWithoutRetry` does `defer watcher.Stop()` (until.go:64), so the
 /// watcher is stopped on every exit path. Dropping a `Watcher` runs its stop
 /// callback exactly once, which gives [`until_without_retry`] the same
-/// guarantee (it owns the watcher). A producer that has to release a stream
-/// or task when the consumer is done registers that here via
-/// [`Watcher::with_stop`] instead of relying on receiver closure alone.
+/// guarantee (it owns the watcher). `Stop()` is part of `watch.Interface`, so
+/// the callback is required: whoever builds the watcher states how its
+/// producer task and underlying stream are cancelled, rather than relying on
+/// receiver closure alone.
 pub struct Watcher<T> {
     rx: Receiver<WatchItem<T>>,
     stop: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl<T> Watcher<T> {
-    /// A watcher with no explicit stop work: only the receiver is dropped.
-    pub fn new(rx: Receiver<WatchItem<T>>) -> Self {
-        Self { rx, stop: None }
-    }
-
-    /// Run `stop` when the watcher is stopped (`watch.Interface.Stop`).
-    pub fn with_stop(mut self, stop: impl FnOnce() + Send + 'static) -> Self {
-        self.stop = Some(Box::new(stop));
-        self
+    /// `rx` is `ResultChan()`; `stop` is `Stop()`, run once when the watcher
+    /// is dropped (after the receiver is released).
+    pub fn new(rx: Receiver<WatchItem<T>>, stop: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            rx,
+            stop: Some(Box::new(stop)),
+        }
     }
 
     /// `ResultChan()`.

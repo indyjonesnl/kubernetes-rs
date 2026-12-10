@@ -36,7 +36,7 @@ async fn until_runs_conditions_in_order() {
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     tx.send(Ok(WatchEvent::Modified(1))).await.unwrap();
     let (last, res) = until_without_retry(
-        Watcher::new(rx),
+        Watcher::new(rx, || {}),
         Some(Duration::from_secs(60)),
         vec![added(), modified()],
     )
@@ -50,7 +50,7 @@ async fn until_checks_next_condition_against_previous_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let (last, res) = until_without_retry(
-        Watcher::new(rx),
+        Watcher::new(rx, || {}),
         Some(Duration::from_secs(60)),
         vec![added(), added()],
     )
@@ -64,7 +64,7 @@ async fn until_times_out_with_last_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let (last, res) = until_without_retry(
-        Watcher::new(rx),
+        Watcher::new(rx, || {}),
         Some(Duration::from_secs(10)),
         vec![added(), added(), deleted()],
     )
@@ -79,7 +79,7 @@ async fn until_condition_error_stops_and_returns_event() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let boom: ConditionFunc<u32> = Box::new(|_| Err(anyhow::anyhow!("boom")));
-    let (last, res) = until_without_retry(Watcher::new(rx), None, vec![boom]).await;
+    let (last, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![boom]).await;
     assert_eq!(cond_msg(res), "boom");
     assert!(last.is_some());
 }
@@ -89,7 +89,7 @@ async fn until_reports_watch_closed() {
     let (tx, rx) = mpsc::channel::<Ev>(4);
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     drop(tx);
-    let (last, res) = until_without_retry(Watcher::new(rx), None, vec![deleted()]).await;
+    let (last, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![deleted()]).await;
     assert!(matches!(res, Err(UntilError::WatchClosed)));
     assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
 }
@@ -110,7 +110,7 @@ async fn until_delivers_error_event_to_condition() {
         Err(s) => Err(anyhow::Error::new(s.clone())),
         Ok(_) => Ok(false),
     });
-    let (last, res) = until_without_retry(Watcher::new(rx), None, vec![c]).await;
+    let (last, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![c]).await;
     match res {
         Err(UntilError::Condition(e)) => {
             // The condition's error comes back unchanged (until.go:60-62).
@@ -128,7 +128,7 @@ async fn until_previous_event_error_condition_stops() {
     tx.send(Ok(WatchEvent::Added(1))).await.unwrap();
     let ok: ConditionFunc<u32> = Box::new(|_| Ok(true));
     let boom: ConditionFunc<u32> = Box::new(|_| Err(anyhow::anyhow!("boom")));
-    let (last, res) = until_without_retry(Watcher::new(rx), None, vec![ok, boom]).await;
+    let (last, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![ok, boom]).await;
     assert_eq!(cond_msg(res), "boom");
     assert!(last.is_some());
 }
@@ -136,7 +136,7 @@ async fn until_previous_event_error_condition_stops() {
 #[tokio::test]
 async fn until_no_conditions_returns_immediately() {
     let (_tx, rx) = mpsc::channel::<Ev>(4);
-    let (last, res) = until_without_retry(Watcher::new(rx), None, vec![]).await;
+    let (last, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![]).await;
     assert!(res.is_ok());
     assert!(last.is_none());
 }
@@ -144,7 +144,7 @@ async fn until_no_conditions_returns_immediately() {
 fn counted(rx: mpsc::Receiver<Ev>) -> (Watcher<u32>, Arc<AtomicUsize>) {
     let stops = Arc::new(AtomicUsize::new(0));
     let s = stops.clone();
-    let w = Watcher::new(rx).with_stop(move || {
+    let w = Watcher::new(rx, move || {
         s.fetch_add(1, Ordering::SeqCst);
     });
     (w, stops)
@@ -199,6 +199,28 @@ async fn until_accepts_non_clone_items() {
     let (tx, rx) = mpsc::channel::<WatchItem<NoClone>>(1);
     tx.send(Ok(WatchEvent::Added(NoClone))).await.unwrap();
     let c: ConditionFunc<NoClone> = Box::new(|_| Ok(true));
-    let (_, res) = until_without_retry(Watcher::new(rx), None, vec![c]).await;
+    let (_, res) = until_without_retry(Watcher::new(rx, || {}), None, vec![c]).await;
     assert!(res.is_ok());
+}
+
+// A real producer task: it keeps sending until aborted. `until_without_retry`
+// returning must run Stop() and so end the task (until.go:64).
+#[tokio::test]
+async fn until_cancels_the_producer_task_on_return() {
+    let (tx, rx) = mpsc::channel::<Ev>(1);
+    let producer = tokio::spawn(async move {
+        let mut n = 0u32;
+        loop {
+            // Never returns on its own: only abort() ends it.
+            let _ = tx.send(Ok(WatchEvent::Modified(n))).await;
+            n += 1;
+            tokio::task::yield_now().await;
+        }
+    });
+    let abort = producer.abort_handle();
+    let w = Watcher::new(rx, move || abort.abort());
+    let (_, res) = until_without_retry(w, None, vec![modified()]).await;
+    assert!(res.is_ok());
+    let err = producer.await.expect_err("producer must have been aborted");
+    assert!(err.is_cancelled());
 }

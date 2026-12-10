@@ -290,6 +290,14 @@ enum Commands {
         #[arg(long)]
         privileged: bool,
 
+        /// An inline JSON override for the generated object. If this is non-empty, it is used to override the generated object. Requires that the object supply a valid apiVersion field.
+        #[arg(long, default_value = "")]
+        overrides: String,
+
+        /// The method used to override the generated object: json, merge, or strategic.
+        #[arg(long, default_value = "merge")]
+        override_type: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -1656,11 +1664,22 @@ async fn main() -> Result<()> {
             annotations,
             image_pull_policy,
             privileged,
+            overrides,
+            override_type,
             extra_args,
         } => {
+            // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
+            // only for a non-empty `-n` override.
+            let enforce_namespace = namespace.as_deref().is_some_and(|ns| !ns.is_empty())
+                || cli
+                    .config_flags
+                    .namespace
+                    .as_deref()
+                    .is_some_and(|ns| !ns.is_empty());
             commands::run::execute(
                 &client,
                 namespace.as_deref().unwrap_or(&default_namespace),
+                enforce_namespace,
                 commands::run::RunPodParams {
                     name,
                     image,
@@ -1671,6 +1690,8 @@ async fn main() -> Result<()> {
                     restart,
                     image_pull_policy,
                     privileged,
+                    overrides,
+                    override_type,
                     command,
                     args: extra_args,
                     ..Default::default()

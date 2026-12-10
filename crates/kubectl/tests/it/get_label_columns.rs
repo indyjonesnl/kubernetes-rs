@@ -6,8 +6,10 @@ use std::io::{Read, Write};
 use std::process::Command;
 
 fn row(name: &str, app: &str) -> String {
+    let mixed = if name.starts_with('a') { "\"x\"" } else { "1" };
+    let qty = if name.starts_with('a') { "9Mi" } else { "10Mi" };
     format!(
-        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}},"spec":{{"containers":[{{"name":"c-{name}"}}]}}}}}}"#
+        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}},"spec":{{"flag":true,"mixed":{mixed},"qty":"{qty}","containers":[{{"name":"c-{name}"}}]}}}}}}"#
     )
 }
 
@@ -157,4 +159,32 @@ fn sort_by_array_index_jsonpath() {
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[1].contains("a-pod"), "{out}");
     assert!(lines[2].contains("b-pod"), "{out}");
+}
+
+fn run_fail(server: &str, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        .args(["--server", server, "get"])
+        .args(args)
+        .env("KUBECONFIG", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected failure");
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn sort_by_rejects_booleans_and_mixed_types() {
+    // sorter.go isLess: bool is "unsortable type", mismatched interfaces are
+    // "unsortable interface".
+    let err = run_fail(&spawn_server(), &["pods", "--sort-by={.spec.flag}"]);
+    assert!(err.contains("unsortable type"), "{err}");
+    let err = run_fail(&spawn_server(), &["pods", "--sort-by={.spec.mixed}"]);
+    assert!(err.contains("unsortable"), "{err}");
+}
+
+#[test]
+fn sort_by_orders_quantity_strings_as_quantities() {
+    let out = run(&spawn_server(), &["pods", "--sort-by={.spec.qty}"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[1].contains("a-pod"), "{out}");
 }

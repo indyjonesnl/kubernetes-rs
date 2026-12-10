@@ -314,24 +314,74 @@ fn sort_table_rows(rows: &mut [crate::printers::table::TableRow], expr: &str) ->
             field
         );
     }
-    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, _) => std::cmp::Ordering::Less,
-        (_, None) => std::cmp::Ordering::Greater,
-        (Some(a), Some(b)) => match (a, b) {
-            (Value::Number(x), Value::Number(y)) => x
-                .as_f64()
-                .partial_cmp(&y.as_f64())
-                .unwrap_or(std::cmp::Ordering::Equal),
-            (Value::String(x), Value::String(y)) => x.cmp(y),
-            (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-            _ => a.to_string().cmp(&b.to_string()),
-        },
+    // sort.Sort(TableSorter): Less(i, j) = missing i -> true, missing j -> false,
+    // else isLess. An unsortable type is fatal upstream (klog.Exitf), an error here.
+    let mut sort_err: Option<anyhow::Error> = None;
+    let mut less = |a: &Option<Value>, b: &Option<Value>| -> bool {
+        match (a, b) {
+            (None, _) => true,
+            (_, None) => false,
+            (Some(a), Some(b)) => match is_less(a, b) {
+                Ok(l) => l,
+                Err(e) => {
+                    sort_err.get_or_insert(e);
+                    false
+                }
+            },
+        }
+    };
+    keyed.sort_by(|(a, _), (b, _)| {
+        if less(a, b) {
+            std::cmp::Ordering::Less
+        } else if less(b, a) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
     });
+    if let Some(e) = sort_err {
+        return Err(e);
+    }
     for (slot, (_, row)) in rows.iter_mut().zip(keyed) {
         *slot = row;
     }
     Ok(())
+}
+
+/// `isLess` (kubectl/pkg/cmd/get/sorter.go:172-293) over decoded JSON values:
+/// numbers numerically, strings as resource.Quantity when both parse else
+/// lexically, arrays element-wise; null orders first; anything else (bool,
+/// object, mismatched types) is an unsortable error.
+fn is_less(i: &serde_json::Value, j: &serde_json::Value) -> Result<bool> {
+    use serde_json::Value;
+    match (i, j) {
+        (Value::Null, Value::Null) => Ok(false),
+        (Value::Null, _) => Ok(true),
+        (_, Value::Null) => Ok(false),
+        (Value::Number(a), Value::Number(b)) => Ok(match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => a < b,
+            _ => a.as_f64() < b.as_f64(),
+        }),
+        (Value::String(a), Value::String(b)) => {
+            use kubernetes_rs_common::quantity::Quantity;
+            match (Quantity::parse(a), Quantity::parse(b)) {
+                (Ok(qa), Ok(qb)) => Ok(qa.cmp_value(&qb) == std::cmp::Ordering::Less),
+                _ => Ok(a < b),
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (x, y) in a.iter().zip(b.iter()) {
+                let l = is_less(x, y)?;
+                if !l {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Bool(_), _) => anyhow::bail!("unsortable type: bool"),
+        (Value::Object(_), _) => anyhow::bail!("unsortable type: map[string]interface {{}}"),
+        _ => anyhow::bail!("unsortable interface: interface"),
+    }
 }
 
 /// Format labels as a comma-separated string for --show-labels output

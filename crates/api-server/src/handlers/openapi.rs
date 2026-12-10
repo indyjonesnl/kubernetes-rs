@@ -2116,6 +2116,7 @@ mod v2_path_tests {
         assert!(paths.contains_key("/version/"));
     }
 
+    #[serial_test::serial]
     #[test]
     fn v2_path_gating_follows_openapi_path_served() {
         assert!(v2_path_served("/api/v1/pods"));

@@ -126,7 +126,216 @@ pub struct ApiClient {
 struct BaseTls {
     insecure_skip_tls_verify: bool,
     ca_pem: Option<Vec<u8>>,
-    identity: Option<reqwest::Identity>,
+    identity: Option<ClientIdentity>,
+    /// `tls-server-name` that is an IP literal (see
+    /// [`ApiClient::with_tls_server_name`]): the URL is unchanged and the
+    /// certificate is verified against this address.
+    ip_override: Option<std::net::IpAddr>,
+    /// `tls-server-name` override: the name the URL host was rewritten to and
+    /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
+    pinned: Option<Arc<OriginalHostResolver>>,
+}
+
+/// A client certificate and key (PEM, certificate chain first) as reqwest's
+/// identity, plus the PEM itself for the rustls config built for an IP-literal
+/// `tls-server-name`, which `use_preconfigured_tls` requires.
+#[derive(Clone)]
+struct ClientIdentity {
+    id: reqwest::Identity,
+    pem: Vec<u8>,
+}
+
+impl ClientIdentity {
+    fn from_pem(pem: &[u8]) -> reqwest::Result<Self> {
+        Ok(Self {
+            id: reqwest::Identity::from_pem(pem)?,
+            pem: pem.to_vec(),
+        })
+    }
+}
+
+/// Verifies the server certificate against a fixed name instead of the one
+/// the connection was made to: `tls.Config.ServerName` when it is an IP
+/// address. Go sends no SNI for an IP, and neither does rustls, so only the
+/// verification name differs (transport.go `TLSConfigFor`).
+#[derive(Debug)]
+struct FixedNameVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+    name: rustls::pki_types::ServerName<'static>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for FixedNameVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, &self.name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// `insecure-skip-tls-verify` with an IP-literal `tls-server-name`: accepts any
+/// certificate (Go's `InsecureSkipVerify`) while the config still sends no SNI.
+#[derive(Debug)]
+struct AcceptAnyVerifier(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The rustls config for an IP-literal `tls-server-name`: the same trust
+/// (webpki roots, or the kubeconfig CA) and client identity as the reqwest
+/// builder would use, with [`FixedNameVerifier`].
+fn ip_override_tls_config(
+    ip: std::net::IpAddr,
+    insecure: bool,
+    ca_pem: Option<&[u8]>,
+    identity: Option<&ClientIdentity>,
+) -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+        // The CA is not even parsed, as in the non-override path.
+        Arc::new(AcceptAnyVerifier(provider.clone()))
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(ca) = ca_pem {
+            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+                roots
+                    .add(cert.context("parsing kubeconfig CA certificate")?)
+                    .context("adding kubeconfig CA certificate")?;
+            }
+        }
+        Arc::new(FixedNameVerifier {
+            inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                provider.clone(),
+            )
+            .build()
+            .context("building the server certificate verifier")?,
+            name: rustls::pki_types::ServerName::IpAddress(ip.into()),
+        })
+    };
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier);
+    let mut cfg = match identity {
+        Some(id) => {
+            let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&id.pem)
+                .collect::<Result<Vec<_>, _>>()
+                .context("parsing client certificate")?;
+            let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&id.pem)
+                .context("parsing client key")?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .context("building client identity")?
+        }
+        None => builder.with_no_client_auth(),
+    };
+    // Go sends no SNI when `ServerName` is an IP; the URL host (possibly a DNS
+    // name) must not leak into the ClientHello.
+    cfg.enable_sni = false;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(cfg)
+}
+
+/// DNS for the `tls-server-name` override name: it resolves the *configured*
+/// server host on every dial, returning all of its addresses, as Go's dialer
+/// does for the unmodified URL host (net/http Transport dial -> net.Dialer
+/// tries each address). Nothing is pinned at construction, so DNS changes are
+/// picked up and a dead first address falls through to the next.
+struct OriginalHostResolver {
+    /// The override name the URL host was rewritten to.
+    name: String,
+    /// The configured server host to actually resolve and dial.
+    host: String,
+    port: u16,
+}
+
+impl reqwest::dns::Resolve for OriginalHostResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let target = if name.as_str() == self.name {
+            self.host.clone()
+        } else {
+            name.as_str().to_string()
+        };
+        let port = self.port;
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((target.as_str(), port))
+                .await?
+                .collect();
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// CRUD and stream clients presenting one exec-provided client certificate.
@@ -147,24 +356,38 @@ struct ExecIdentityClients {
 /// settings, an optional client identity and, for CRUD, a total timeout.
 fn build_reqwest_client(
     tls: &BaseTls,
-    identity: Option<&reqwest::Identity>,
+    identity: Option<&ClientIdentity>,
     total_timeout: Option<std::time::Duration>,
 ) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .tcp_keepalive(std::time::Duration::from_secs(60));
-    if tls.insecure_skip_tls_verify {
+    if let Some(ip) = tls.ip_override {
+        builder = builder.use_preconfigured_tls(ip_override_tls_config(
+            ip,
+            tls.insecure_skip_tls_verify,
+            tls.ca_pem.as_deref(),
+            identity,
+        )?);
+    } else if tls.insecure_skip_tls_verify {
         builder = builder.danger_accept_invalid_certs(true);
     } else if let Some(ref ca) = tls.ca_pem {
         let cert = reqwest::Certificate::from_pem(ca)
             .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
         builder = builder.add_root_certificate(cert);
     }
-    if let Some(id) = identity {
-        builder = builder.identity(id.clone());
+    // The IP-override rustls config above already carries the identity.
+    if let Some(id) = identity.filter(|_| tls.ip_override.is_none()) {
+        builder = builder.identity(id.id.clone());
     }
     if let Some(t) = total_timeout {
         builder = builder.timeout(t);
+    }
+    if let Some(resolver) = &tls.pinned {
+        // The URL host is the override name, so HTTP/2's `:authority` (taken
+        // from the URL, not the `Host` header) would be wrong. HTTP/1.1 only:
+        // no ALPN h2, and the `Host` header keeps the original authority.
+        builder = builder.dns_resolver(resolver.clone()).http1_only();
     }
     builder.build().context("Failed to build HTTP client")
 }
@@ -643,6 +866,75 @@ impl ApiClient {
         client_key_pem: Option<Vec<u8>>,
         token: Option<String>,
     ) -> Result<Self> {
+        Self::with_tls_server_name(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            None,
+        )
+    }
+
+    /// [`Self::with_tls`] with a `tls-server-name` override
+    /// (`rest.TLSClientConfig.ServerName`, client-go rest/config.go; kubeconfig
+    /// `cluster.tls-server-name`; kubectl `--tls-server-name`). client-go sets
+    /// `tls.Config.ServerName` (transport/transport.go `TLSConfigFor`), which is
+    /// both the SNI and the name the server certificate is verified against,
+    /// while the request URL and `Host` stay the configured server's.
+    ///
+    /// reqwest cannot set that name independently of the URL host, so the URL
+    /// host becomes `server_name`, a custom resolver maps that name back to the
+    /// original host and returns all of its addresses on every dial (like Go's
+    /// dialer; no address is pinned at construction) and the original
+    /// authority is sent as the `Host` header. HTTP/2 takes `:authority` from
+    /// the URL, so these clients speak HTTP/1.1 only (see
+    /// `build_reqwest_client`): the one difference from Go, which negotiates h2.
+    /// An empty `server_name` is "unset", as upstream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_tls_server_name(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        tls_server_name: Option<&str>,
+    ) -> Result<Self> {
+        let mut pinned: Option<Arc<OriginalHostResolver>> = None;
+        let mut ip_override: Option<std::net::IpAddr> = None;
+        let mut host_header: Option<String> = None;
+        let mut base_url = base_url.to_string();
+        if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
+            let mut url = reqwest::Url::parse(&base_url)
+                .with_context(|| format!("parsing server URL {base_url:?}"))?;
+            if let Ok(ip) = name.trim_start_matches('[').trim_end_matches(']').parse() {
+                // An IP is verified against the certificate's IP SANs and sent
+                // as no SNI (Go, `tls.Config.ServerName`); the URL stays on the
+                // configured server (see `ip_override_tls_config`).
+                ip_override = Some(ip);
+            } else if url.host_str() != Some(name) {
+                let host = url.host_str().unwrap_or_default();
+                let port = url.port_or_known_default().unwrap_or(443);
+                host_header = Some(match url.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host.to_string(),
+                });
+                let host_for_dial = host.to_string();
+                url.set_host(Some(name))
+                    .with_context(|| format!("invalid tls-server-name {name:?}"))?;
+                pinned = Some(Arc::new(OriginalHostResolver {
+                    // The URL's canonical (lower-cased) form: what reqwest asks
+                    // the resolver for.
+                    name: url.host_str().unwrap_or(name).to_string(),
+                    host: host_for_dial,
+                    port,
+                }));
+                base_url = url.as_str().trim_end_matches('/').to_string();
+            }
+        }
+        let base_url = base_url.as_str();
         // Resolve the optional client identity up front so a cert/key mismatch
         // fails fast (and only once, not per build_client call). A client cert
         // and its key must be supplied together.
@@ -655,7 +947,7 @@ impl ApiClient {
                     combined.push(b'\n');
                 }
                 combined.extend_from_slice(key);
-                let id = reqwest::Identity::from_pem(&combined)
+                let id = ClientIdentity::from_pem(&combined)
                     .context("building client identity from client cert + key PEM (mTLS)")?;
                 Some(id)
             }
@@ -677,6 +969,8 @@ impl ApiClient {
             insecure_skip_tls_verify,
             ca_pem,
             identity,
+            ip_override,
+            pinned,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -695,7 +989,9 @@ impl ApiClient {
             default_user_agent: None,
             user_agent: None,
             basic_auth: None,
-            extra_headers: Vec::new(),
+            extra_headers: host_header
+                .map(|h| vec![("Host".to_string(), h)])
+                .unwrap_or_default(),
             exec_auth: None,
             warning_handler: None,
             token_source: None,
@@ -820,7 +1116,8 @@ impl ApiClient {
     /// (`Impersonate-User`, `Impersonate-Uid`, `Impersonate-Group`,
     /// `Impersonate-Extra-*`). Repeated names are all sent.
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
-        self.extra_headers = headers;
+        // Extend: the `tls-server-name` `Host` header must survive.
+        self.extra_headers.extend(headers);
         self
     }
 
@@ -995,7 +1292,7 @@ impl ApiClient {
             .as_ref()
             .is_none_or(|c| c.identity_pem != identity_pem || c.timeouts != timeouts)
         {
-            let identity = reqwest::Identity::from_pem(identity_pem.as_bytes())
+            let identity = ClientIdentity::from_pem(identity_pem.as_bytes())
                 .context("building client identity from the exec plugin's certificate")?;
             *guard = Some(ExecIdentityClients {
                 client: build_reqwest_client(

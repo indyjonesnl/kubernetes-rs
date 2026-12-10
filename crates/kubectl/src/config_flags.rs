@@ -651,8 +651,9 @@ fn bearer_token(a: &AuthInfo) -> Option<String> {
 /// `getServerIdentificationPartialConfig` does; the client identity is
 /// presented regardless.
 ///
-/// `--request-timeout` sets the per-request timeout. Not carried over:
-/// `--tls-server-name` (reqwest has no SNI override) and
+/// `--request-timeout` sets the per-request timeout. `--tls-server-name`
+/// overrides the SNI and certificate-verification name
+/// (`rest.TLSClientConfig.ServerName`). Not carried over:
 /// `--disable-compression` (a no-op: compression is never negotiated).
 pub fn build_api_client(
     r: &ResolvedConfig,
@@ -692,13 +693,14 @@ pub fn build_api_client(
         let name = p.get("name").and_then(|n| n.as_str()).unwrap_or_default();
         return Err(format!("no Auth Provider found for name {name:?}"));
     }
-    let mut client = kubernetes_rs_client::http::ApiClient::with_tls(
+    let mut client = kubernetes_rs_client::http::ApiClient::with_tls_server_name(
         &server,
         c.insecure_skip_tls_verify,
         ca,
         cert,
         key,
         token,
+        Some(c.tls_server_name.as_str()),
     )
     .map_err(|e| format!("{e:#}"))?
     .with_extra_headers(a.impersonation_headers());

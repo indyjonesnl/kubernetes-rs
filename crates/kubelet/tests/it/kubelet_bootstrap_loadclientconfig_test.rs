@@ -43,6 +43,23 @@ contexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: 
         assert_eq!(c.impersonate_extra["k"], vec!["v"]);
     }
 
+    /// `AnonymousClientConfig` (rest/config.go:633-655) keeps `ServerName`
+    /// and drops every credential.
+    #[test]
+    fn anonymous_keeps_server_name_and_drops_credentials() {
+        let c = RestClientConfig {
+            host: "https://h".into(),
+            server_name: "sni.example".into(),
+            bearer_token: "t".into(),
+            impersonate_user: "bob".into(),
+            ..Default::default()
+        };
+        let a = c.anonymous();
+        assert_eq!(a.host, "https://h");
+        assert_eq!(a.server_name, "sni.example");
+        assert!(a.bearer_token.is_empty() && a.impersonate_user.is_empty());
+    }
+
     fn setup() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (n, c) in [

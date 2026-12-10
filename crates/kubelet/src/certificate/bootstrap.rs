@@ -165,6 +165,8 @@ impl RestClientConfig {
             insecure: self.insecure,
             ca_file: self.ca_file.clone(),
             ca_data: self.ca_data.clone(),
+            // AnonymousClientConfig (rest/config.go:639-645) keeps ServerName.
+            server_name: self.server_name.clone(),
             ..Self::default()
         }
     }

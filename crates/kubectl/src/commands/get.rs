@@ -586,11 +586,25 @@ pub async fn execute_enhanced_with(
         query_params.push(format!("fieldSelector={}", urlencoding::encode(fs)));
     }
 
-    let query_string = if query_params.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", query_params.join("&"))
+    let join_query = |params: &[String]| {
+        if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", params.join("&"))
+        }
     };
+    let query_string = join_query(&query_params);
+    // get.go watch() (:608-687): the initial list is chunked via
+    // RequestChunksOf, then `r.Watch(rv)` opens the stream with only the
+    // selectors; `limit` is never sent with `watch=true`. The stream's initial
+    // ADDED events replace the chunked list, so drop the limit param here.
+    let watch_query_string = join_query(
+        &query_params
+            .iter()
+            .filter(|p| !p.starts_with("limit="))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
 
     // Build the REST mapper once per invocation (one discovery round-trip).
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
@@ -748,7 +762,7 @@ pub async fn execute_enhanced_with(
         Some(Stop::Err(e)) => Err(e),
         Some(Stop::Watch(base_path, kind)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &query_string, extras, &kind).await {
+            match watch_resources(client, &base_path, &watch_query_string, extras, &kind).await {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {

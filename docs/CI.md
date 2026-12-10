@@ -29,11 +29,11 @@ can use it.
 
 ## Local Docker runners for the Rust tests
 
-`cargo clippy` and `cargo nextest` use `runs-on: [self-hosted, arc-runner-set]`.
+`cargo clippy` and `cargo nextest` use `runs-on: [self-hosted, arc-runner-set]`
+and `fmt` uses `runs-on: [self-hosted, arc-runner-set-small]`.
 A bare scale-set name is routed only to the ARC scale set; a label list is
-matched by ordinary self-hosted runners that carry every label. Those two jobs
-are therefore served by local Docker runners, not by the `arc-runner-set`
-scale set, so they only run while such runners are up:
+matched by ordinary self-hosted runners that carry every label. Those jobs
+are therefore served by local Docker runners, not by the ARC scale sets, so they only run while such runners are up:
 
 ```bash
 RUNNER_LABELS=arc-runner-set,arc-runner-set-small \

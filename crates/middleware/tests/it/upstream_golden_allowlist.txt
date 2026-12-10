@@ -7,10 +7,6 @@
 
 # --- crdtyped: typed CRD status lacks observedGeneration (status and status.conditions[]); typed-wire also hits the JSONSchemaProps codec gap
 
-# --- vct: typed StatefulSet volumeClaimTemplates[] serialises an empty apiVersion/kind (TypeMeta has no skip-if-empty)
-typed | apps.v1.StatefulSet | #2958 | typed StatefulSet volumeClaimTemplates[] serialises an empty apiVersion/kind (TypeMeta has no skip-if-empty)
-
-
 
 # --- pdb: typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode
 typed,typed-wire | policy.v1.PodDisruptionBudget | #2958 | typed PDB status.disruptedPods: a null (zero) time is replaced by now() on decode

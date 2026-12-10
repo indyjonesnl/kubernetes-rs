@@ -206,6 +206,7 @@ pub struct Rollback<'r> {
     sub_request_name: String,
     device: DeviceWithId<'r>,
     previous_num_results: usize,
+    admin_access: bool,
 }
 
 /// `klog.KObj`.
@@ -234,6 +235,10 @@ pub struct Run<'r> {
     /// Which devices will be newly allocated for a particular attempt to find
     /// a solution, and for which of the pod's claims (by index).
     pub allocating_devices: HashMap<DeviceId, HashSet<usize>>,
+    /// Same for admin access (`allocatingAdminDevices`, :496-498). Only
+    /// requests of the same claim see these entries when checking for reuse,
+    /// so admin access never blocks ordinary allocation by another claim.
+    pub allocating_admin_devices: HashMap<DeviceId, HashSet<usize>>,
     pub result: Vec<Vec<InternalDeviceResult<'r>>>,
 }
 
@@ -254,6 +259,7 @@ impl<'r> Run<'r> {
             consumed_counters: HashMap::new(),
             request_data: HashMap::new(),
             allocating_devices: HashMap::new(),
+            allocating_admin_devices: HashMap::new(),
             result: vec![Vec::new(); claims.len()],
         }
     }
@@ -431,11 +437,14 @@ impl<'r> Run<'r> {
             .is_some_and(|s| !s.is_empty())
     }
 
-    /// `allocatingDeviceForClaim` (:1245-1247).
+    /// `allocatingDeviceForClaim` (:1260-1263): checks devices allocated with
+    /// and without admin access, to avoid using the same device twice in one
+    /// claim.
     pub fn allocating_device_for_claim(&self, id: &DeviceId, claim_index: usize) -> bool {
-        self.allocating_devices
-            .get(id)
-            .is_some_and(|s| s.contains(&claim_index))
+        let has = |m: &HashMap<DeviceId, HashSet<usize>>| {
+            m.get(id).is_some_and(|s| s.contains(&claim_index))
+        };
+        has(&self.allocating_devices) || has(&self.allocating_admin_devices)
     }
 
     /// `allocateDevice` (:994-1105): checks device availability and
@@ -454,7 +463,7 @@ impl<'r> Run<'r> {
         let request = data.request.clone();
         let parent = data.parent_request.clone();
         let admin_access = request.admin_access();
-        if admin_access && self.allocating_device_for_claim(&device.id, r.claim_index) {
+        if self.allocating_device_for_claim(&device.id, r.claim_index) {
             // Device in use in same claim.
             return Ok(None);
         }
@@ -537,9 +546,13 @@ impl<'r> Run<'r> {
         }
 
         // All constraints satisfied. Mark as in use (unless we do admin
-        // access) and record the result.
-        self.allocating_devices
-            .entry(device.id.clone())
+        // access) and record the result (:1074-1089).
+        let map = if admin_access {
+            &mut self.allocating_admin_devices
+        } else {
+            &mut self.allocating_devices
+        };
+        map.entry(device.id.clone())
             .or_default()
             .insert(r.claim_index);
 
@@ -560,6 +573,7 @@ impl<'r> Run<'r> {
             sub_request_name,
             device,
             previous_num_results,
+            admin_access,
         }))
     }
 
@@ -571,6 +585,7 @@ impl<'r> Run<'r> {
             sub_request_name,
             device,
             previous_num_results,
+            admin_access,
         } = rollback;
         for constraint in &mut self.constraints[claim_index] {
             constraint.remove(
@@ -580,7 +595,12 @@ impl<'r> Run<'r> {
                 &device.id,
             );
         }
-        if let Some(claims) = self.allocating_devices.get_mut(&device.id) {
+        let map = if admin_access {
+            &mut self.allocating_admin_devices
+        } else {
+            &mut self.allocating_devices
+        };
+        if let Some(claims) = map.get_mut(&device.id) {
             claims.remove(&claim_index);
         }
         if self.alloc.features.partitionable_devices && !device.device.consumes_counters.is_empty()
@@ -745,6 +765,77 @@ mod tests {
         assert!(run.result[0].is_empty());
         // After rollback b can be the first device.
         assert!(run.allocate_device(r, dev(1), false).unwrap().is_some());
+    }
+
+    /// Admin access is tracked apart from ordinary allocation
+    /// (allocator_stable.go:496-498, :1252-1263): it neither blocks nor is
+    /// blocked by another claim's ordinary allocation, but one claim cannot
+    /// use a device twice.
+    #[test]
+    fn admin_access_is_tracked_separately() {
+        let cl = classes();
+        let cel = CelCache::default();
+        let slices = vec![slice()];
+        let alloc = Allocator::new(all_features(), HashSet::new(), &cl, &slices, &cel);
+        let claims = vec![
+            claim(
+                json!({"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu", "adminAccess": true}}]}),
+            ),
+            claim(json!({"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]})),
+            claim(json!({"requests": [
+                {"name": "r", "exactly": {"deviceClassName": "gpu", "adminAccess": true}},
+                {"name": "s", "exactly": {"deviceClassName": "gpu"}}
+            ]})),
+        ];
+        let mut run = Run::new(&alloc, None, &claims);
+        let mut idx = Vec::new();
+        for (ci, c) in claims.iter().enumerate() {
+            run.add_constraints(ci).unwrap();
+            for (ri, request) in c.spec.devices.requests.iter().enumerate() {
+                let key = RequestIndices {
+                    claim_index: ci,
+                    request_index: ri,
+                    ..Default::default()
+                };
+                let data = run
+                    .validate_device_request(Req::exact(request), None, key)
+                    .unwrap();
+                run.request_data.insert(key, data);
+                idx.push(DeviceIndices {
+                    claim_index: ci,
+                    request_index: ri,
+                    ..Default::default()
+                });
+            }
+        }
+        let dev = DeviceWithId {
+            id: DeviceId::new("d", "p", "a"),
+            device: &slices[0].spec.devices[0],
+            slice: &slices[0],
+        };
+        // Admin access in claim 0 does not make the device "in use".
+        let admin = run.allocate_device(idx[0], dev.clone(), false).unwrap();
+        assert!(admin.is_some());
+        assert!(!run.device_in_use(&dev.id));
+        // So claim 1 can still allocate it normally.
+        let ordinary = run.allocate_device(idx[1], dev.clone(), false).unwrap();
+        assert!(ordinary.is_some());
+        assert!(run.device_in_use(&dev.id));
+        // And admin access from claim 2 is allowed next to it.
+        let admin2 = run.allocate_device(idx[2], dev.clone(), false).unwrap();
+        assert!(admin2.is_some());
+        // The same claim cannot take the device again, ordinary or admin.
+        assert!(run
+            .allocate_device(idx[3], dev.clone(), false)
+            .unwrap()
+            .is_none());
+        // Rolling back removes from the matching map only.
+        run.deallocate(admin.unwrap());
+        assert!(run.device_in_use(&dev.id));
+        assert!(!run.allocating_device_for_claim(&dev.id, 0));
+        run.deallocate(ordinary.unwrap());
+        assert!(!run.device_in_use(&dev.id));
+        assert!(run.allocating_device_for_claim(&dev.id, 2));
     }
 
     #[test]

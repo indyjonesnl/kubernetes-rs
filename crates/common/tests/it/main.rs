@@ -32,6 +32,7 @@ mod cel_urls;
 mod common_unit;
 mod crd_jsonschemaprops_roundtrip_test;
 mod decode_parity;
+mod defaults_hostpath;
 mod defaults_sa_token;
 mod defaults_token_request;
 mod fuzz_roundtrip_jsonproto_test;

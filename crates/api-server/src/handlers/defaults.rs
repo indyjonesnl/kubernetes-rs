@@ -135,6 +135,9 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
     kubernetes_rs_common::resources::pv_sources::apply_legacy_volume_source_defaults(
         &mut vol.legacy_sources,
     );
+    if let Some(h) = vol.host_path.as_mut() {
+        kubernetes_rs_common::defaults::default_host_path_volume_source(h);
+    }
     if let Some(s) = vol.secret.as_mut() {
         s.default_mode.get_or_insert(DEFAULT_MODE);
     }

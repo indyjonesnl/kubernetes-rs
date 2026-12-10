@@ -36,6 +36,9 @@ use crate::resources::pod::{Container, PodSpec};
 pub fn default_volume_source_modes(spec: &mut PodSpec) {
     const DEFAULT_MODE: i32 = 0o644;
     for vol in spec.volumes.iter_mut().flatten() {
+        if let Some(h) = vol.host_path.as_mut() {
+            default_host_path_volume_source(h);
+        }
         if let Some(s) = vol.secret.as_mut() {
             s.default_mode.get_or_insert(DEFAULT_MODE);
         }
@@ -79,6 +82,12 @@ pub fn default_projected_service_account_tokens(
 /// `expirationSeconds` is one hour when unset.
 pub fn default_token_request_spec(obj: &mut crate::resources::authentication::TokenRequestSpec) {
     obj.expiration_seconds.get_or_insert(60 * 60);
+}
+
+/// `SetDefaults_HostPathVolumeSource` (`pkg/apis/core/v1/defaults.go:408`):
+/// `type` defaults to `HostPathUnset` (the empty string) when absent.
+pub fn default_host_path_volume_source(obj: &mut crate::resources::pod::HostPathVolumeSource) {
+    obj.type_.get_or_insert_with(String::new);
 }
 
 /// Default every missing container request from the matching limit, across

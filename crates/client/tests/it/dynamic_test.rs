@@ -565,6 +565,23 @@ async fn query_escape_and_repeated_keys_follow_url_values_encode() {
     assert_eq!(one(&seen).query(), "a~=x%2Ay+z&dryRun=b&dryRun=a&k=%C3%A9");
 }
 
+/// `AbsPath` + `URL.EscapedPath` (rest/request.go:380, url.go:719): a name with
+/// `?`, `#`, a space or non-ASCII is path data, not a query or fragment; the
+/// reserved `$&+,:;=@` stay as they are.
+#[tokio::test]
+async fn path_segments_are_escaped_like_url_escaped_path() {
+    let (c, seen) = rc(obj("x").to_string(), "ns?1").await;
+    c.get("a?b#c d é+@", &[("k", "v")], &["sub?"])
+        .await
+        .unwrap();
+    let r = one(&seen);
+    assert_eq!(
+        r.path(),
+        "/apis/gtest/vtest/namespaces/ns%3F1/rtest/a%3Fb%23c%20d%20%C3%A9+@/sub%3F"
+    );
+    assert_eq!(r.query(), "k=v");
+}
+
 /// TestInvalidSegments: every call, with a bad name and/or namespace, fails
 /// before any request; the namespace is checked first.
 #[tokio::test]

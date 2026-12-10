@@ -107,6 +107,37 @@ fn validate(namespace: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// `url.URL.EscapedPath` for a `URL.Path` (url.go:719-730, `escape(path,
+/// encodePath)`; `shouldEscape` url.go:103-170): ASCII letters, digits and
+/// `-_.~` stay, so do the reserved `$&+,/:;=@` (only `?` of those is escaped),
+/// and every other byte (a space, `#`, `%`, `*`, non-ASCII, ...) is `%XX`.
+/// Without it a name containing `?` or `#` would start the query or fragment.
+fn path_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z'
+            | b'A'..=b'Z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'$'
+            | b'&'
+            | b'+'
+            | b','
+            | b'/'
+            | b':'
+            | b';'
+            | b'='
+            | b'@' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// `url.QueryEscape` (net/url/url.go `escape(s, encodeQueryComponent)`): only
 /// ASCII letters, digits and `-_.~` stay; a space is `+`; every other byte is
 /// `%XX`. (`form_urlencoded` differs: it escapes `~` and keeps `*`.)
@@ -181,7 +212,8 @@ impl ResourceClient {
         c
     }
 
-    /// `makeURLSegments`, joined into an absolute path.
+    /// `makeURLSegments`, joined into an absolute path and escaped the way
+    /// `url.URL.EscapedPath` writes the `AbsPath` of a request (`path_escape`).
     pub fn url_path(&self, name: &str, subresources: &[&str]) -> String {
         let mut segs: Vec<&str> = Vec::new();
         if self.resource.group.is_empty() {
@@ -198,7 +230,7 @@ impl ResourceClient {
             segs.push(name);
         }
         segs.extend(subresources.iter().copied());
-        format!("/{}", segs.join("/"))
+        path_escape(&format!("/{}", segs.join("/")))
     }
 
     fn name_of(obj: &Value) -> Result<String> {

@@ -10,7 +10,10 @@
 //! upstream's `RawExtension{Raw, Object}`, so the hashed bytes are the
 //! value's compact JSON (map keys sorted, as serde_json's `Map` is ordered).
 
+use std::collections::HashMap;
+
 use kubernetes_rs_common::resources::ControllerRevision;
+use kubernetes_rs_common::types::OwnerReference;
 
 /// `ControllerRevisionHashLabel`.
 pub const CONTROLLER_REVISION_HASH_LABEL: &str = "controller.kubernetes.io/hash";
@@ -49,6 +52,46 @@ pub fn hash_controller_revision(revision: &ControllerRevision, probe: Option<i32
     safe_encode_string(&fnv1_32(&bytes).to_string())
 }
 
+/// The parent object a revision belongs to (`metav1.Object` + `schema.GroupVersionKind`
+/// as consumed by `NewControllerRevision`).
+pub struct RevisionParent<'a> {
+    pub api_version: &'a str,
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub uid: &'a str,
+}
+
+/// `NewControllerRevision` (controller_history.go:66-88): copies the template
+/// labels, sets a `metav1.NewControllerRef` owner reference (controller=true,
+/// blockOwnerDeletion=true), the data and revision, then names the revision
+/// `<parent>-<hash>` and stamps the hash label. Namespace is left to the caller
+/// (upstream does not set it either).
+pub fn new_controller_revision(
+    parent: &RevisionParent<'_>,
+    template_labels: &HashMap<String, String>,
+    data: serde_json::Value,
+    revision: i64,
+    collision_count: Option<i32>,
+) -> ControllerRevision {
+    let mut cr = ControllerRevision::new("", "", revision);
+    cr.metadata.namespace = None;
+    cr.data = Some(data);
+    let mut labels = template_labels.clone();
+    cr.metadata.owner_references = Some(vec![OwnerReference {
+        api_version: parent.api_version.to_string(),
+        kind: parent.kind.to_string(),
+        name: parent.name.to_string(),
+        uid: parent.uid.to_string(),
+        block_owner_deletion: Some(true),
+        controller: Some(true),
+    }]);
+    let hash = hash_controller_revision(&cr, collision_count);
+    cr.metadata.name = controller_revision_name(parent.name, &hash);
+    labels.insert(CONTROLLER_REVISION_HASH_LABEL.to_string(), hash);
+    cr.metadata.labels = Some(labels);
+    cr
+}
+
 /// `ControllerRevisionName`: the prefix is cut to 223 bytes so
 /// `<prefix>-<hash>` fits a name.
 pub fn controller_revision_name(prefix: &str, hash: &str) -> String {
@@ -60,8 +103,9 @@ pub fn controller_revision_name(prefix: &str, hash: &str) -> String {
     format!("{prefix}-{hash}")
 }
 
-/// `SortControllerRevisions`: stable, by `revision`, then creation time, then
-/// name (`byRevision.Less`).
+/// `SortControllerRevisions`: stable, by `revision`, then creation time
+/// ascending (`Less` returns `j.CreationTimestamp.After(i.CreationTimestamp)`,
+/// :145), then name (`byRevision.Less`, :140-148).
 pub fn sort_controller_revisions(revisions: &mut [ControllerRevision]) {
     revisions.sort_by(|a, b| {
         a.revision

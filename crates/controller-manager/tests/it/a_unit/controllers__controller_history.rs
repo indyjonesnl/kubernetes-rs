@@ -82,3 +82,45 @@ fn find_equal_revisions_and_sort() {
     );
     assert!(find_equal_revisions(&revs, &rev("n", 0, json!({"v": "z"}))).is_empty());
 }
+
+// TestNewControllerRevision-style: owner ref, labels, name, hash label.
+#[test]
+fn new_controller_revision_sets_owner_labels_name_and_hash() {
+    let parent = RevisionParent {
+        api_version: "apps/v1",
+        kind: "StatefulSet",
+        name: "web",
+        uid: "u-1",
+    };
+    let mut labels = std::collections::HashMap::new();
+    labels.insert("app".to_string(), "web".to_string());
+    let cr = new_controller_revision(&parent, &labels, json!({"x": 1}), 3, None);
+    let hash = hash_controller_revision(&cr, None);
+    assert_eq!(cr.revision, 3);
+    assert_eq!(cr.metadata.name, format!("web-{hash}"));
+    let l = cr.metadata.labels.as_ref().unwrap();
+    assert_eq!(l["app"], "web");
+    assert_eq!(l[CONTROLLER_REVISION_HASH_LABEL], hash);
+    let o = &cr.metadata.owner_references.as_ref().unwrap()[0];
+    assert_eq!((o.kind.as_str(), o.uid.as_str()), ("StatefulSet", "u-1"));
+    assert_eq!(
+        (o.controller, o.block_owner_deletion),
+        (Some(true), Some(true))
+    );
+    // The collision probe changes the hash (and so the name).
+    let cr2 = new_controller_revision(&parent, &labels, json!({"x": 1}), 3, Some(1));
+    assert_ne!(cr.metadata.name, cr2.metadata.name);
+}
+
+// byRevision.Less: equal revision, older creationTimestamp sorts first.
+#[test]
+fn sort_orders_equal_revisions_by_creation_ascending_then_name() {
+    use chrono::{TimeZone, Utc};
+    let mut a = rev("b", 1, json!({}));
+    let mut b = rev("a", 1, json!({}));
+    a.metadata.creation_timestamp = Some(Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap());
+    b.metadata.creation_timestamp = Some(Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).unwrap());
+    let mut v = vec![b.clone(), a.clone()];
+    sort_controller_revisions(&mut v);
+    assert_eq!(v[0].metadata.name, "b");
+}

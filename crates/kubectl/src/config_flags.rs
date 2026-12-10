@@ -684,6 +684,14 @@ pub fn build_api_client(
     if (token.is_some() || !a.token_file.is_empty()) && !a.username.is_empty() {
         return Err("username/password or bearer token may be set, but not both".to_string());
     }
+    // clientcmd validation (validation.go:308-335, run by ClientConfig) precedes
+    // transport construction, where `rest.GetAuthProvider` (rest/plugin.go:79)
+    // fails: client-go 1.35 registers no in-tree providers (gcp/azure/oidc
+    // were removed), so any `auth-provider` ends in this error.
+    if let Some(p) = &a.auth_provider {
+        let name = p.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+        return Err(format!("no Auth Provider found for name {name:?}"));
+    }
     let mut client = kubernetes_rs_client::http::ApiClient::with_tls(
         &server,
         c.insecure_skip_tls_verify,
@@ -901,6 +909,49 @@ mod exec_defaults_tests {
             "    auth-provider:\n      name: gcp\n",
         ));
         let e = validate_exec(&c.auth_infos["u"]).unwrap_err();
+        assert!(
+            e.contains("authProvider cannot be provided in combination with an exec plugin"),
+            "{e}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod auth_provider_tests {
+    use super::*;
+
+    #[test]
+    fn auth_provider_yields_no_auth_provider_found() {
+        let a: AuthInfo = serde_yaml::from_str("auth-provider:\n  name: gcp\n").unwrap();
+        let r = ResolvedConfig {
+            cluster: Cluster::default(),
+            auth_info: a,
+            namespace: String::new(),
+            timeout: None,
+        };
+        let Err(e) = build_api_client(&r) else {
+            panic!("expected error");
+        };
+        assert_eq!(e, "no Auth Provider found for name \"gcp\"");
+    }
+
+    /// exec + auth-provider reports the validation error, not the provider one
+    /// (validation.go:308-310 runs before rest.GetAuthProvider).
+    #[test]
+    fn auth_provider_with_exec_reports_validation_error() {
+        let a: AuthInfo = serde_yaml::from_str(
+            "auth-provider:\n  name: gcp\nexec:\n  apiVersion: client.authentication.k8s.io/v1\n  command: plugin\n  interactiveMode: Never\n",
+        )
+        .unwrap();
+        let r = ResolvedConfig {
+            cluster: Cluster::default(),
+            auth_info: a,
+            namespace: String::new(),
+            timeout: None,
+        };
+        let Err(e) = build_api_client(&r) else {
+            panic!("expected error");
+        };
         assert!(
             e.contains("authProvider cannot be provided in combination with an exec plugin"),
             "{e}"

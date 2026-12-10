@@ -306,6 +306,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<KubeletAuthentication>,
 
+    /// `tlsCipherSuites` (types.go:130-133): allowed TLS 1.2 cipher suites for
+    /// the kubelet server, Go names (`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cipher_suites: Option<Vec<String>>,
+
+    /// `tlsMinVersion` (types.go:134-136): minimum TLS version, Go names
+    /// (`VersionTLS12`, `VersionTLS13`); empty means `VersionTLS12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_min_version: Option<String>,
+
     /// `authorization` (`KubeletAuthorization`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<KubeletAuthorization>,
@@ -954,6 +964,8 @@ impl Default for KubeletConfiguration {
             cpu_cfs_quota_period: None,
             authentication: None,
             authorization: None,
+            tls_cipher_suites: None,
+            tls_min_version: None,
             crash_loop_backoff: None,
             metrics_bind_port: None,
             log_level: None,

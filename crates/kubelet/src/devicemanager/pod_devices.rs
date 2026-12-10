@@ -193,9 +193,12 @@ impl PodDevices {
     /// `toCheckpointData`: entries without a cached response are skipped
     /// (upstream logs an error). Order is unspecified, as with Go map
     /// iteration. Marshalling a prost message cannot fail.
-    pub fn to_checkpoint_data(&self) -> Vec<PodDevicesEntry> {
+    ///
+    /// Upstream declares `var data []checkpoint.PodDevicesEntry` (pod_devices.go
+    /// `toCheckpointData`), so no entries yields a nil slice: `None`.
+    pub fn to_checkpoint_data(&self) -> Option<Vec<PodDevicesEntry>> {
         let devs = self.devs.read().unwrap();
-        let mut data = Vec::new();
+        let mut data: Option<Vec<PodDevicesEntry>> = None;
         for (pod_uid, containers) in devs.iter() {
             for (con_name, resources) in containers {
                 for (resource, devices) in resources {
@@ -206,7 +209,7 @@ impl PodDevices {
                         );
                         continue;
                     };
-                    data.push(PodDevicesEntry {
+                    data.get_or_insert_with(Vec::new).push(PodDevicesEntry {
                         pod_uid: pod_uid.clone(),
                         container_name: con_name.clone(),
                         resource_name: resource.clone(),
@@ -377,13 +380,22 @@ mod tests {
         assert_eq!(d["without"], set(&[]));
     }
 
+    // `var data []checkpoint.PodDevicesEntry`: nothing to checkpoint is nil.
+    #[test]
+    fn to_checkpoint_data_is_nil_when_no_entries() {
+        let pd = PodDevices::new();
+        assert_eq!(pd.to_checkpoint_data(), None);
+        pd.insert("p", "c", "missing", numa(), None);
+        assert_eq!(pd.to_checkpoint_data(), None);
+    }
+
     #[test]
     fn checkpoint_round_trip_skips_missing_and_corrupt() {
         let pd = PodDevices::new();
         pd.insert("p", "c", "r", numa(), Some(resp()));
         pd.insert("p", "c", "missing", numa(), None);
 
-        let data = pd.to_checkpoint_data();
+        let data = pd.to_checkpoint_data().unwrap();
         assert_eq!(data.len(), 1);
         assert_eq!(data[0].resource_name, "r");
 
@@ -404,6 +416,6 @@ mod tests {
             restored.container_devices("p", "c", "r"),
             Some(set(&["dev1"]))
         );
-        assert_eq!(restored.to_checkpoint_data(), data);
+        assert_eq!(restored.to_checkpoint_data(), Some(data));
     }
 }

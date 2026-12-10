@@ -167,7 +167,10 @@ fn unescape(s: &[u8], mode: Encoding) -> Result<Vec<u8>, String> {
                     && c < 0x80
                     && should_escape(c, mode)
                 {
-                    return Err(format!("invalid character {:?} in host name", c as char));
+                    return Err(format!(
+                        "invalid character {} in host name",
+                        go_quote_ascii(c)
+                    ));
                 }
                 i += 1;
             }
@@ -253,6 +256,25 @@ fn rfind(s: &[u8], c: u8) -> Option<usize> {
 
 fn find_sub(s: &[u8], pat: &[u8]) -> Option<usize> {
     s.windows(pat.len()).position(|w| w == pat)
+}
+
+/// `strconv.Quote(string(c))` for one ASCII byte (`InvalidHostError.Error`,
+/// net/url/url.go:95): double quotes, `\a\b\f\n\r\t\v`, `\"`, `\\` and `\xNN` for
+/// the other non-printable ASCII (strconv/quote.go appendEscapedRune).
+fn go_quote_ascii(c: u8) -> String {
+    match c {
+        b'"' => "\"\\\"\"".into(),
+        b'\\' => "\"\\\\\"".into(),
+        0x07 => "\"\\a\"".into(),
+        0x08 => "\"\\b\"".into(),
+        0x0c => "\"\\f\"".into(),
+        b'\n' => "\"\\n\"".into(),
+        b'\r' => "\"\\r\"".into(),
+        b'\t' => "\"\\t\"".into(),
+        0x0b => "\"\\v\"".into(),
+        0x20..=0x7e => format!("\"{}\"", c as char),
+        _ => format!("\"\\x{c:02x}\""),
+    }
 }
 
 /// `net/url.parseHost`.

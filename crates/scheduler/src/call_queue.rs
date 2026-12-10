@@ -82,6 +82,10 @@ impl std::fmt::Display for CallError {
     }
 }
 
+/// Cancellation of in-flight calls: the `ctx` upstream's `Run` creates with
+/// `context.WithCancel` and `Close` cancels (becomes `true`).
+pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
+
 /// The future returned by [`ApiCall::execute`]: it owns what it needs, so the
 /// dispatcher runs it without holding the queue's lock on the call.
 pub type ExecuteFuture =
@@ -91,7 +95,11 @@ pub type ExecuteFuture =
 pub trait ApiCall: Send + Any {
     /// `Execute(ctx, client)`: perform the call against the API server. Built
     /// under the call's lock but self-contained (`'static`).
-    fn execute(&self, client: Arc<kubernetes_rs_client::http::ApiClient>) -> ExecuteFuture;
+    fn execute(
+        &self,
+        cancel: CancelSignal,
+        client: Arc<kubernetes_rs_client::http::ApiClient>,
+    ) -> ExecuteFuture;
     /// `CallType()`.
     fn call_type(&self) -> ApiCallType;
     /// `UID()`: the object this call refers to.

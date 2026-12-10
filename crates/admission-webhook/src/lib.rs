@@ -2883,48 +2883,104 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     .map(move |b| (policy, b))
             })
             .collect();
+        // `DefinitionMatches` (generic/policy_matcher.go:62-65) runs for every
+        // policy before its bindings (policy_dispatcher.go:137): no matchConstraints
+        // is a configuration error, applied per failurePolicy
+        // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
+        let mut skipped_policies: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+        for policy in policies.iter() {
+            // `GetMatchConstraints() == nil`: absent or JSON null.
+            if policy
+                .pointer("/spec/matchConstraints")
+                .is_some_and(|v| !v.is_null())
+            {
+                continue;
+            }
+            let policy_name = policy
+                .pointer("/metadata/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            if policy
+                .pointer("/spec/failurePolicy")
+                .and_then(|f| f.as_str())
+                == Some("Ignore")
+            {
+                skipped_policies.insert(policy_name);
+                continue;
+            }
+            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
+            )));
+        }
         for (policy, binding) in policy_binding_pairs {
             let policy_name = policy
                 .get("metadata")
                 .and_then(|m| m.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
+            if skipped_policies.contains(policy_name) {
+                continue;
+            }
 
-            // Check match conditions from spec.matchConstraints
-            let match_resources = policy
-                .get("spec")
-                .and_then(|s| s.get("matchConstraints"))
-                .and_then(|m| m.get("resourceRules"));
-            if let Some(rules) = match_resources {
-                if let Some(rules_arr) = rules.as_array() {
-                    let matches = rules_arr.iter().any(|rule| {
-                        let api_groups = rule.get("apiGroups").and_then(|g| g.as_array());
-                        let resources = rule.get("resources").and_then(|r| r.as_array());
-                        let ops = rule.get("operations").and_then(|o| o.as_array());
-
-                        let group_match = api_groups.is_none_or(|groups| {
-                            groups.iter().any(|g| {
-                                let gs = g.as_str().unwrap_or("");
-                                gs == "*" || gs == gvk.group
-                            })
-                        });
-                        let resource_match = resources.is_none_or(|res| {
-                            res.iter().any(|r| {
-                                let rs = r.as_str().unwrap_or("");
-                                rs == "*" || rs == derived_resource
-                            })
-                        });
-                        let op_match = ops.is_none_or(|operations| {
-                            operations.iter().any(|o| {
-                                let os = o.as_str().unwrap_or("");
-                                os == "*" || os == op_str
-                            })
-                        });
-                        group_match && resource_match && op_match
-                    });
-                    if !matches {
-                        continue;
-                    }
+            let mut vap_equivalent: Option<equivalent::EquivalentMatch> = None;
+            // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
+            // resourceRules (apiVersions, scope, subresource, resourceNames,
+            // matchPolicy) for the policy's `matchConstraints` and the
+            // binding's `matchResources` (policy_matcher.go DefinitionMatches /
+            // BindingMatches).
+            {
+                let rule_gvr = GroupVersionResource {
+                    group: gvk.group.clone(),
+                    version: gvk.version.clone(),
+                    resource: derived_resource.clone(),
+                };
+                let rule_name = object
+                    .and_then(|o| o.pointer("/metadata/name"))
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| {
+                        old_object
+                            .and_then(|o| o.pointer("/metadata/name"))
+                            .and_then(|n| n.as_str())
+                    })
+                    .unwrap_or("");
+                let internal = |e: String| {
+                    kubernetes_rs_common::Error::Internal(format!(
+                        "unable to determine equivalent resources of {}: {e}",
+                        rule_gvr.resource
+                    ))
+                };
+                // `DefinitionMatches` returns the matched resource and kind
+                // (policy_matcher.go:67-81); `BindingMatches` only a bool.
+                let provider = self.equivalence();
+                let defn = equivalent::criteria_resources_match(
+                    provider.as_ref(),
+                    policy.pointer("/spec/matchConstraints"),
+                    operation,
+                    &rule_gvr,
+                    namespace,
+                    rule_name,
+                )
+                .await
+                .map_err(internal)?;
+                if !defn.matched()
+                    || !equivalent::criteria_resources_match(
+                        provider.as_ref(),
+                        binding.pointer("/spec/matchResources"),
+                        operation,
+                        &rule_gvr,
+                        namespace,
+                        rule_name,
+                    )
+                    .await
+                    .map_err(internal)?
+                    .matched()
+                {
+                    continue;
+                }
+                if let equivalent::RuleMatch::Equivalent(eq) = defn {
+                    vap_equivalent = Some(eq);
                 }
             }
 
@@ -2946,6 +3002,59 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             {
                 continue;
             }
+
+            // `admission.NewVersionedAttributes(a, matchKind, o)`
+            // (validating/dispatcher.go:166-173): CEL sees the object converted
+            // to the matched kind; a conversion failure is a configuration
+            // error (`addConfigError`: Ignore skips, Fail denies).
+            let (eff_gvk, eff_object, eff_old_object, eff_resource);
+            let (gvk, object, old_object, derived_resource) = match &vap_equivalent {
+                None => (gvk, object, old_object, derived_resource.clone()),
+                Some(eq) => {
+                    let converted = async {
+                        let Some(p) = self.equivalence() else {
+                            return Err("no equivalence provider".to_string());
+                        };
+                        let mut out = Vec::new();
+                        for o in [object, old_object] {
+                            out.push(match o {
+                                None => None,
+                                Some(v) => Some(p.convert(v.clone(), &eq.gvk).await?),
+                            });
+                        }
+                        let old = out.pop().flatten();
+                        let new = out.pop().flatten();
+                        Ok((new, old))
+                    }
+                    .await;
+                    match converted {
+                        Ok((n, o)) => {
+                            eff_gvk = eq.gvk.clone();
+                            eff_object = n;
+                            eff_old_object = o;
+                            eff_resource = eq.gvr.resource.clone();
+                            (
+                                &eff_gvk,
+                                eff_object.as_ref(),
+                                eff_old_object.as_ref(),
+                                eff_resource.clone(),
+                            )
+                        }
+                        Err(e) => {
+                            if policy
+                                .pointer("/spec/failurePolicy")
+                                .and_then(|f| f.as_str())
+                                == Some("Ignore")
+                            {
+                                continue;
+                            }
+                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: failed to convert object version: {e}"
+                            )));
+                        }
+                    }
+                }
+            };
 
             // Check matchConditions from the policy spec.
             // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
@@ -4368,7 +4477,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4460,7 +4569,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4515,7 +4624,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["pods"],
                         "operations": ["CREATE"],
                     }]
@@ -4612,7 +4721,7 @@ mod tests {
                         "paramKind": param_kind,
                         "failurePolicy": failure_policy,
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),
@@ -4734,7 +4843,7 @@ mod tests {
                 "failurePolicy": "Ignore",
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4803,7 +4912,7 @@ mod tests {
         let manager = AdmissionWebhookManager::new(storage.clone());
         let mut spec = json!({
             "matchConstraints": {"resourceRules": [{
-                "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"],
+                "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"],
             }]},
             "matchConditions": [{"name": "boom", "expression": "object.nonexistent.field > 0"}],
             "validations": [{"expression": "false", "message": "denied"}]
@@ -4851,6 +4960,57 @@ mod tests {
                 Some("default"),
             )
             .await
+    }
+
+    /// `DefinitionMatches` (policy_matcher.go:62-65): no matchConstraints is a
+    /// configuration error; Fail denies, Ignore skips.
+    #[tokio::test]
+    async fn test_vap_missing_match_constraints_is_a_config_error() {
+        for (fp, denied, null) in [
+            (None, true, false),
+            (Some("Fail"), true, false),
+            (Some("Ignore"), false, false),
+            // `GetMatchConstraints()` is nil for an explicit JSON null too.
+            (Some("Fail"), true, true),
+            (Some("Ignore"), false, true),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            let manager = AdmissionWebhookManager::new(storage.clone());
+            let mut spec = json!({"validations": [{"expression": "true"}]});
+            if null {
+                spec["matchConstraints"] = Value::Null;
+            }
+            if let Some(f) = fp {
+                spec["failurePolicy"] = json!(f);
+            }
+            storage
+                .create::<Value>(
+                    "/registry/validatingadmissionpolicies/nc",
+                    &json!({"metadata": {"name": "nc"}, "spec": spec}),
+                )
+                .await
+                .unwrap();
+            let gvk = GroupVersionKind {
+                group: "".into(),
+                version: "v1".into(),
+                kind: "ConfigMap".into(),
+            };
+            let cm = json!({"metadata": {"name": "t"}});
+            let r = manager
+                .run_validating_admission_policies_ext(
+                    &Operation::Create,
+                    &gvk,
+                    Some(&cm),
+                    None,
+                    Some("configmaps"),
+                    Some("default"),
+                )
+                .await;
+            assert_eq!(r.is_err(), denied, "failurePolicy {fp:?}: {r:?}");
+            if denied {
+                assert!(r.unwrap_err().to_string().contains("no match constraints"));
+            }
+        }
     }
 
     #[tokio::test]
@@ -6080,7 +6240,7 @@ mod tests {
                     "spec": {
                         "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),

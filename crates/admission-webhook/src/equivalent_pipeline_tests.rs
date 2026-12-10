@@ -567,3 +567,67 @@ async fn namespace_error_wins_over_object_error_and_a_non_match_skips() {
     assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
     assert_eq!(n, 0);
 }
+
+async fn run_vap(fake: Arc<Fake>, failure_policy: &str) -> kubernetes_rs_common::Result<()> {
+    let storage = Arc::new(MemoryStorage::new());
+    storage
+        .create::<Value>(
+            "/registry/validatingadmissionpolicies/p",
+            &json!({"metadata": {"name": "p"}, "spec": {
+                "failurePolicy": failure_policy,
+                "matchConstraints": {
+                    "matchPolicy": "Equivalent",
+                    "resourceRules": [{
+                        "apiGroups": ["example.com"], "apiVersions": ["v2"],
+                        "resources": ["widgets"], "operations": ["CREATE"],
+                    }],
+                },
+                "validations": [{
+                    "expression": "object.apiVersion == 'example.com/v2'",
+                    "message": "not converted",
+                }],
+            }}),
+        )
+        .await
+        .unwrap();
+    storage
+        .create::<Value>(
+            "/registry/validatingadmissionpolicybindings/p-b",
+            &json!({"metadata": {"name": "p-b"}, "spec": {
+                "policyName": "p", "validationActions": ["Deny"],
+            }}),
+        )
+        .await
+        .unwrap();
+    AdmissionWebhookManager::new(storage)
+        .with_equivalence_provider(fake)
+        .run_validating_admission_policies_ext(
+            &Operation::Create,
+            &gvk_v1(),
+            Some(&widget("v1")),
+            None,
+            Some("widgets"),
+            Some("default"),
+        )
+        .await
+}
+
+/// `DefinitionMatches` returns the equivalent kind and the dispatcher builds
+/// `NewVersionedAttributes(a, matchKind, o)` (validating/dispatcher.go:166-173):
+/// CEL sees the object converted to the matched version.
+#[tokio::test]
+async fn vap_evaluates_the_object_converted_to_the_equivalent_version() {
+    run_vap(Fake::new(false, false), "Fail").await.unwrap();
+}
+
+/// A conversion failure is a configuration error (`addConfigError`):
+/// Fail denies, Ignore skips.
+#[tokio::test]
+async fn vap_conversion_failure_follows_failure_policy() {
+    let e = run_vap(Fake::new(false, true), "Fail").await.unwrap_err();
+    assert!(
+        e.to_string().contains("failed to convert object version"),
+        "{e}"
+    );
+    run_vap(Fake::new(false, true), "Ignore").await.unwrap();
+}

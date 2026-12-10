@@ -90,4 +90,78 @@ mod tests {
             "kustomization field \"namePrefix\" is not supported"
         );
     }
+
+    fn kz(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        for (n, c) in files {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        }
+        (d, root)
+    }
+
+    #[test]
+    fn native_build_enforces_root_only_load_restriction() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- ../outside.yaml\n"),
+            ("outside.yaml", cm),
+        ]);
+        let e = build(&root).unwrap_err().to_string();
+        assert!(e.contains("security; file"), "{e}");
+        assert!(e.contains("is not in or below"), "{e}");
+        // symlink escaping the root
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- link.yaml\n"),
+            ("outside.yaml", cm),
+        ]);
+        std::os::unix::fs::symlink(_d.path().join("outside.yaml"), root.join("link.yaml")).unwrap();
+        let e = build(&root).unwrap_err().to_string();
+        assert!(e.contains("is not in or below"), "{e}");
+        // a nested base outside the root is allowed, with its own root
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- ../base\n"),
+            ("base/kustomization.yaml", "resources:\n- cm.yaml\n"),
+            ("base/cm.yaml", cm),
+        ]);
+        assert_eq!(build(&root).unwrap().len(), 1);
+        // but the nested root restricts its own files
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- ../base\n"),
+            ("base/kustomization.yaml", "resources:\n- ../outside.yaml\n"),
+            ("outside.yaml", cm),
+        ]);
+        assert!(build(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("is not in or below"));
+    }
+
+    #[test]
+    fn native_build_rejects_malformed_kustomization() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        for body in [
+            "- a.yaml\n- b.yaml\n",
+            "just a string\n",
+            "resources: a.yaml\n",
+            "resources:\n- 1\n",
+            "resources:\n- a: b\n",
+        ] {
+            let (_d, root) = kz(&[("root/kustomization.yaml", body)]);
+            let e = build(&root).unwrap_err().to_string();
+            assert!(e.starts_with("invalid Kustomization"), "{body}: {e}");
+        }
+    }
+
+    #[test]
+    fn native_build_detects_cycles() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let (_d, root) = kz(&[("root/kustomization.yaml", "resources:\n- .\n")]);
+        let e = build(&root).unwrap_err().to_string();
+        assert!(e.contains("cycle detected"), "{e}");
+    }
 }

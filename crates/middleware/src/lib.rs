@@ -2264,7 +2264,11 @@ fn convert_to_table(value: serde_json::Value) -> serde_json::Value {
         .map(|obj| {
             let cells = table::printer_row_cells(kind_hint, obj)
                 .unwrap_or_else(|| generic_table_cells(obj));
-            serde_json::json!({ "cells": cells, "object": obj })
+            let mut row = serde_json::json!({ "cells": cells, "object": obj });
+            if let Some(conditions) = table::printer_row_conditions(kind_hint, obj) {
+                row["conditions"] = serde_json::Value::Array(conditions);
+            }
+            row
         })
         .collect();
 

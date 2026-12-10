@@ -159,3 +159,27 @@ fn ip_comes_from_pod_ips_only() {
     ));
     assert_eq!(c[5], "<none>");
 }
+
+#[test]
+fn terminal_pods_carry_a_completed_row_condition() {
+    use kubernetes_rs_middleware::table::kinded_table;
+    let mk = |phase: &str| json!({"metadata": {"name": "p"}, "spec": {"containers": [{"name": "c"}]}, "status": {"phase": phase}});
+    let t = kinded_table(
+        "Pod",
+        vec![mk("Succeeded"), mk("Failed"), mk("Running")],
+        None,
+    );
+    let c = |i: usize| t.rows[i].conditions.clone();
+    assert_eq!(
+        c(0).unwrap()[0],
+        json!({"type": "Completed", "status": "True", "reason": "Succeeded", "message": "The pod has completed successfully."})
+    );
+    assert_eq!(c(1).unwrap()[0]["reason"], "Failed");
+    assert_eq!(c(1).unwrap()[0]["message"], "The pod failed.");
+    assert!(c(2).is_none());
+    // `conditions` is omitted from the wire form when unset.
+    assert!(serde_json::to_value(&t.rows[2])
+        .unwrap()
+        .get("conditions")
+        .is_none());
+}

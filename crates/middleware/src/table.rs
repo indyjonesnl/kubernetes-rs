@@ -73,6 +73,11 @@ pub struct TableRow {
     /// Object contains the full resource (optional)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<serde_json::Value>,
+
+    /// Row conditions (`metav1.TableRowCondition`), e.g. `Completed` for a
+    /// Pod that reached a terminal phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<serde_json::Value>>,
 }
 
 impl Table {
@@ -116,7 +121,11 @@ impl Table {
         cells: Vec<serde_json::Value>,
         object: Option<serde_json::Value>,
     ) -> Self {
-        self.rows.push(TableRow { cells, object });
+        self.rows.push(TableRow {
+            cells,
+            object,
+            conditions: None,
+        });
         self
     }
 
@@ -195,7 +204,11 @@ pub fn kinded_table(
                 .unwrap_or(serde_json::Value::Null);
             vec![serde_json::Value::String(name), created]
         });
+        let conditions = printer_row_conditions(kind, &obj);
         table = table.add_row(cells, Some(obj));
+        if let Some(row) = table.rows.last_mut() {
+            row.conditions = conditions;
+        }
     }
 
     table.with_metadata(resource_version, None, None)
@@ -640,6 +653,19 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
         other => return crate::printers_core::cells(other, obj, &name, &age),
     };
     Some(cells)
+}
+
+/// `TableRow.Conditions` for one object of `kind`; `None` when upstream sets
+/// none. Only Pods carry them (`podSuccessConditions` / `podFailedConditions`,
+/// printers.go:881-884).
+pub fn printer_row_conditions(
+    kind: &str,
+    obj: &serde_json::Value,
+) -> Option<Vec<serde_json::Value>> {
+    match normalize_kind(kind) {
+        "Pod" => crate::printers_pod::row_conditions(obj),
+        _ => None,
+    }
 }
 
 /// Whether the request negotiates a `Table`: the first acceptable Accept

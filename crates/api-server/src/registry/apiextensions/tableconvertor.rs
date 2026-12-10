@@ -186,6 +186,7 @@ impl TableConvertor {
         TableRow {
             cells,
             object: Some(item),
+            conditions: None,
         }
     }
 }

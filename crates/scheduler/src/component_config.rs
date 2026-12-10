@@ -121,7 +121,8 @@ impl KubeSchedulerConfiguration {
         if self.profiles.len() == 1 {
             if let serde_yaml::Value::Mapping(m) = &mut self.profiles[0] {
                 let key = serde_yaml::Value::String("schedulerName".into());
-                if !m.contains_key(&key) {
+                // SchedulerName is a *string: null decodes to nil.
+                if m.get(&key).is_none_or(|v| v.is_null()) {
                     m.insert(key, DEFAULT_SCHEDULER_NAME.into());
                 }
             }
@@ -295,10 +296,24 @@ fn default_args(name: &str, args: serde_yaml::Value) -> Result<Option<serde_yaml
             .map_err(|e| e.to_string())
     }
     // TypeMeta of the args object (set by a prior encode); not an args field.
-    let mut args = args;
+    // A JSON null decodes into the args struct as a no-op in Go.
+    let mut args = match args {
+        serde_yaml::Value::Null => serde_yaml::Value::Mapping(Default::default()),
+        a => a,
+    };
     if let serde_yaml::Value::Mapping(m) = &mut args {
-        m.remove("apiVersion");
-        m.remove("kind");
+        // Explicit TypeMeta must match the expected GVK (the nested decoder
+        // defaults to it); an absent one is accepted.
+        if let Some(av) = m.remove("apiVersion") {
+            if av.as_str() != Some(API_VERSION) {
+                return Err(format!("unexpected apiVersion {av:?}, want {API_VERSION}"));
+            }
+        }
+        if let Some(k) = m.remove("kind") {
+            if k.as_str() != Some(format!("{name}Args").as_str()) {
+                return Err(format!("unexpected kind {k:?}, want {name}Args"));
+            }
+        }
     }
     let Some(mut v) = (match name {
         "DefaultPreemption" => go::<DefaultPreemptionArgs>(args, |a| a.set_defaults()),
@@ -423,6 +438,35 @@ mod tests {
             "profiles:\n- pluginConfig: nope\n",
             "profiles:\n- pluginConfig:\n  - name: NodeResourcesFit\n    args: 5\n",
             "profiles:\n- pluginConfig:\n  - args: {}\n",
+        ] {
+            assert!(KubeSchedulerConfiguration::from_yaml(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn null_args_and_null_scheduler_name_get_defaults() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- schedulerName: null\n  pluginConfig:\n  - name: NodeResourcesFit\n    args: null\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.profiles[0]["schedulerName"],
+            serde_yaml::Value::from(DEFAULT_SCHEDULER_NAME)
+        );
+        assert!(cfg.to_yaml().unwrap().contains("scoringStrategy:"));
+        let empty =
+            KubeSchedulerConfiguration::from_yaml("profiles:\n- schedulerName: ''\n").unwrap();
+        assert_eq!(
+            empty.profiles[0]["schedulerName"],
+            serde_yaml::Value::from("")
+        );
+    }
+
+    #[test]
+    fn mismatched_args_type_meta_is_rejected() {
+        for bad in [
+            "profiles:\n- pluginConfig:\n  - name: NodeResourcesFit\n    args:\n      kind: VolumeBindingArgs\n",
+            "profiles:\n- pluginConfig:\n  - name: NodeResourcesFit\n    args:\n      apiVersion: v2\n",
         ] {
             assert!(KubeSchedulerConfiguration::from_yaml(bad).is_err(), "{bad}");
         }

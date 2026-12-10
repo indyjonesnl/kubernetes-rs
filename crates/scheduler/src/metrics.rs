@@ -175,6 +175,14 @@ pub struct SchedulerMetrics {
     pub async_api_call_duration: HistogramVec,
     pub async_api_pending_calls: GaugeVec,
     pub resource_claim_creates_total: CounterVec,
+    /// `volumebinding/metrics.VolumeSchedulingStageFailed`
+    /// (`scheduler_volume_scheduling_stage_error_total{operation}`).
+    pub volume_scheduling_stage_failed: CounterVec,
+    /// `volumebinding/metrics.VolumeBindingRequestSchedulerBinderCache`
+    /// (`scheduler_volume_binder_cache_requests_total{operation}`). Registered by
+    /// upstream `RegisterVolumeSchedulingMetrics` (metrics.go:50-53) but never
+    /// incremented upstream, so it has no record site here either.
+    pub volume_binder_cache_requests: CounterVec,
 }
 
 impl Default for SchedulerMetrics {
@@ -392,6 +400,16 @@ impl SchedulerMetrics {
                 "Number of API calls currently pending in the async queue.",
                 &["call_type"],
             ),
+            volume_binder_cache_requests: counter_vec(
+                "volume_binder_cache_requests_total",
+                "Total number for request volume binding cache",
+                &["operation"],
+            ),
+            volume_scheduling_stage_failed: counter_vec(
+                "volume_scheduling_stage_error_total",
+                "Volume scheduling stage error count",
+                &["operation"],
+            ),
             resource_claim_creates_total: counter_vec(
                 "resourceclaim_creates_total",
                 "Number of ResourceClaims creation requests within scheduler",
@@ -435,6 +453,8 @@ impl SchedulerMetrics {
             batch_cache_flushed,
             get_node_hint_duration,
             store_schedule_results_duration,
+            volume_scheduling_stage_failed,
+            volume_binder_cache_requests,
         );
         if gates.scheduler_queueing_hints {
             reg!(queueing_hint_execution_duration, in_flight_events);

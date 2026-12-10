@@ -26,10 +26,15 @@ async fn spawn(leaf_names: &[&str]) -> (u16, Vec<u8>, Arc<Mutex<Seen>>) {
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let leaf_key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(leaf_names.iter().map(|s| s.to_string()).collect::<Vec<_>>())
-        .unwrap()
-        .signed_by(&leaf_key, &ca, &ca_key)
-        .unwrap();
+    let mut leaf_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    leaf_params.subject_alt_names = leaf_names
+        .iter()
+        .map(|n| match n.parse::<std::net::IpAddr>() {
+            Ok(ip) => rcgen::SanType::IpAddress(ip),
+            Err(_) => rcgen::SanType::DnsName(n.to_string().try_into().unwrap()),
+        })
+        .collect();
+    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
     let mut cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
@@ -147,6 +152,42 @@ async fn configured_host_is_resolved_per_dial_with_all_addresses() {
         s.request.contains(&format!("host: localhost:{port}")),
         "{}",
         s.request
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ip_literal_override_verifies_against_ip_and_dials_configured_server() {
+    // Certificate valid only for 192.0.2.10 (the override); the server is at
+    // 127.0.0.1, which the connection must still reach.
+    let (port, ca, seen) = spawn(&["192.0.2.10"]).await;
+    let c = client(port, ca, Some("192.0.2.10"));
+    let v: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(v, serde_json::json!({}));
+    let s = seen.lock().unwrap();
+    assert_eq!(s.sni, None, "no SNI for an IP");
+    assert!(
+        s.request.contains(&format!("host: 127.0.0.1:{port}")),
+        "{}",
+        s.request
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ip_literal_override_rejects_certificate_for_the_original_host() {
+    let (port, ca, _) = spawn(&["127.0.0.1"]).await;
+    let c = client(port, ca, Some("192.0.2.10"));
+    let r: Result<serde_json::Value, _> = c.get("/version").await;
+    assert!(r.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mixed_case_override_name_still_maps_to_the_configured_host() {
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let c = client(port, ca, Some("KUBE.Example.Test"));
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().sni.as_deref(),
+        Some("kube.example.test")
     );
 }
 

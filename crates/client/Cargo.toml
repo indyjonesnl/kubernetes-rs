@@ -20,6 +20,7 @@ tracing = "0.1"
 # exec credential plugin: tls.X509KeyPair + x509.ParseCertificate equivalents (exec.go:508-525)
 rustls = { workspace = true }
 rustls-pemfile = "2.1"
+webpki-roots = "0.26"
 x509-parser.workspace = true
 # rustls only — this crate must never pull in openssl.
 reqwest = { version = "0.12", default-features = false, features = [

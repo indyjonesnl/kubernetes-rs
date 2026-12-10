@@ -243,12 +243,13 @@ fn set_defaults_profile(prof: &mut serde_yaml::Value) -> Result<(), String> {
             return Err(format!("pluginConfig[{i}]: name is required"));
         };
         existing.insert(name.clone());
-        if let Some(args) = pc.get("args").cloned() {
-            if let Some(d) =
-                default_args(&name, args).map_err(|e| format!("pluginConfig[{i}].args: {e}"))?
-            {
-                pc["args"] = d;
-            }
+        // An absent args decodes like null: a no-op into the registered args
+        // struct, which is then defaulted (decodeNestedObjects + scheme.Default).
+        let args = pc.get("args").cloned().unwrap_or(Value::Null);
+        if let Some(d) =
+            default_args(&name, args).map_err(|e| format!("pluginConfig[{i}].args: {e}"))?
+        {
+            pc["args"] = d;
         }
     }
     // Append default configs for plugins that didn't have one explicitly set,
@@ -502,6 +503,22 @@ mod tests {
         ] {
             assert!(KubeSchedulerConfiguration::from_yaml(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn plugin_config_without_args_is_defaulted() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- pluginConfig:\n  - name: NodeResourcesFit\n",
+        )
+        .unwrap();
+        let fit = cfg.profiles[0]["pluginConfig"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"].as_str() == Some("NodeResourcesFit"))
+            .unwrap();
+        assert!(fit["args"]["scoringStrategy"].is_mapping());
+        assert_eq!(fit["args"]["kind"].as_str(), Some("NodeResourcesFitArgs"));
     }
 
     #[test]

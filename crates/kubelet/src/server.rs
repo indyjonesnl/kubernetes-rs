@@ -174,12 +174,125 @@ fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
     (values, err)
 }
 
-/// `parsePostForm` (`net/http/request.go:1263-1297`) compares the media type
-/// returned by `mime.ParseMediaType` (lower-cased, parameters such as
-/// `charset` stripped) for equality with `application/x-www-form-urlencoded`.
-fn is_form_urlencoded(content_type: &str) -> bool {
-    let media_type = content_type.split(';').next().unwrap_or("").trim();
-    media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+/// `mime.ParseMediaType` (`mime/mediatype.go`) as `parsePostForm`
+/// (`net/http/request.go:1263-1297`) uses it: returns the lower-cased,
+/// trimmed media type and the first error. Go's error paths are kept (an
+/// invalid media type, an invalid or duplicate parameter, all of which make
+/// `ParseForm` fail), the RFC 2231 value stitching is not needed because only
+/// the media type is consumed.
+fn parse_media_type(v: &str) -> (String, Option<String>) {
+    fn is_tspecial(c: char) -> bool {
+        "()<>@,;:\\\"/[]?=".contains(c)
+    }
+    fn is_token_char(c: char) -> bool {
+        c > ' ' && c < '\u{7f}' && !is_tspecial(c)
+    }
+    fn consume_token(v: &str) -> (&str, &str) {
+        let end = v.find(|c| !is_token_char(c)).unwrap_or(v.len());
+        v.split_at(end)
+    }
+    fn ltrim(v: &str) -> &str {
+        v.trim_start_matches(char::is_whitespace)
+    }
+    // `consumeValue`: a token or a quoted-string.
+    fn consume_value(v: &str) -> (String, &str) {
+        if v.is_empty() {
+            return (String::new(), v);
+        }
+        if !v.starts_with('"') {
+            let (t, r) = consume_token(v);
+            return (t.to_string(), r);
+        }
+        let b = v.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 1;
+        while i < b.len() {
+            let r = b[i];
+            if r == b'"' {
+                return (String::from_utf8_lossy(&out).into_owned(), &v[i + 1..]);
+            }
+            if r == b'\\' && i + 1 < b.len() && is_tspecial(b[i + 1] as char) {
+                out.push(b[i + 1]);
+                i += 2;
+                continue;
+            }
+            if r == b'\r' || r == b'\n' {
+                return (String::new(), v);
+            }
+            out.push(r);
+            i += 1;
+        }
+        (String::new(), v)
+    }
+    // `consumeMediaParam`.
+    fn consume_param(v: &str) -> (String, String, &str) {
+        let rest = ltrim(v);
+        let Some(rest) = rest.strip_prefix(';') else {
+            return (String::new(), String::new(), v);
+        };
+        let (param, rest) = consume_token(ltrim(rest));
+        if param.is_empty() {
+            return (String::new(), String::new(), v);
+        }
+        let Some(rest) = ltrim(rest).strip_prefix('=') else {
+            return (String::new(), String::new(), v);
+        };
+        let rest = ltrim(rest);
+        let (value, rest2) = consume_value(rest);
+        if value.is_empty() && rest2 == rest {
+            return (String::new(), String::new(), v);
+        }
+        (param.to_ascii_lowercase(), value, rest2)
+    }
+
+    let base = v.split(';').next().unwrap_or("");
+    let media_type = base.to_lowercase().trim().to_string();
+
+    // `checkMediaTypeDisposition`.
+    let (typ, rest) = consume_token(&media_type);
+    let check = if typ.is_empty() {
+        Some("mime: no media type")
+    } else if rest.is_empty() {
+        None
+    } else if !rest.starts_with('/') {
+        Some("mime: expected slash after first token")
+    } else {
+        let (sub, rest) = consume_token(&rest[1..]);
+        if sub.is_empty() {
+            Some("mime: expected token after slash")
+        } else if !rest.is_empty() {
+            Some("mime: unexpected content after media subtype")
+        } else {
+            None
+        }
+    };
+    if let Some(e) = check {
+        return (String::new(), Some(e.to_string()));
+    }
+
+    let mut params = std::collections::HashMap::new();
+    let mut v = &v[base.len()..];
+    while !v.is_empty() {
+        v = ltrim(v);
+        if v.is_empty() {
+            break;
+        }
+        let (key, value, rest) = consume_param(v);
+        if key.is_empty() {
+            if rest.trim() == ";" {
+                break;
+            }
+            return (media_type, Some("mime: invalid media parameter".into()));
+        }
+        // Parameters with a '*' live in a per-base map upstream; the key
+        // already identifies that map, so one map has the same duplicate check.
+        if params.get(&key).is_some_and(|old| *old != value) {
+            return (String::new(), Some("mime: duplicate parameter name".into()));
+        }
+        params.insert(key, value);
+        v = rest;
+    }
+    (media_type, None)
 }
 
 /// The `only_cpu_and_memory` check of `(*handler).handleSummary`
@@ -202,23 +315,30 @@ pub fn only_cpu_and_memory(form: &[(String, String)]) -> bool {
 /// `summary.go:129-159`), otherwise `Get`.
 async fn handle_stats_summary(State(state): State<ServerState>, req: Request) -> impl IntoResponse {
     let is_post = req.method() == Method::POST;
-    let is_form_body = req
+    // `parsePostForm`: an empty Content-Type is `application/octet-stream`;
+    // a `mime.ParseMediaType` error is kept as the ParseForm error.
+    let ct = req
         .headers()
         .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(is_form_urlencoded)
-        .unwrap_or(false);
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .unwrap_or_default();
+    let (media_type, media_err) = parse_media_type(if ct.is_empty() {
+        "application/octet-stream"
+    } else {
+        &ct
+    });
+    let is_form_body = media_type == "application/x-www-form-urlencoded";
     let query = req.uri().query().unwrap_or("").to_string();
     let mut form = Vec::new();
-    let mut parse_err = None;
+    let mut parse_err = if is_post { media_err } else { None };
     if is_post && is_form_body {
         match axum::body::to_bytes(req.into_body(), 10 << 20).await {
             Ok(b) => {
                 let (v, e) = parse_form_values(&String::from_utf8_lossy(&b));
                 form = v;
-                parse_err = e;
+                parse_err = parse_err.or(e);
             }
-            Err(e) => parse_err = Some(e.to_string()),
+            Err(e) => parse_err = parse_err.or(Some(e.to_string())),
         }
     }
     let (qv, qe) = parse_form_values(&query);
@@ -1012,4 +1132,30 @@ pub fn build_server_router(
         flagz_installed(),
     );
     install_statusz(app, registered)
+}
+
+#[cfg(test)]
+mod media_type_tests {
+    use super::parse_media_type;
+
+    #[test]
+    fn matches_go_parse_media_type() {
+        let ok = |v: &str| parse_media_type(v);
+        assert_eq!(
+            ok("Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
+            ("application/x-www-form-urlencoded".into(), None)
+        );
+        assert_eq!(ok("text/plain; a=b;").1, None); // trailing semicolon
+        assert_eq!(ok("text/plain; a=\"b c\"").1, None);
+        assert!(ok("application/x-www-form-urlencoded; charset").1.is_some());
+        assert!(ok("text/plain; a=b; a=c").1.is_some());
+        assert!(ok("text/plain; a=b; a=b").1.is_none());
+        assert!(ok("text").1.is_none());
+        assert!(ok("text/").1.is_some());
+        assert!(ok("/x").1.is_some());
+        assert_ne!(
+            ok("application/x-www-form-urlencoded-evil").0,
+            "application/x-www-form-urlencoded"
+        );
+    }
 }

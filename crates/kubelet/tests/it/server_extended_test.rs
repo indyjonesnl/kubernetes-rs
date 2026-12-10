@@ -387,6 +387,21 @@ async fn stats_summary_accepts_post_and_only_cpu_and_memory() {
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(v["pods"][0].get("volume").is_none());
 
+    // A malformed parameter fails `mime.ParseMediaType`, so ParseForm fails.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/stats/summary")
+                .header("content-type", "application/x-www-form-urlencoded; charset")
+                .body(Body::from("only_cpu_and_memory=true"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
     // A different media type is not a form body: the parameter is ignored,
     // so volume stats are not suppressed and no parse error is raised.
     let resp = app

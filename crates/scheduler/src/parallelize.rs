@@ -129,9 +129,20 @@ impl Parallelizer {
             std::sync::Mutex::new(None);
         let worker = || {
             if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                // `logPanic` (runtime.go:119-144): the panic and a stack trace
+                // capped at 64 KiB (`const size = 64 << 10`). Rust has already
+                // unwound to this frame, so the trace is the worker's; the
+                // panic site itself is reported by the process panic hook.
+                let mut stacktrace = std::backtrace::Backtrace::force_capture().to_string();
+                let mut end = stacktrace.len().min(64 << 10);
+                while !stacktrace.is_char_boundary(end) {
+                    end -= 1;
+                }
+                stacktrace.truncate(end);
                 tracing::error!(
                     operation,
                     panic = %panic_message(panic.as_ref()),
+                    %stacktrace,
                     "Observed a panic"
                 );
                 first_panic

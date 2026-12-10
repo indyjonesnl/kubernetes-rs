@@ -41,6 +41,10 @@ pub struct Device<'a> {
 pub struct CompilationResult {
     program: Program,
     literals: HashSet<String>,
+    /// The expression mentions `capacity`, so it needs the `quantity()`
+    /// library, which is not ported (see module docs). Only then does a
+    /// device that advertises capacity make evaluation an error.
+    uses_capacity: bool,
 }
 
 /// `parseQualifiedName` (compile.go:383-390): split into domain and id,
@@ -157,6 +161,7 @@ impl CompilationResult {
         Ok(Self {
             program,
             literals: string_literals(expression),
+            uses_capacity: expression.contains("capacity"),
         })
     }
 
@@ -164,7 +169,7 @@ impl CompilationResult {
     /// invalid for this device: the caller aborts instead of trying other
     /// nodes (allocator.go `Allocate` doc).
     pub fn device_matches(&self, input: &Device<'_>) -> Result<bool, String> {
-        if input.has_capacity {
+        if input.has_capacity && self.uses_capacity {
             return Err(
                 "device capacity needs the quantity() CEL library, which is not ported yet".into(),
             );
@@ -222,6 +227,23 @@ mod tests {
             allow_multiple_allocations: None,
             has_capacity: false,
         })
+    }
+
+    #[test]
+    fn capacity_only_errors_when_the_selector_references_it() {
+        let attributes = BTreeMap::new();
+        let dev = Device {
+            driver: "dra.example.com",
+            attributes: &attributes,
+            allow_multiple_allocations: None,
+            has_capacity: true,
+        };
+        let driver_only = CompilationResult::compile("device.driver == 'dra.example.com'").unwrap();
+        assert_eq!(driver_only.device_matches(&dev), Ok(true));
+        let uses_cap =
+            CompilationResult::compile("device.capacity['x'].memory.isGreaterThan(quantity('1'))")
+                .unwrap();
+        assert!(uses_cap.device_matches(&dev).is_err());
     }
 
     #[test]

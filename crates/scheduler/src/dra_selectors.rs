@@ -182,6 +182,7 @@ pub fn is_selectable(
             device.all_nodes.unwrap_or(false),
             device.node_selector.as_ref(),
         )
+        .map_err(|e| format!("failed to perform node selection for device {device_id}: {e}"))?
     {
         cache.insert(key, false);
         return Ok(false);
@@ -314,5 +315,56 @@ mod tests {
         let mut c = DeviceMatchesRequest::new();
         assert!(is_selectable(f, Some(&node), &cel, &mut c, &r, &s, 0).unwrap());
         assert!(!is_selectable(f, Some(&node), &cel, &mut c, &r, &s, 1).unwrap());
+    }
+
+    #[test]
+    fn capacity_device_with_driver_only_selector_matches() {
+        let cache = CelCache::default();
+        let s = slice(
+            json!([{"name": "a", "capacity": {"memory": {"value": "1Gi"}}}]),
+            json!({}),
+        );
+        let id = DeviceId::new("d", "p", "a");
+        let ok = sels(&["device.driver == 'd'"]);
+        assert!(selectors_match(
+            &cache,
+            SelectorOwner::Claim("ns/c"),
+            &s.spec.devices[0],
+            &id,
+            &ok
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn invalid_per_device_node_selector_is_an_error() {
+        let cel = CelCache::default();
+        let s = slice(
+            json!([{"name": "a", "nodeSelector": {"nodeSelectorTerms": [
+                {"matchExpressions": [{"key": "k", "operator": "Bogus"}]}]}}]),
+            json!({"perDeviceNodeSelection": true, "allNodes": null}),
+        );
+        let node: Node = serde_json::from_value(json!({"metadata": {"name": "n1"}})).unwrap();
+        let none: Vec<DeviceSelector> = vec![];
+        let r = req(&none, None);
+        let f = Features {
+            partitionable_devices: true,
+            ..Features::default()
+        };
+        let e = is_selectable(
+            f,
+            Some(&node),
+            &cel,
+            &mut DeviceMatchesRequest::new(),
+            &r,
+            &s,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("failed to perform node selection for device d/p/a"),
+            "{e}"
+        );
+        assert!(e.contains("Unsupported value"), "{e}");
     }
 }

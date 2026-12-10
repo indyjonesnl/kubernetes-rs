@@ -23,6 +23,8 @@ api-client = ["dep:kubernetes-rs-client"]
 
 [dependencies]
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-protobuf = { path = "../protobuf" }
+prost.workspace = true
 kubernetes-rs-client = { path = "../client", optional = true }
 # Pinned by commit; Cargo.lock holds the same rev. Bump both this and
 # `ARG RHINO_REV` in rhino.Dockerfile together (scripts/check-rhino-rev.sh
@@ -32,6 +34,7 @@ rhino = { git = "https://github.com/indyjonesnl/rhino.git", rev = "5e07b3ca7d2b0
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 anyhow.workspace = true
 etcd-client.workspace = true
 # gRPC status codes, to detect etcd's compaction error by code rather than by

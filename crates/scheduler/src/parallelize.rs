@@ -18,7 +18,9 @@ pub const DEFAULT_PARALLELISM: usize = 16;
 /// `chunkSizeFor` (parallelism.go:44-54): `max(1, min(sqrt(n), n/parallelism + 1))`.
 pub fn chunk_size_for(n: usize, parallelism: usize) -> usize {
     let mut s = (n as f64).sqrt() as usize;
-    let r = n / parallelism.max(1) + 1;
+    // Divides by `parallelism` as upstream does: 0 panics (Go: integer divide
+    // by zero) instead of being silently replaced by 1.
+    let r = n / parallelism + 1;
     if s > r {
         s = r;
     } else if s < 1 {
@@ -46,8 +48,11 @@ impl Default for Parallelizer {
 }
 
 impl Parallelizer {
-    /// `NewParallelizer`.
+    /// `NewParallelizer`. Upstream takes any `int` and a 0 only fails later,
+    /// when `chunkSizeFor` divides by it (the scheduler config validates
+    /// `parallelism > 0`); a 0 is rejected here, where it is created.
     pub fn new(parallelism: usize) -> Self {
+        assert!(parallelism > 0, "parallelism must be greater than 0");
         Self { parallelism }
     }
 
@@ -65,7 +70,12 @@ impl Parallelizer {
     }
 
     /// `Until` with a context: workers stop picking up pieces once `cancelled`
-    /// is set (`ParallelizeUntil`'s `case <-stop: return`).
+    /// is set (`ParallelizeUntil`'s `case <-stop: return`). A canceller should
+    /// store with `Release` (or stronger): the flag is loaded with `Acquire`.
+    ///
+    /// A panic in `do_work_piece` is logged and re-raised in the caller, as
+    /// `defer utilruntime.HandleCrashWithContext(ctx)` does with
+    /// `ReallyCrash = true` (runtime.go `handleCrash`).
     pub fn until_cancellable<F>(
         &self,
         pieces: usize,
@@ -97,7 +107,7 @@ impl Parallelizer {
 
         let chunks = pieces.div_ceil(chunk_size);
         let next_chunk = AtomicUsize::new(0);
-        let worker = || loop {
+        let run = || loop {
             let chunk = next_chunk.fetch_add(1, Ordering::Relaxed);
             if chunk >= chunks {
                 return;
@@ -105,79 +115,123 @@ impl Parallelizer {
             let start = chunk * chunk_size;
             let end = (start + chunk_size).min(pieces);
             for p in start..end {
-                if cancelled.load(Ordering::Relaxed) {
+                if cancelled.load(Ordering::Acquire) {
                     return;
                 }
                 do_work_piece(p);
             }
         };
+        // `defer utilruntime.HandleCrashWithContext(ctx)`: log the panic and
+        // keep its payload; it is re-raised below once every worker has
+        // finished (`ReallyCrash`). `thread::scope` would replace the payload
+        // with "a scoped thread panicked".
+        let first_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
+            std::sync::Mutex::new(None);
+        let worker = || {
+            install_panic_hook();
+            let _in_worker = InWorker::enter();
+            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                // `logPanic` (runtime.go:119-144): the panic and the stack
+                // trace of where it happened, capped at 64 KiB. The trace was
+                // taken by the panic hook, before unwinding; the catch-site
+                // fallback only runs if another hook replaced ours.
+                let stacktrace = PANIC_STACKTRACE
+                    .with(|s| s.borrow_mut().take())
+                    .unwrap_or_else(capture_stacktrace);
+                tracing::error!(
+                    operation,
+                    panic = %panic_message(panic.as_ref()),
+                    %stacktrace,
+                    "Observed a panic"
+                );
+                first_panic
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(panic);
+            }
+        };
+        // Deliberate deviation: ParallelizeUntil always starts worker
+        // goroutines while its caller waits in `wg.Wait()`. With a single
+        // worker the caller would only wait, so the worker runs on the
+        // calling thread instead of paying for a thread.
         if workers <= 1 {
             worker();
-            return;
+        } else {
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(worker);
+                }
+            });
         }
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(worker);
-            }
-        });
+        if let Some(panic) = first_panic.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicU64;
+/// `const size = 64 << 10` (runtime.go:130): the stack trace is capped.
+const MAX_STACKTRACE: usize = 64 << 10;
 
-    /// `TestChunkSize` (parallelism_test.go:25-54).
-    #[test]
-    fn chunk_size() {
-        for (n, want) in [(32, 3), (16, 2), (1, 1), (0, 1)] {
-            assert_eq!(chunk_size_for(n, DEFAULT_PARALLELISM), want, "n={n}");
-        }
+thread_local! {
+    /// Set while the thread runs a [`Parallelizer`] worker, so the panic hook
+    /// only pays for a backtrace on panics `HandleCrash` would log.
+    static IN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The stack trace the panic hook took at the panic site, before unwinding.
+    static PANIC_STACKTRACE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct InWorker(bool);
+
+impl InWorker {
+    fn enter() -> Self {
+        Self(IN_WORKER.with(|w| w.replace(true)))
     }
+}
 
-    #[test]
-    fn workers_never_exceed_chunks_or_parallelism() {
-        assert_eq!(num_workers_for_chunk_size(16, 10, 3), 4);
-        assert_eq!(num_workers_for_chunk_size(2, 100, 1), 2);
+impl Drop for InWorker {
+    fn drop(&mut self) {
+        IN_WORKER.with(|w| w.set(self.0));
     }
+}
 
-    #[test]
-    fn every_piece_runs_exactly_once() {
-        let p = Parallelizer::new(4);
-        let hits: Vec<AtomicU64> = (0..1000).map(|_| AtomicU64::new(0)).collect();
-        p.until(hits.len(), "parallelize_test", |i| {
-            hits[i].fetch_add(1, Ordering::SeqCst);
-        });
-        assert!(hits.iter().all(|h| h.load(Ordering::SeqCst) == 1));
+fn capture_stacktrace() -> String {
+    let mut stacktrace = std::backtrace::Backtrace::force_capture().to_string();
+    let mut end = stacktrace.len().min(MAX_STACKTRACE);
+    while !stacktrace.is_char_boundary(end) {
+        end -= 1;
     }
+    stacktrace.truncate(end);
+    stacktrace
+}
 
-    #[test]
-    fn zero_pieces_is_a_noop() {
-        Parallelizer::default().until(0, "parallelize_test", |_| panic!("no work expected"));
-    }
-
-    #[test]
-    fn cancellation_stops_new_pieces() {
-        let p = Parallelizer::new(1);
-        let cancelled = AtomicBool::new(false);
-        let ran = AtomicUsize::new(0);
-        p.until_cancellable(100, "parallelize_test", &cancelled, |i| {
-            ran.fetch_add(1, Ordering::SeqCst);
-            if i == 4 {
-                cancelled.store(true, Ordering::SeqCst);
+/// Go's `logPanic` runs while the panicking goroutine's stack is still intact
+/// (`runtime.Stack`). Rust has unwound by the time `catch_unwind` returns, so
+/// the stack trace has to be taken in the panic hook. The hook is installed
+/// once, chains to the hook that was installed before it (so the panic message
+/// and location are still reported as before), and only captures on threads
+/// running a worker.
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if IN_WORKER.with(|w| w.get()) {
+                let stacktrace = capture_stacktrace();
+                PANIC_STACKTRACE.with(|s| *s.borrow_mut() = Some(stacktrace));
             }
-        });
-        assert_eq!(ran.load(Ordering::SeqCst), 5);
-    }
+            previous(info);
+        }));
+    });
+}
 
-    #[test]
-    fn goroutines_gauge_returns_to_zero() {
-        let p = Parallelizer::new(4);
-        p.until(64, "parallelize_gauge_test", |_| {});
-        let g = crate::metrics::metrics()
-            .goroutines
-            .with_label_values(&["parallelize_gauge_test"]);
-        assert_eq!(g.get(), 0.0);
+/// The text of a panic payload (`&str` or `String`, what `panic!` produces).
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = panic.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = panic.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
     }
 }

@@ -24,6 +24,7 @@ mod informer_startup;
 mod oracle_preempt;
 mod oracle_schedqueue;
 mod oracle_scheduler;
+mod parallelize;
 mod predicates_test;
 mod preempt_support;
 mod preemption_test;

@@ -459,6 +459,9 @@ impl<S: Storage> KubeProxy<S> {
             // The previous sync succeeded; upstream re-reports health state
             // on every sync (iptables/proxier.go:1527-1535).
             self.sync_service_health(&services, &all_endpointslices);
+            // The latency observation is deferred in upstream (:752-758), so
+            // it covers every exit of syncProxyRules, this one included.
+            observe_sync_latency(sync_start);
             return Ok(());
         }
 

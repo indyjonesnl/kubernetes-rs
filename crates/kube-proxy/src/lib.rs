@@ -291,6 +291,13 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     health.watch_node(Arc::clone(&storage), config.node_name.clone());
     // SyncLoop reports its initial update before it begins (proxier.go:533-535).
     health.updated("IPv4");
+    // SyncLoop synthesizes the "last change queued" time while the informers
+    // sync (iptables/proxier.go:537-539).
+    serve_metrics::set_to_current_time(
+        &serve_metrics::kube_proxy_metrics()
+            .sync_proxy_rules_last_queued_timestamp
+            .with_label_values(&["IPv4"]),
+    );
     // iptables/proxier.go:267 NewServiceHealthServer(nodeName, recorder,
     // nodePortAddresses, healthzServer). The recorder comes from the shared
     // storage recorder (server.go:234-235 builds the upstream one from the

@@ -1672,6 +1672,11 @@ impl KubeletConfiguration {
             errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
         }
 
+        // validation.go:153-155.
+        if self.run_once {
+            errs.push(RUN_ONCE_DEPRECATED.to_string());
+        }
+
         // validation.go:294-317 (imagePullCredentialsVerificationPolicy).
         let policy = self
             .effective_image_pull_credentials_verification_policy()
@@ -1706,11 +1711,6 @@ impl KubeletConfiguration {
             if !allowlist.is_empty() {
                 errs.push("invalid configuration: `preloadedImagesVerificationAllowlist` must not be set if KubeletEnsureSecretPulledImages feature gate is not enabled".to_string());
             }
-        }
-
-        // validation.go:153-155.
-        if self.run_once {
-            errs.push(RUN_ONCE_DEPRECATED.to_string());
         }
 
         // validation.go:157-162 (registerWithTaints).

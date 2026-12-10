@@ -430,7 +430,8 @@ async fn watch_resources(
     // `r.Watch(rv)` from the list's resourceVersion (:644-657, :687).
     let list_base = format!("{}{}", api_path, list_query);
     let mut initial: Vec<serde_json::Value> = Vec::new();
-    let mut rv = String::from("0");
+    // `meta.NewAccessor().ResourceVersion(obj)` (get.go:650): the list rv as-is.
+    let mut rv = String::new();
     let mut cont = String::new();
     loop {
         let path = crate::ops::with_continue(&list_base, &cont);
@@ -446,7 +447,6 @@ async fn watch_resources(
         if let Some(v) = list
             .pointer("/metadata/resourceVersion")
             .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
         {
             rv = v.to_string();
         }
@@ -496,13 +496,15 @@ async fn watch_resources(
     };
 
     let sep = if watch_query.is_empty() { '?' } else { '&' };
-    let watch_path = format!(
-        "{}{}{}watch=true&resourceVersion={}",
-        api_path,
-        watch_query,
-        sep,
-        crate::commands::get::urlencoding::encode(&rv)
-    );
+    let rv_param = if rv.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "&resourceVersion={}",
+            crate::commands::get::urlencoding::encode(&rv)
+        )
+    };
+    let watch_path = format!("{}{}{}watch=true{}", api_path, watch_query, sep, rv_param);
 
     let response = client
         .get_stream(&watch_path)

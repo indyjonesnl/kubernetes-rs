@@ -3910,8 +3910,12 @@ enum NodeFilterOutcome {
 /// nodes are feasible (`cancel(.. "found enough nodes")`) or a node errors
 /// (`SendErrorWithCancel`).
 ///
-/// Returns the feasible node indexes in visit order (at most `to_find`), the
-/// rejections `(node index, status)` in visit order, and the first error.
+/// Returns the feasible node indexes in the order the filters completed (at
+/// most `to_find`: `feasibleNodes[length-1] = nodeInfo`, :671-680, so the slot
+/// is claimed by the atomic counter, not by the visit position), the
+/// rejections `(node index, status)` in visit order (`result[i]`), and the
+/// first error. With one worker (or on a current-thread runtime) completion
+/// order is visit order.
 ///
 /// With a multi-threaded runtime the nodes fan out over the
 /// [`Parallelizer`](crate::parallelize::Parallelizer)'s workers; a
@@ -3932,6 +3936,10 @@ where
     // Slots indexed by position in `order` (`result[i]`, :654-658).
     let slots: Vec<Mutex<Option<NodeFilterOutcome>>> =
         (0..order.len()).map(|_| Mutex::new(None)).collect();
+    // `feasibleNodes := make([]fwk.NodeInfo, numNodesToFind)` (:640): the
+    // slot of a feasible node is its position in the atomic completion
+    // sequence.
+    let feasible: Vec<Mutex<Option<usize>>> = (0..to_find).map(|_| Mutex::new(None)).collect();
     let cancelled = AtomicBool::new(false);
     let feasible_len = AtomicUsize::new(0);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
@@ -3944,8 +3952,7 @@ where
                     cancelled.store(true, Ordering::SeqCst);
                     feasible_len.fetch_sub(1, Ordering::SeqCst);
                 } else {
-                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(NodeFilterOutcome::Feasible);
+                    *feasible[len - 1].lock().unwrap_or_else(|e| e.into_inner()) = Some(order[i]);
                     if len == to_find {
                         cancelled.store(true, Ordering::SeqCst);
                     }
@@ -3986,13 +3993,19 @@ where
             }
         }
     }
-    let mut found = Vec::new();
+    // `feasibleNodes = feasibleNodes[:feasibleNodesLen]` (:695).
+    let found_len = feasible_len.load(Ordering::SeqCst);
+    let found: Vec<usize> = feasible
+        .into_iter()
+        .take(found_len)
+        .filter_map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect();
     let mut rejected = Vec::new();
     for (i, slot) in slots.into_iter().enumerate() {
-        match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            Some(NodeFilterOutcome::Feasible) => found.push(order[i]),
-            Some(NodeFilterOutcome::Rejected(s)) => rejected.push((order[i], s)),
-            _ => {}
+        if let Some(NodeFilterOutcome::Rejected(s)) =
+            slot.into_inner().unwrap_or_else(|e| e.into_inner())
+        {
+            rejected.push((order[i], s));
         }
     }
     let err = first_error.into_inner().unwrap_or_else(|e| e.into_inner());

@@ -273,8 +273,13 @@ impl QosContainersInfo {
         use_systemd: bool,
     ) -> Result<(CgroupName, String), String> {
         let uid = pod.metadata.uid.as_str();
-        let mut name = self.parent(get_pod_qos(pod)).clone();
-        name.0.push(pod_cgroup_name_suffix(uid));
+        // `NewCgroupName(parentContainer, podContainer)`
+        // (`pod_container_manager_linux.go`): the component is validated, so a
+        // `/` or `_` in the pod UID is rejected under either cgroup driver.
+        let name = CgroupName::new(
+            self.parent(get_pod_qos(pod)),
+            &[pod_cgroup_name_suffix(uid)],
+        )?;
         let literal = name.name_for_driver(use_systemd)?;
         Ok((name, literal))
     }
@@ -511,6 +516,21 @@ mod tests {
             v["spec"]["containers"][0]["resources"] = serde_json::json!({"requests": {"cpu": "1"}});
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// `NewCgroupName` rejects `/` and `_` in the pod component whatever the
+    /// driver (`cgroup_manager_linux.go`), so a pod UID with either is an error.
+    #[test]
+    fn pod_container_name_rejects_invalid_uid() {
+        let info = QosContainersInfo::new(&n(&CgroupName::root(), &["kubepods"]));
+        for uid in ["a/b", "a_b"] {
+            for systemd in [false, true] {
+                assert!(
+                    info.pod_container_name(&pod(uid, false), systemd).is_err(),
+                    "{uid} systemd={systemd}"
+                );
+            }
+        }
     }
 
     #[test]

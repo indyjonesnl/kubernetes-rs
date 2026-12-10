@@ -628,6 +628,85 @@ fn sandbox_security_context(pod: &Pod) -> v1::LinuxSandboxSecurityContext {
 /// `log_directory` is the kubelet-owned dir the runtime writes container logs
 /// under; it must exist before `RunPodSandbox`.
 pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
+    build_sandbox_config(pod, log_directory, String::new())
+}
+
+/// Where pod cgroups live: the QoS class cgroup names and the cgroup driver.
+/// Built only when `cgroupsPerQOS` is enabled; without it upstream uses
+/// `podContainerManagerStub`, whose `GetPodContainerName` returns `""`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodCgroupParent {
+    qos: crate::cgroup_name::QosContainersInfo,
+    use_systemd: bool,
+}
+
+impl PodCgroupParent {
+    /// `NewContainerManager` (`container_manager_linux.go:254-279`): the cgroup
+    /// root is `--cgroup-root` parsed as a cgroupfs path, with `kubepods`
+    /// appended when `cgroupsPerQOS` is on; `QOSContainersInfo` hangs off it
+    /// (`qosContainerManagerImpl.Start`). Returns `None` when `cgroupsPerQOS` is
+    /// off (the stub pod container manager).
+    ///
+    /// An empty `--cgroup-root` with `cgroupsPerQOS` on is an error, as in
+    /// `NewContainerManager` (`container_manager_linux.go:260-263`). Upstream's
+    /// check that the root exists on the node (`cgroupManager.Validate`) belongs
+    /// to the container manager and is not done here.
+    pub fn new(
+        cgroup_root: &str,
+        cgroups_per_qos: bool,
+        cgroup_driver: &str,
+    ) -> Result<Option<Self>, String> {
+        if !cgroups_per_qos {
+            return Ok(None);
+        }
+        if cgroup_root.is_empty() {
+            return Err("invalid configuration: cgroups-per-qos was specified and cgroup-root was not specified. To enable the QoS cgroup hierarchy you need to specify a valid cgroup-root".to_string());
+        }
+        let mut root = crate::cgroup_name::CgroupName::parse_cgroupfs(cgroup_root);
+        root.0
+            .push(crate::cgroup_name::DEFAULT_NODE_ALLOCATABLE_CGROUP_NAME.to_string());
+        Ok(Some(Self {
+            qos: crate::cgroup_name::QosContainersInfo::new(&root),
+            use_systemd: cgroup_driver == "systemd",
+        }))
+    }
+
+    /// `Kubelet.GetPodCgroupParent` (`kubelet_pods.go:621`): the literal
+    /// cgroupfs form returned by `podContainerManagerImpl.GetPodContainerName`
+    /// (`pod_container_manager_linux.go:109`), i.e. `ToSystemd` or `ToCgroupfs`
+    /// according to the cgroup driver.
+    ///
+    /// Errors when `ToSystemd` cannot expand the pod's cgroup name (upstream
+    /// panics there, `cgroup_manager_linux.go:93-95`); the error is returned
+    /// rather than falling back to the root cgroup.
+    pub fn for_pod(&self, pod: &Pod) -> Result<String, String> {
+        self.qos
+            .pod_container_name(pod, self.use_systemd)
+            .map(|(_, literal)| literal)
+    }
+}
+
+/// [`sandbox_config`] with `linux.cgroup_parent` set as
+/// `generatePodSandboxLinuxConfig` does (`kuberuntime_sandbox.go:165`):
+/// `cgroup_parent` is `GetPodCgroupParent(pod)`, empty when `cgroup_parent` is
+/// `None` (no pod container manager).
+pub fn sandbox_config_with_cgroup_parent(
+    pod: &Pod,
+    log_directory: &str,
+    cgroup_parent: Option<&PodCgroupParent>,
+) -> Result<v1::PodSandboxConfig, String> {
+    let parent = match cgroup_parent {
+        Some(c) => c.for_pod(pod)?,
+        None => String::new(),
+    };
+    Ok(build_sandbox_config(pod, log_directory, parent))
+}
+
+fn build_sandbox_config(
+    pod: &Pod,
+    log_directory: &str,
+    cgroup_parent: String,
+) -> v1::PodSandboxConfig {
     // Upstream kubelet does not set a sandbox hostname for hostNetwork pods.
     // With crun, setting Hostname while the sandbox omits a private UTS
     // namespace fails OCI create with "hostname requires the UTS namespace".
@@ -659,6 +738,7 @@ pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
         annotations: pod.metadata.annotations.clone().unwrap_or_default(),
         port_mappings: port_mappings(pod),
         linux: Some(v1::LinuxPodSandboxConfig {
+            cgroup_parent,
             security_context: Some(sandbox_security_context(pod)),
             sysctls: sysctls(pod),
             ..Default::default()

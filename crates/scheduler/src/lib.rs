@@ -14,6 +14,7 @@ pub mod dra_claim;
 pub mod dra_constraints;
 pub mod dra_counters;
 pub mod dra_pools;
+pub mod dra_request;
 pub mod dra_taints;
 pub mod extender;
 pub mod framework;

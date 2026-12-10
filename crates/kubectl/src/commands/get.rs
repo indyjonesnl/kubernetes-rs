@@ -284,6 +284,113 @@ pub fn sort_by_jsonpath<T: Serialize>(items: &mut [T], sort_expr: &str) {
     });
 }
 
+/// `TableSorter` (kubectl/pkg/cmd/get/sorter.go NewTableSorter, Less, `isLess`):
+/// rows are ordered by the first JSONPath result of each row's object, with a
+/// missing value sorting first, and an error when no row has the field.
+fn sort_table_rows(rows: &mut [crate::printers::table::TableRow], expr: &str) -> Result<()> {
+    use serde_json::Value;
+    let field = crate::printers::custom_columns::relaxed_json_path_expression(expr)
+        .unwrap_or_else(|_| expr.to_string());
+    let mut jp = crate::printers::jsonpath::JsonPath::new("sorting").allow_missing_keys(true);
+    jp.parse(&field)
+        .map_err(|e| anyhow::anyhow!("sorting error: {}", e))?;
+    let mut keyed: Vec<(Option<Value>, crate::printers::table::TableRow)> = Vec::new();
+    let mut found_once = false;
+    for row in rows.iter() {
+        let obj = row.object.clone().unwrap_or(Value::Null);
+        let results = jp
+            .find_results(&obj)
+            .map_err(|e| anyhow::anyhow!("Failed to get values for {} ({})", field, e))?;
+        let key = results
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next());
+        found_once |= key.is_some();
+        keyed.push((key, row.clone()));
+    }
+    if !keyed.is_empty() && !found_once {
+        anyhow::bail!(
+            "couldn't find any field with path \"{}\" in the list of objects",
+            field
+        );
+    }
+    // sort.Sort(TableSorter): Less(i, j) = missing i -> true, missing j -> false,
+    // else isLess. An unsortable type is fatal upstream (klog.Exitf), an error here.
+    let mut sort_err: Option<anyhow::Error> = None;
+    let mut less = |a: &Option<Value>, b: &Option<Value>| -> bool {
+        match (a, b) {
+            (None, _) => true,
+            (_, None) => false,
+            (Some(a), Some(b)) => match is_less(a, b) {
+                Ok(l) => l,
+                Err(e) => {
+                    sort_err.get_or_insert(e);
+                    false
+                }
+            },
+        }
+    };
+    keyed.sort_by(|(a, _), (b, _)| {
+        if less(a, b) {
+            std::cmp::Ordering::Less
+        } else if less(b, a) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    if let Some(e) = sort_err {
+        return Err(e);
+    }
+    for (slot, (_, row)) in rows.iter_mut().zip(keyed) {
+        *slot = row;
+    }
+    Ok(())
+}
+
+/// `isLess` (kubectl/pkg/cmd/get/sorter.go:172-293) over decoded JSON values:
+/// numbers numerically, strings as resource.Quantity when both parse else
+/// lexically, arrays element-wise; null orders first; anything else (bool,
+/// object, mismatched types) is an unsortable error.
+fn is_less(i: &serde_json::Value, j: &serde_json::Value) -> Result<bool> {
+    use serde_json::Value;
+    match (i, j) {
+        (Value::Null, Value::Null) => Ok(false),
+        (Value::Null, _) => Ok(true),
+        (_, Value::Null) => Ok(false),
+        // The interface branch requires identical concrete types (int64 /
+        // uint64 / float64): an int64 against a float64 is "unsortable interface".
+        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => Ok(a < b),
+            (None, None) => match (a.as_u64(), b.as_u64()) {
+                (Some(a), Some(b)) => Ok(a < b),
+                (None, None) => Ok(a.as_f64() < b.as_f64()),
+                _ => anyhow::bail!("unsortable interface: interface"),
+            },
+            _ => anyhow::bail!("unsortable interface: interface"),
+        },
+        (Value::String(a), Value::String(b)) => {
+            use kubernetes_rs_common::quantity::Quantity;
+            match (Quantity::parse(a), Quantity::parse(b)) {
+                (Ok(qa), Ok(qb)) => Ok(qa.cmp_value(&qb) == std::cmp::Ordering::Less),
+                _ => Ok(a < b),
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (x, y) in a.iter().zip(b.iter()) {
+                let l = is_less(x, y)?;
+                if !l {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Bool(_), _) => anyhow::bail!("unsortable type: bool"),
+        (Value::Object(_), _) => anyhow::bail!("unsortable type: map[string]interface {{}}"),
+        _ => anyhow::bail!("unsortable interface: interface"),
+    }
+}
+
 /// Format labels as a comma-separated string for --show-labels output
 pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>) -> String {
     match labels {
@@ -297,7 +404,25 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 }
 
 /// Watch resources by streaming newline-delimited JSON from the API
-async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Result<()> {
+async fn watch_resources(
+    client: &ApiClient,
+    api_path: &str,
+    query: &str,
+    extras: &GetPrintExtras,
+    kind: &str,
+) -> Result<()> {
+    use crate::printers::table::{HumanReadablePrinter, PrintOptions};
+    // GetOptions.watch reuses the configured human-readable printer for every
+    // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
+    // objects (no Table watch events), so wrap each object in a Name table and
+    // let the same printer decorate it.
+    let use_printer = !extras.label_columns.is_empty() || extras.show_kind;
+    let mut printer = HumanReadablePrinter::new(PrintOptions {
+        with_kind: extras.show_kind,
+        kind: Some(kind.to_string()),
+        column_labels: extras.label_columns.clone(),
+        ..Default::default()
+    });
     // If query already starts with ?, append &watch=true; else ?watch=true
     let watch_path = if query.is_empty() {
         format!("{}?watch=true", api_path)
@@ -346,6 +471,11 @@ async fn watch_resources(client: &ApiClient, api_path: &str, query: &str) -> Res
                     .and_then(|n| n.as_str())
                     .unwrap_or("");
 
+                if use_printer {
+                    // printObjectMeta fallback (NAME/AGE) + configured decorations.
+                    print!("{}", printer.print_object(object, "")?);
+                    continue;
+                }
                 let ns_prefix = if ns.is_empty() {
                     String::new()
                 } else {
@@ -378,6 +508,15 @@ const ALL_RESOURCE_KINDS: &[&str] = &[
     "cronjobs",
 ];
 
+/// Human-readable printer flags (`HumanPrintFlags`,
+/// kubectl/pkg/cmd/get/humanreadable_flags.go): `-L/--label-columns` and
+/// `--show-kind`.
+#[derive(Debug, Clone, Default)]
+pub struct GetPrintExtras {
+    pub label_columns: Vec<String>,
+    pub show_kind: bool,
+}
+
 /// Enhanced execute with all new parameters — now backed by RestMapper.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_enhanced(
@@ -394,6 +533,43 @@ pub async fn execute_enhanced(
     show_labels: bool,
     sort_by: Option<&str>,
     ignore_not_found: bool,
+) -> Result<()> {
+    execute_enhanced_with(
+        client,
+        resource_type,
+        name,
+        namespace,
+        all_namespaces,
+        output,
+        no_headers,
+        selector,
+        field_selector,
+        watch,
+        show_labels,
+        sort_by,
+        ignore_not_found,
+        &GetPrintExtras::default(),
+    )
+    .await
+}
+
+/// [`execute_enhanced`] plus the `-L` / `--show-kind` printer flags.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_enhanced_with(
+    client: &ApiClient,
+    resource_type: &str,
+    name: Option<&str>,
+    namespace: Option<&str>,
+    all_namespaces: bool,
+    output: Option<&str>,
+    no_headers: bool,
+    selector: Option<&str>,
+    field_selector: Option<&str>,
+    watch: bool,
+    show_labels: bool,
+    sort_by: Option<&str>,
+    ignore_not_found: bool,
+    extras: &GetPrintExtras,
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
@@ -430,7 +606,7 @@ pub async fn execute_enhanced(
     // objects that were actually returned. Phase 1 fetches, phase 2 prints.
     enum Stop {
         Err(anyhow::Error),
-        Watch(String),
+        Watch(String, String),
     }
     let mut fetched: Vec<(&crate::discovery::ResourceMapping, Fetched)> = Vec::new();
     // A failing kind stops the fetch loop, but the kinds fetched before it are
@@ -464,11 +640,15 @@ pub async fn execute_enhanced(
             // Build the watch collection path from the mapping. ops::list_path
             // applies the all-namespaces cluster-wide override (no namespace
             // segment), so `get pods -A --watch` hits `/api/v1/pods`.
-            stop = Some(Stop::Watch(crate::ops::list_path(
-                mapping,
-                namespace,
-                all_namespaces,
-            )));
+            let kind = if mapping.group.is_empty() {
+                mapping.kind.clone()
+            } else {
+                format!("{}.{}", mapping.kind, mapping.group)
+            };
+            stop = Some(Stop::Watch(
+                crate::ops::list_path(mapping, namespace, all_namespaces),
+                kind,
+            ));
             break;
         }
 
@@ -539,6 +719,7 @@ pub async fn execute_enhanced(
             leading_separator,
             with_kind,
             ignore_not_found,
+            extras,
         )?;
         printed_any = printed_any || printed;
     }
@@ -559,9 +740,9 @@ pub async fn execute_enhanced(
     match stop {
         None => Ok(()),
         Some(Stop::Err(e)) => Err(e),
-        Some(Stop::Watch(base_path)) => {
+        Some(Stop::Watch(base_path, kind)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &query_string).await {
+            match watch_resources(client, &base_path, &query_string, extras, &kind).await {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {
@@ -656,11 +837,17 @@ async fn fetch_kind(
 
     // Collection GET — all path logic (including the all-namespaces
     // cluster-wide override) lives in ops::list_value / ops::list_path.
-    // Table negotiation (get.go:424 transformRequests). Sorting needs the
-    // objects themselves, so `--sort-by` keeps the plain-list path below.
-    if human && sort_by.is_none() {
-        let resp =
-            crate::ops::list_table(client, mapping, namespace, all_namespaces, query).await?;
+    // Table negotiation (get.go:424 transformRequests). When sorting, ask for
+    // the full object per row (includeObject=Object) so the rows can be sorted
+    // by JSONPath, as SortingPrinter/TableSorter do (sorter.go:45-66, :385).
+    if human {
+        let q = if sort_by.is_some() {
+            let sep = if query.is_empty() { '?' } else { '&' };
+            format!("{query}{sep}includeObject=Object")
+        } else {
+            query.to_string()
+        };
+        let resp = crate::ops::list_table(client, mapping, namespace, all_namespaces, &q).await?;
         if let Some(table) = Table::from_value(&resp) {
             return Ok(Fetched::Table(table));
         }
@@ -687,6 +874,7 @@ fn render_kind(
     leading_separator: bool,
     with_kind: bool,
     ignore_not_found: bool,
+    extras: &GetPrintExtras,
 ) -> Result<bool> {
     use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table};
 
@@ -696,7 +884,8 @@ fn render_kind(
     let print_opts = PrintOptions {
         no_headers,
         with_namespace: all_namespaces,
-        with_kind,
+        // humanreadable_flags.go ToPrinter: WithKind / ColumnLabels.
+        with_kind: with_kind || extras.show_kind,
         wide: output == Some("wide"),
         show_labels,
         kind: Some(if mapping.group.is_empty() {
@@ -704,7 +893,7 @@ fn render_kind(
         } else {
             format!("{}.{}", mapping.kind, mapping.group)
         }),
-        column_labels: Vec::new(),
+        column_labels: extras.label_columns.clone(),
     };
 
     let format = output
@@ -743,6 +932,14 @@ fn render_kind(
             if leading_separator {
                 println!();
             }
+            let mut table = table;
+            // SortingPrinter.PrintObj (sorter.go:46): tables with >1 rows are
+            // sorted by row object, then handed to the same configured printer.
+            if let Some(expr) = sort_by {
+                if table.rows.len() > 1 {
+                    sort_table_rows(&mut table.rows, expr)?;
+                }
+            }
             let mut printer = HumanReadablePrinter::new(print_opts);
             print!("{}", printer.print_table(table, "")?);
         }
@@ -774,7 +971,15 @@ fn render_kind(
             // For well-known kinds with typed printers, attempt to deserialize and
             // use the column-aware printer. Fall back to generic Value output if
             // deserialization fails or the kind isn't recognized.
-            match (mapping.kind.as_str(), &format) {
+            // -L / --show-kind are printer options (HumanPrintFlags.ToPrinter), so
+            // with either set the items go through the configured printer below
+            // (printObjectMeta fallback) instead of the fixed-column typed printers.
+            let typed_kind = if extras.label_columns.is_empty() && !extras.show_kind {
+                mapping.kind.as_str()
+            } else {
+                ""
+            };
+            match (typed_kind, &format) {
                 ("Pod", OutputFormat::Table | OutputFormat::Wide) => {
                     let typed: Vec<Pod> = items
                         .iter()

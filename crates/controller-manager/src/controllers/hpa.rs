@@ -8,7 +8,7 @@ use kubernetes_rs_common::resources::{
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -122,7 +122,11 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         info!("Starting HorizontalPodAutoscaler controller");
 
-        let queue = WorkQueue::named("horizontalpodautoscaler");
+        // `NewDefaultHPARateLimiter(resyncPeriod)` (horizontal.go:156-161,
+        // rate_limiters.go:53-57): every enqueue and requeue below is
+        // `AddRateLimited`, delayed by the sync period.
+        let queue =
+            WorkQueue::named_with_fixed_interval("horizontalpodautoscaler", self.sync_period);
 
         // Upstream launches `ConcurrentHorizontalPodAutoscalerSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
@@ -148,14 +152,16 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 }
             };
 
-            // Upstream accepts a zero sync period: NewDefaultHPARateLimiter
-            // (pkg/controller/podautoscaler/rate_limiters.go:55) returns a
-            // FixedItemIntervalRateLimiter whose When() is the interval, so zero
-            // means "requeue immediately". tokio::time::interval panics on a zero
-            // period, so floor it at the smallest tick instead of crashing.
-            let mut resync =
-                tokio::time::interval(self.sync_period.max(std::time::Duration::from_millis(1)));
-            resync.tick().await;
+            // `AddEventHandlerWithResyncPeriod(..., resyncPeriod)` (horizontal.go:172-178):
+            // client-go disables the resync for a zero period, and the fixed
+            // rate limiter requeues immediately, so zero never reaches an
+            // interval API (`tokio::time::interval` panics on a zero period).
+            let mut resync = (!self.sync_period.is_zero()).then(|| {
+                tokio::time::interval_at(
+                    tokio::time::Instant::now() + self.sync_period,
+                    self.sync_period,
+                )
+            });
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -164,7 +170,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 let key = extract_key(&ev);
-                                queue.add(key).await;
+                                if matches!(ev, WatchEvent::Deleted(..)) {
+                                    // `deleteHPA`: `a.queue.Forget(key)` (horizontal.go:263).
+                                    queue.forget(&key).await;
+                                } else {
+                                    // `enqueueHPA`: `a.queue.AddRateLimited(key)` (:241).
+                                    queue.requeue_rate_limited(key).await;
+                                }
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Watch error: {}, reconnecting", e);
@@ -176,7 +188,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                             }
                         }
                     }
-                    _ = resync.tick() => {
+                    _ = async { resync.as_mut().expect("guarded").tick().await }, if resync.is_some() => {
                         self.enqueue_all(&queue).await;
                     }
                 }
@@ -199,13 +211,15 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .get::<HorizontalPodAutoscaler>(&storage_key)
                 .await
             {
-                Ok(resource) => match self.reconcile_hpa(&resource).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
+                Ok(resource) => {
+                    if let Err(e) = self.reconcile_hpa(&resource).await {
                         error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
                     }
-                },
+                    // `processNextWorkItem` (horizontal.go:285-302): after every
+                    // reconcile, success or not, an HPA that still exists is
+                    // `AddRateLimited` so it is processed every sync period.
+                    queue.requeue_rate_limited(key.clone()).await;
+                }
                 Err(_) => {
                     // Resource was deleted — nothing to reconcile
                     queue.forget(&key).await;
@@ -227,7 +241,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         let ns = item.metadata.namespace.as_deref().unwrap_or("");
                         format!("horizontalpodautoscalers/{}/{}", ns, item.metadata.name)
                     };
-                    queue.add(key).await;
+                    // `enqueueHPA` -> `AddRateLimited` (horizontal.go:241).
+                    queue.requeue_rate_limited(key).await;
                 }
             }
             Err(e) => {

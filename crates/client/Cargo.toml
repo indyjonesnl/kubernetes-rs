@@ -15,7 +15,7 @@ base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "macros"] }
+tokio = { workspace = true, features = ["sync", "time", "macros", "net"] }
 tracing = "0.1"
 # exec credential plugin: tls.X509KeyPair + x509.ParseCertificate equivalents (exec.go:508-525)
 rustls = { workspace = true }

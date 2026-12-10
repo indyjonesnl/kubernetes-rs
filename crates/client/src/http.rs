@@ -129,7 +129,37 @@ struct BaseTls {
     identity: Option<reqwest::Identity>,
     /// `tls-server-name` override: the name the URL host was rewritten to and
     /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
-    pinned: Option<(String, std::net::SocketAddr)>,
+    pinned: Option<Arc<OriginalHostResolver>>,
+}
+
+/// DNS for the `tls-server-name` override name: it resolves the *configured*
+/// server host on every dial, returning all of its addresses, as Go's dialer
+/// does for the unmodified URL host (net/http Transport dial -> net.Dialer
+/// tries each address). Nothing is pinned at construction, so DNS changes are
+/// picked up and a dead first address falls through to the next.
+struct OriginalHostResolver {
+    /// The override name the URL host was rewritten to.
+    name: String,
+    /// The configured server host to actually resolve and dial.
+    host: String,
+    port: u16,
+}
+
+impl reqwest::dns::Resolve for OriginalHostResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let target = if name.as_str() == self.name {
+            self.host.clone()
+        } else {
+            name.as_str().to_string()
+        };
+        let port = self.port;
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((target.as_str(), port))
+                .await?
+                .collect();
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// CRUD and stream clients presenting one exec-provided client certificate.
@@ -169,11 +199,11 @@ fn build_reqwest_client(
     if let Some(t) = total_timeout {
         builder = builder.timeout(t);
     }
-    if let Some((name, addr)) = &tls.pinned {
+    if let Some(resolver) = &tls.pinned {
         // The URL host is the override name, so HTTP/2's `:authority` (taken
         // from the URL, not the `Host` header) would be wrong. HTTP/1.1 only:
         // no ALPN h2, and the `Host` header keeps the original authority.
-        builder = builder.resolve(name, *addr).http1_only();
+        builder = builder.dns_resolver(resolver.clone()).http1_only();
     }
     builder.build().context("Failed to build HTTP client")
 }
@@ -671,9 +701,9 @@ impl ApiClient {
     /// while the request URL and `Host` stay the configured server's.
     ///
     /// reqwest cannot set that name independently of the URL host, so the URL
-    /// host becomes `server_name`, DNS for that name is pinned to the original
-    /// host's address (`ClientBuilder::resolve`; the URL keeps the original
-    /// port, as resolve ignores the port of the address) and the original
+    /// host becomes `server_name`, a custom resolver maps that name back to the
+    /// original host and returns all of its addresses on every dial (like Go's
+    /// dialer; no address is pinned at construction) and the original
     /// authority is sent as the `Host` header. HTTP/2 takes `:authority` from
     /// the URL, so these clients speak HTTP/1.1 only (see
     /// `build_reqwest_client`): the one difference from Go, which negotiates h2.
@@ -688,27 +718,27 @@ impl ApiClient {
         token: Option<String>,
         tls_server_name: Option<&str>,
     ) -> Result<Self> {
-        let mut pinned: Option<(String, std::net::SocketAddr)> = None;
+        let mut pinned: Option<Arc<OriginalHostResolver>> = None;
         let mut host_header: Option<String> = None;
         let mut base_url = base_url.to_string();
         if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
             let mut url = reqwest::Url::parse(&base_url)
                 .with_context(|| format!("parsing server URL {base_url:?}"))?;
             if url.host_str() != Some(name) {
-                let addr = url
-                    .socket_addrs(|| Some(if url.scheme() == "http" { 80 } else { 443 }))
-                    .with_context(|| format!("resolving {base_url:?} for tls-server-name"))?
-                    .into_iter()
-                    .next()
-                    .with_context(|| format!("no address for {base_url:?}"))?;
                 let host = url.host_str().unwrap_or_default();
+                let port = url.port_or_known_default().unwrap_or(443);
                 host_header = Some(match url.port() {
                     Some(p) => format!("{host}:{p}"),
                     None => host.to_string(),
                 });
+                let host_for_dial = host.to_string();
                 url.set_host(Some(name))
                     .with_context(|| format!("invalid tls-server-name {name:?}"))?;
-                pinned = Some((name.to_string(), addr));
+                pinned = Some(Arc::new(OriginalHostResolver {
+                    name: name.to_string(),
+                    host: host_for_dial,
+                    port,
+                }));
                 base_url = url.as_str().trim_end_matches('/').to_string();
             }
         }

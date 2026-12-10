@@ -126,6 +126,30 @@ async fn without_override_the_url_host_is_verified() {
     assert!(r.is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_host_is_resolved_per_dial_with_all_addresses() {
+    // "localhost" may resolve to ::1 before 127.0.0.1; the server listens on
+    // 127.0.0.1 only, so the dial must fall through to the next address.
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let c = ApiClient::with_tls_server_name(
+        &format!("https://localhost:{port}"),
+        false,
+        Some(ca),
+        None,
+        None,
+        None,
+        Some("kube.example.test"),
+    )
+    .unwrap();
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    let s = seen.lock().unwrap();
+    assert!(
+        s.request.contains(&format!("host: localhost:{port}")),
+        "{}",
+        s.request
+    );
+}
+
 #[test]
 fn empty_server_name_is_unset() {
     assert!(ApiClient::with_tls_server_name(

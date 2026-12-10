@@ -128,8 +128,8 @@ pub fn match_webhook_conditions(
 /// Port of the message of `ToStatusErr`
 /// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/errors/statuserror.go:28-56):
 /// `admission webhook "<name>" denied the request` followed by `: <message>`,
-/// else `: <reason>`, else ` without explanation`. (The status code and reason
-/// are not yet carried: #4885.)
+/// else `: <reason>`, else ` without explanation`. The code, reason and
+/// details travel in [`webhook_denial_status`].
 pub fn webhook_denial_message(
     webhook_name: &str,
     result: Option<&kubernetes_rs_common::admission::AdmissionStatus>,
@@ -168,6 +168,48 @@ pub fn is_exempt_admission_configuration_resource(
                 | "MutatingAdmissionPolicy"
                 | "MutatingAdmissionPolicyBinding"
         )
+}
+
+/// `ToStatusErr` (webhook/errors/statuserror.go:28-56) as a `metav1.Status`:
+/// the denial message of [`webhook_denial_message`], `code` raised to at least
+/// 400 (default 400), `status` Failure, and the webhook's `reason` and
+/// `details` preserved. The API server returns it as is
+/// (`return rejectionErr.Status`, dispatcher.go).
+pub fn webhook_denial_status(
+    webhook_name: &str,
+    result: Option<&kubernetes_rs_common::admission::AdmissionStatus>,
+) -> kubernetes_rs_common::types::Status {
+    let mut status = kubernetes_rs_common::types::Status::failure(
+        webhook_denial_message(webhook_name, result),
+        "",
+        400,
+    );
+    // statuserror.go:40-43: only "" and "Success" become Failure; any other
+    // non-empty status the webhook sent is kept.
+    if let Some(s) = result
+        .map(|r| r.status.as_str())
+        .filter(|s| !s.is_empty() && *s != "Success")
+    {
+        status.status = Some(s.to_string());
+    }
+    // statuserror.go:54-56 returns the webhook's Status as is, including its
+    // ListMeta (metav1/types.go:761-766).
+    status.metadata = result
+        .and_then(|r| r.metadata.clone())
+        .and_then(|m| serde_json::from_value(m).ok());
+    status.reason = result
+        .and_then(|r| r.reason.clone())
+        .filter(|r| !r.is_empty());
+    status.details = result
+        .and_then(|r| r.details.clone())
+        .and_then(|d| serde_json::from_value(d).ok());
+    status.code = Some(
+        result
+            .and_then(|r| r.code)
+            .filter(|c| *c >= 400)
+            .map_or(400, |c| c as u16),
+    );
+    status
 }
 
 /// `apierrors.NewForbidden(qualifiedResource, name, err)` message
@@ -483,6 +525,7 @@ mod tests {
     fn denial_message_follows_to_status_err() {
         use kubernetes_rs_common::admission::AdmissionStatus;
         let st = |m: Option<&str>, r: Option<&str>| AdmissionStatus {
+            details: None,
             status: "Failure".into(),
             message: m.map(Into::into),
             reason: r.map(Into::into),
@@ -533,5 +576,66 @@ mod tests {
             "admissionregistration.k8s.io",
             "Pod"
         )));
+    }
+
+    /// statuserror_test.go `TestToStatusErr`: code raised to >= 400, Failure
+    /// status, reason and details preserved.
+    #[test]
+    fn denial_status_follows_to_status_err() {
+        let st = |code: Option<i32>, reason: Option<&str>| {
+            kubernetes_rs_common::admission::AdmissionStatus {
+                details: Some(serde_json::json!({"name": "x", "kind": "pods"})),
+                status: "Success".into(),
+                message: None,
+                reason: reason.map(String::from),
+                code,
+                metadata: None,
+            }
+        };
+        // statuserror.go:40-43: "" / "Success" -> Failure; others kept.
+        let with_status = |s: &str| {
+            let mut a = st(None, None);
+            a.status = s.into();
+            webhook_denial_status("w", Some(&a)).status
+        };
+        assert_eq!(with_status("").as_deref(), Some("Failure"));
+        assert_eq!(with_status("Success").as_deref(), Some("Failure"));
+        assert_eq!(with_status("Custom").as_deref(), Some("Custom"));
+        // ListMeta survives (statuserror.go:54-56).
+        let mut a = st(None, None);
+        a.metadata = Some(serde_json::json!({"resourceVersion": "7", "continue": "tok"}));
+        let m = webhook_denial_status("w", Some(&a))
+            .metadata
+            .expect("metadata kept");
+        assert_eq!(m.resource_version.as_deref(), Some("7"));
+        assert_eq!(m.continue_token.as_deref(), Some("tok"));
+        let nil = webhook_denial_status("w", None);
+        assert_eq!(nil.code, Some(400));
+        assert_eq!(nil.status.as_deref(), Some("Failure"));
+        assert_eq!(
+            nil.message.as_deref(),
+            Some("admission webhook \"w\" denied the request without explanation")
+        );
+        for (code, want) in [
+            (None, 400),
+            (Some(200), 400),
+            (Some(301), 400),
+            (Some(401), 401),
+            (Some(500), 500),
+        ] {
+            assert_eq!(
+                webhook_denial_status("w", Some(&st(code, None))).code,
+                Some(want)
+            );
+        }
+        let s = webhook_denial_status("w", Some(&st(Some(422), Some("Forbidden"))));
+        assert_eq!(s.reason.as_deref(), Some("Forbidden"));
+        assert_eq!(
+            s.message.as_deref(),
+            Some("admission webhook \"w\" denied the request: Forbidden")
+        );
+        let d = s.details.expect("details kept");
+        assert_eq!(d.name.as_deref(), Some("x"));
+        assert_eq!(d.kind.as_deref(), Some("pods"));
     }
 }

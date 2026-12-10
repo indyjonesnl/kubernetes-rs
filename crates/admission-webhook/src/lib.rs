@@ -1659,11 +1659,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
-                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(
-                            webhook_match::webhook_denial_message(
+                        // `return rejectionErr.Status` (validating/dispatcher.go): the
+                        // `ToStatusErr` Status with the webhook's code/reason/details.
+                        first_outcome.get_or_insert(Err(kubernetes_rs_common::Error::Status(
+                            Box::new(webhook_match::webhook_denial_status(
                                 &webhook_name,
                                 response.status.as_ref(),
-                            ),
+                            )),
                         )));
                     }
                 }
@@ -2301,14 +2303,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             false,
                         );
                         // `ToStatusErr` (webhook/errors/statuserror.go:28-56).
-                        return Ok((
-                            AdmissionResponse::Deny(webhook_match::webhook_denial_message(
+                        return Err(kubernetes_rs_common::Error::Status(Box::new(
+                            webhook_match::webhook_denial_status(
                                 &webhook.name,
                                 response.status.as_ref(),
-                            )),
-                            object,
-                            should_reinvoke,
-                        ));
+                            ),
+                        )));
                     }
 
                     // Apply patches. The call is observed once this is done
@@ -3734,6 +3734,19 @@ fn build_admission_request_for_match(
 
 #[cfg(test)]
 mod tests {
+    /// A webhook denial is `ToStatusErr`'s Status returned as an error
+    /// (`return rejectionErr.Status`); the tests that assert its message read
+    /// it back as a `Deny`.
+    fn denial_response(e: kubernetes_rs_common::Error) -> AdmissionResponse {
+        match e {
+            kubernetes_rs_common::Error::Status(s) => {
+                assert!(s.code.is_some_and(|c| c >= 400));
+                AdmissionResponse::Deny(s.message.clone().unwrap_or_default())
+            }
+            other => panic!("expected a denial Status, got {other:?}"),
+        }
+    }
+
     use super::*;
     use kubernetes_rs_common::resources::RuleWithOperations;
     use kubernetes_rs_storage::memory::MemoryStorage;
@@ -5521,6 +5534,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".to_string(),
                 message: Some("this webhook denies all pods".to_string()),
                 reason: Some("Forbidden".to_string()),
@@ -5574,7 +5588,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         match resp {
@@ -5594,6 +5608,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("no configmaps for you".into()),
                 reason: None,
@@ -5645,7 +5660,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -5669,6 +5684,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("marker denied".into()),
                 reason: None,
@@ -5746,7 +5762,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -5761,6 +5777,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("selector denied".into()),
                 reason: None,
@@ -5872,7 +5889,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {r:?}"
+        );
     }
 
     /// matcher.go:70-79: a Namespace create reads the labels from the
@@ -5920,7 +5940,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(hit, Ok(AdmissionResponse::Deny(_))), "got {hit:?}");
+        assert!(
+            matches!(hit, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {hit:?}"
+        );
         assert!(matches!(miss, Ok(AdmissionResponse::Allow)), "got {miss:?}");
     }
 
@@ -5953,7 +5976,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {r:?}"
+        );
     }
 
     #[tokio::test]
@@ -5962,6 +5988,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("attach not allowed".into()),
                 reason: None,
@@ -6015,7 +6042,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -6029,6 +6056,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("CR rejected".into()),
                 reason: None,
@@ -6084,7 +6112,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(
             matches!(create_resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": CR rejected"))
         );
@@ -6102,7 +6130,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(matches!(update_resp, AdmissionResponse::Deny(_)));
 
         // DELETE: object is None, oldObject carries the resource
@@ -6118,7 +6146,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(matches!(delete_resp, AdmissionResponse::Deny(_)));
 
         handle.abort();
@@ -6753,6 +6781,7 @@ mod dispatcher_metrics_tests {
                     uid,
                     allowed,
                     status: code.map(|c| AdmissionStatus {
+                        details: None,
                         status: "Failure".into(),
                         message: Some("nope".into()),
                         reason: None,
@@ -6912,7 +6941,8 @@ mod dispatcher_metrics_tests {
             ("b.example.com", &ok, FailurePolicy::Fail),
         ]))
         .await;
-        assert!(matches!(res.unwrap(), AdmissionResponse::Deny(_)));
+        // `return rejectionErr.Status`: a denial is a typed Status error.
+        assert!(matches!(res, Err(kubernetes_rs_common::Error::Status(_))));
         assert!(fx.warnings.contains(&"denier".to_string()));
         assert!(fx.warnings.contains(&"later".to_string()));
         assert_eq!(fx.audit_annotations.len(), 2);
@@ -7298,7 +7328,7 @@ mod dispatcher_metrics_tests {
         let url = serve(200, false, Some(403)).await;
         let (r, fx) =
             side_effects::collect(run_mutating("deny-ann", &url, FailurePolicy::Fail)).await;
-        assert!(matches!(r.unwrap(), AdmissionResponse::Deny(_)));
+        assert!(matches!(r, Err(kubernetes_rs_common::Error::Status(_))));
         assert_eq!(
             fx.audit_annotations,
             [(
@@ -7481,8 +7511,8 @@ mod dispatcher_metrics_tests {
         let url = serve(200, false, Some(403)).await;
         let r = run_validating("m-v-deny", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
-        assert!(matches!(r, AdmissionResponse::Deny(_)));
+            .unwrap_err();
+        assert!(matches!(r, kubernetes_rs_common::Error::Status(_)), "{r:?}");
         assert_eq!(rejection("m-v-deny", "validating", "no_error", "403"), 1);
         assert_eq!(request_total("m-v-deny", "validating", "403", "true"), 1);
         assert_eq!(latency("m-v-deny", "validating", "true"), 1);
@@ -7493,9 +7523,13 @@ mod dispatcher_metrics_tests {
     #[tokio::test]
     async fn validating_denial_without_code_is_400() {
         let url = serve(200, false, None).await;
-        run_validating("m-v-deny400", &url, FailurePolicy::Fail)
+        let e = run_validating("m-v-deny400", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            matches!(&e, kubernetes_rs_common::Error::Status(s) if s.code == Some(400)),
+            "{e:?}"
+        );
         assert_eq!(rejection("m-v-deny400", "validating", "no_error", "400"), 1);
     }
 
@@ -7720,9 +7754,14 @@ mod dispatcher_metrics_tests {
     #[tokio::test]
     async fn mutating_denial_observes_rejection_no_error() {
         let url = serve(200, false, Some(422)).await;
-        run_mutating("m-m-deny", &url, FailurePolicy::Fail)
+        let e = run_mutating("m-m-deny", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
+        // The webhook's own code is preserved (>= 400).
+        assert!(
+            matches!(&e, kubernetes_rs_common::Error::Status(s) if s.code == Some(422)),
+            "{e:?}"
+        );
         assert_eq!(rejection("m-m-deny", "admit", "no_error", "422"), 1);
         assert_eq!(request_total("m-m-deny", "admit", "422", "true"), 1);
     }
@@ -7777,7 +7816,7 @@ mod dispatcher_metrics_tests {
         let deny = serve(200, false, Some(403)).await;
         run_validating("m-c-v-deny", &deny, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
         assert!(plugin_count("ValidatingAdmissionWebhook", "validate", "false") > ok0);
         assert!(plugin_count("ValidatingAdmissionWebhook", "validate", "true") > bad0);
     }
@@ -7796,7 +7835,7 @@ mod dispatcher_metrics_tests {
         let deny = serve(200, false, Some(403)).await;
         run_mutating("m-c-m-deny", &deny, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
         assert!(plugin_count("MutatingAdmissionWebhook", "admit", "false") > ok0);
         assert!(plugin_count("MutatingAdmissionWebhook", "admit", "true") > bad0);
     }

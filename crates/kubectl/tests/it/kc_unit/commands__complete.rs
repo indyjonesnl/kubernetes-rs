@@ -125,6 +125,7 @@ fn root() -> Command {
                     .action(ArgAction::Set),
             ),
         )
+        .subcommand(Command::new("cp").about("Copy files"))
         .subcommand(Command::new("port-forward").about("Forward ports"))
         .subcommand(
             Command::new("apply")
@@ -390,6 +391,16 @@ fn logs_complete_pod_then_container() {
     let c = comp(&["logs", "dep"]);
     assert_eq!(names(&c), vec!["deployments/"]);
     assert_eq!(c.directive, DIRECTIVE_NO_FILE_COMP | DIRECTIVE_NO_SPACE);
+}
+
+// cp/cp.go:103-170: NoSpace directive, and "./" "/" hints on empty input.
+#[test]
+fn cp_returns_no_space_and_path_hints_on_empty_input() {
+    let c = comp(&["cp", ""]);
+    assert_eq!(c.directive, 2);
+    let n = names(&c);
+    assert!(n.contains(&"./") && n.contains(&"/"));
+    assert!(n.contains(&"web-1:") && n.contains(&"default/"));
 }
 
 #[test]

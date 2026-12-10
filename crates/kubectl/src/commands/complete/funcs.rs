@@ -166,7 +166,8 @@ impl CompFn {
                 first_arg(args, || ctx.env.users(ctx.flags), to_complete),
                 no_file,
             ),
-            CompFn::Cp => (cp(ctx, args, to_complete), no_file),
+            // cp/cp.go:169 returns ShellCompDirectiveNoSpace.
+            CompFn::Cp => (cp(ctx, args, to_complete), DIRECTIVE_NO_SPACE),
             CompFn::Fixed(list) => (
                 list.iter()
                     .filter(|f| f.starts_with(to_complete))
@@ -438,6 +439,10 @@ fn cp(ctx: &FnCtx, args: &[String], to_complete: &str) -> Vec<String> {
                     files.sort();
                     comps.extend(files);
                 }
+            } else if to_complete.is_empty() {
+                // Hint that a path can also be used (cp/cp.go:156-159).
+                comps.push("./".to_string());
+                comps.push("/".to_string());
             }
         }
     }

@@ -200,6 +200,22 @@ mod kubelet_bootstrap {
         assert!(store.current_key_pem().is_some());
     }
 
+    /// updateSymlink (certificate_store.go:270-277): a regular `updated` file is
+    /// an error and is preserved.
+    #[test]
+    fn kubelet_bootstrap_file_store_update_keeps_regular_updated_file() {
+        let d = tempfile::tempdir().unwrap();
+        let store = FileStore::new(d.path()).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let updated = d.path().join("kubelet-client-updated.pem");
+        std::fs::write(&updated, "keep me").unwrap();
+        // recover() would already refuse this; build the store first.
+        assert!(store
+            .update(self_signed(3600, &key).as_bytes(), &key.serialize_pem())
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&updated).unwrap(), "keep me");
+    }
+
     #[test]
     fn kubelet_bootstrap_file_store_update_and_current_key() {
         let d = tempfile::tempdir().unwrap();

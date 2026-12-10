@@ -52,6 +52,48 @@ impl FileStore {
         Ok(s)
     }
 
+    /// `fileStore.updateSymlink` (certificate_store.go:253-308): `current` must be
+    /// absent or a symlink, a stale `updated` symlink is removed (a regular file
+    /// is an error and is left alone), then `updated` is pointed at `filename`
+    /// and renamed over `current`.
+    fn update_symlink(&self, filename: &Path) -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let lstat = |p: &Path| match std::fs::symlink_metadata(p) {
+            Ok(md) => Ok(Some(md)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::Error::from(e)),
+        };
+        let current = self.current_path();
+        let mut current_exists = false;
+        if let Some(md) = lstat(&current)? {
+            if !md.file_type().is_symlink() {
+                bail!("expected {current:?} to be a symlink but it is a file");
+            }
+            current_exists = true;
+        }
+        let updated = self.filename("updated");
+        if let Some(md) = lstat(&updated)? {
+            if !md.file_type().is_symlink() {
+                bail!("expected {updated:?} to be a symlink but it is a file");
+            }
+            std::fs::remove_file(&updated)
+                .map_err(|e| anyhow!("unable to remove {updated:?}: {e}"))?;
+        }
+        // fileExists (os.Stat): the new pair file must exist.
+        std::fs::metadata(filename).map_err(|_| {
+            anyhow!("file {filename:?} does not exist so it can not be used as the currently selected cert/key")
+        })?;
+        let abs = std::path::absolute(filename)?;
+        symlink(&abs, &updated)
+            .map_err(|e| anyhow!("unable to create a symlink from {updated:?} to {abs:?}: {e}"))?;
+        if current_exists {
+            std::fs::remove_file(&current)
+                .map_err(|e| anyhow!("unable to remove {current:?}: {e}"))?;
+        }
+        std::fs::rename(&updated, &current)
+            .map_err(|e| anyhow!("unable to rename {updated:?} to {current:?}: {e}"))
+    }
+
     /// `fileStore.recover` (certificate_store.go:112-140): when `current` does
     /// not exist but the `updated` symlink does, rename it to `current`.
     fn recover(&self) -> Result<()> {
@@ -100,7 +142,7 @@ impl FileStore {
     /// mode 0600), then repoint the `current` symlink.
     pub fn update(&self, cert_pem: &[u8], key_pem: &str) -> Result<PathBuf> {
         use std::io::Write;
-        use std::os::unix::fs::{symlink, OpenOptionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         std::fs::create_dir_all(&self.dir).with_context(|| {
             format!(
                 "could not create directory {:?} to store certificates",
@@ -136,19 +178,7 @@ impl FileStore {
         x509_key_pair(&written, &written)
             .with_context(|| format!("could not load the written pair {path:?}"))?;
 
-        // updateSymlink (:253): `updated` symlink, renamed over `current`.
-        let current = self.current_path();
-        if let Ok(md) = std::fs::symlink_metadata(&current) {
-            if !md.file_type().is_symlink() {
-                bail!("expected {current:?} to be a symlink but it is a file");
-            }
-        }
-        let updated = self.filename("updated");
-        let _ = std::fs::remove_file(&updated);
-        symlink(std::path::absolute(&path)?, &updated)
-            .with_context(|| format!("unable to create a symlink from {updated:?} to {path:?}"))?;
-        std::fs::rename(&updated, &current)
-            .with_context(|| format!("unable to rename {updated:?} to {current:?}"))?;
+        self.update_symlink(&path)?;
         Ok(path)
     }
 }

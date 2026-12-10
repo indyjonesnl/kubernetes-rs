@@ -200,11 +200,62 @@ impl rustls::client::danger::ServerCertVerifier for FixedNameVerifier {
     }
 }
 
+/// `insecure-skip-tls-verify` with an IP-literal `tls-server-name`: accepts any
+/// certificate (Go's `InsecureSkipVerify`) while the config still sends no SNI.
+#[derive(Debug)]
+struct AcceptAnyVerifier(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 /// The rustls config for an IP-literal `tls-server-name`: the same trust
 /// (webpki roots, or the kubeconfig CA) and client identity as the reqwest
 /// builder would use, with [`FixedNameVerifier`].
 fn ip_override_tls_config(
     ip: std::net::IpAddr,
+    insecure: bool,
     ca_pem: Option<&[u8]>,
     identity: Option<&ClientIdentity>,
 ) -> Result<rustls::ClientConfig> {
@@ -219,19 +270,23 @@ fn ip_override_tls_config(
                 .context("adding kubeconfig CA certificate")?;
         }
     }
-    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
-        Arc::new(roots),
-        provider.clone(),
-    )
-    .build()
-    .context("building the server certificate verifier")?;
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+        Arc::new(AcceptAnyVerifier(provider.clone()))
+    } else {
+        Arc::new(FixedNameVerifier {
+            inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                provider.clone(),
+            )
+            .build()
+            .context("building the server certificate verifier")?,
+            name: rustls::pki_types::ServerName::IpAddress(ip.into()),
+        })
+    };
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(FixedNameVerifier {
-            inner,
-            name: rustls::pki_types::ServerName::IpAddress(ip.into()),
-        }));
+        .with_custom_certificate_verifier(verifier);
     let mut cfg = match identity {
         Some(id) => {
             let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&id.pem)
@@ -306,22 +361,22 @@ fn build_reqwest_client(
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .tcp_keepalive(std::time::Duration::from_secs(60));
-    if tls.insecure_skip_tls_verify {
-        builder = builder.danger_accept_invalid_certs(true);
-    } else if let Some(ip) = tls.ip_override {
+    if let Some(ip) = tls.ip_override {
         builder = builder.use_preconfigured_tls(ip_override_tls_config(
             ip,
+            tls.insecure_skip_tls_verify,
             tls.ca_pem.as_deref(),
             identity,
         )?);
+    } else if tls.insecure_skip_tls_verify {
+        builder = builder.danger_accept_invalid_certs(true);
     } else if let Some(ref ca) = tls.ca_pem {
         let cert = reqwest::Certificate::from_pem(ca)
             .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
         builder = builder.add_root_certificate(cert);
     }
     // The IP-override rustls config above already carries the identity.
-    if let Some(id) = identity.filter(|_| tls.insecure_skip_tls_verify || tls.ip_override.is_none())
-    {
+    if let Some(id) = identity.filter(|_| tls.ip_override.is_none()) {
         builder = builder.identity(id.id.clone());
     }
     if let Some(t) = total_timeout {

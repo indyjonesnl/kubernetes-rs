@@ -196,6 +196,30 @@ async fn ip_literal_override_sends_no_sni_for_a_dns_configured_host() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ip_literal_override_with_insecure_skip_verify_sends_no_sni() {
+    // Certificate for neither the override nor the host: accepted, no SNI.
+    let (port, _ca, seen) = spawn(&["other.example.test"]).await;
+    let c = ApiClient::with_tls_server_name(
+        &format!("https://localhost:{port}"),
+        true,
+        None,
+        None,
+        None,
+        None,
+        Some("192.0.2.10"),
+    )
+    .unwrap();
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    let s = seen.lock().unwrap();
+    assert_eq!(s.sni, None, "{s:?}");
+    assert!(
+        s.request.contains(&format!("host: localhost:{port}")),
+        "{}",
+        s.request
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ip_literal_override_rejects_certificate_for_the_original_host() {
     let (port, ca, _) = spawn(&["127.0.0.1"]).await;
     let c = client(port, ca, Some("192.0.2.10"));

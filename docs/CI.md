@@ -27,6 +27,22 @@ The `publish-*` image workflows keep their GitHub-hosted matrix runners
 A new scale set must be added to `.github/actionlint.yaml` before a workflow
 can use it.
 
+## Local Docker runners for the Rust tests
+
+`cargo clippy` and `cargo nextest` use `runs-on: [self-hosted, arc-runner-set]`
+and `fmt` uses `runs-on: [self-hosted, arc-runner-set-small]`.
+A bare scale-set name is routed only to the ARC scale set; a label list is
+matched by ordinary self-hosted runners that carry every label. Those jobs
+are therefore served by local Docker runners, not by the ARC scale sets, so they only run while such runners are up:
+
+```bash
+RUNNER_LABELS=arc-runner-set,arc-runner-set-small \
+  GITHUB_REPOSITORY=indyjonesnl/kubernetes-rs ci/local-runner/run-runners.sh 4
+```
+
+If no runner is online the jobs queue until one is. To go back to the ARC
+scale set, set `runs-on: arc-runner-set` again.
+
 ## Production build and artifact reuse
 
 **One workflow owns production compilation: `publish-images.yml`.** On every push to

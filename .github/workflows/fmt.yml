@@ -20,7 +20,9 @@ jobs:
     # Runs on the light-tier `arc-runner-set-small` ARC scale set (see
     # docs/CI.md), which ships rustup + rustfmt + jq preinstalled; fmt peaks
     # well under 100 MiB.
-    runs-on: arc-runner-set-small
+    # Label list so ordinary self-hosted runners match it too (docs/CI.md,
+    # "Local Docker runners"); a bare scale-set name is ARC-only.
+    runs-on: [self-hosted, arc-runner-set-small]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 so the change-detection diff below can reach the PR

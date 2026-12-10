@@ -63,23 +63,23 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "NAME",
-                "READY",
-                "STATUS",
-                "RESTARTS",
-                "AGE",
+                "Name",
+                "Ready",
+                "Status",
+                "Restarts",
+                "Age",
                 "IP",
-                "NODE",
-                "NOMINATED NODE",
-                "READINESS GATES"
+                "Node",
+                "Nominated Node",
+                "Readiness Gates"
             ]
         );
         // IP and NODE must be wide (priority 1) so plain `get` hides them
         // but `-o wide` reveals them.
         let by_name = |n: &str| cols.iter().find(|c| c.name == n).unwrap();
-        assert_eq!(by_name("STATUS").priority, 0);
+        assert_eq!(by_name("Status").priority, 0);
         assert_eq!(by_name("IP").priority, 1);
-        assert_eq!(by_name("NODE").priority, 1);
+        assert_eq!(by_name("Node").priority, 1);
         // PodList maps to the same columns.
         assert_eq!(printer_columns("PodList").unwrap().len(), cols.len());
     }
@@ -88,12 +88,12 @@ mod tests {
     fn pod_row_cells_extract_ip_and_node() {
         let pod = json!({
             "metadata": {"name": "smoke", "creationTimestamp": "2026-06-01T00:00:00Z"},
-            "spec": {"nodeName": "node-1"},
+            "spec": {"nodeName": "node-1", "containers": [{"name": "a"}, {"name": "b"}]},
             "status": {
                 "phase": "Running",
-                "podIP": "172.18.0.9",
+                "podIPs": [{"ip": "172.18.0.9"}],
                 "containerStatuses": [
-                    {"ready": true, "restartCount": 2},
+                    {"ready": true, "restartCount": 2, "state": {"running": {}}},
                     {"ready": false, "restartCount": 1}
                 ]
             }
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(cells[0], json!("smoke")); // NAME
         assert_eq!(cells[1], json!("1/2")); // READY
         assert_eq!(cells[2], json!("Running")); // STATUS
-        assert_eq!(cells[3], json!(3)); // RESTARTS (2+1)
+        assert_eq!(cells[3], json!("3")); // RESTARTS (2+1), no last-restart date
         assert_eq!(cells[5], json!("172.18.0.9")); // IP (wide)
         assert_eq!(cells[6], json!("node-1")); // NODE (wide)
         assert_eq!(cells[7], json!("<none>")); // NOMINATED NODE
@@ -114,7 +114,7 @@ mod tests {
         let cells = printer_row_cells("Pod", &pod).expect("pod cells");
         assert_eq!(cells[0], json!("fresh"));
         assert_eq!(cells[1], json!("0/0")); // READY
-        assert_eq!(cells[3], json!(0)); // RESTARTS
+        assert_eq!(cells[3], json!("0")); // RESTARTS
         assert_eq!(cells[5], json!("<none>")); // IP
         assert_eq!(cells[6], json!("<none>")); // NODE
     }

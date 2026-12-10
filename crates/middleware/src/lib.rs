@@ -10,6 +10,7 @@ pub mod lifecycle;
 pub mod negotiated_error;
 pub mod printers_core;
 pub mod printers_node;
+pub mod printers_pod;
 pub mod ratelimited_waitgroup;
 pub mod request_header;
 pub mod request_timeout;

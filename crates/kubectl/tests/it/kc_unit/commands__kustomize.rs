@@ -182,6 +182,7 @@ mod tests {
         for (body, want) in [
             ("", "kustomization.yaml is empty"),
             ("kind: Kustomization\n", "kustomization.yaml is empty"),
+            ("bases: []\n", "kustomization.yaml is empty"),
             ("resources:\nunknownField: null\n", "unknown field"),
             ("unknownField: null\n", "unknown field"),
             (
@@ -224,7 +225,7 @@ mod tests {
         }
         let (_d, root) = kz(&[(
             "root/kustomization.yaml",
-            "metadata:\n  name: n\n  labels:\n    a: b\nresources: []\n",
+            "metadata:\n  name: n\n  labels:\n    a: b\n    c: null\n  annotations:\n    d: null\nresources: []\n",
         )]);
         assert!(build(&root).unwrap().is_empty());
     }

@@ -113,7 +113,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
                     ("labels" | "annotations", Value::Mapping(kv))
                         if kv
                             .iter()
-                            .all(|(k, v)| k.is_string() && matches!(v, Value::String(_))) => {}
+                            .all(|(k, v)| k.is_string() && matches!(v, Value::String(_) | Value::Null)) => {}
                     ("name" | "namespace" | "labels" | "annotations", _) => anyhow::bail!(
                         "invalid Kustomization: json: cannot unmarshal into Kustomization.metadata.{mk} of the wrong type"
                     ),
@@ -144,7 +144,12 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
     // `FixKustomization`; TypeMeta is ignored. A present `resources: []` is
     // a non-nil slice, so it is not empty.
     let present = |n: &str| map.get(n).is_some_and(|v| !v.is_null());
-    if !present("resources") && !present("bases") && !present("metadata") {
+    // `append(Resources, Bases...)` leaves a nil slice nil when `bases` is empty.
+    let bases_non_empty = map
+        .get("bases")
+        .and_then(Value::as_sequence)
+        .is_some_and(|s| !s.is_empty());
+    if !present("resources") && !bases_non_empty && !present("metadata") {
         anyhow::bail!("kustomization.yaml is empty");
     }
     // `EnforceFields` (types/kustomization.go:324).

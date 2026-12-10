@@ -22,6 +22,43 @@ mod tests {
         pod
     }
 
+    #[test]
+    fn sandbox_user_namespace_pod_mode_carries_mappings() {
+        let pod = pod_with(PodSpec::default());
+        let mut cfg = sandbox_config(&pod, "/var/log/pods/web");
+        let ns = |c: &v1::PodSandboxConfig| {
+            c.linux
+                .as_ref()
+                .unwrap()
+                .security_context
+                .as_ref()
+                .unwrap()
+                .namespace_options
+                .as_ref()
+                .unwrap()
+                .userns_options
+                .clone()
+        };
+        assert!(ns(&cfg).is_none());
+        let m = v1::IdMapping {
+            host_id: 131072,
+            container_id: 0,
+            length: 65536,
+        };
+        set_sandbox_user_namespace(
+            &mut cfg,
+            Some(v1::UserNamespace {
+                mode: v1::NamespaceMode::Pod as i32,
+                uids: vec![m],
+                gids: vec![m],
+            }),
+        );
+        let got = ns(&cfg).unwrap();
+        assert_eq!(got.mode, v1::NamespaceMode::Pod as i32);
+        assert_eq!(got.uids, vec![m]);
+        assert_eq!(got.gids, vec![m]);
+    }
+
     fn svc(name: &str, cluster_ip: Option<&str>, port: u16, proto: &str) -> Service {
         use kubernetes_rs_common::resources::service::{ServicePort, ServiceSpec};
         let mut s = Service {

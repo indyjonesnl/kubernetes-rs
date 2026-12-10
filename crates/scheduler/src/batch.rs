@@ -85,13 +85,39 @@ pub enum Precheck {
     CheckLastChosenNode(String),
 }
 
+/// `defer metrics.StoreScheduleResultsDuration.WithLabelValues(profile)
+/// .Observe(metrics.SinceInSeconds(startTime))` (batch.go:100-101).
+struct StoreTimer<'a> {
+    profile: &'a str,
+    start: Instant,
+}
+
+impl Drop for StoreTimer<'_> {
+    fn drop(&mut self) {
+        crate::metrics::metrics()
+            .store_schedule_results_duration
+            .with_label_values(&[self.profile])
+            .observe(crate::metrics::since_in_seconds(self.start));
+    }
+}
+
 /// `OpportunisticBatch` (batch.go:26-39).
 #[derive(Debug, Default)]
 pub struct OpportunisticBatch {
     inner: Mutex<Inner>,
+    /// `b.handle.ProfileName()`: the `profile` label of the batch metrics.
+    profile: String,
 }
 
 impl OpportunisticBatch {
+    /// A batch for the framework of `profile` (`newOpportunisticBatch`).
+    pub fn new(profile: &str) -> Self {
+        Self {
+            inner: Mutex::default(),
+            profile: profile.to_owned(),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -99,7 +125,11 @@ impl OpportunisticBatch {
     /// `logUnusableState` (batch.go:160-166). Like upstream it only records
     /// the reason: a state found unusable stays in place until the next
     /// `StoreScheduleResults` replaces or clears it.
-    pub fn log_unusable_state(cycle_count: i64, reason: FlushReason) {
+    pub fn log_unusable_state(&self, cycle_count: i64, reason: FlushReason) {
+        crate::metrics::metrics()
+            .batch_cache_flushed
+            .with_label_values(&[self.profile.as_str(), reason.as_str()])
+            .inc();
         tracing::debug!(
             cycle_count,
             reason = reason.as_str(),
@@ -117,6 +147,23 @@ impl OpportunisticBatch {
     /// "If we *could* put this pod on the node we just used, then we can't use
     /// our cache because we don't know how to rescore the used node").
     pub fn precheck(&self, signature: Option<&PodSignature>, cycle_count: i64) -> Precheck {
+        let r = self.precheck_inner(signature, cycle_count);
+        if r == Precheck::Unusable {
+            // GetNodeHint: "no hint available" (batch.go:88-90).
+            self.record_attempt("no_hint");
+        }
+        r
+    }
+
+    /// `metrics.BatchAttemptStats.WithLabelValues(profile, result).Inc()`.
+    pub fn record_attempt(&self, result: &str) {
+        crate::metrics::metrics()
+            .batch_attempt_stats
+            .with_label_values(&[self.profile.as_str(), result])
+            .inc();
+    }
+
+    fn precheck_inner(&self, signature: Option<&PodSignature>, cycle_count: i64) -> Precheck {
         let inner = self.lock();
         // "Just return if we don't have any state to use."
         let state_empty = inner
@@ -129,24 +176,24 @@ impl OpportunisticBatch {
         // "A previous pod was scheduled by another profile, meaning we can't
         // use the state anymore."
         if cycle_count != inner.last_cycle.cycle_count + 1 {
-            Self::log_unusable_state(cycle_count, FlushReason::PodSkipped);
+            self.log_unusable_state(cycle_count, FlushReason::PodSkipped);
             return Precheck::Unusable;
         }
         // "If our last pod failed we can't use the state."
         if !inner.last_cycle.succeeded {
-            Self::log_unusable_state(cycle_count, FlushReason::PodFailed);
+            self.log_unusable_state(cycle_count, FlushReason::PodFailed);
             return Precheck::Unusable;
         }
         let state = inner.state.as_ref().expect("checked non-empty above");
         // "If the new pod is incompatible with the current state, throw the
         // state away."
         if signature.is_none_or(|s| *s != state.signature) {
-            Self::log_unusable_state(cycle_count, FlushReason::PodIncompatible);
+            self.log_unusable_state(cycle_count, FlushReason::PodIncompatible);
             return Precheck::Unusable;
         }
         // "If the state is too old, throw the state away."
         if Instant::now() > state.creation_time + MAX_BATCH_AGE {
-            Self::log_unusable_state(cycle_count, FlushReason::Expired);
+            self.log_unusable_state(cycle_count, FlushReason::Expired);
             return Precheck::Unusable;
         }
         Precheck::CheckLastChosenNode(inner.last_cycle.chosen_node.clone())
@@ -178,6 +225,11 @@ impl OpportunisticBatch {
         other_nodes: Option<SortedNodeScores>,
         cycle_count: i64,
     ) {
+        let start = Instant::now();
+        let _timer = StoreTimer {
+            profile: &self.profile,
+            start,
+        };
         let mut inner = self.lock();
         // "Set our cycle information for next time."
         inner.last_cycle = SchedulingCycle {
@@ -187,24 +239,34 @@ impl OpportunisticBatch {
         };
         if hinted_node == chosen_node {
             // "skipping set state because hint was provided"
+            self.record_attempt("hint_used");
             inner.batched_pods += 1;
             return;
         }
-        // "Only store new results if we didn't give a hint or it wasn't
+        // "Track the somewhat unusual case where we gave a hint and it wasn't
         // used."
-        if let (Some(signature), Some(other)) = (signature, other_nodes) {
-            if !other.is_empty() {
-                inner.state = Some(BatchState {
-                    signature,
-                    sorted_nodes: other,
-                    creation_time: Instant::now(),
-                });
-                return;
-            }
-            Self::log_unusable_state(cycle_count, FlushReason::EmptyList);
-        } else {
-            Self::log_unusable_state(cycle_count, FlushReason::PodNotBatchable);
+        if !hinted_node.is_empty() {
+            self.record_attempt("hint_not_used");
         }
+        // "Only store new results if we didn't give a hint or it wasn't
+        // used." If this pod is batchable, keep the results as state.
+        let has_others = other_nodes.as_ref().is_some_and(|o| !o.is_empty());
+        if let (Some(signature), Some(other), true) = (signature, other_nodes, has_others) {
+            inner.state = Some(BatchState {
+                signature,
+                sorted_nodes: other,
+                creation_time: Instant::now(),
+            });
+            return;
+        }
+        // batch.go:128-136: `reason := BatchFlushPodNotBatchable`, but
+        // EmptyList when `otherNodes == nil || otherNodes.Len() == 0`.
+        let reason = if has_others {
+            FlushReason::PodNotBatchable
+        } else {
+            FlushReason::EmptyList
+        };
+        self.log_unusable_state(cycle_count, reason);
         inner.state = None;
     }
 

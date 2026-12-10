@@ -107,16 +107,37 @@ fn validate(namespace: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `?` + `url.Values.Encode`: keys sorted, keys and values percent-encoded.
+/// `url.QueryEscape` (net/url/url.go `escape(s, encodeQueryComponent)`): only
+/// ASCII letters, digits and `-_.~` stay; a space is `+`; every other byte is
+/// `%XX`. (`form_urlencoded` differs: it escapes `~` and keeps `*`.)
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// `?` + `url.Values.Encode` (url.go:1003-1021): keys sorted, the values of one
+/// key in the order they were added, keys and values `QueryEscape`d.
 fn query(opts: &[(&str, &str)]) -> String {
     if opts.is_empty() {
         return String::new();
     }
     let mut sorted = opts.to_vec();
+    // Stable: repeated keys keep their insertion order, as `Values.Add` appends.
     sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let mut u = reqwest::Url::parse("http://x/").expect("static url");
-    u.query_pairs_mut().extend_pairs(sorted);
-    format!("?{}", u.query().unwrap_or_default())
+    let pairs: Vec<String> = sorted
+        .iter()
+        .map(|(k, v)| format!("{}={}", query_escape(k), query_escape(v)))
+        .collect();
+    format!("?{}", pairs.join("&"))
 }
 
 /// `metav1.ApplyOptions` (types.go:~680-700).

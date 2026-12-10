@@ -544,6 +544,27 @@ async fn query_is_encoded_and_sorted() {
     assert_eq!(one(&seen).query(), "a+b=c%26d%3De&resourceVersion=0");
 }
 
+/// `url.QueryEscape`, not `form_urlencoded`: `~` stays, `*` is escaped; and
+/// `Values.Encode` sorts the keys only: the values of a repeated key keep the
+/// order they were added in (url.go:1003-1021).
+#[tokio::test]
+async fn query_escape_and_repeated_keys_follow_url_values_encode() {
+    let (c, seen) = rc(obj("x").to_string(), "").await;
+    c.get(
+        "x",
+        &[
+            ("dryRun", "b"),
+            ("a~", "x*y z"),
+            ("dryRun", "a"),
+            ("k", "é"),
+        ],
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(one(&seen).query(), "a~=x%2Ay+z&dryRun=b&dryRun=a&k=%C3%A9");
+}
+
 /// TestInvalidSegments: every call, with a bad name and/or namespace, fails
 /// before any request; the namespace is checked first.
 #[tokio::test]

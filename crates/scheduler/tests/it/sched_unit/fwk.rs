@@ -188,3 +188,16 @@ async fn run_pre_filter_plugins_reports_restricting_plugins() {
         ["NodeAffinity".to_string()].into_iter().collect()
     );
 }
+
+/// #4861: `checkNode` runs on parallel workers (parallelize.Until) with
+/// the shared `CycleState` (cycle_state.go: "CycleState provides a
+/// mechanism for plugins to store and retrieve arbitrary data ...
+/// safe for concurrent use"), and the per-node `Status` it returns is
+/// handed back to the caller's thread.
+#[test]
+fn cycle_state_and_status_cross_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    fn assert_send<T: Send>() {}
+    assert_send_sync::<CycleState>();
+    assert_send::<Status>();
+}

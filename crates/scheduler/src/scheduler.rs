@@ -2714,7 +2714,14 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             // pass here), not per node; an Error status is recorded when the
             // search aborts (:703-706).
             let begin_check_node = std::time::Instant::now();
-            for &ix in &order {
+            // `result := make([]*nodeStatus, numAllNodes)` (schedule_one.go:
+            // 654-658): each `checkNode` records its rejection in its own
+            // slot and the diagnosis is filled after the search
+            // (schedule_one.go:709-715), so `checkNode` itself touches no
+            // shared state and can run on any thread.
+            let mut rejected: Vec<Option<crate::fwk::Status>> =
+                std::iter::repeat_with(|| None).take(order.len()).collect();
+            for (pos, &ix) in order.iter().enumerate() {
                 let node = &nodes[ix];
                 processed_nodes += 1;
                 let eval = async {
@@ -2734,9 +2741,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         .await;
                     if !status.is_success() {
                         if status.is_rejected() {
-                            diag.add_node_reasons(status.reasons());
-                            diag.add_plugin_status(&status);
-                            diag.set_node_code(&node.metadata.name, status.code());
+                            rejected[pos] = Some(status);
                         } else {
                             // `findNodesThatPassFilters` (schedule_one.go:664-668):
                             // an Error status aborts the whole search.
@@ -2752,6 +2757,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 if let Some(e) = filter_error.take() {
                     // `errCh.ReceiveError()` (schedule_one.go:703-706): the
                     // error replaces the whole result; no feasible nodes.
+                    // The statuses recorded so far are still applied
+                    // (:709-715 runs before the error is received).
+                    for (pos, slot) in rejected.iter_mut().enumerate() {
+                        if let Some(status) = slot.take() {
+                            record_node_status(diag, &nodes[order[pos]].metadata.name, &status);
+                        }
+                    }
                     diag.scheduling_error = Some(e);
                     fw.observe_extension_point(
                         crate::metrics::FILTER,
@@ -2765,6 +2777,14 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     if feasible.len() >= to_find {
                         break;
                     }
+                }
+            }
+            // schedule_one.go:709-715: `diagnosis.NodeToStatus.Set` and
+            // `AddPluginStatus` for every recorded rejection, in scan order
+            // (the `result` slice is walked by index).
+            for (pos, slot) in rejected.into_iter().enumerate() {
+                if let Some(status) = slot {
+                    record_node_status(diag, &nodes[order[pos]].metadata.name, &status);
                 }
             }
             fw.observe_extension_point(
@@ -3883,6 +3903,15 @@ pub fn calculate_num_candidates(num_nodes: i32, min_percentage: i32, min_absolut
 fn random_offset(num_nodes: usize) -> usize {
     use std::hash::BuildHasher;
     (std::collections::hash_map::RandomState::new().hash_one(0u8) as usize) % num_nodes
+}
+
+/// The per-rejection part of `findNodesThatPassFilters`
+/// (schedule_one.go:709-715): `NodeToStatus.Set` + `AddPluginStatus`, plus the
+/// reasons `Diagnosis` keeps for the FitError message.
+fn record_node_status(diag: &mut Diagnosis, node: &str, status: &crate::fwk::Status) {
+    diag.add_node_reasons(status.reasons());
+    diag.add_plugin_status(status);
+    diag.set_node_code(node, status.code());
 }
 
 /// A node that passed every filter, with the per-plugin score inputs computed

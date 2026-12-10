@@ -7,9 +7,10 @@ use std::process::Command;
 
 fn row(name: &str, app: &str) -> String {
     let mixed = if name.starts_with('a') { "\"x\"" } else { "1" };
+    let num = if name.starts_with('a') { "1" } else { "1.5" };
     let qty = if name.starts_with('a') { "9Mi" } else { "10Mi" };
     format!(
-        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}},"spec":{{"flag":true,"mixed":{mixed},"qty":"{qty}","containers":[{{"name":"c-{name}"}}]}}}}}}"#
+        r#"{{"cells":["{name}"],"object":{{"kind":"Pod","apiVersion":"v1","metadata":{{"name":"{name}","labels":{{"app":"{app}"}}}},"spec":{{"flag":true,"mixed":{mixed},"qty":"{qty}","num":{num},"containers":[{{"name":"c-{name}"}}]}}}}}}"#
     )
 }
 
@@ -187,4 +188,10 @@ fn sort_by_orders_quantity_strings_as_quantities() {
     let out = run(&spawn_server(), &["pods", "--sort-by={.spec.qty}"]);
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[1].contains("a-pod"), "{out}");
+}
+
+#[test]
+fn sort_by_rejects_int_against_float() {
+    let err = run_fail(&spawn_server(), &["pods", "--sort-by={.spec.num}"]);
+    assert!(err.contains("unsortable interface"), "{err}");
 }

@@ -358,10 +358,17 @@ fn is_less(i: &serde_json::Value, j: &serde_json::Value) -> Result<bool> {
         (Value::Null, Value::Null) => Ok(false),
         (Value::Null, _) => Ok(true),
         (_, Value::Null) => Ok(false),
-        (Value::Number(a), Value::Number(b)) => Ok(match (a.as_i64(), b.as_i64()) {
-            (Some(a), Some(b)) => a < b,
-            _ => a.as_f64() < b.as_f64(),
-        }),
+        // The interface branch requires identical concrete types (int64 /
+        // uint64 / float64): an int64 against a float64 is "unsortable interface".
+        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => Ok(a < b),
+            (None, None) => match (a.as_u64(), b.as_u64()) {
+                (Some(a), Some(b)) => Ok(a < b),
+                (None, None) => Ok(a.as_f64() < b.as_f64()),
+                _ => anyhow::bail!("unsortable interface: interface"),
+            },
+            _ => anyhow::bail!("unsortable interface: interface"),
+        },
         (Value::String(a), Value::String(b)) => {
             use kubernetes_rs_common::quantity::Quantity;
             match (Quantity::parse(a), Quantity::parse(b)) {

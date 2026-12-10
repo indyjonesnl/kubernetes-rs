@@ -250,3 +250,162 @@ impl HealthChecker {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `pkg/kubelet/watchdog/watchdog_linux_test.go`.
+    use super::*;
+    use std::sync::Mutex;
+
+    /// `mockWatchdogClient`.
+    struct MockWatchdogClient {
+        enabled_val: Duration,
+        enabled_err: Option<String>,
+        notify_ack: bool,
+        notify_err: Option<String>,
+        notify_calls: Mutex<u32>,
+    }
+
+    impl MockWatchdogClient {
+        fn new(enabled_val: Duration) -> Self {
+            Self {
+                enabled_val,
+                enabled_err: None,
+                notify_ack: false,
+                notify_err: None,
+                notify_calls: Mutex::new(0),
+            }
+        }
+    }
+
+    impl WatchdogClient for MockWatchdogClient {
+        fn sd_watchdog_enabled(&self, _unset: bool) -> Result<Duration, String> {
+            match &self.enabled_err {
+                Some(e) => Err(e.clone()),
+                None => Ok(self.enabled_val),
+            }
+        }
+        fn sd_notify(&self, _unset: bool) -> Result<bool, String> {
+            *self.notify_calls.lock().unwrap() += 1;
+            match &self.notify_err {
+                Some(e) => Err(e.clone()),
+                None => Ok(self.notify_ack),
+            }
+        }
+    }
+
+    const INTERVAL: Duration = Duration::from_secs(4);
+    const INTERVAL_SMALL: Duration = Duration::from_secs(1);
+
+    /// `TestNewHealthChecker`.
+    #[test]
+    fn new_health_checker() {
+        let cases: Vec<(&str, Duration, Option<&str>, bool)> = vec![
+            ("Watchdog enabled", INTERVAL, None, false),
+            ("Watchdog not enabled", Duration::ZERO, None, false),
+            (
+                "Watchdog enabled with error",
+                INTERVAL,
+                Some("mock error"),
+                true,
+            ),
+            ("Watchdog timeout too small", INTERVAL_SMALL, None, true),
+        ];
+        for (name, enabled, err, want_err) in cases {
+            let mut c = MockWatchdogClient::new(enabled);
+            c.enabled_err = err.map(String::from);
+            let got = HealthChecker::new(Arc::new(c));
+            assert_eq!(got.is_err(), want_err, "{name}: {:?}", got.err());
+        }
+    }
+
+    /// One iteration of the `TestHealthCheckerStart` table: the loop body
+    /// (`notify_once`) with retry sleeps shortened by using the real backoff
+    /// only on the failing-notify cases.
+    fn run_case(
+        notify_ack: bool,
+        notify_err: Option<&str>,
+        health_err: Option<&str>,
+        no_checkers: bool,
+    ) -> (Result<(), String>, u32) {
+        let mut c = MockWatchdogClient::new(INTERVAL);
+        c.notify_ack = notify_ack;
+        c.notify_err = notify_err.map(String::from);
+        let c = Arc::new(c);
+        let hc = HealthChecker::new(c.clone()).unwrap();
+        if !no_checkers {
+            let he = health_err.map(String::from);
+            hc.set_health_checkers(move || he.clone().map_or(Ok(()), Err), Vec::new());
+        }
+        let r = hc.notify_once();
+        let calls = *c.notify_calls.lock().unwrap();
+        (r, calls)
+    }
+
+    #[test]
+    fn start_notify_succeeds() {
+        let (r, calls) = run_case(true, None, None, false);
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn start_notification_not_supported() {
+        let (r, calls) = run_case(false, None, None, false);
+        assert!(r.unwrap_err().contains("notification not supported"));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn start_transmission_failed_retries() {
+        let (r, calls) = run_case(false, Some("mock notify error"), None, false);
+        assert!(r.is_err());
+        // Backoff Steps: 2.
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn start_health_check_fails_skips_notify() {
+        let (r, calls) = run_case(true, None, Some("mock healthy error"), false);
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn start_no_checkers_notify_succeeds() {
+        let (r, calls) = run_case(true, None, None, true);
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn do_check_names_failing_checker() {
+        let hc = HealthChecker::new(Arc::new(MockWatchdogClient::new(INTERVAL))).unwrap();
+        hc.set_health_checkers(|| Err("boom".into()), Vec::new());
+        assert_eq!(hc.do_check(), Err("checker syncloop failed: boom".into()));
+    }
+
+    #[test]
+    fn disabled_start_is_noop() {
+        let hc = Arc::new(
+            HealthChecker::new(Arc::new(MockWatchdogClient::new(Duration::ZERO))).unwrap(),
+        );
+        assert!(hc.start(std::future::pending::<()>()).is_none());
+    }
+
+    #[test]
+    fn sd_notify_writes_datagram() {
+        let dir = std::env::temp_dir().join(format!("sdn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notify.sock");
+        let rx = UnixDatagram::bind(&path).unwrap();
+        std::env::set_var("NOTIFY_SOCKET", &path);
+        assert_eq!(sd_notify(false, SD_NOTIFY_WATCHDOG), Ok(true));
+        let mut buf = [0u8; 32];
+        let n = rx.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"WATCHDOG=1");
+        std::env::remove_var("NOTIFY_SOCKET");
+        assert_eq!(sd_notify(false, SD_NOTIFY_WATCHDOG), Ok(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

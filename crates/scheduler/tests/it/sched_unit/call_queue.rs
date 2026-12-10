@@ -3,8 +3,8 @@
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_scheduler::call_queue::{
-    ApiCall, ApiCallRelevances, ApiCallType, ApiObject, CallError, CallQueue, QueuedApiCall,
-    SharedCall,
+    ApiCall, ApiCallRelevances, ApiCallType, ApiObject, CallError, CallQueue, CancelSignal,
+    ExecuteFuture, QueuedApiCall, SharedCall,
 };
 use std::any::Any;
 use std::sync::Arc;
@@ -37,6 +37,13 @@ impl Mock {
 }
 
 impl ApiCall for Mock {
+    fn execute(
+        &self,
+        _cancel: CancelSignal,
+        _client: Arc<kubernetes_rs_client::http::ApiClient>,
+    ) -> ExecuteFuture {
+        Box::pin(async { Ok(()) })
+    }
     fn call_type(&self) -> ApiCallType {
         self.ty
     }

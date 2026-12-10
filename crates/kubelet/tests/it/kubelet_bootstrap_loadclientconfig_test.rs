@@ -162,4 +162,13 @@ current-context: context-b\nusers:\n\
         std::fs::remove_file(p("mycertvalid.key")).unwrap();
         assert!(!is_client_config_still_valid(&p("valid")).unwrap());
     }
+
+    /// `tls.X509KeyPair` (transport.go:137) rejects a key that does not belong
+    /// to the certificate, so the kubeconfig is not "still valid".
+    #[test]
+    fn is_client_config_still_valid_rejects_mismatched_key() {
+        let d = setup();
+        std::fs::write(d.path().join("mycertvalid.key"), INVALID_KEY).unwrap();
+        assert!(!is_client_config_still_valid(&d.path().join("valid")).unwrap());
+    }
 }

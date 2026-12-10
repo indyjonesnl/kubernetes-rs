@@ -623,9 +623,6 @@ pub async fn execute_enhanced_with(
 ) -> Result<()> {
     // Build query string for label selector and field selector
     let mut query_params = Vec::new();
-    if extras.chunk_size > 0 && sort_by.is_none() {
-        query_params.push(format!("limit={}", extras.chunk_size));
-    }
     if let Some(sel) = selector {
         query_params.push(format!("labelSelector={}", urlencoding::encode(sel)));
     }
@@ -640,18 +637,28 @@ pub async fn execute_enhanced_with(
             format!("?{}", params.join("&"))
         }
     };
-    let query_string = join_query(&query_params);
-    // get.go watch() (:608-687): the initial list is chunked via
-    // RequestChunksOf, then `r.Watch(rv)` opens the stream with only the
-    // selectors; `limit` is never sent with `watch=true`. The stream's initial
-    // ADDED events replace the chunked list, so drop the limit param here.
-    let watch_query_string = join_query(
-        &query_params
-            .iter()
-            .filter(|p| !p.starts_with("limit="))
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    let limit_param = format!("limit={}", extras.chunk_size);
+    let with_limit = |params: &[String]| {
+        let mut v = vec![limit_param.clone()];
+        v.extend_from_slice(params);
+        join_query(&v)
+    };
+    // get.go Run() :455-460: `--sort-by` forces chunkSize 0 for a plain get.
+    let query_string = if extras.chunk_size > 0 && sort_by.is_none() {
+        with_limit(&query_params)
+    } else {
+        join_query(&query_params)
+    };
+    // get.go watch() (:608-687) calls RequestChunksOf(o.ChunkSize) without the
+    // sort-by check (that lives after the :451 watch dispatch): the initial list
+    // is chunked, then `r.Watch(rv)` opens the stream with only the selectors;
+    // `limit` is never sent with `watch=true`.
+    let watch_list_query = if extras.chunk_size > 0 {
+        with_limit(&query_params)
+    } else {
+        join_query(&query_params)
+    };
+    let watch_query_string = join_query(&query_params);
 
     // Build the REST mapper once per invocation (one discovery round-trip).
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
@@ -812,7 +819,7 @@ pub async fn execute_enhanced_with(
             match watch_resources(
                 client,
                 &base_path,
-                &query_string,
+                &watch_list_query,
                 &watch_query_string,
                 extras,
                 &kind,

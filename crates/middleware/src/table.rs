@@ -402,17 +402,9 @@ pub fn printer_columns(kind: &str) -> Option<Vec<ColumnDefinition>> {
     let cols = match normalize_kind(kind) {
         "Pod" => crate::printers_pod::columns(),
         "Node" => crate::printers_node::columns(),
-        "Namespace" => vec![
-            col("NAME", "string", "name", "Name of the namespace", 0),
-            col(
-                "STATUS",
-                "string",
-                "",
-                "The lifecycle phase of the namespace",
-                0,
-            ),
-            col("AGE", "string", "", "Age of the namespace", 0),
-        ],
+        "Namespace" => crate::printers_meta::namespace_columns(),
+        "Scale" => crate::printers_meta::scale_columns(),
+        "Status" => crate::printers_meta::status_columns(),
         // kube-aggregator pkg/registry/apiservice/etcd/etcd.go:85-92
         // (`REST.ConvertToTable` column definitions). The Name and Age
         // descriptions are the `ObjectMeta` swagger docs
@@ -529,14 +521,9 @@ pub fn printer_row_cells(kind: &str, obj: &serde_json::Value) -> Option<Vec<serd
     let cells = match normalize_kind(kind) {
         "Pod" => crate::printers_pod::cells(obj, &name, &age),
         "Node" => crate::printers_node::cells(obj, &name, &age),
-        "Namespace" => {
-            let phase = str_at(obj, &["status", "phase"]).unwrap_or_default();
-            vec![
-                Value::String(name),
-                Value::String(phase),
-                Value::String(age),
-            ]
-        }
+        "Namespace" => crate::printers_meta::namespace_cells(obj, &name, &age),
+        "Scale" => crate::printers_meta::scale_cells(obj, &name, &age),
+        "Status" => crate::printers_meta::status_cells(obj),
         // etcd.go:96-117 (the `MetaToTableRow` callback).
         "APIService" => {
             let service = match (

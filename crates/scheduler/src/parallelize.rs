@@ -128,17 +128,16 @@ impl Parallelizer {
         let first_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
             std::sync::Mutex::new(None);
         let worker = || {
+            install_panic_hook();
+            let _in_worker = InWorker::enter();
             if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
-                // `logPanic` (runtime.go:119-144): the panic and a stack trace
-                // capped at 64 KiB (`const size = 64 << 10`). Rust has already
-                // unwound to this frame, so the trace is the worker's; the
-                // panic site itself is reported by the process panic hook.
-                let mut stacktrace = std::backtrace::Backtrace::force_capture().to_string();
-                let mut end = stacktrace.len().min(64 << 10);
-                while !stacktrace.is_char_boundary(end) {
-                    end -= 1;
-                }
-                stacktrace.truncate(end);
+                // `logPanic` (runtime.go:119-144): the panic and the stack
+                // trace of where it happened, capped at 64 KiB. The trace was
+                // taken by the panic hook, before unwinding; the catch-site
+                // fallback only runs if another hook replaced ours.
+                let stacktrace = PANIC_STACKTRACE
+                    .with(|s| s.borrow_mut().take())
+                    .unwrap_or_else(capture_stacktrace);
                 tracing::error!(
                     operation,
                     panic = %panic_message(panic.as_ref()),
@@ -168,6 +167,62 @@ impl Parallelizer {
             std::panic::resume_unwind(panic);
         }
     }
+}
+
+/// `const size = 64 << 10` (runtime.go:130): the stack trace is capped.
+const MAX_STACKTRACE: usize = 64 << 10;
+
+thread_local! {
+    /// Set while the thread runs a [`Parallelizer`] worker, so the panic hook
+    /// only pays for a backtrace on panics `HandleCrash` would log.
+    static IN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The stack trace the panic hook took at the panic site, before unwinding.
+    static PANIC_STACKTRACE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct InWorker(bool);
+
+impl InWorker {
+    fn enter() -> Self {
+        Self(IN_WORKER.with(|w| w.replace(true)))
+    }
+}
+
+impl Drop for InWorker {
+    fn drop(&mut self) {
+        IN_WORKER.with(|w| w.set(self.0));
+    }
+}
+
+fn capture_stacktrace() -> String {
+    let mut stacktrace = std::backtrace::Backtrace::force_capture().to_string();
+    let mut end = stacktrace.len().min(MAX_STACKTRACE);
+    while !stacktrace.is_char_boundary(end) {
+        end -= 1;
+    }
+    stacktrace.truncate(end);
+    stacktrace
+}
+
+/// Go's `logPanic` runs while the panicking goroutine's stack is still intact
+/// (`runtime.Stack`). Rust has unwound by the time `catch_unwind` returns, so
+/// the stack trace has to be taken in the panic hook. The hook is installed
+/// once, chains to the hook that was installed before it (so the panic message
+/// and location are still reported as before), and only captures on threads
+/// running a worker.
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if IN_WORKER.with(|w| w.get()) {
+                let stacktrace = capture_stacktrace();
+                PANIC_STACKTRACE.with(|s| *s.borrow_mut() = Some(stacktrace));
+            }
+            previous(info);
+        }));
+    });
 }
 
 /// The text of a panic payload (`&str` or `String`, what `panic!` produces).

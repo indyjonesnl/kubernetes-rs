@@ -52,6 +52,7 @@ rustls-native-certs = "0.8"
 prometheus.workspace = true
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true } # capture the Parallelizer panic log (tests/it/parallelize.rs)
 uuid.workspace = true
 rand = "0.9"
 serial_test = { workspace = true }

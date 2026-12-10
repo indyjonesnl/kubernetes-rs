@@ -169,3 +169,47 @@ fn zero_parallelism_is_rejected() {
 fn chunk_size_for_zero_parallelism_panics() {
     let _ = chunk_size_for(10, 0);
 }
+
+/// An inlined worker panic.
+#[inline(never)]
+fn explode_here() {
+    panic!("exploded");
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `logPanic` logs the stack trace of where the panic happened: the logged
+/// `stacktrace` names the function that panicked, which a trace taken after
+/// unwinding (at the catch site) would not.
+#[test]
+fn panic_log_carries_the_panic_site_stacktrace() {
+    let buf = LogBuf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, || {
+        std::panic::catch_unwind(|| {
+            // One worker runs on this thread, where the subscriber is set.
+            Parallelizer::new(1).until(1, "parallelize_trace_test", |_| explode_here());
+        })
+    });
+    assert!(result.is_err());
+    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("Observed a panic"), "{log}");
+    assert!(log.contains("exploded"), "{log}");
+    assert!(log.contains("stacktrace"), "{log}");
+    assert!(log.contains("explode_here"), "{log}");
+}

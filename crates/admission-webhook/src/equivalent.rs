@@ -164,7 +164,7 @@ pub async fn matches_named_rules(
     gvr: &GroupVersionResource,
     namespace: Option<&str>,
     name: &str,
-) -> bool {
+) -> Result<bool, String> {
     let parsed: Vec<(RuleWithOperations, Vec<String>)> = rules
         .iter()
         .filter_map(|r| {
@@ -186,25 +186,16 @@ pub async fn matches_named_rules(
     let attr = rule_attributes(gvr, namespace, operation);
     for (rule, names) in &parsed {
         if rules_matcher::matches(rule, &attr) && name_ok(names) {
-            return true;
+            return Ok(true);
         }
     }
     if match_policy != Some("Equivalent") {
-        return false;
+        return Ok(false);
     }
     let Some(provider) = equivalence_provider() else {
-        return false;
+        return Ok(false);
     };
-    let resource = gvr
-        .resource
-        .split_once('/')
-        .map_or(gvr.resource.as_str(), |(r, _)| r);
-    let base = GroupVersionResource {
-        group: gvr.group.clone(),
-        version: gvr.version.clone(),
-        resource: resource.to_string(),
-    };
-    let equivalents = provider.equivalents(&base).await;
+    let equivalents = provider.equivalents(&base_resource(gvr)).await?;
     for (rule, names) in &parsed {
         for (egvr, _) in &equivalents {
             let mut eattr = attr.clone();
@@ -212,11 +203,11 @@ pub async fn matches_named_rules(
             eattr.version = egvr.version.clone();
             eattr.resource = egvr.resource.clone();
             if rules_matcher::matches(rule, &eattr) && name_ok(names) {
-                return true;
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }
 
 /// `Matcher.Matches` resource half (matching.go:73-110) for one criteria
@@ -228,8 +219,8 @@ pub async fn criteria_resources_match(
     gvr: &GroupVersionResource,
     namespace: Option<&str>,
     name: &str,
-) -> bool {
-    let Some(c) = criteria else { return true };
+) -> Result<bool, String> {
+    let Some(c) = criteria else { return Ok(true) };
     let policy = c.get("matchPolicy").and_then(|v| v.as_str());
     let list = |k: &str| -> Vec<Value> {
         c.get(k)
@@ -239,13 +230,13 @@ pub async fn criteria_resources_match(
     };
     let exclude = list("excludeResourceRules");
     if !exclude.is_empty()
-        && matches_named_rules(&exclude, policy, operation, gvr, namespace, name).await
+        && matches_named_rules(&exclude, policy, operation, gvr, namespace, name).await?
     {
-        return false;
+        return Ok(false);
     }
     let include = list("resourceRules");
-    include.is_empty()
-        || matches_named_rules(&include, policy, operation, gvr, namespace, name).await
+    Ok(include.is_empty()
+        || matches_named_rules(&include, policy, operation, gvr, namespace, name).await?)
 }
 
 #[cfg(test)]
@@ -396,6 +387,16 @@ mod tests {
         );
     }
 
+    async fn crm(
+        c: Option<&serde_json::Value>,
+        op: &Operation,
+        g: &GroupVersionResource,
+        ns: Option<&str>,
+        name: &str,
+    ) -> bool {
+        criteria_resources_match(c, op, g, ns, name).await.unwrap()
+    }
+
     fn crit(v: serde_json::Value) -> Option<serde_json::Value> {
         Some(v)
     }
@@ -405,7 +406,7 @@ mod tests {
         let g = gvr("v1", "widgets");
         let inc = serde_json::json!({"resourceRules":[{"operations":["*"],"apiGroups":["example.com"],"apiVersions":["v1"],"resources":["widgets"]}]});
         assert!(
-            criteria_resources_match(
+            crm(
                 crit(inc.clone()).as_ref(),
                 &Operation::Create,
                 &g,
@@ -416,21 +417,15 @@ mod tests {
         );
         // wrong version in rule: no match (apiVersions is honoured).
         let wrong = serde_json::json!({"resourceRules":[{"operations":["*"],"apiGroups":["example.com"],"apiVersions":["v9"],"resources":["widgets"]}]});
-        assert!(
-            !criteria_resources_match(Some(&wrong), &Operation::Create, &g, Some("n"), "a").await
-        );
+        assert!(!crm(Some(&wrong), &Operation::Create, &g, Some("n"), "a").await);
         // exclude wins.
         let mut both = inc.clone();
         both["excludeResourceRules"] = serde_json::json!([{"operations":["CREATE"],"apiGroups":["*"],"apiVersions":["*"],"resources":["widgets"]}]);
-        assert!(
-            !criteria_resources_match(Some(&both), &Operation::Create, &g, Some("n"), "a").await
-        );
-        assert!(
-            criteria_resources_match(Some(&both), &Operation::Update, &g, Some("n"), "a").await
-        );
+        assert!(!crm(Some(&both), &Operation::Create, &g, Some("n"), "a").await);
+        assert!(crm(Some(&both), &Operation::Update, &g, Some("n"), "a").await);
         // no rules at all: everything.
         assert!(
-            criteria_resources_match(
+            crm(
                 Some(&serde_json::json!({})),
                 &Operation::Delete,
                 &g,
@@ -445,13 +440,9 @@ mod tests {
     async fn resource_names_and_scope() {
         let g = gvr("v1", "widgets");
         let c = serde_json::json!({"resourceRules":[{"operations":["*"],"apiGroups":["*"],"apiVersions":["*"],"resources":["*"],"resourceNames":["only"],"scope":"Namespaced"}]});
-        assert!(
-            criteria_resources_match(Some(&c), &Operation::Create, &g, Some("n"), "only").await
-        );
-        assert!(
-            !criteria_resources_match(Some(&c), &Operation::Create, &g, Some("n"), "other").await
-        );
+        assert!(crm(Some(&c), &Operation::Create, &g, Some("n"), "only").await);
+        assert!(!crm(Some(&c), &Operation::Create, &g, Some("n"), "other").await);
         // Namespaced scope does not match a cluster-scoped request.
-        assert!(!criteria_resources_match(Some(&c), &Operation::Create, &g, None, "only").await);
+        assert!(!crm(Some(&c), &Operation::Create, &g, None, "only").await);
     }
 }

@@ -2883,27 +2883,40 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     .map(move |b| (policy, b))
             })
             .collect();
+        // `DefinitionMatches` (generic/policy_matcher.go:62-65) runs for every
+        // policy before its bindings (policy_dispatcher.go:137): no matchConstraints
+        // is a configuration error, applied per failurePolicy
+        // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
+        let mut skipped_policies: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+        for policy in policies.iter() {
+            if policy.pointer("/spec/matchConstraints").is_some() {
+                continue;
+            }
+            let policy_name = policy
+                .pointer("/metadata/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            if policy
+                .pointer("/spec/failurePolicy")
+                .and_then(|f| f.as_str())
+                == Some("Ignore")
+            {
+                skipped_policies.insert(policy_name);
+                continue;
+            }
+            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
+            )));
+        }
         for (policy, binding) in policy_binding_pairs {
             let policy_name = policy
                 .get("metadata")
                 .and_then(|m| m.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
-
-            // `DefinitionMatches` (generic/policy_matcher.go:62-65): a policy with no
-            // matchConstraints is a configuration error, applied per failurePolicy
-            // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
-            if policy.pointer("/spec/matchConstraints").is_none() {
-                let ignore = policy
-                    .pointer("/spec/failurePolicy")
-                    .and_then(|f| f.as_str())
-                    == Some("Ignore");
-                if ignore {
-                    continue;
-                }
-                return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                    "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
-                )));
+            if skipped_policies.contains(policy_name) {
+                continue;
             }
 
             // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
@@ -2927,6 +2940,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             .and_then(|n| n.as_str())
                     })
                     .unwrap_or("");
+                let internal = |e: String| {
+                    kubernetes_rs_common::Error::Internal(format!(
+                        "unable to determine equivalent resources of {}: {e}",
+                        rule_gvr.resource
+                    ))
+                };
                 if !equivalent::criteria_resources_match(
                     policy.pointer("/spec/matchConstraints"),
                     operation,
@@ -2935,6 +2954,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     rule_name,
                 )
                 .await
+                .map_err(internal)?
                     || !equivalent::criteria_resources_match(
                         binding.pointer("/spec/matchResources"),
                         operation,
@@ -2943,6 +2963,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         rule_name,
                     )
                     .await
+                    .map_err(internal)?
                 {
                     continue;
                 }
@@ -4632,7 +4653,7 @@ mod tests {
                         "paramKind": param_kind,
                         "failurePolicy": failure_policy,
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),
@@ -6141,7 +6162,7 @@ mod tests {
                     "spec": {
                         "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),

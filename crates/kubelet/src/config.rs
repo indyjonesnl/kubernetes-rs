@@ -1932,3 +1932,12 @@ impl RuntimeConfig {
         )
     }
 }
+
+/// Effective `failSwapOn`: an explicit `--fail-swap-on` flag overrides the
+/// config file (upstream `kubeletConfigFlagPrecedence`, cmd/kubelet/app/server.go:404,
+/// re-parses flags over the loaded KubeletConfiguration), and the default is true
+/// (v1beta1/defaults.go SetDefaults_KubeletConfiguration).
+pub fn resolve_fail_swap_on(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
+    flag.or_else(|| file.and_then(|c| c.fail_swap_on))
+        .unwrap_or(true)
+}

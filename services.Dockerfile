@@ -519,7 +519,7 @@ ARG KUBERNETES_RS_GIT_SHA=""
 LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
       org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/entrypoint.sh"]
-CMD ["--hostname-override", "node-1", "--etcd-servers", "http://etcd:2379"]
+CMD ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://etcd:2379"]
 
 # ---------------------------------------------------------------------
 # Stage 5: scheduler runtime.

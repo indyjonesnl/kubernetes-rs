@@ -164,4 +164,49 @@ mod tests {
         let e = build(&root).unwrap_err().to_string();
         assert!(e.contains("cycle detected"), "{e}");
     }
+
+    #[test]
+    fn native_build_load_kust_file_check_empty_and_enforce_fields() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- cm.yaml\n"),
+            ("root/Kustomization", "resources:\n- cm.yaml\n"),
+            ("root/cm.yaml", cm),
+        ]);
+        let e = build(&root).unwrap_err().to_string();
+        assert!(
+            e.starts_with("Found multiple kustomization files under:"),
+            "{e}"
+        );
+        for (body, want) in [
+            ("", "kustomization.yaml is empty"),
+            ("kind: Kustomization\n", "kustomization.yaml is empty"),
+            ("resources:\nunknownField: null\n", "unknown field"),
+            ("unknownField: null\n", "unknown field"),
+            (
+                "kind: SomethingElse\nresources: []\n",
+                "kind should be Kustomization or Component",
+            ),
+            (
+                "apiVersion: invalid\nresources: []\n",
+                "apiVersion for  should be",
+            ),
+            (
+                "metadata: invalid\nresources: []\n",
+                "invalid Kustomization",
+            ),
+            ("kind: [a]\nresources: []\n", "invalid Kustomization"),
+        ] {
+            let (_d, root) = kz(&[("root/kustomization.yaml", body)]);
+            let e = build(&root).unwrap_err().to_string();
+            assert!(e.contains(want), "{body}: {e}");
+        }
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "bases:\n- b\n"),
+            ("root/b/kustomization.yaml", "resources:\n- cm.yaml\n"),
+            ("root/b/cm.yaml", cm),
+        ]);
+        assert_eq!(build(&root).unwrap().len(), 1);
+    }
 }

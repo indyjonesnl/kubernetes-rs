@@ -8,6 +8,43 @@ use std::process::Command;
 pub const KUSTOMIZATION_FILE_NAMES: [&str; 3] =
     ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 
+/// json field names of `types.Kustomization` (api/types/kustomization.go).
+const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
+    "metadata",
+    "openapi",
+    "namePrefix",
+    "nameSuffix",
+    "namespace",
+    "commonLabels",
+    "labels",
+    "commonAnnotations",
+    "patchesStrategicMerge",
+    "patchesJson6902",
+    "patches",
+    "images",
+    "imageTags",
+    "replacements",
+    "replicas",
+    "vars",
+    "sortOptions",
+    "resources",
+    "components",
+    "crds",
+    "bases",
+    "configMapGenerator",
+    "secretGenerator",
+    "helmGlobals",
+    "helmCharts",
+    "helmChartInflationGenerator",
+    "generatorOptions",
+    "configurations",
+    "generators",
+    "transformers",
+    "validators",
+    "buildMetadata",
+    "kind",
+];
+
 /// Native `kustomize build` for the `resources:` aggregation subset of
 /// `krusty.Kustomizer.Run` (vendor/sigs.k8s.io/kustomize/api/krusty): files and
 /// nested kustomization directories are loaded in order. Any transformer field
@@ -25,22 +62,26 @@ pub fn build(dir: &Path) -> Result<Vec<Value>> {
 /// `FileLoader.errIfArgEqualOrHigher` (fileloader.go).
 fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
     let dir = root;
-    let file = KUSTOMIZATION_FILE_NAMES
+    // `LoadKustFile` (internal/target/kusttarget.go:100): exactly one.
+    let found: Vec<PathBuf> = KUSTOMIZATION_FILE_NAMES
         .iter()
         .map(|n| dir.join(n))
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "unable to find one of 'kustomization.yaml', 'kustomization.yml' or 'Kustomization' in directory '{}'",
-                dir.display()
-            )
-        })?;
+        .filter(|p| p.is_file())
+        .collect();
+    let file = match found.as_slice() {
+        [] => anyhow::bail!(
+            "unable to find one of 'kustomization.yaml', 'kustomization.yml' or 'Kustomization' in directory '{}'",
+            dir.display()
+        ),
+        [one] => one.clone(),
+        _ => anyhow::bail!("Found multiple kustomization files under: {}", dir.display()),
+    };
     let text = std::fs::read_to_string(&file)
         .with_context(|| format!("failed to read {}", file.display()))?;
     let k: Value = serde_yaml::from_str(&text)
         .with_context(|| format!("failed to parse {}", file.display()))?;
-    // `types.Kustomization.Unmarshal` decodes into a struct: a non-mapping
-    // document is "invalid Kustomization" (api/types/kustomization.go:340).
+    // `types.Kustomization.Unmarshal` decodes into a struct with
+    // DisallowUnknownFields (api/types/kustomization.go:340).
     let map = match &k {
         Value::Mapping(m) => m.clone(),
         Value::Null => Default::default(),
@@ -48,30 +89,83 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
             "invalid Kustomization: cannot unmarshal a non-mapping document into Kustomization"
         ),
     };
+    let str_field = |name: &str| -> Result<String> {
+        match map.get(name) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => anyhow::bail!(
+                "invalid Kustomization: cannot unmarshal non-string into Kustomization.{name} of type string"
+            ),
+        }
+    };
+    let kind = str_field("kind")?;
+    let api_version = str_field("apiVersion")?;
+    match map.get("metadata") {
+        None | Some(Value::Null) | Some(Value::Mapping(_)) => {}
+        Some(_) => anyhow::bail!(
+            "invalid Kustomization: cannot unmarshal non-object into Kustomization.metadata of type types.ObjectMeta"
+        ),
+    }
     let mut out = Vec::new();
     for (key, val) in &map {
         let key = key.as_str().unwrap_or_default();
         match key {
-            "apiVersion" | "kind" | "metadata" | "resources" => {}
-            _ if val.is_null() => {}
-            _ => anyhow::bail!("kustomization field {key:?} is not supported"),
+            "apiVersion" | "kind" | "metadata" | "resources" | "bases" => {}
+            _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
+                if !val.is_null() {
+                    anyhow::bail!("kustomization field {key:?} is not supported")
+                }
+            }
+            _ => anyhow::bail!("invalid Kustomization: json: unknown field \"{key}\""),
         }
     }
-    let resources: Vec<String> = match map.get("resources") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Sequence(seq)) => seq
-            .iter()
-            .map(|e| match e {
-                Value::String(s) => Ok(s.clone()),
-                _ => Err(anyhow::anyhow!(
-                    "invalid Kustomization: cannot unmarshal non-string entry into Kustomization.resources of type []string"
-                )),
-            })
-            .collect::<Result<_>>()?,
-        Some(_) => anyhow::bail!(
-            "invalid Kustomization: cannot unmarshal non-sequence into Kustomization.resources of type []string"
-        ),
+    // `Kustomization.CheckEmpty` (types/kustomization.go:310), after
+    // `FixKustomization`; TypeMeta is ignored. A present `resources: []` is
+    // a non-nil slice, so it is not empty.
+    let present = |n: &str| map.get(n).is_some_and(|v| !v.is_null());
+    if !present("resources") && !present("bases") && !present("metadata") {
+        anyhow::bail!("kustomization.yaml is empty");
+    }
+    // `EnforceFields` (types/kustomization.go:324).
+    let mut errs = Vec::new();
+    if !kind.is_empty() && kind != "Kustomization" && kind != "Component" {
+        errs.push("kind should be Kustomization or Component".to_string());
+    }
+    let required = if kind == "Component" {
+        "kustomize.config.k8s.io/v1alpha1"
+    } else {
+        "kustomize.config.k8s.io/v1beta1"
     };
+    if !api_version.is_empty() && api_version != required {
+        errs.push(format!("apiVersion for {kind} should be {required}"));
+    }
+    if !errs.is_empty() {
+        anyhow::bail!(
+            "Failed to read kustomization file under {}:\n{}",
+            dir.display(),
+            errs.join("\n")
+        );
+    }
+    // `FixKustomization`: deprecated `bases` are appended to `resources`.
+    let mut resources: Vec<String> = Vec::new();
+    for field in ["resources", "bases"] {
+        match map.get(field) {
+            None | Some(Value::Null) => {}
+            Some(Value::Sequence(seq)) => {
+                for e in seq {
+                    match e {
+                        Value::String(s) => resources.push(s.clone()),
+                        _ => anyhow::bail!(
+                            "invalid Kustomization: cannot unmarshal non-string entry into Kustomization.{field} of type []string"
+                        ),
+                    }
+                }
+            }
+            Some(_) => anyhow::bail!(
+                "invalid Kustomization: cannot unmarshal non-sequence into Kustomization.{field} of type []string"
+            ),
+        }
+    }
     for rel in resources {
         let rel = rel.as_str();
         if rel.contains("://") {

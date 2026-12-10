@@ -267,6 +267,13 @@ pub struct UpstreamCompatArgs {
     #[arg(long, value_delimiter = ',')]
     pub watch_cache_sizes: Vec<String>,
 
+    /// `--storage-media-type` (options/etcd.go `StorageMediaType`): the media
+    /// type objects are persisted with, `application/json` or
+    /// `application/vnd.kubernetes.protobuf`. Applied by
+    /// [`UpstreamCompatArgs::apply_storage_media_type`].
+    #[arg(long, default_value = kubernetes_rs_storage::codec::MEDIA_TYPE_JSON)]
+    pub storage_media_type: String,
+
     /// `--cloud-provider` (options.go). Accepted, ignored.
     #[arg(long)]
     pub cloud_provider: Option<String>,
@@ -289,6 +296,32 @@ pub enum KubeletClientFlags {
 }
 
 impl UpstreamCompatArgs {
+    /// Validate `--storage-media-type` and install it as the media type the
+    /// storage backends write with.
+    ///
+    /// `EtcdOptions.Validate` (`options/etcd.go:119-121`): an empty value is
+    /// accepted (the default stays in force); anything outside
+    /// `storageMediaTypes` (`etcd.go:91`, json, protobuf, yaml) is rejected with
+    /// `--storage-media-type %q invalid, allowed values: ...`.
+    pub fn apply_storage_media_type(&self) -> Result<()> {
+        if self.storage_media_type.is_empty() {
+            return Ok(());
+        }
+        let media_type =
+            kubernetes_rs_storage::codec::StorageMediaType::parse(&self.storage_media_type)
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "--storage-media-type {:?} invalid, allowed values: {}, {}, {}",
+                        self.storage_media_type,
+                        kubernetes_rs_storage::codec::MEDIA_TYPE_JSON,
+                        kubernetes_rs_storage::codec::MEDIA_TYPE_PROTOBUF,
+                        kubernetes_rs_storage::codec::MEDIA_TYPE_YAML,
+                    )
+                })?;
+        kubernetes_rs_storage::codec::set_storage_media_type(media_type);
+        Ok(())
+    }
+
     /// Startup errors for flags that must not be silently ignored.
     pub fn validate(&self) -> Result<()> {
         if self.secure_port == Some(0) {
@@ -1316,6 +1349,28 @@ mod tests {
                 Args::try_parse_from(["kube-apiserver", &format!("--goaway-chance={v}")]).unwrap();
             assert_eq!(a.upstream.validate().is_ok(), ok, "{v}");
         }
+    }
+
+    /// `etcd_test.go` `TestEtcdOptionsValidate`: empty and recognised media
+    /// types validate, an unrecognised one is rejected with upstream's message.
+    #[test]
+    fn storage_media_type_flag() {
+        let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
+        assert_eq!(a.upstream.storage_media_type, "application/json");
+        for ok in ["", "application/json", "application/yaml"] {
+            let a = Args::try_parse_from(["kube-apiserver", &format!("--storage-media-type={ok}")])
+                .unwrap();
+            a.upstream.apply_storage_media_type().unwrap();
+        }
+        let a = Args::try_parse_from(["kube-apiserver", "--storage-media-type=foo/bar"]).unwrap();
+        assert_eq!(
+            a.upstream.apply_storage_media_type().unwrap_err().to_string(),
+            "--storage-media-type \"foo/bar\" invalid, allowed values: application/json, application/vnd.kubernetes.protobuf, application/yaml"
+        );
+        // Leave the process-wide setting at its default for other tests.
+        kubernetes_rs_storage::codec::set_storage_media_type(
+            kubernetes_rs_storage::codec::StorageMediaType::Json,
+        );
     }
 
     #[test]

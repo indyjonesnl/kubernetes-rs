@@ -130,3 +130,58 @@ pub fn decode_from_storage(stored: &[u8]) -> Option<Vec<u8>> {
         serde_json::to_vec(&serde_yaml::from_slice::<serde_json::Value>(stored).ok()?).ok()
     }
 }
+
+static STORAGE_MEDIA_TYPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Install the `--storage-media-type` the backends write with
+/// (`storagebackend.Config.Codec`, built once at start-up in upstream's
+/// `storage_factory.go`). Unset means [`StorageMediaType::Json`]. Reads never
+/// consult it: they sniff the stored bytes ([`decode_from_storage`]).
+pub fn set_storage_media_type(media_type: StorageMediaType) {
+    STORAGE_MEDIA_TYPE.store(
+        match media_type {
+            StorageMediaType::Json => 0,
+            StorageMediaType::Protobuf => 1,
+            StorageMediaType::Yaml => 2,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The installed write media type.
+pub fn storage_media_type() -> StorageMediaType {
+    match STORAGE_MEDIA_TYPE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => StorageMediaType::Protobuf,
+        2 => StorageMediaType::Yaml,
+        _ => StorageMediaType::Json,
+    }
+}
+
+/// The bytes a backend persists for a JSON-encoded object.
+pub fn encode_value(json: &str) -> Vec<u8> {
+    encode_for_storage(storage_media_type(), json.as_bytes())
+}
+
+/// Start of the message of every error [`decode_value`] returns.
+pub const DECODE_ERROR_PREFIX: &str = "storage decode error";
+
+/// Whether `e` is a stored-value decode failure from [`decode_value`]. Such an
+/// error is terminal for a watch: upstream's `prepareObjs` returns it and
+/// `serialProcessEvents` `sendError`s it and stops (`etcd3/watcher.go`).
+pub fn is_decode_error(e: &crate::Error) -> bool {
+    matches!(e, crate::Error::Storage(m) if m.starts_with(DECODE_ERROR_PREFIX))
+}
+
+/// The JSON text of a persisted value, whichever media type wrote it.
+pub fn decode_value(stored: &[u8]) -> crate::Result<String> {
+    let json = decode_from_storage(stored).ok_or_else(|| {
+        crate::Error::Storage(format!(
+            "{DECODE_ERROR_PREFIX}: failed to decode stored protobuf value"
+        ))
+    })?;
+    String::from_utf8(json).map_err(|e| {
+        crate::Error::Storage(format!(
+            "{DECODE_ERROR_PREFIX}: invalid UTF-8 in value: {e}"
+        ))
+    })
+}

@@ -206,6 +206,11 @@ pub(crate) fn compacted_watch_error() -> Error {
 /// `startWatching` does (`etcd3/watcher.go:389-400`): on `wres.Err()` it calls
 /// `wc.sendError(err)` and `return`s, so no event with a higher
 /// resourceVersion than the error is ever delivered.
+///
+/// A stored value the codec cannot decode ends the stream the same way: the
+/// watcher's `prepareObjs` returns the transformer/codec error and
+/// `serialProcessEvents` calls `sendError` and returns (`etcd3/watcher.go`), so
+/// neither later events of the same response nor later responses are delivered.
 pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
     Box::pin(futures::stream::unfold(
         (stream, false),
@@ -214,7 +219,10 @@ pub(crate) fn end_after_compaction(stream: WatchStream) -> WatchStream {
                 return None;
             }
             let item = stream.next().await?;
-            let done = matches!(&item, Err(e) if e.reason() == "Expired");
+            let done = matches!(
+                &item,
+                Err(e) if e.reason() == "Expired" || crate::codec::is_decode_error(e)
+            );
             Some((item, (stream, done)))
         },
     ))
@@ -485,7 +493,7 @@ impl EtcdStorage {
     /// the key from the one it held, which is how a TTL is removed.
     async fn put_op(&self, key: &str, json: &str, ttl: u64) -> Result<TxnOp> {
         if ttl == 0 {
-            return Ok(TxnOp::put(key, json, None));
+            return Ok(TxnOp::put(key, crate::codec::encode_value(json), None));
         }
         let ttl = i64::try_from(ttl)
             .map_err(|_| Error::Storage(format!("TTL {ttl}s overflows an etcd lease")))?;
@@ -506,7 +514,7 @@ impl EtcdStorage {
         };
         Ok(TxnOp::put(
             key,
-            json,
+            crate::codec::encode_value(json),
             Some(PutOptions::new().with_lease(lease)),
         ))
     }
@@ -626,9 +634,7 @@ impl EtcdStorage {
                     .key_str()
                     .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
 
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key_str, json.len(), mod_revision);
 
@@ -861,9 +867,7 @@ impl Storage for EtcdStorage {
                 .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
 
             if let Some(kv) = resp.kvs().first() {
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
 
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key, json.len(), mod_revision);
@@ -1048,9 +1052,7 @@ impl Storage for EtcdStorage {
                     .first()
                     .ok_or_else(|| Error::NotFound(key.to_string()))?;
                 let expected = kv.mod_revision();
-                let json = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?;
+                let json = &crate::codec::decode_value(kv.value())?;
                 let obj: serde_json::Value =
                     serde_json::from_str(&Self::inject_resource_version(json, expected))
                         .map_err(Error::Serialization)?;
@@ -1296,10 +1298,15 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value = event
-                                    .kv()
-                                    .map(|kv| String::from_utf8_lossy(kv.value()).to_string())
-                                    .unwrap_or_default();
+                                // A value the codec cannot decode is an error for
+                                // the watch, not an empty object: upstream's
+                                // `prepareObjs` returns the decode error and
+                                // `serialProcessEvents` `sendError`s it
+                                // (storage/etcd3/watcher.go).
+                                let raw_value = match event.kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
                                 let mod_revision = event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let value = Self::inject_resource_version(&raw_value, mod_revision);
                                 // Distinguish create from update the way
@@ -1330,7 +1337,7 @@ impl Storage for EtcdStorage {
                                 // minimal JSON object with just metadata so watchers
                                 // can still deliver the DELETE event.
                                 let prev_value = if let Some(prev_kv) = event.prev_kv() {
-                                    let raw = String::from_utf8_lossy(prev_kv.value()).to_string();
+                                    let raw = crate::codec::decode_value(prev_kv.value())?;
                                     Self::inject_resource_version(&raw, mod_revision)
                                 } else {
                                     // Extract name from key: /registry/{type}/{ns}/{name}
@@ -1403,11 +1410,12 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value = event
-                                    .kv()
-                                    .and_then(|kv| kv.value_str().ok())
-                                    .unwrap_or("")
-                                    .to_string();
+                                // See `watch_from_revision`: a decode failure is
+                                // sent as an error, not an empty object.
+                                let raw_value = match event.kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
 
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
@@ -1430,11 +1438,10 @@ impl Storage for EtcdStorage {
                                 }
                             }
                             etcd_client::EventType::Delete => {
-                                let raw_prev = event
-                                    .prev_kv()
-                                    .and_then(|kv| kv.value_str().ok())
-                                    .unwrap_or("")
-                                    .to_string();
+                                let raw_prev = match event.prev_kv() {
+                                    Some(kv) => crate::codec::decode_value(kv.value())?,
+                                    None => String::new(),
+                                };
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =
@@ -1712,6 +1719,21 @@ mod watch_compaction_tests {
         assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
         let err = out[1].as_ref().unwrap_err();
         assert_eq!((err.status_code(), err.reason()), (410, "Expired"));
+    }
+
+    /// A decode failure is terminal like a compaction error: neither later
+    /// events of the same response nor later responses follow it.
+    #[tokio::test]
+    async fn stream_ends_after_decode_error() {
+        let bad = crate::codec::decode_value(b"k8s\0\xff\xff").unwrap_err();
+        assert!(crate::codec::is_decode_error(&bad));
+        let items = vec![ev("a"), Err(bad), ev("after"), ev("after2")];
+        let out: Vec<_> = end_after_compaction(Box::pin(futures::stream::iter(items)))
+            .collect()
+            .await;
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], Ok(WatchEvent::Deleted(k, _)) if k == "a"));
+        assert!(crate::codec::is_decode_error(out[1].as_ref().unwrap_err()));
     }
 
     /// Without a compaction error every event passes, including other errors.

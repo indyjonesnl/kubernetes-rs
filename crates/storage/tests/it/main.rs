@@ -24,5 +24,6 @@ mod rhino_busy_contention_test;
 mod rhino_encryption_test;
 mod stor_unit;
 mod storage_codec_test;
+mod storage_media_type_backend_test;
 mod strategic_merge_applier_reachable;
 mod update_status_test;

@@ -754,6 +754,7 @@ async fn main() -> Result<()> {
         kubernetes_rs_api_server::tracing_config::load_tracing_config(f)
             .map_err(|e| anyhow::anyhow!(e))?;
     }
+    args.upstream.apply_storage_media_type()?;
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
     // `--authentication-token-webhook-config-file` (config.go:195).

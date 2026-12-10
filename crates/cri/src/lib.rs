@@ -227,18 +227,10 @@ impl CriClient {
         &self.socket
     }
 
-    /// Mutable access to the raw `RuntimeService` client.
-    ///
-    /// Later sub-projects (sandbox/container lifecycle, status, exec) build
-    /// domain-typed methods on top of this; for now it is the escape hatch.
-    pub fn runtime(&mut self) -> &mut RuntimeServiceClient<Channel> {
-        &mut self.runtime
-    }
-
-    /// Mutable access to the raw `ImageService` client.
-    pub fn image(&mut self) -> &mut ImageServiceClient<Channel> {
-        &mut self.image
-    }
+    // No raw `RuntimeService`/`ImageService` accessors: upstream wraps the whole
+    // service (`newInstrumentedRuntimeService`/`newInstrumentedImageManagerService`,
+    // kuberuntime/instrumented_services.go), so every call is instrumented.
+    // Callers use the domain methods below, each wrapped by `instrument_operation`.
 
     /// Perform the CRI `Version` handshake.
     ///

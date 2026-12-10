@@ -20,7 +20,7 @@
 //! `RunPodSandbox` additionally records.
 
 use std::future::Future;
-use std::sync::{LazyLock, Once};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use prometheus::{exponential_buckets, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry};
@@ -68,19 +68,14 @@ pub static RUNTIME_OPERATIONS_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(||
     .expect("valid runtime operations errors counter")
 });
 
-static REGISTER: Once = Once::new();
-
 /// `legacyregistry.MustRegister` of the three collectors
-/// (`metrics.go:1228-1230`). Registers at most once per process.
+/// (`metrics.go:1228-1230`). Registry-specific: registering the same
+/// registry twice returns `AlreadyReg`, as `MustRegister` would panic; the
+/// kubelet guards its single call with its own `Once`.
 pub fn register(registry: &Registry) -> prometheus::Result<()> {
-    let mut result = Ok(());
-    REGISTER.call_once(|| {
-        result = registry
-            .register(Box::new(RUNTIME_OPERATIONS.clone()))
-            .and_then(|_| registry.register(Box::new(RUNTIME_OPERATIONS_DURATION.clone())))
-            .and_then(|_| registry.register(Box::new(RUNTIME_OPERATIONS_ERRORS.clone())));
-    });
-    result
+    registry.register(Box::new(RUNTIME_OPERATIONS.clone()))?;
+    registry.register(Box::new(RUNTIME_OPERATIONS_DURATION.clone()))?;
+    registry.register(Box::new(RUNTIME_OPERATIONS_ERRORS.clone()))
 }
 
 /// `recordOperation`: count the operation and observe its duration.

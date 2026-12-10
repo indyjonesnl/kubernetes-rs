@@ -38,10 +38,14 @@ async fn request_headers(disable: bool) -> String {
 
 #[tokio::test]
 async fn gzip_is_requested_by_default() {
-    assert!(request_headers(false).await.contains("accept-encoding: gzip"));
+    assert!(request_headers(false)
+        .await
+        .contains("accept-encoding: gzip"));
 }
 
 #[tokio::test]
 async fn disable_compression_sends_no_accept_encoding_gzip() {
-    assert!(!request_headers(true).await.contains("accept-encoding: gzip"));
+    assert!(!request_headers(true)
+        .await
+        .contains("accept-encoding: gzip"));
 }

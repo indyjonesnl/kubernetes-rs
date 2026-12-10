@@ -134,6 +134,8 @@ struct BaseTls {
     /// `tls-server-name` override: the name the URL host was rewritten to and
     /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
     pinned: Option<Arc<OriginalHostResolver>>,
+    /// `rest.Config.DisableCompression`: no `Accept-Encoding: gzip`.
+    disable_compression: bool,
 }
 
 /// A client certificate and key (PEM, certificate chain first) as reqwest's
@@ -382,6 +384,14 @@ fn build_reqwest_client(
     }
     if let Some(t) = total_timeout {
         builder = builder.timeout(t);
+    }
+    // Go's http.Transport requests and transparently decodes gzip unless
+    // `DisableCompression` is set (client-go rest/transport.go
+    // `TransportConfig` -> transport/transport.go `New`:
+    // `DisableCompression: config.DisableCompression`). reqwest's `gzip`
+    // feature does the same by default; `no_gzip` is the opt-out.
+    if tls.disable_compression {
+        builder = builder.no_gzip();
     }
     if let Some(resolver) = &tls.pinned {
         // The URL host is the override name, so HTTP/2's `:authority` (taken
@@ -911,6 +921,34 @@ impl ApiClient {
         token: Option<String>,
         tls_server_name: Option<&str>,
     ) -> Result<Self> {
+        Self::with_transport_options(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            &TransportOptions {
+                tls_server_name: tls_server_name.map(str::to_string),
+                disable_compression: false,
+            },
+        )
+    }
+
+    /// [`Self::with_tls_server_name`] plus `rest.Config.DisableCompression`
+    /// (kubeconfig `cluster.disable-compression`; kubectl
+    /// `--disable-compression`). Without it gzip is negotiated, as Go does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_transport_options(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        opts: &TransportOptions,
+    ) -> Result<Self> {
+        let tls_server_name = opts.tls_server_name.as_deref();
         let mut pinned: Option<Arc<OriginalHostResolver>> = None;
         let mut ip_override: Option<std::net::IpAddr> = None;
         let mut host_header: Option<String> = None;
@@ -980,6 +1018,7 @@ impl ApiClient {
             identity,
             ip_override,
             pinned,
+            disable_compression: opts.disable_compression,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)

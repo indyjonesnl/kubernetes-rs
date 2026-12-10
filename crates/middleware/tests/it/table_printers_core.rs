@@ -507,3 +507,22 @@ fn csr_flowschema_claim_and_friends() {
     let c = cells("PriorityLevelConfiguration", pl);
     assert_eq!(&c[2..6], ["<none>", "<none>", "<none>", "<none>"]);
 }
+
+/// Quantities print as `Quantity.String()` (canonical form), not as stored.
+#[test]
+fn quantities_are_canonicalised() {
+    let pv = json!({"metadata": {"name": "pv"}, "spec": {"capacity": {"storage": "1024Mi"}}});
+    assert_eq!(cells("PersistentVolume", pv)[1], "1Gi");
+    let pvc = json!({"metadata": {"name": "c"}, "spec": {"volumeName": "v"}, "status": {"capacity": {"storage": "1000m"}}});
+    assert_eq!(cells("PersistentVolumeClaim", pvc)[3], "1");
+    let rq = json!({"metadata": {"name": "q"}, "status": {
+        "hard": {"limits.memory": "2048Mi", "pods": "10"}, "used": {"limits.memory": "512Mi", "pods": "3"}}});
+    let c = cells("ResourceQuota", rq);
+    assert_eq!(
+        (c[1].as_str(), c[2].as_str()),
+        ("pods: 3/10", "limits.memory: 512Mi/2Gi")
+    );
+    // A PDB's IntOrString is not a Quantity and is left alone.
+    let pdb = json!({"metadata": {"name": "p"}, "spec": {"minAvailable": "1000m"}});
+    assert_eq!(cells("PodDisruptionBudget", pdb)[1], "1000m");
+}

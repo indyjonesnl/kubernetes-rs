@@ -537,6 +537,7 @@ mod tests {
                         ..Default::default()
                     },
                     node_selector: None,
+                    allocation_timestamp: None,
                 }),
                 ..Default::default()
             });

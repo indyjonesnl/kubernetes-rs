@@ -194,5 +194,9 @@ mod tests {
             "?fieldManager=kubectl-autoscale&dryRun=All"
         );
         assert_eq!(create_query(DryRunStrategy::Client, None), "");
+        assert_eq!(
+            create_query(DryRunStrategy::None, Some("my mgr&a=b%")),
+            "?fieldManager=my%20mgr%26a%3Db%25"
+        );
     }
 }

@@ -162,10 +162,9 @@ pub async fn execute_with(
         DryRunStrategy::None => "",
     };
     if dry_run == DryRunStrategy::Client {
-        println!(
-            "horizontalpodautoscaler.autoscaling/{} autoscaled{}",
-            hpa_name, suffix
-        );
+        // autoscale.go handleHPA: client dry-run prints the generated HPA via
+        // ToPrinter("created") without submitting it.
+        print!("{}", super::create_common::print_obj(&hpa, "", dry_run)?);
         return Ok(());
     }
     let query = create_query(dry_run, field_manager);
@@ -214,18 +213,8 @@ pub async fn execute_with(
 
 /// `CreateOptions` query: `dryRun=All` for server dry run, `fieldManager`.
 pub fn create_query(dry_run: DryRunStrategy, field_manager: Option<&str>) -> String {
-    let mut q = Vec::new();
-    if let Some(fm) = field_manager.filter(|f| !f.is_empty()) {
-        q.push(format!("fieldManager={fm}"));
-    }
-    if dry_run == DryRunStrategy::Server {
-        q.push("dryRun=All".to_string());
-    }
-    if q.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", q.join("&"))
-    }
+    // Shared with create.go's CreateOptions encoding (URL-escapes the manager).
+    super::create_common::create_query(field_manager.unwrap_or(""), "", dry_run)
 }
 
 #[allow(clippy::too_many_arguments)]

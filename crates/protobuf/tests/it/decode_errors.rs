@@ -220,3 +220,67 @@ fn well_formed_messages_and_unknown_types_are_not_errors() {
     );
     let _: DecodeError = DecodeError("x".into());
 }
+
+// Leaf helpers (map entries, Timestamp) follow the same generated-Unmarshal rules
+// (k8s.io/apimachinery/pkg/apis/meta/v1/generated.pb.go Timestamp.Unmarshal, ObjectMeta labels loop).
+
+#[test]
+fn truncated_map_entry_is_unexpected_eof() {
+    // ObjectMeta.labels (field 11) entry: key claims 5 bytes, has 1.
+    assert_eq!(
+        err("ObjectMeta", &[0x5a, 0x03, 0x0a, 0x05, b'a']),
+        "unexpected EOF"
+    );
+    // entry cut inside a varint tag.
+    assert_eq!(err("ObjectMeta", &[0x5a, 0x01, 0x80]), "unexpected EOF");
+}
+
+#[test]
+fn illegal_wire_type_inside_map_entry_and_bytes_map_entry() {
+    // Unknown field 3 inside the entry with wire type 6 (skipGenerated).
+    assert_eq!(
+        err("ObjectMeta", &[0x5a, 0x01, 0x1e]),
+        "proto: illegal wireType 6"
+    );
+    // Secret.data (field 2) bytes-map entry with wire type 7.
+    assert_eq!(
+        err("Secret", &[0x12, 0x01, 0x1f]),
+        "proto: illegal wireType 7"
+    );
+}
+
+#[test]
+fn timestamp_leaf_errors_surface() {
+    // ObjectMeta.creationTimestamp (field 8): seconds varint truncated.
+    assert_eq!(
+        err("ObjectMeta", &[0x42, 0x02, 0x08, 0x80]),
+        "unexpected EOF"
+    );
+    // field number zero inside the Timestamp.
+    assert_eq!(
+        err("ObjectMeta", &[0x42, 0x02, 0x00, 0x00]),
+        "proto: Timestamp: illegal tag 0 (wire type 0)"
+    );
+    // Timestamp.seconds (field 1) with wire type 3: generated check.
+    assert_eq!(
+        err("ObjectMeta", &[0x42, 0x01, 0x0b]),
+        "proto: wrong wireType = 3 for field Seconds"
+    );
+    // unknown field 3 with wire type 6 goes through skipGenerated.
+    assert_eq!(
+        err("ObjectMeta", &[0x42, 0x01, 0x1e]),
+        "proto: illegal wireType 6"
+    );
+}
+
+#[test]
+fn well_formed_leaf_messages_still_decode() {
+    let v = PROTO_REGISTRY
+        .decode_message_checked(
+            "ObjectMeta",
+            &[0x5a, 0x06, 0x0a, 0x01, b'a', 0x12, 0x01, b'b'],
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(v["labels"]["a"], "b");
+}

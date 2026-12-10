@@ -17,6 +17,12 @@
 //! * Kinds without a native protobuf schema (custom resources, which upstream
 //!   decodes as `unstructured` through the JSON serializer) are stored as JSON.
 //!
+//! Storage-version conversion (`NewStorageCodec`'s `encodeVersioner`) is the
+//! caller's contract: this codec stores the object under the `apiVersion` it
+//! carries, and the backend integration (#4972) must hand it the object at the
+//! storage version. This repo has no internal/versioned split to convert
+//! between: objects are held at the one served version per group.
+//!
 //! This slice supplies the codec seam only; the etcd/SQLite/Redis backends
 //! still write JSON until they are switched over (tracked in #4972). The
 //! default therefore stays [`StorageMediaType::Json`].
@@ -26,6 +32,8 @@ use prost::Message;
 
 /// `application/json`.
 pub const MEDIA_TYPE_JSON: &str = "application/json";
+/// `runtime.ContentTypeYAML`.
+pub const MEDIA_TYPE_YAML: &str = "application/yaml";
 /// `runtime.ContentTypeProtobuf`.
 pub const MEDIA_TYPE_PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
 /// `protobuf.go` `protoEncodingPrefix`.
@@ -36,18 +44,20 @@ pub const PROTO_MAGIC: &[u8; 4] = b"k8s\0";
 pub enum StorageMediaType {
     #[default]
     Json,
+    Yaml,
     Protobuf,
 }
 
 impl StorageMediaType {
     /// Parse a `--storage-media-type` value (`options/etcd.go`
-    /// `StorageSerializationOptions.Validate` accepts only the two known types).
+    /// `storageMediaTypes` = json, yaml, protobuf; `EtcdOptions.Validate`).
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             MEDIA_TYPE_JSON => Ok(Self::Json),
+            MEDIA_TYPE_YAML => Ok(Self::Yaml),
             MEDIA_TYPE_PROTOBUF => Ok(Self::Protobuf),
             other => Err(format!(
-                "unsupported storage media type {other:?}: use {MEDIA_TYPE_JSON} or {MEDIA_TYPE_PROTOBUF}"
+                "unsupported storage media type {other:?}: use {MEDIA_TYPE_JSON}, {MEDIA_TYPE_YAML} or {MEDIA_TYPE_PROTOBUF}"
             )),
         }
     }
@@ -55,6 +65,7 @@ impl StorageMediaType {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Json => MEDIA_TYPE_JSON,
+            Self::Yaml => MEDIA_TYPE_YAML,
             Self::Protobuf => MEDIA_TYPE_PROTOBUF,
         }
     }
@@ -62,13 +73,23 @@ impl StorageMediaType {
 
 /// Encode a JSON-encoded object for storage under `media_type`.
 ///
-/// `Json` is the identity. `Protobuf` produces `k8s\0` + `Unknown{typeMeta,
+/// `Json` is the identity. `Yaml` is the JSON object re-encoded as YAML (the
+/// yaml serializer, `serializer/json/json.go` `Serializer.doEncode` with
+/// `yaml: true`). `Protobuf` produces `k8s\0` + `Unknown{typeMeta,
 /// raw}` with `raw` the native protobuf message, and falls back to the JSON
 /// bytes when the object has no `apiVersion`/`kind` or its kind has no
 /// registered schema (see module docs).
 pub fn encode_for_storage(media_type: StorageMediaType, json: &[u8]) -> Vec<u8> {
-    if media_type == StorageMediaType::Json {
-        return json.to_vec();
+    match media_type {
+        StorageMediaType::Json => return json.to_vec(),
+        StorageMediaType::Yaml => {
+            return serde_json::from_slice::<serde_json::Value>(json)
+                .ok()
+                .and_then(|v| serde_yaml::to_string(&v).ok())
+                .map(String::into_bytes)
+                .unwrap_or_else(|| json.to_vec());
+        }
+        StorageMediaType::Protobuf => {}
     }
     encode_protobuf(json).unwrap_or_else(|| json.to_vec())
 }
@@ -101,7 +122,11 @@ fn encode_protobuf(json: &[u8]) -> Option<Vec<u8>> {
 pub fn decode_from_storage(stored: &[u8]) -> Option<Vec<u8>> {
     if stored.starts_with(PROTO_MAGIC) {
         kubernetes_rs_protobuf::PROTO_REGISTRY.decode_k8s_resource(stored)
-    } else {
+    } else if stored.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
         Some(stored.to_vec())
+    } else {
+        // Universal deserializer fallback (`storage_codec.go` `decoders`): the
+        // yaml serializer accepts what the JSON recognizer does not claim.
+        serde_json::to_vec(&serde_yaml::from_slice::<serde_json::Value>(stored).ok()?).ok()
     }
 }

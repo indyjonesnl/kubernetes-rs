@@ -14,7 +14,11 @@ fn media_type_parse() {
         StorageMediaType::parse(MEDIA_TYPE_PROTOBUF),
         Ok(StorageMediaType::Protobuf)
     );
-    assert!(StorageMediaType::parse("application/yaml").is_err());
+    assert_eq!(
+        StorageMediaType::parse("application/yaml"),
+        Ok(StorageMediaType::Yaml)
+    );
+    assert!(StorageMediaType::parse("text/plain").is_err());
 }
 
 #[test]
@@ -45,4 +49,13 @@ fn unknown_kind_falls_back_to_json_and_json_is_sniffed() {
     let stored = encode_for_storage(StorageMediaType::Protobuf, cr);
     assert_eq!(stored, cr.to_vec());
     assert_eq!(decode_from_storage(&stored).unwrap(), cr.to_vec());
+}
+
+#[test]
+fn yaml_roundtrips_and_is_sniffed() {
+    let cm = br#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"}}"#;
+    let stored = encode_for_storage(StorageMediaType::Yaml, cm);
+    assert!(!stored.starts_with(b"{"));
+    let back: Value = serde_json::from_slice(&decode_from_storage(&stored).unwrap()).unwrap();
+    assert_eq!(back["metadata"]["name"], "c");
 }

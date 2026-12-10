@@ -407,10 +407,12 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 async fn watch_resources(
     client: &ApiClient,
     api_path: &str,
-    query: &str,
+    list_query: &str,
+    watch_query: &str,
     extras: &GetPrintExtras,
     kind: &str,
 ) -> Result<()> {
+    let list_kind = "unknown";
     use crate::printers::table::{HumanReadablePrinter, PrintOptions};
     // GetOptions.watch reuses the configured human-readable printer for every
     // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
@@ -423,12 +425,81 @@ async fn watch_resources(
         column_labels: extras.label_columns.clone(),
         ..Default::default()
     });
-    // If query already starts with ?, append &watch=true; else ?watch=true
-    let watch_path = if query.is_empty() {
-        format!("{}?watch=true", api_path)
-    } else {
-        format!("{}{}&watch=true", api_path, query)
+    // get.go watch() (:608-687): list first (RequestChunksOf(o.ChunkSize), so the
+    // list is paged with `limit`/`continue`), print the initial objects, then
+    // `r.Watch(rv)` from the list's resourceVersion (:644-657, :687).
+    let list_base = format!("{}{}", api_path, list_query);
+    let mut initial: Vec<serde_json::Value> = Vec::new();
+    let mut rv = String::from("0");
+    let mut cont = String::new();
+    loop {
+        let path = crate::ops::with_continue(&list_base, &cont);
+        let list: serde_json::Value = client
+            .get::<serde_json::Value>(&path)
+            .await
+            .map_err(crate::ops::map_get_error)?;
+        if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
+            initial.extend(i.iter().cloned());
+        }
+        // The resourceVersion of the final page is the list's (the paged list
+        // is one consistent snapshot).
+        if let Some(v) = list
+            .pointer("/metadata/resourceVersion")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+        {
+            rv = v.to_string();
+        }
+        cont = crate::ops::list_continue(&list);
+        if cont.is_empty() {
+            break;
+        }
+    }
+
+    let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
+        let kind = object
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .unwrap_or(list_kind);
+        let name = object
+            .pointer("/metadata/name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("unknown");
+        let ns = object
+            .pointer("/metadata/namespace")
+            .and_then(|n| n.as_str())
+            .unwrap_or("");
+        if use_printer {
+            // printObjectMeta fallback (NAME/AGE) + configured decorations.
+            print!("{}", printer.print_object(object, "")?);
+            return Ok(());
+        }
+        let ns_prefix = if ns.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", ns)
+        };
+        println!(
+            "{:<10} {}/{}{}",
+            event_type,
+            kind.to_lowercase(),
+            ns_prefix,
+            name
+        );
+        Ok(())
     };
+    for object in &initial {
+        print_event("ADDED", object)?;
+    }
+
+    let sep = if watch_query.is_empty() { '?' } else { '&' };
+    let watch_path = format!(
+        "{}{}{}watch=true&resourceVersion={}",
+        api_path,
+        watch_query,
+        sep,
+        crate::commands::get::urlencoding::encode(&rv)
+    );
 
     let response = client
         .get_stream(&watch_path)
@@ -458,36 +529,7 @@ async fn watch_resources(
                     .and_then(|t| t.as_str())
                     .unwrap_or("UNKNOWN");
                 let object = event.get("object").unwrap_or(&event);
-                let kind = object
-                    .get("kind")
-                    .and_then(|k| k.as_str())
-                    .unwrap_or("unknown");
-                let name = object
-                    .pointer("/metadata/name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("unknown");
-                let ns = object
-                    .pointer("/metadata/namespace")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("");
-
-                if use_printer {
-                    // printObjectMeta fallback (NAME/AGE) + configured decorations.
-                    print!("{}", printer.print_object(object, "")?);
-                    continue;
-                }
-                let ns_prefix = if ns.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}/", ns)
-                };
-                println!(
-                    "{:<10} {}/{}{}",
-                    event_type,
-                    kind.to_lowercase(),
-                    ns_prefix,
-                    name
-                );
+                print_event(event_type, object)?;
             }
         }
     }
@@ -762,7 +804,16 @@ pub async fn execute_enhanced_with(
         Some(Stop::Err(e)) => Err(e),
         Some(Stop::Watch(base_path, kind)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &watch_query_string, extras, &kind).await {
+            match watch_resources(
+                client,
+                &base_path,
+                &query_string,
+                &watch_query_string,
+                extras,
+                &kind,
+            )
+            .await
+            {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {

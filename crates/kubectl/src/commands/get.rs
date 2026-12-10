@@ -407,10 +407,12 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 async fn watch_resources(
     client: &ApiClient,
     api_path: &str,
-    query: &str,
+    list_query: &str,
+    watch_query: &str,
     extras: &GetPrintExtras,
     kind: &str,
 ) -> Result<()> {
+    let list_kind = "unknown";
     use crate::printers::table::{HumanReadablePrinter, PrintOptions};
     // GetOptions.watch reuses the configured human-readable printer for every
     // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
@@ -423,12 +425,86 @@ async fn watch_resources(
         column_labels: extras.label_columns.clone(),
         ..Default::default()
     });
-    // If query already starts with ?, append &watch=true; else ?watch=true
-    let watch_path = if query.is_empty() {
-        format!("{}?watch=true", api_path)
-    } else {
-        format!("{}{}&watch=true", api_path, query)
+    // get.go watch() (:608-687): list first (RequestChunksOf(o.ChunkSize), so the
+    // list is paged with `limit`/`continue`), print the initial objects, then
+    // `r.Watch(rv)` from the list's resourceVersion (:644-657, :687).
+    let list_base = format!("{}{}", api_path, list_query);
+    let mut initial: Vec<serde_json::Value> = Vec::new();
+    // `meta.NewAccessor().ResourceVersion(obj)` (get.go:650): the list rv as-is.
+    let mut rv = String::new();
+    let mut cont = String::new();
+    loop {
+        let path = crate::ops::with_continue(&list_base, &cont);
+        let list: serde_json::Value = client
+            .get::<serde_json::Value>(&path)
+            .await
+            .map_err(crate::ops::map_get_error)?;
+        if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
+            initial.extend(i.iter().cloned());
+        }
+        // The resourceVersion of the final page is the list's (the paged list
+        // is one consistent snapshot).
+        if let Some(v) = list
+            .pointer("/metadata/resourceVersion")
+            .and_then(|v| v.as_str())
+        {
+            rv = v.to_string();
+        }
+        cont = crate::ops::list_continue(&list);
+        if cont.is_empty() {
+            break;
+        }
+    }
+
+    // get.go:663-676: the initial objects are printed as ordinary objects
+    // (not watch events; only --output-watch-events wraps them in ADDED).
+    for object in &initial {
+        print!("{}", printer.print_object(object, "")?);
+    }
+
+    let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
+        let kind = object
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .unwrap_or(list_kind);
+        let name = object
+            .pointer("/metadata/name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("unknown");
+        let ns = object
+            .pointer("/metadata/namespace")
+            .and_then(|n| n.as_str())
+            .unwrap_or("");
+        if use_printer {
+            // printObjectMeta fallback (NAME/AGE) + configured decorations.
+            print!("{}", printer.print_object(object, "")?);
+            return Ok(());
+        }
+        let ns_prefix = if ns.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", ns)
+        };
+        println!(
+            "{:<10} {}/{}{}",
+            event_type,
+            kind.to_lowercase(),
+            ns_prefix,
+            name
+        );
+        Ok(())
     };
+
+    let sep = if watch_query.is_empty() { '?' } else { '&' };
+    let rv_param = if rv.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "&resourceVersion={}",
+            crate::commands::get::urlencoding::encode(&rv)
+        )
+    };
+    let watch_path = format!("{}{}{}watch=true{}", api_path, watch_query, sep, rv_param);
 
     let response = client
         .get_stream(&watch_path)
@@ -458,36 +534,7 @@ async fn watch_resources(
                     .and_then(|t| t.as_str())
                     .unwrap_or("UNKNOWN");
                 let object = event.get("object").unwrap_or(&event);
-                let kind = object
-                    .get("kind")
-                    .and_then(|k| k.as_str())
-                    .unwrap_or("unknown");
-                let name = object
-                    .pointer("/metadata/name")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("unknown");
-                let ns = object
-                    .pointer("/metadata/namespace")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("");
-
-                if use_printer {
-                    // printObjectMeta fallback (NAME/AGE) + configured decorations.
-                    print!("{}", printer.print_object(object, "")?);
-                    continue;
-                }
-                let ns_prefix = if ns.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}/", ns)
-                };
-                println!(
-                    "{:<10} {}/{}{}",
-                    event_type,
-                    kind.to_lowercase(),
-                    ns_prefix,
-                    name
-                );
+                print_event(event_type, object)?;
             }
         }
     }
@@ -515,6 +562,9 @@ const ALL_RESOURCE_KINDS: &[&str] = &[
 pub struct GetPrintExtras {
     pub label_columns: Vec<String>,
     pub show_kind: bool,
+    /// `--chunk-size`: `limit` per request, 0 disables (get.go:455-460 forces
+    /// 0 with `--sort-by`).
+    pub chunk_size: i64,
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -580,11 +630,35 @@ pub async fn execute_enhanced_with(
         query_params.push(format!("fieldSelector={}", urlencoding::encode(fs)));
     }
 
-    let query_string = if query_params.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", query_params.join("&"))
+    let join_query = |params: &[String]| {
+        if params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", params.join("&"))
+        }
     };
+    let limit_param = format!("limit={}", extras.chunk_size);
+    let with_limit = |params: &[String]| {
+        let mut v = vec![limit_param.clone()];
+        v.extend_from_slice(params);
+        join_query(&v)
+    };
+    // get.go Run() :455-460: `--sort-by` forces chunkSize 0 for a plain get.
+    let query_string = if extras.chunk_size > 0 && sort_by.is_none() {
+        with_limit(&query_params)
+    } else {
+        join_query(&query_params)
+    };
+    // get.go watch() (:608-687) calls RequestChunksOf(o.ChunkSize) without the
+    // sort-by check (that lives after the :451 watch dispatch): the initial list
+    // is chunked, then `r.Watch(rv)` opens the stream with only the selectors;
+    // `limit` is never sent with `watch=true`.
+    let watch_list_query = if extras.chunk_size > 0 {
+        with_limit(&query_params)
+    } else {
+        join_query(&query_params)
+    };
+    let watch_query_string = join_query(&query_params);
 
     // Build the REST mapper once per invocation (one discovery round-trip).
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
@@ -742,7 +816,16 @@ pub async fn execute_enhanced_with(
         Some(Stop::Err(e)) => Err(e),
         Some(Stop::Watch(base_path, kind)) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(client, &base_path, &query_string, extras, &kind).await {
+            match watch_resources(
+                client,
+                &base_path,
+                &watch_list_query,
+                &watch_query_string,
+                extras,
+                &kind,
+            )
+            .await
+            {
                 Err(e)
                     if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
                 {

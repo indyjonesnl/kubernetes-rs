@@ -91,6 +91,12 @@ enum Commands {
         /// If the requested object does not exist the command will return exit code 0
         #[arg(long = "ignore-not-found")]
         ignore_not_found: bool,
+
+        /// Return large lists in chunks rather than listing all resources at
+        /// once. Pass 0 to disable. This flag is beta and may change in the
+        /// future.
+        #[arg(long, default_value_t = 500)]
+        chunk_size: i64,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1504,6 +1510,7 @@ async fn main() -> Result<()> {
             label_columns,
             show_kind,
             ignore_not_found,
+            chunk_size,
         } => {
             let ns = if all_namespaces {
                 None
@@ -1527,6 +1534,7 @@ async fn main() -> Result<()> {
                 &commands::get::GetPrintExtras {
                     label_columns,
                     show_kind,
+                    chunk_size,
                 },
             )
             .await?;

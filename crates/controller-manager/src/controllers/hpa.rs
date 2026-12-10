@@ -148,7 +148,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(self.sync_period);
+            // Upstream accepts a zero sync period: NewDefaultHPARateLimiter
+            // (pkg/controller/podautoscaler/rate_limiters.go:55) returns a
+            // FixedItemIntervalRateLimiter whose When() is the interval, so zero
+            // means "requeue immediately". tokio::time::interval panics on a zero
+            // period, so floor it at the smallest tick instead of crashing.
+            let mut resync =
+                tokio::time::interval(self.sync_period.max(std::time::Duration::from_millis(1)));
             resync.tick().await;
 
             let mut watch_broken = false;

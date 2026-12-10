@@ -55,47 +55,77 @@ pub const QUEUE_NAME: &str = "ca_cert_publisher_cluster_trust_bundles";
 /// Re-evaluation period standing in for the informer event pokes.
 pub const SYNC_PERIOD: Duration = Duration::from_secs(10);
 
-/// `clustertrustbundlePublisher` subsystem (metrics.go:32).
-static SYNC_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    let c = IntCounterVec::new(
-        prometheus::Opts::new(
-            "clustertrustbundle_publisher_sync_total",
-            "Number of syncs that occurred in cluster trust bundle publisher.",
-        ),
-        &["code"],
-    )
-    .expect("valid opts");
-    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
-    c
-});
+/// `clustertrustbundlePublisher` subsystem (metrics.go:32): the sync counter
+/// and the latency histogram.
+///
+/// Upstream registers both in the global `legacyregistry` from `init()`
+/// (metrics.go:71-76). Here the instruments belong to a value that registers
+/// them in a `Registry` it is given, so production passes
+/// `prometheus::default_registry()` (same exposition as upstream) and a test
+/// passes its own, instead of resetting or sharing the process-wide counter
+/// (kubernetes-rs#5448). Upstream's own tests that need isolation do the same:
+/// `pkg/controller/resourceclaim/controller_test.go:1094` builds a fresh
+/// `NewKubeRegistry()`.
+pub struct PublisherMetrics {
+    sync_counter: IntCounterVec,
+    sync_latency: HistogramVec,
+}
 
-/// `ExponentialBuckets(0.001, 2, 15)` (metrics.go:50).
-static SYNC_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
-    let h = HistogramVec::new(
-        prometheus::HistogramOpts::new(
-            "clustertrustbundle_publisher_sync_duration_seconds",
-            "The time it took to sync a cluster trust bundle.",
+impl PublisherMetrics {
+    /// Create the instruments and register them in `registry`.
+    pub fn new(registry: &prometheus::Registry) -> Self {
+        let sync_counter = IntCounterVec::new(
+            prometheus::Opts::new(
+                "clustertrustbundle_publisher_sync_total",
+                "Number of syncs that occurred in cluster trust bundle publisher.",
+            ),
+            &["code"],
         )
-        .buckets(prometheus::exponential_buckets(0.001, 2.0, 15).expect("valid buckets")),
-        &["code"],
-    )
-    .expect("valid opts");
-    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &h);
-    h
-});
+        .expect("valid opts");
+        // `ExponentialBuckets(0.001, 2, 15)` (metrics.go:50).
+        let sync_latency = HistogramVec::new(
+            prometheus::HistogramOpts::new(
+                "clustertrustbundle_publisher_sync_duration_seconds",
+                "The time it took to sync a cluster trust bundle.",
+            )
+            .buckets(prometheus::exponential_buckets(0.001, 2.0, 15).expect("valid buckets")),
+            &["code"],
+        )
+        .expect("valid opts");
+        let _ = kubernetes_rs_common::observability::register_vec(registry, &sync_counter);
+        let _ = kubernetes_rs_common::observability::register_vec(registry, &sync_latency);
+        Self {
+            sync_counter,
+            sync_latency,
+        }
+    }
 
-/// `recordMetrics` (metrics.go:57-69): the `code` label is `200` on success,
-/// else the error's `APIStatus` code ([`Error::status_code`]), `500` when it
-/// carries none.
+    /// The instruments registered in `prometheus::default_registry()`, shared by
+    /// every publisher in the process (upstream's package-level vars).
+    pub fn global() -> Arc<Self> {
+        static GLOBAL: LazyLock<Arc<PublisherMetrics>> =
+            LazyLock::new(|| Arc::new(PublisherMetrics::new(prometheus::default_registry())));
+        Arc::clone(&GLOBAL)
+    }
+
+    /// `recordMetrics` (metrics.go:57-69): the `code` label is `200` on success,
+    /// else the error's `APIStatus` code ([`Error::status_code`]), `500` when it
+    /// carries none.
+    pub fn record(&self, start: Instant, result: &Result<(), Error>) {
+        let code = match result {
+            Ok(()) => "200".to_string(),
+            Err(e) => e.status_code().to_string(),
+        };
+        self.sync_latency
+            .with_label_values(&[&code])
+            .observe(start.elapsed().as_secs_f64());
+        self.sync_counter.with_label_values(&[&code]).inc();
+    }
+}
+
+/// `recordMetrics` against the process-wide instruments.
 pub fn record_metrics(start: Instant, result: &Result<(), Error>) {
-    let code = match result {
-        Ok(()) => "200".to_string(),
-        Err(e) => e.status_code().to_string(),
-    };
-    SYNC_LATENCY
-        .with_label_values(&[&code])
-        .observe(start.elapsed().as_secs_f64());
-    SYNC_COUNTER.with_label_values(&[&code]).inc();
+    PublisherMetrics::global().record(start, result);
 }
 
 /// `constructBundleName` (publisher.go:372-377): the signer name with `/`
@@ -137,6 +167,7 @@ pub struct ClusterTrustBundlePublisher<S: Storage> {
     signer_name: String,
     /// `p.ca.CurrentCABundleContent()` of a static CA provider.
     ca_bundle: String,
+    metrics: Arc<PublisherMetrics>,
 }
 
 impl<S: Storage + 'static> ClusterTrustBundlePublisher<S> {
@@ -158,7 +189,15 @@ impl<S: Storage + 'static> ClusterTrustBundlePublisher<S> {
             storage,
             signer_name,
             ca_bundle,
+            metrics: PublisherMetrics::global(),
         })
+    }
+
+    /// Record this publisher's sync metrics through `metrics` instead of the
+    /// process-wide instruments.
+    pub fn with_metrics(mut self, metrics: Arc<PublisherMetrics>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     /// The `kubernetes.io/kube-apiserver-serving` publisher for `root_ca`
@@ -220,7 +259,7 @@ impl<S: Storage + 'static> ClusterTrustBundlePublisher<S> {
     pub async fn sync(&self) -> Result<(), Error> {
         let start = Instant::now();
         let result = self.sync_inner().await;
-        record_metrics(start, &result);
+        self.metrics.record(start, &result);
         result
     }
 

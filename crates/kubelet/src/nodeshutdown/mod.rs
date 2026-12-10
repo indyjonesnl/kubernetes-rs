@@ -2,9 +2,8 @@
 //! (`nodeshutdown_manager.go`, `nodeshutdown_manager_linux.go`,
 //! `storage.go`, `systemd/inhibit_linux.go`), release-1.35.
 //!
-//! Not ported (see the individual items): the real `systemd.DBusCon`
-//! (needs a D-Bus client crate), the Windows manager, and wiring into the
-//! kubelet (`kubelet.go:1092-1106`, `:1771`, `kubelet_node_status.go:694`).
+//! The real `systemd.DBusCon` is `systemd::DBusCon` (zbus). Not ported: the
+//! Windows manager.
 
 pub mod linux;
 pub mod storage;

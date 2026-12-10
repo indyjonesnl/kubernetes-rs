@@ -730,6 +730,54 @@ mod tests {
         k
     }
 
+    /// `maxPods` / `podsPerCore` reach `status.capacity[pods]`
+    /// (`MachineInfo` setter, nodestatus/setters.go:228-241:
+    /// `min(numCores*podsPerCore, maxPods)` when podsPerCore > 0, else `maxPods`).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn max_pods_and_pods_per_core_set_node_pods_capacity() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        for (max_pods, per_core, want) in [(50, 0, "50"), (50, 1, "2"), (1, 5, "1")] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = tempfile::tempdir().unwrap();
+            let put = |rel: &str, body: &str| {
+                let p = fake.path().join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, body).unwrap();
+            };
+            put(
+                "proc/meminfo",
+                "MemTotal:        2097152 kB\nMemFree: 1 kB\nSwapTotal:       0 kB\n",
+            );
+            put("proc/cpuinfo", "");
+            for i in 0..2 {
+                put(
+                    &format!("sys/devices/system/cpu/cpu{i}/topology/core_id"),
+                    &format!("{i}\n"),
+                );
+                put(
+                    &format!("sys/devices/system/cpu/cpu{i}/topology/physical_package_id"),
+                    "0\n",
+                );
+            }
+            let storage = std::sync::Arc::new(StorageBackend::new_memory());
+            let mut k =
+                node_ip_kubelet(&dir, storage.clone(), "node-pods", &["10.1.1.1"], false).await;
+            k.node_capacity_info =
+                kubernetes_rs_kubelet::machine_info::NodeCapacityInfo::build(fake.path(), 110, 0);
+            let k = k.with_max_pods(max_pods, per_core);
+            k.register_node().await.unwrap();
+            k.update_node_status().await.unwrap();
+            let n: kubernetes_rs_common::resources::Node = storage
+                .get(&build_key("nodes", None, "node-pods"))
+                .await
+                .unwrap();
+            let status = n.status.as_ref().unwrap();
+            assert_eq!(status.capacity.as_ref().unwrap()["pods"], want);
+            assert_eq!(status.allocatable.as_ref().unwrap()["pods"], want);
+        }
+    }
+
     /// The machine-derived path end to end: with `node_capacity_info` built
     /// from a fake machine tree, the registered node carries the machine's
     /// capacity / allocatable / identity fields (not the fixture's hardcoded
@@ -4963,6 +5011,103 @@ mod sync_pod_fake_cri_tests {
                 "{:?}",
                 t.fake.called()
             );
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn static_pod_with_a_failed_mirror_in_storage_is_still_started() {
+        // #5403: a static pod's storage key is its mirror. A terminal phase
+        // left on the mirror is not a concurrent terminal transition: upstream
+        // never gives a static pod a terminal phase (`getPhase`,
+        // kubelet_pods.go:1841, TODO(#116484)), so the stale-read guard must
+        // not stop a restartPolicy=Always static pod from starting.
+        run(|| async {
+            let t = new_test_kubelet().await;
+            let mut p = pod("kube-system", "sch-node-test", "uid-1");
+            p.metadata.annotations = Some(
+                [(
+                    "kubernetes.io/config.source".to_string(),
+                    "file".to_string(),
+                )]
+                .into(),
+            );
+            let mut mirror = p.clone();
+            mirror.status = Some(kubernetes_rs_common::resources::PodStatus {
+                phase: Some(kubernetes_rs_common::types::Phase::Failed),
+                ..Default::default()
+            });
+            store(&t, &mirror).await;
+            t.kubelet.sync_pod(&p).await.unwrap();
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 1, "{:?}", t.fake.called());
+            // The status-write guards read the same mirror: Running must
+            // land over its stale terminal phase too.
+            let stored: Pod = t
+                .storage
+                .get("/registry/pods/kube-system/sch-node-test")
+                .await
+                .unwrap();
+            assert_eq!(
+                stored.status.as_ref().and_then(|s| s.phase.clone()),
+                Some(kubernetes_rs_common::types::Phase::Running)
+            );
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_pod_status_writes_over_a_terminal_mirror_of_a_static_pod() {
+        // #5403: the generic status write must not refuse a static pod's
+        // Running because its mirror still carries a terminal phase
+        // (`getPhase`, kubelet_pods.go:1841, TODO(#116484)); an ordinary pod
+        // keeps the terminal-phase guard (kubelet_pods.go:1934-1942).
+        run(|| async {
+            use kubernetes_rs_common::types::Phase;
+            let t = new_test_kubelet().await;
+            let failed = |mut p: Pod| {
+                p.status = Some(kubernetes_rs_common::resources::PodStatus {
+                    phase: Some(Phase::Failed),
+                    ..Default::default()
+                });
+                p
+            };
+            let mut st = pod("kube-system", "sch-node-test", "uid-1");
+            st.metadata.annotations = Some(
+                [(
+                    "kubernetes.io/config.source".to_string(),
+                    "file".to_string(),
+                )]
+                .into(),
+            );
+            let api = pod("default", "web-0", "uid-2");
+            store(&t, &failed(st.clone())).await;
+            store(&t, &failed(api.clone())).await;
+
+            t.kubelet
+                .update_pod_status(&st, Phase::Running, None, None)
+                .await
+                .unwrap();
+            t.kubelet
+                .update_pod_status(&api, Phase::Running, None, None)
+                .await
+                .unwrap();
+            let phase = |ns: &str, n: &str| {
+                let key = format!("/registry/pods/{ns}/{n}");
+                let storage = t.storage.clone();
+                async move {
+                    storage
+                        .get::<Pod>(&key)
+                        .await
+                        .unwrap()
+                        .status
+                        .and_then(|s| s.phase)
+                }
+            };
+            assert_eq!(
+                phase("kube-system", "sch-node-test").await,
+                Some(Phase::Running)
+            );
+            assert_eq!(phase("default", "web-0").await, Some(Phase::Failed));
         });
     }
 

@@ -237,6 +237,40 @@ pub fn is_cgroup2_unified_mode() -> bool {
     }
 }
 
+/// The cgroup v2 path from `/proc/self/cgroup` content: the `0::<path>` line
+/// (`ParseCgroupFile`'s `cm[""]`).
+fn cgroup2_path_from(proc_self_cgroup: &str) -> Option<&str> {
+    proc_self_cgroup.lines().find_map(|l| l.strip_prefix("0::"))
+}
+
+/// `checkSwapControllerAvailability`
+/// (`kuberuntime_container_linux.go:422`): the memsw limit file exists
+/// (cgroup v1) or `memory.swap.max` exists in the kubelet's own cgroup
+/// (cgroup v2; it is absent from the cgroup root).
+fn check_swap_controller_availability() -> bool {
+    let path = if is_cgroup2_unified_mode() {
+        let Ok(content) = std::fs::read_to_string("/proc/self/cgroup") else {
+            return false;
+        };
+        let Some(cg) = cgroup2_path_from(&content) else {
+            return false;
+        };
+        std::path::Path::new("/sys/fs/cgroup")
+            .join(cg.trim_start_matches('/'))
+            .join(CGROUP2_MAX_SWAP_FILENAME)
+    } else {
+        std::path::PathBuf::from("/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes")
+    };
+    path.exists()
+}
+
+/// `initSwapControllerAvailabilityCheck`: `sync.OnceValue` over
+/// [`check_swap_controller_availability`].
+pub fn swap_controller_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(check_swap_controller_availability)
+}
+
 /// `calcSwapForBurstablePods`: the swap limit is
 /// `(containerMemoryRequest / nodeTotalMemory) * totalPodsSwapAvailable`
 /// (KEP-2400).
@@ -499,5 +533,81 @@ mod swap_tests {
             assert_eq!(r.memory_swap_limit_in_bytes, 0);
             assert!(!r.unified.contains_key(CGROUP2_MAX_SWAP_FILENAME));
         }
+    }
+}
+/// `isSwapOnAccordingToProcSwaps` (swap_util.go:~110): swap is on when
+/// `/proc/swaps` has more than its table-header line.
+pub fn is_swap_on_according_to_proc_swaps(proc_swaps_content: &str) -> bool {
+    let trimmed = proc_swaps_content.trim();
+    let is_swap_on = trimmed.split('\n').count() > 1;
+    if is_swap_on {
+        info!(contents = %trimmed, "Swap is on");
+    }
+    is_swap_on
+}
+
+/// `IsSwapOn` (swap_util.go:128): reads `/proc/swaps`; a missing file means
+/// swap is off.
+pub fn is_swap_on() -> std::io::Result<bool> {
+    match std::fs::read_to_string("/proc/swaps") {
+        Ok(c) => Ok(is_swap_on_according_to_proc_swaps(&c)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            info!(
+                path = "/proc/swaps",
+                "File does not exist, assuming that swap is disabled"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The `failSwapOn` check of `NewContainerManager`
+/// (pkg/kubelet/cm/container_manager_linux.go:210-224).
+pub fn check_fail_swap_on(fail_swap_on: bool, swap_on: bool) -> Result<(), String> {
+    if swap_on && fail_swap_on {
+        return Err(
+            "running with swap on is not supported, please disable swap or set --fail-swap-on flag to false"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod swap_on_tests {
+    use super::*;
+
+    /// `TestIsSwapEnabled` (swap_util_test.go:26).
+    #[test]
+    fn is_swap_enabled() {
+        let cases = [
+            ("empty", "", false),
+            (
+                "with swap enabled, one partition",
+                "\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/dm-1               partition\t33554428\t0\t\t-2\n",
+                true,
+            ),
+            (
+                "with swap enabled, 2 partitions",
+                "\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/dm-1               partition\t33554428\t0\t\t-2\n/dev/zram0              partition\t8388604\t\t0\t\t100\n",
+                true,
+            ),
+            ("empty lines", "\n\n", false),
+        ];
+        for (name, content, want) in cases {
+            assert_eq!(is_swap_on_according_to_proc_swaps(content), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn fail_swap_on_check() {
+        assert!(check_fail_swap_on(true, true).is_err());
+        assert!(check_fail_swap_on(true, false).is_ok());
+        assert!(check_fail_swap_on(false, true).is_ok());
+        assert_eq!(
+            check_fail_swap_on(true, true).unwrap_err(),
+            "running with swap on is not supported, please disable swap or set --fail-swap-on flag to false"
+        );
     }
 }

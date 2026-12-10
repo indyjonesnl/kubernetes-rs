@@ -220,6 +220,9 @@ async fn v3_subdoc_accept_negotiation_etag_and_406() {
 /// kube-openapi handler.go:141-190 for `/openapi/v2`: 406 for an unserved
 /// Accept, ETag/`Vary`/304, protobuf under both v2 spellings answering with
 /// `...v2.v1.0+protobuf`.
+// Serial: the vendored v2 `paths` follow the `StorageVersionMigrator` gate, which
+// the storageversionmigration tests flip; a flip between two requests changes the ETag.
+#[serial_test::serial]
 #[tokio::test]
 async fn v2_spec_accept_negotiation_etag_and_406() {
     let router = spawn_router();

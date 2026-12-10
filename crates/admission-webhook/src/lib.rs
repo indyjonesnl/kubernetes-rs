@@ -1659,11 +1659,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         side_effects::add_audit_annotations(&webhook_name, a);
                     }
                     if !response.allowed {
-                        first_outcome.get_or_insert(Ok(AdmissionResponse::Deny(
-                            webhook_match::webhook_denial_message(
+                        // `return rejectionErr.Status` (validating/dispatcher.go): the
+                        // `ToStatusErr` Status with the webhook's code/reason/details.
+                        first_outcome.get_or_insert(Err(kubernetes_rs_common::Error::Status(
+                            Box::new(webhook_match::webhook_denial_status(
                                 &webhook_name,
                                 response.status.as_ref(),
-                            ),
+                            )),
                         )));
                     }
                 }
@@ -2301,14 +2303,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             false,
                         );
                         // `ToStatusErr` (webhook/errors/statuserror.go:28-56).
-                        return Ok((
-                            AdmissionResponse::Deny(webhook_match::webhook_denial_message(
+                        return Err(kubernetes_rs_common::Error::Status(Box::new(
+                            webhook_match::webhook_denial_status(
                                 &webhook.name,
                                 response.status.as_ref(),
-                            )),
-                            object,
-                            should_reinvoke,
-                        ));
+                            ),
+                        )));
                     }
 
                     // Apply patches. The call is observed once this is done
@@ -2883,48 +2883,104 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     .map(move |b| (policy, b))
             })
             .collect();
+        // `DefinitionMatches` (generic/policy_matcher.go:62-65) runs for every
+        // policy before its bindings (policy_dispatcher.go:137): no matchConstraints
+        // is a configuration error, applied per failurePolicy
+        // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
+        let mut skipped_policies: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+        for policy in policies.iter() {
+            // `GetMatchConstraints() == nil`: absent or JSON null.
+            if policy
+                .pointer("/spec/matchConstraints")
+                .is_some_and(|v| !v.is_null())
+            {
+                continue;
+            }
+            let policy_name = policy
+                .pointer("/metadata/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            if policy
+                .pointer("/spec/failurePolicy")
+                .and_then(|f| f.as_str())
+                == Some("Ignore")
+            {
+                skipped_policies.insert(policy_name);
+                continue;
+            }
+            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
+            )));
+        }
         for (policy, binding) in policy_binding_pairs {
             let policy_name = policy
                 .get("metadata")
                 .and_then(|m| m.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
+            if skipped_policies.contains(policy_name) {
+                continue;
+            }
 
-            // Check match conditions from spec.matchConstraints
-            let match_resources = policy
-                .get("spec")
-                .and_then(|s| s.get("matchConstraints"))
-                .and_then(|m| m.get("resourceRules"));
-            if let Some(rules) = match_resources {
-                if let Some(rules_arr) = rules.as_array() {
-                    let matches = rules_arr.iter().any(|rule| {
-                        let api_groups = rule.get("apiGroups").and_then(|g| g.as_array());
-                        let resources = rule.get("resources").and_then(|r| r.as_array());
-                        let ops = rule.get("operations").and_then(|o| o.as_array());
-
-                        let group_match = api_groups.is_none_or(|groups| {
-                            groups.iter().any(|g| {
-                                let gs = g.as_str().unwrap_or("");
-                                gs == "*" || gs == gvk.group
-                            })
-                        });
-                        let resource_match = resources.is_none_or(|res| {
-                            res.iter().any(|r| {
-                                let rs = r.as_str().unwrap_or("");
-                                rs == "*" || rs == derived_resource
-                            })
-                        });
-                        let op_match = ops.is_none_or(|operations| {
-                            operations.iter().any(|o| {
-                                let os = o.as_str().unwrap_or("");
-                                os == "*" || os == op_str
-                            })
-                        });
-                        group_match && resource_match && op_match
-                    });
-                    if !matches {
-                        continue;
-                    }
+            let mut vap_equivalent: Option<equivalent::EquivalentMatch> = None;
+            // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
+            // resourceRules (apiVersions, scope, subresource, resourceNames,
+            // matchPolicy) for the policy's `matchConstraints` and the
+            // binding's `matchResources` (policy_matcher.go DefinitionMatches /
+            // BindingMatches).
+            {
+                let rule_gvr = GroupVersionResource {
+                    group: gvk.group.clone(),
+                    version: gvk.version.clone(),
+                    resource: derived_resource.clone(),
+                };
+                let rule_name = object
+                    .and_then(|o| o.pointer("/metadata/name"))
+                    .and_then(|n| n.as_str())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| {
+                        old_object
+                            .and_then(|o| o.pointer("/metadata/name"))
+                            .and_then(|n| n.as_str())
+                    })
+                    .unwrap_or("");
+                let internal = |e: String| {
+                    kubernetes_rs_common::Error::Internal(format!(
+                        "unable to determine equivalent resources of {}: {e}",
+                        rule_gvr.resource
+                    ))
+                };
+                // `DefinitionMatches` returns the matched resource and kind
+                // (policy_matcher.go:67-81); `BindingMatches` only a bool.
+                let provider = self.equivalence();
+                let defn = equivalent::criteria_resources_match(
+                    provider.as_ref(),
+                    policy.pointer("/spec/matchConstraints"),
+                    operation,
+                    &rule_gvr,
+                    namespace,
+                    rule_name,
+                )
+                .await
+                .map_err(internal)?;
+                if !defn.matched()
+                    || !equivalent::criteria_resources_match(
+                        provider.as_ref(),
+                        binding.pointer("/spec/matchResources"),
+                        operation,
+                        &rule_gvr,
+                        namespace,
+                        rule_name,
+                    )
+                    .await
+                    .map_err(internal)?
+                    .matched()
+                {
+                    continue;
+                }
+                if let equivalent::RuleMatch::Equivalent(eq) = defn {
+                    vap_equivalent = Some(eq);
                 }
             }
 
@@ -2946,6 +3002,59 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             {
                 continue;
             }
+
+            // `admission.NewVersionedAttributes(a, matchKind, o)`
+            // (validating/dispatcher.go:166-173): CEL sees the object converted
+            // to the matched kind; a conversion failure is a configuration
+            // error (`addConfigError`: Ignore skips, Fail denies).
+            let (eff_gvk, eff_object, eff_old_object, eff_resource);
+            let (gvk, object, old_object, derived_resource) = match &vap_equivalent {
+                None => (gvk, object, old_object, derived_resource.clone()),
+                Some(eq) => {
+                    let converted = async {
+                        let Some(p) = self.equivalence() else {
+                            return Err("no equivalence provider".to_string());
+                        };
+                        let mut out = Vec::new();
+                        for o in [object, old_object] {
+                            out.push(match o {
+                                None => None,
+                                Some(v) => Some(p.convert(v.clone(), &eq.gvk).await?),
+                            });
+                        }
+                        let old = out.pop().flatten();
+                        let new = out.pop().flatten();
+                        Ok((new, old))
+                    }
+                    .await;
+                    match converted {
+                        Ok((n, o)) => {
+                            eff_gvk = eq.gvk.clone();
+                            eff_object = n;
+                            eff_old_object = o;
+                            eff_resource = eq.gvr.resource.clone();
+                            (
+                                &eff_gvk,
+                                eff_object.as_ref(),
+                                eff_old_object.as_ref(),
+                                eff_resource.clone(),
+                            )
+                        }
+                        Err(e) => {
+                            if policy
+                                .pointer("/spec/failurePolicy")
+                                .and_then(|f| f.as_str())
+                                == Some("Ignore")
+                            {
+                                continue;
+                            }
+                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
+                                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: failed to convert object version: {e}"
+                            )));
+                        }
+                    }
+                }
+            };
 
             // Check matchConditions from the policy spec.
             // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
@@ -3625,6 +3734,19 @@ fn build_admission_request_for_match(
 
 #[cfg(test)]
 mod tests {
+    /// A webhook denial is `ToStatusErr`'s Status returned as an error
+    /// (`return rejectionErr.Status`); the tests that assert its message read
+    /// it back as a `Deny`.
+    fn denial_response(e: kubernetes_rs_common::Error) -> AdmissionResponse {
+        match e {
+            kubernetes_rs_common::Error::Status(s) => {
+                assert!(s.code.is_some_and(|c| c >= 400));
+                AdmissionResponse::Deny(s.message.clone().unwrap_or_default())
+            }
+            other => panic!("expected a denial Status, got {other:?}"),
+        }
+    }
+
     use super::*;
     use kubernetes_rs_common::resources::RuleWithOperations;
     use kubernetes_rs_storage::memory::MemoryStorage;
@@ -4368,7 +4490,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4460,7 +4582,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4515,7 +4637,7 @@ mod tests {
             "spec": {
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["pods"],
                         "operations": ["CREATE"],
                     }]
@@ -4612,7 +4734,7 @@ mod tests {
                         "paramKind": param_kind,
                         "failurePolicy": failure_policy,
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),
@@ -4734,7 +4856,7 @@ mod tests {
                 "failurePolicy": "Ignore",
                 "matchConstraints": {
                     "resourceRules": [{
-                        "apiGroups": [""],
+                        "apiGroups": [""], "apiVersions": ["v1"],
                         "resources": ["configmaps"],
                         "operations": ["CREATE"],
                     }]
@@ -4803,7 +4925,7 @@ mod tests {
         let manager = AdmissionWebhookManager::new(storage.clone());
         let mut spec = json!({
             "matchConstraints": {"resourceRules": [{
-                "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"],
+                "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"],
             }]},
             "matchConditions": [{"name": "boom", "expression": "object.nonexistent.field > 0"}],
             "validations": [{"expression": "false", "message": "denied"}]
@@ -4851,6 +4973,57 @@ mod tests {
                 Some("default"),
             )
             .await
+    }
+
+    /// `DefinitionMatches` (policy_matcher.go:62-65): no matchConstraints is a
+    /// configuration error; Fail denies, Ignore skips.
+    #[tokio::test]
+    async fn test_vap_missing_match_constraints_is_a_config_error() {
+        for (fp, denied, null) in [
+            (None, true, false),
+            (Some("Fail"), true, false),
+            (Some("Ignore"), false, false),
+            // `GetMatchConstraints()` is nil for an explicit JSON null too.
+            (Some("Fail"), true, true),
+            (Some("Ignore"), false, true),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            let manager = AdmissionWebhookManager::new(storage.clone());
+            let mut spec = json!({"validations": [{"expression": "true"}]});
+            if null {
+                spec["matchConstraints"] = Value::Null;
+            }
+            if let Some(f) = fp {
+                spec["failurePolicy"] = json!(f);
+            }
+            storage
+                .create::<Value>(
+                    "/registry/validatingadmissionpolicies/nc",
+                    &json!({"metadata": {"name": "nc"}, "spec": spec}),
+                )
+                .await
+                .unwrap();
+            let gvk = GroupVersionKind {
+                group: "".into(),
+                version: "v1".into(),
+                kind: "ConfigMap".into(),
+            };
+            let cm = json!({"metadata": {"name": "t"}});
+            let r = manager
+                .run_validating_admission_policies_ext(
+                    &Operation::Create,
+                    &gvk,
+                    Some(&cm),
+                    None,
+                    Some("configmaps"),
+                    Some("default"),
+                )
+                .await;
+            assert_eq!(r.is_err(), denied, "failurePolicy {fp:?}: {r:?}");
+            if denied {
+                assert!(r.unwrap_err().to_string().contains("no match constraints"));
+            }
+        }
     }
 
     #[tokio::test]
@@ -5361,6 +5534,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".to_string(),
                 message: Some("this webhook denies all pods".to_string()),
                 reason: Some("Forbidden".to_string()),
@@ -5414,7 +5588,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         match resp {
@@ -5434,6 +5608,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("no configmaps for you".into()),
                 reason: None,
@@ -5485,7 +5660,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -5509,6 +5684,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("marker denied".into()),
                 reason: None,
@@ -5586,7 +5762,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -5601,6 +5777,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("selector denied".into()),
                 reason: None,
@@ -5712,7 +5889,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {r:?}"
+        );
     }
 
     /// matcher.go:70-79: a Namespace create reads the labels from the
@@ -5760,7 +5940,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(hit, Ok(AdmissionResponse::Deny(_))), "got {hit:?}");
+        assert!(
+            matches!(hit, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {hit:?}"
+        );
         assert!(matches!(miss, Ok(AdmissionResponse::Allow)), "got {miss:?}");
     }
 
@@ -5793,7 +5976,10 @@ mod tests {
         )
         .await;
         handle.abort();
-        assert!(matches!(r, Ok(AdmissionResponse::Deny(_))), "got {r:?}");
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::Status(_))),
+            "got {r:?}"
+        );
     }
 
     #[tokio::test]
@@ -5802,6 +5988,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("attach not allowed".into()),
                 reason: None,
@@ -5855,7 +6042,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         handle.abort();
 
         assert!(
@@ -5869,6 +6056,7 @@ mod tests {
             uid: String::new(),
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".into(),
                 message: Some("CR rejected".into()),
                 reason: None,
@@ -5924,7 +6112,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(
             matches!(create_resp, AdmissionResponse::Deny(ref r) if r.starts_with("admission webhook \"") && r.ends_with(": CR rejected"))
         );
@@ -5942,7 +6130,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(matches!(update_resp, AdmissionResponse::Deny(_)));
 
         // DELETE: object is None, oldObject carries the resource
@@ -5958,7 +6146,7 @@ mod tests {
                 &user,
             )
             .await
-            .unwrap();
+            .unwrap_or_else(denial_response);
         assert!(matches!(delete_resp, AdmissionResponse::Deny(_)));
 
         handle.abort();
@@ -6080,7 +6268,7 @@ mod tests {
                     "spec": {
                         "paramKind": {"apiVersion": "v1", "kind": "ConfigMap"},
                         "matchConstraints": {"resourceRules": [{
-                            "apiGroups": [""], "resources": ["configmaps"], "operations": ["CREATE"]}]},
+                            "apiGroups": [""], "apiVersions": ["v1"], "resources": ["configmaps"], "operations": ["CREATE"]}]},
                         "validations": [{"expression": "object.metadata.name == params.data.allowed", "message": "bad name"}]
                     }
                 }),
@@ -6593,6 +6781,7 @@ mod dispatcher_metrics_tests {
                     uid,
                     allowed,
                     status: code.map(|c| AdmissionStatus {
+                        details: None,
                         status: "Failure".into(),
                         message: Some("nope".into()),
                         reason: None,
@@ -6752,7 +6941,8 @@ mod dispatcher_metrics_tests {
             ("b.example.com", &ok, FailurePolicy::Fail),
         ]))
         .await;
-        assert!(matches!(res.unwrap(), AdmissionResponse::Deny(_)));
+        // `return rejectionErr.Status`: a denial is a typed Status error.
+        assert!(matches!(res, Err(kubernetes_rs_common::Error::Status(_))));
         assert!(fx.warnings.contains(&"denier".to_string()));
         assert!(fx.warnings.contains(&"later".to_string()));
         assert_eq!(fx.audit_annotations.len(), 2);
@@ -7138,7 +7328,7 @@ mod dispatcher_metrics_tests {
         let url = serve(200, false, Some(403)).await;
         let (r, fx) =
             side_effects::collect(run_mutating("deny-ann", &url, FailurePolicy::Fail)).await;
-        assert!(matches!(r.unwrap(), AdmissionResponse::Deny(_)));
+        assert!(matches!(r, Err(kubernetes_rs_common::Error::Status(_))));
         assert_eq!(
             fx.audit_annotations,
             [(
@@ -7321,8 +7511,8 @@ mod dispatcher_metrics_tests {
         let url = serve(200, false, Some(403)).await;
         let r = run_validating("m-v-deny", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
-        assert!(matches!(r, AdmissionResponse::Deny(_)));
+            .unwrap_err();
+        assert!(matches!(r, kubernetes_rs_common::Error::Status(_)), "{r:?}");
         assert_eq!(rejection("m-v-deny", "validating", "no_error", "403"), 1);
         assert_eq!(request_total("m-v-deny", "validating", "403", "true"), 1);
         assert_eq!(latency("m-v-deny", "validating", "true"), 1);
@@ -7333,9 +7523,13 @@ mod dispatcher_metrics_tests {
     #[tokio::test]
     async fn validating_denial_without_code_is_400() {
         let url = serve(200, false, None).await;
-        run_validating("m-v-deny400", &url, FailurePolicy::Fail)
+        let e = run_validating("m-v-deny400", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            matches!(&e, kubernetes_rs_common::Error::Status(s) if s.code == Some(400)),
+            "{e:?}"
+        );
         assert_eq!(rejection("m-v-deny400", "validating", "no_error", "400"), 1);
     }
 
@@ -7560,9 +7754,14 @@ mod dispatcher_metrics_tests {
     #[tokio::test]
     async fn mutating_denial_observes_rejection_no_error() {
         let url = serve(200, false, Some(422)).await;
-        run_mutating("m-m-deny", &url, FailurePolicy::Fail)
+        let e = run_mutating("m-m-deny", &url, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
+        // The webhook's own code is preserved (>= 400).
+        assert!(
+            matches!(&e, kubernetes_rs_common::Error::Status(s) if s.code == Some(422)),
+            "{e:?}"
+        );
         assert_eq!(rejection("m-m-deny", "admit", "no_error", "422"), 1);
         assert_eq!(request_total("m-m-deny", "admit", "422", "true"), 1);
     }
@@ -7617,7 +7816,7 @@ mod dispatcher_metrics_tests {
         let deny = serve(200, false, Some(403)).await;
         run_validating("m-c-v-deny", &deny, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
         assert!(plugin_count("ValidatingAdmissionWebhook", "validate", "false") > ok0);
         assert!(plugin_count("ValidatingAdmissionWebhook", "validate", "true") > bad0);
     }
@@ -7636,7 +7835,7 @@ mod dispatcher_metrics_tests {
         let deny = serve(200, false, Some(403)).await;
         run_mutating("m-c-m-deny", &deny, FailurePolicy::Fail)
             .await
-            .unwrap();
+            .unwrap_err();
         assert!(plugin_count("MutatingAdmissionWebhook", "admit", "false") > ok0);
         assert!(plugin_count("MutatingAdmissionWebhook", "admit", "true") > bad0);
     }

@@ -30,6 +30,22 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+/// A webhook denial is `ToStatusErr`'s Status returned as an error
+/// (`return rejectionErr.Status`); read it back as a `Deny` of its message.
+fn denial_response(
+    e: kubernetes_rs_common::Error,
+) -> kubernetes_rs_common::admission::AdmissionResponse {
+    match e {
+        kubernetes_rs_common::Error::Status(s) => {
+            assert!(s.code.is_some_and(|c| c >= 400));
+            kubernetes_rs_common::admission::AdmissionResponse::Deny(
+                s.message.clone().unwrap_or_default(),
+            )
+        }
+        other => panic!("expected a denial Status, got {other:?}"),
+    }
+}
+
 // ===== Mock Webhook Server Helpers =====
 
 /// Start a mock validating webhook server that allows all requests
@@ -81,6 +97,7 @@ async fn start_mock_validating_deny_server(reason: String) -> (String, oneshot::
                 uid: "unknown".to_string(),
                 allowed: false,
                 status: Some(kubernetes_rs_common::admission::AdmissionStatus {
+                    details: None,
                     status: "Failure".to_string(),
                     code: Some(403),
                     message: Some(reason.clone()),
@@ -789,7 +806,7 @@ async fn test_webhook_manager_denial_stops_request() {
             },
         )
         .await
-        .unwrap();
+        .unwrap_or_else(denial_response);
 
     match response {
         kubernetes_rs_common::admission::AdmissionResponse::Deny(reason) => {

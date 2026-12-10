@@ -337,7 +337,7 @@ pub struct ResourceClaimStatus {
     pub deallocation_requested: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AllocationResult {
     /// Devices contains the result of allocating devices
@@ -351,6 +351,17 @@ pub struct AllocationResult {
         skip_serializing_if = "Option::is_none"
     )]
     pub node_selector: Option<NodeSelector>,
+
+    /// `AllocationResult.AllocationTimestamp` (`resource/v1/types.go:1552`,
+    /// `*metav1.Time`, protobuf field 5): when the allocation was made.
+    #[serde(
+        rename = "allocationTimestamp",
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::types::k8s_time::serialize",
+        deserialize_with = "crate::types::k8s_time::deserialize"
+    )]
+    pub allocation_timestamp: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -539,6 +550,10 @@ pub struct NetworkDeviceData {
     pub hardware_address: String,
 }
 
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCondition {
@@ -547,6 +562,15 @@ pub struct DeviceCondition {
 
     #[serde(default)]
     pub status: String,
+
+    /// `metav1.Condition.ObservedGeneration` (`int64`, `omitempty`):
+    /// k8s.io/apimachinery/pkg/apis/meta/v1/types.go:1610. Non-pointer, so zero is omitted.
+    #[serde(
+        rename = "observedGeneration",
+        default,
+        skip_serializing_if = "is_zero_i64"
+    )]
+    pub observed_generation: i64,
 
     #[serde(
         rename = "lastTransitionTime",
@@ -660,6 +684,16 @@ pub struct DeviceClassSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub suitable_nodes: Option<NodeSelector>,
+
+    /// `DeviceClassSpec.ExtendedResourceName` (`resource/v1/types.go:1827`,
+    /// protobuf field 4): the extended resource name this class's devices are
+    /// requested through.
+    #[serde(
+        rename = "extendedResourceName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extended_resource_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1135,4 +1169,26 @@ pub struct ListMeta {
         skip_serializing_if = "Option::is_none"
     )]
     pub remaining_item_count: Option<i64>,
+}
+
+#[cfg(test)]
+mod device_condition_tests {
+    use super::*;
+
+    // metav1.Condition.ObservedGeneration is a non-pointer int64 with omitempty
+    // (apimachinery meta/v1/types.go:1610): zero is omitted, nonzero is kept.
+    #[test]
+    fn observed_generation_zero_omitted_nonzero_kept() {
+        let c: DeviceCondition =
+            serde_json::from_str(r#"{"type":"Ready","status":"True"}"#).unwrap();
+        assert_eq!(c.observed_generation, 0);
+        let v = serde_json::to_value(&c).unwrap();
+        assert!(v.get("observedGeneration").is_none());
+
+        let c: DeviceCondition =
+            serde_json::from_str(r#"{"type":"Ready","status":"True","observedGeneration":7}"#)
+                .unwrap();
+        assert_eq!(c.observed_generation, 7);
+        assert_eq!(serde_json::to_value(&c).unwrap()["observedGeneration"], 7);
+    }
 }

@@ -31,6 +31,7 @@ mod retry_after_filter;
 mod secure_serving;
 mod secure_serving_sni_ip;
 mod table_printer_pod;
+mod table_printers_core;
 mod token_auth_file;
 mod upstream_golden;
 mod warning_request_recorder;

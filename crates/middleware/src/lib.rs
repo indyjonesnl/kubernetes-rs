@@ -8,6 +8,7 @@ pub mod healthz;
 pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
+pub mod printers_core;
 pub mod printers_node;
 pub mod printers_pod;
 pub mod ratelimited_waitgroup;
@@ -2275,11 +2276,12 @@ fn convert_to_table(value: serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// Minimal NAME/AGE columns for kinds without a dedicated printer.
+/// `defaultTableConvertor` columns (apiserver pkg/registry/rest/table.go) for
+/// kinds upstream registers no printer for (ClusterRole, CRD, ...).
 fn generic_table_columns() -> serde_json::Value {
     serde_json::json!([
-        {"name": "Name", "type": "string", "format": "name", "description": "Name of the resource", "priority": 0},
-        {"name": "Age", "type": "string", "format": "", "description": "Time since creation", "priority": 0},
+        {"name": "Name", "type": "string", "format": "name", "description": crate::table::OBJECT_META_NAME_DOC, "priority": 0},
+        {"name": "Created At", "type": "date", "format": "", "description": crate::table::OBJECT_META_CREATION_TIMESTAMP_DOC, "priority": 0},
     ])
 }
 

@@ -434,6 +434,12 @@ async fn main() -> Result<()> {
     // runtimeRequestTimeout from the config file (None => upstream default 2m).
     let runtime_request_timeout = config_file.as_ref().and_then(|c| c.runtime_request_timeout);
 
+    // memorySwap.swapBehavior from the config file (empty => NoSwap).
+    let memory_swap_behavior = config_file
+        .as_ref()
+        .map(|c| c.memory_swap.swap_behavior.clone())
+        .unwrap_or_default();
+
     let node_status_max_images = config_file
         .as_ref()
         .map_or(50, |c| c.effective_node_status_max_images());
@@ -456,6 +462,19 @@ async fn main() -> Result<()> {
     let crash_loop_backoff_max = config_file
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
+
+    // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
+    // Defaults to true when unset (v1beta1/defaults.go SetDefaults_KubeletConfiguration),
+    // with or without a config file, as upstream.
+    let fail_swap_on = config_file
+        .as_ref()
+        .is_none_or(|c| c.effective_fail_swap_on());
+    if fail_swap_on {
+        let swap_on = kubernetes_rs_kubelet::swap_util::is_swap_on()
+            .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
+        kubernetes_rs_kubelet::swap_util::check_fail_swap_on(true, swap_on)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
 
     // --node-labels (options.go:110,300-301): parse + validate, then thread
     // into the kubelet for the initial node registration.
@@ -757,6 +776,7 @@ async fn main() -> Result<()> {
         .with_static_pod_url(static_pod_url.as_deref(), &static_pod_url_header)?
         .with_node_status_report_frequency(node_status_report_frequency)
         .with_runtime_request_timeout(runtime_request_timeout)
+        .with_memory_swap_behavior(&memory_swap_behavior)
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
@@ -774,6 +794,14 @@ async fn main() -> Result<()> {
             config_file
                 .as_ref()
                 .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
+        )
+        .with_max_pods(
+            config_file
+                .as_ref()
+                .map_or(110, |c| c.effective_max_pods() as i64),
+            config_file
+                .as_ref()
+                .map_or(0, |c| c.effective_pods_per_core() as i64),
         )
         .with_node_labels(node_labels)
         .with_register_with_taints(register_with_taints),

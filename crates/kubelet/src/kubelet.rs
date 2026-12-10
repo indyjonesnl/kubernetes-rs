@@ -333,6 +333,15 @@ pub(crate) fn backoff_from_error(err: &anyhow::Error) -> std::time::Duration {
     crate::lifecycle::BackoffHint::from_anyhow(err)
 }
 
+/// `should_skip_phase_write` for the pod found in storage. A static pod's
+/// storage object is its mirror, and upstream never gives a static pod a
+/// terminal phase (`getPhase`, kubelet_pods.go:1841; status_manager.go:784,
+/// TODO(#116484)), so a terminal phase on the mirror is not the static pod's
+/// and never blocks a write, a restart or a start (#5403).
+fn should_skip_phase_write_for(pod: &Pod, current: Option<&Phase>, incoming: &Phase) -> bool {
+    !crate::lifecycle_predicate::is_static_pod(pod) && should_skip_phase_write(current, incoming)
+}
+
 pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
     let is_terminal_phase = pod
         .status
@@ -506,6 +515,10 @@ pub struct Kubelet {
     /// Upstream: the `machineInfoFunc` cache behind the `MachineInfo` setter
     /// (pkg/kubelet/nodestatus/setters.go:194-276).
     pub node_capacity_info: crate::machine_info::NodeCapacityInfo,
+    /// `kl.maxPods` (`KubeletConfiguration.maxPods`, default 110).
+    max_pods: i64,
+    /// `kl.podsPerCore` (`KubeletConfiguration.podsPerCore`, 0 = no limit).
+    pods_per_core: i64,
     /// `node.Status.Allocatable` as the CRI runtime and the volume manager read
     /// it for downward-API defaults; written after every status sync.
     pub node_allocatable: crate::machine_info::SharedAllocatable,
@@ -1243,7 +1256,23 @@ impl Kubelet {
             // `--node-ip` flag value, not the computed addresses.
             .with_node_ips(node_ips.iter().map(|ip| ip.to_string()).collect())
             .with_host_ips(host_ips.clone())
-            .with_shared_node_allocatable(node_allocatable.clone());
+            .with_shared_node_allocatable(node_allocatable.clone())
+            // `kubeGenericRuntimeManager.{machineInfo,getSwapControllerAvailable,
+            // memorySwapBehavior}`; the behavior defaults to NoSwap until
+            // `with_memory_swap_behavior` applies `memorySwap.swapBehavior`.
+            .with_swap_environment(crate::swap_util::SwapEnvironment {
+                behavior: crate::swap_util::SwapBehavior::NoSwap,
+                swap_controller_available: crate::swap_util::swap_controller_available(),
+                cgroup2_unified: crate::swap_util::is_cgroup2_unified_mode(),
+                memory_capacity: node_capacity_info
+                    .machine_info
+                    .as_ref()
+                    .map_or(0, |m| m.memory_capacity),
+                swap_capacity: node_capacity_info
+                    .machine_info
+                    .as_ref()
+                    .map_or(0, |m| m.swap_capacity),
+            });
 
         // Resolve the runtime identity once via the CRI Version RPC so
         // NodeStatus reports the runtime actually behind CONTAINER_RUNTIME_ENDPOINT
@@ -1290,6 +1319,8 @@ impl Kubelet {
             runtime: Arc::new(runtime),
             container_runtime_version,
             node_capacity_info,
+            max_pods: crate::machine_info::MAX_PODS_DEFAULT,
+            pods_per_core: 0,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
             update_pod_cidr_mux: tokio::sync::Mutex::new(()),
@@ -1521,6 +1552,23 @@ impl Kubelet {
         self
     }
 
+    /// Apply `maxPods` and `podsPerCore` (`NewMainKubelet` stores them as
+    /// `kl.maxPods` / `kl.podsPerCore`; the `MachineInfo` setter derives
+    /// `status.capacity[pods]` from them, nodestatus/setters.go:228-241).
+    /// Rebuilds the startup capacity from the machine so the first status
+    /// sync and the shared allocatable already reflect the values; a pinned
+    /// (`root: None`) capacity is left alone.
+    pub fn with_max_pods(mut self, max_pods: i64, pods_per_core: i64) -> Self {
+        self.max_pods = max_pods;
+        self.pods_per_core = pods_per_core;
+        if let Some(root) = self.node_capacity_info.root.clone() {
+            self.node_capacity_info =
+                crate::machine_info::NodeCapacityInfo::build(&root, max_pods, pods_per_core);
+            *self.node_allocatable.write().unwrap() = self.node_capacity_info.allocatable.clone();
+        }
+        self
+    }
+
     /// `RegisterWithTaints` (types.go:883): taints applied at registration.
     pub fn with_register_with_taints(
         mut self,
@@ -1668,6 +1716,19 @@ impl Kubelet {
             .expect("runtime handle is unshared at construction time");
         let updated = rt.clone().with_runtime_request_timeout(d);
         *rt = updated;
+        self
+    }
+
+    /// Apply `KubeletConfiguration.memorySwap.swapBehavior` ("", "NoSwap" or
+    /// "LimitedSwap") to the container swap configuration
+    /// (`kubeGenericRuntimeManager.memorySwapBehavior`). Must be called right
+    /// after construction, before the runtime handle is shared.
+    pub fn with_memory_swap_behavior(mut self, swap_behavior: &str) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        if let Some(env) = rt.swap_environment.as_mut() {
+            env.behavior = crate::swap_util::SwapBehavior::from_config(swap_behavior);
+        }
         self
     }
 
@@ -2586,12 +2647,8 @@ impl Kubelet {
     fn set_machine_derived_status(&self, node: &mut Node) -> Option<String> {
         let info = &self.node_capacity_info;
         let status = node.status.get_or_insert_with(Default::default);
-        let rebooted = crate::machine_info::set_machine_info(
-            status,
-            info,
-            crate::machine_info::MAX_PODS_DEFAULT,
-            0,
-        );
+        let rebooted =
+            crate::machine_info::set_machine_info(status, info, self.max_pods, self.pods_per_core);
         let version = match &info.root {
             Some(root) => crate::machine_info::read_version_info(root),
             None => info.version_info.clone(),
@@ -4439,7 +4496,13 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             if let Ok(fresh) = self.storage.get::<Pod>(&key).await {
                 let fresh_phase = fresh.status.as_ref().and_then(|s| s.phase.as_ref());
-                if phase_is_terminal(fresh_phase) && !phase_is_terminal(Some(current_phase)) {
+                // A static pod is never terminal upstream (`getPhase`,
+                // kubelet_pods.go:1841, TODO(#116484)): the terminal phase on
+                // its mirror is not a concurrent transition (#5403).
+                if phase_is_terminal(fresh_phase)
+                    && !phase_is_terminal(Some(current_phase))
+                    && !crate::lifecycle_predicate::is_static_pod(pod)
+                {
                     warn!(
                         "Pod {}/{} became terminal while syncing (was {:?}, storage now {:?}) — \
                          skipping container operations",
@@ -4787,7 +4850,8 @@ impl Kubelet {
                             // Upstream parity: kubelet_pods.go:1934-1942
                             // generateAPIPodStatus ("pods are not allowed to
                             // transition out of terminal phases").
-                            if should_skip_phase_write(
+                            if should_skip_phase_write_for(
+                                &fresh_pod,
                                 fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                                 &Phase::Running,
                             ) {
@@ -4870,7 +4934,8 @@ impl Kubelet {
                                         // Terminal phases are sticky — don't
                                         // regress a Succeeded/Failed pod to
                                         // Running on the conflict retry.
-                                        if should_skip_phase_write(
+                                        if should_skip_phase_write_for(
+                                            &fresh_pod,
                                             fresh_pod
                                                 .status
                                                 .as_ref()
@@ -5217,7 +5282,8 @@ impl Kubelet {
                     // Running. Upstream parity: kubelet_pods.go:1934-1942
                     // generateAPIPodStatus ("pods are not allowed to
                     // transition out of terminal phases").
-                    if should_skip_phase_write(
+                    if should_skip_phase_write_for(
+                        &fresh_pod,
                         fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                         &Phase::Running,
                     ) {
@@ -5632,7 +5698,8 @@ impl Kubelet {
                                     // it Running/CrashLoopBackOff), so this guard does
                                     // NOT affect legitimate liveness-probe restarts —
                                     // it only blocks a racing terminal->Running flap.
-                                    if should_skip_phase_write(
+                                    if should_skip_phase_write_for(
+                                        &new_pod,
                                         new_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                                         &Phase::Running,
                                     ) {
@@ -7258,7 +7325,7 @@ impl Kubelet {
         // terminal phases" forces the computed phase back to the API
         // server's terminal value ("Pod attempted illegal phase transition").
         let current_phase = new_pod.status.as_ref().and_then(|s| s.phase.clone());
-        if should_skip_phase_write(current_phase.as_ref(), &phase) {
+        if should_skip_phase_write_for(&new_pod, current_phase.as_ref(), &phase) {
             debug!(
                 "refusing to regress terminal phase of pod {}/{}: storage={:?} requested={:?} (upstream: generateAPIPodStatus illegal-phase-transition guard)",
                 pod.metadata.namespace.as_deref().unwrap_or("default"),

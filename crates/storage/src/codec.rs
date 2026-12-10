@@ -1,0 +1,132 @@
+//! Storage media type and the `k8s\0` protobuf storage codec (first slice of
+//! the protobuf storage encoding).
+//!
+//! Upstream:
+//! * `staging/src/k8s.io/apiserver/pkg/server/options/etcd.go`
+//!   `DefaultStorageMediaType = "application/vnd.kubernetes.protobuf"` and the
+//!   `--storage-media-type` flag; `storagebackend.Config.Codec` is built from
+//!   it in `pkg/server/storage/storage_factory.go` (`NewStorageCodec`).
+//! * The envelope is `runtime.Unknown` behind the `k8s\0` magic
+//!   (`apimachinery/pkg/runtime/serializer/protobuf/protobuf.go`
+//!   `Serializer.doEncode` / `Decode`); `Unknown.contentType` and
+//!   `contentEncoding` stay empty.
+//! * Reads accept any stored encoding: the codec is a `recognizer` decoder
+//!   (`runtime/serializer/recognizer/recognizer.go`) that sniffs the `k8s\0`
+//!   magic and otherwise falls back to JSON, so a store written under one
+//!   media type stays readable after switching.
+//! * Kinds without a native protobuf schema (custom resources, which upstream
+//!   decodes as `unstructured` through the JSON serializer) are stored as JSON.
+//!
+//! Storage-version conversion (`NewStorageCodec`'s `encodeVersioner`) is the
+//! caller's contract: this codec stores the object under the `apiVersion` it
+//! carries, and the backend integration (#4972) must hand it the object at the
+//! storage version. This repo has no internal/versioned split to convert
+//! between: objects are held at the one served version per group.
+//!
+//! This slice supplies the codec seam only; the etcd/SQLite/Redis backends
+//! still write JSON until they are switched over (tracked in #4972). The
+//! default therefore stays [`StorageMediaType::Json`].
+
+use kubernetes_rs_common::protobuf::{Unknown, UnknownTypeMeta};
+use prost::Message;
+
+/// `application/json`.
+pub const MEDIA_TYPE_JSON: &str = "application/json";
+/// `runtime.ContentTypeYAML`.
+pub const MEDIA_TYPE_YAML: &str = "application/yaml";
+/// `runtime.ContentTypeProtobuf`.
+pub const MEDIA_TYPE_PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
+/// `protobuf.go` `protoEncodingPrefix`.
+pub const PROTO_MAGIC: &[u8; 4] = b"k8s\0";
+
+/// `--storage-media-type`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StorageMediaType {
+    #[default]
+    Json,
+    Yaml,
+    Protobuf,
+}
+
+impl StorageMediaType {
+    /// Parse a `--storage-media-type` value (`options/etcd.go`
+    /// `storageMediaTypes` = json, yaml, protobuf; `EtcdOptions.Validate`).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            MEDIA_TYPE_JSON => Ok(Self::Json),
+            MEDIA_TYPE_YAML => Ok(Self::Yaml),
+            MEDIA_TYPE_PROTOBUF => Ok(Self::Protobuf),
+            other => Err(format!(
+                "unsupported storage media type {other:?}: use {MEDIA_TYPE_JSON}, {MEDIA_TYPE_YAML} or {MEDIA_TYPE_PROTOBUF}"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Json => MEDIA_TYPE_JSON,
+            Self::Yaml => MEDIA_TYPE_YAML,
+            Self::Protobuf => MEDIA_TYPE_PROTOBUF,
+        }
+    }
+}
+
+/// Encode a JSON-encoded object for storage under `media_type`.
+///
+/// `Json` is the identity. `Yaml` is the JSON object re-encoded as YAML (the
+/// yaml serializer, `serializer/json/json.go` `Serializer.doEncode` with
+/// `yaml: true`). `Protobuf` produces `k8s\0` + `Unknown{typeMeta,
+/// raw}` with `raw` the native protobuf message, and falls back to the JSON
+/// bytes when the object has no `apiVersion`/`kind` or its kind has no
+/// registered schema (see module docs).
+pub fn encode_for_storage(media_type: StorageMediaType, json: &[u8]) -> Vec<u8> {
+    match media_type {
+        StorageMediaType::Json => return json.to_vec(),
+        StorageMediaType::Yaml => {
+            return serde_json::from_slice::<serde_json::Value>(json)
+                .ok()
+                .and_then(|v| serde_yaml::to_string(&v).ok())
+                .map(String::into_bytes)
+                .unwrap_or_else(|| json.to_vec());
+        }
+        StorageMediaType::Protobuf => {}
+    }
+    encode_protobuf(json).unwrap_or_else(|| json.to_vec())
+}
+
+fn encode_protobuf(json: &[u8]) -> Option<Vec<u8>> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let api_version = value.get("apiVersion")?.as_str()?.to_string();
+    let kind = value.get("kind")?.as_str()?.to_string();
+    // Group-qualified key first, then the bare kind (same lookup as the
+    // decoder, `ProtoRegistry::decode_k8s_resource`).
+    let registry = &*kubernetes_rs_protobuf::PROTO_REGISTRY;
+    let raw = registry
+        .encode_message(&format!("{api_version}.{kind}"), &value)
+        .or_else(|| registry.encode_message(&kind, &value))?;
+    let unknown = Unknown {
+        type_meta: Some(UnknownTypeMeta { api_version, kind }),
+        raw,
+        content_encoding: String::new(),
+        content_type: String::new(),
+    };
+    let mut out = Vec::with_capacity(PROTO_MAGIC.len() + unknown.encoded_len());
+    out.extend_from_slice(PROTO_MAGIC);
+    unknown.encode(&mut out).ok()?;
+    Some(out)
+}
+
+/// Decode a stored value to JSON bytes, whatever its encoding: a `k8s\0`
+/// envelope is decoded through the protobuf registry, anything else is taken
+/// to be JSON already. `None` when a `k8s\0` value cannot be decoded.
+pub fn decode_from_storage(stored: &[u8]) -> Option<Vec<u8>> {
+    if stored.starts_with(PROTO_MAGIC) {
+        kubernetes_rs_protobuf::PROTO_REGISTRY.decode_k8s_resource(stored)
+    } else if stored.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        Some(stored.to_vec())
+    } else {
+        // Universal deserializer fallback (`storage_codec.go` `decoders`): the
+        // yaml serializer accepts what the JSON recognizer does not claim.
+        serde_json::to_vec(&serde_yaml::from_slice::<serde_json::Value>(stored).ok()?).ok()
+    }
+}

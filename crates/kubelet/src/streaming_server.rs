@@ -384,6 +384,34 @@ fn pod_for_resolve(namespace: &str, pod_name: &str, uid: &str) -> Pod {
     }
 }
 
+/// `streaming.WriteError` (staging/src/k8s.io/kubelet/pkg/cri/streaming/errors.go:34-55):
+/// a CRI Exec/Attach/PortForward error becomes `404` for `NotFound`,
+/// `429` + `Retry-After: 60` (`cacheTTL`, request_cache.go:33) for
+/// `ResourceExhausted`, and `500` otherwise, with the error text as the body.
+pub(crate) fn cri_stream_error_response(e: &kubernetes_rs_cri::CriError) -> Response {
+    let code = match e {
+        kubernetes_rs_cri::CriError::Rpc { source, .. } => source.code(),
+        _ => tonic::Code::Unknown,
+    };
+    write_cri_error(code, e.to_string())
+}
+
+fn write_cri_error(code: tonic::Code, body: String) -> Response {
+    let (status, retry_after) = match code {
+        tonic::Code::NotFound => (StatusCode::NOT_FOUND, false),
+        tonic::Code::ResourceExhausted => (StatusCode::TOO_MANY_REQUESTS, true),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, false),
+    };
+    let mut r = (status, body).into_response();
+    if retry_after {
+        r.headers_mut().insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("60"),
+        );
+    }
+    r
+}
+
 /// Resolve the container id and build the upgrade target URI, then proxy.
 async fn exec_proxy(
     namespace: &str,
@@ -450,7 +478,7 @@ async fn exec_proxy(
         Ok(url) => url,
         Err(e) => {
             warn!("exec_proxy: CRI Exec failed for {container_id}: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return cri_stream_error_response(&e);
         }
     };
 
@@ -542,7 +570,7 @@ async fn attach_proxy(
         Ok(url) => url,
         Err(e) => {
             warn!("attach_proxy: CRI Attach failed for {container_id}: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return cri_stream_error_response(&e);
         }
     };
 
@@ -655,7 +683,7 @@ async fn portforward_proxy(
         Ok(url) => url,
         Err(e) => {
             warn!("portforward_proxy: CRI PortForward failed for {sandbox_id}: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return cri_stream_error_response(&e);
         }
     };
 
@@ -1374,5 +1402,23 @@ mod exec_options_tests {
         for q in ["input=1", "output=1", "error=1"] {
             assert!(ExecParams::from_query(q).into_options().is_ok(), "{q}");
         }
+    }
+}
+
+#[cfg(test)]
+mod write_error_tests {
+    use super::*;
+
+    // errors.go WriteError switch.
+    #[test]
+    fn maps_grpc_codes_to_http() {
+        let r = write_cri_error(tonic::Code::NotFound, "gone".into());
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = write_cri_error(tonic::Code::ResourceExhausted, "busy".into());
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(r.headers()[http::header::RETRY_AFTER], "60");
+        let r = write_cri_error(tonic::Code::Internal, "x".into());
+        assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(r.headers().get(http::header::RETRY_AFTER).is_none());
     }
 }

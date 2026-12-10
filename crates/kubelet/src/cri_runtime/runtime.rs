@@ -560,6 +560,10 @@ pub struct CriContainerRuntime {
     /// without checking who may access it.
     pub image_pull_manager:
         Option<Arc<dyn crate::image_manager::image_pull_manager_core::ImagePullManager>>,
+    /// Inputs of `configureContainerSwapResources` (`memorySwapBehavior`,
+    /// swap controller availability, machine memory/swap capacity). `None`
+    /// configures no swap resources.
+    pub swap_environment: Option<crate::swap_util::SwapEnvironment>,
 }
 
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
@@ -592,7 +596,15 @@ impl CriContainerRuntime {
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
             runtime_name: Arc::new(tokio::sync::OnceCell::new()),
             image_pull_manager: None,
+            swap_environment: None,
         })
+    }
+
+    /// Set the swap configuration applied to every container's CRI resources.
+    #[must_use]
+    pub fn with_swap_environment(mut self, env: crate::swap_util::SwapEnvironment) -> Self {
+        self.swap_environment = Some(env);
+        self
     }
 
     /// A clone of the CRI client (its channels are shared) for components that
@@ -1748,6 +1760,7 @@ impl CriContainerRuntime {
             &mount_attrs,
             supports_rro,
             image_volumes,
+            self.swap_environment.as_ref(),
         )
         .map_err(|msg| {
             anyhow::anyhow!(

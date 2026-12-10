@@ -44,9 +44,11 @@ async fn sctp_service_is_captured_with_sctp_protocol() {
         .build_nat_rules(&[sctp_service()], &eps, &[], "n")
         .await;
     for expected in [
-        "-A KUBERNETES_RS-SERVICES -d 10.96.0.60/32 -p sctp --dport 9999",
-        "-A KUBERNETES_RS-NODEPORTS -p sctp --dport 30999",
-        "--to-destination 10.244.0.9:9999",
+        // ClusterIP capture, NodePort capture and the endpoint DNAT, as
+        // proxier.go:1131-1145 / writeServiceToEndpointRules render them.
+        "-A KUBERNETES_RS-SERVICES -m comment --comment \"default/sctp:s cluster IP\" -m sctp -p sctp -d 10.96.0.60 --dport 9999",
+        "-A KUBERNETES_RS-NODEPORTS -m comment --comment default/sctp:s -m sctp -p sctp --dport 30999",
+        "-m sctp -p sctp -j DNAT --to-destination 10.244.0.9:9999",
     ] {
         assert!(rules.contains(expected), "missing {expected:?} in\n{rules}");
     }

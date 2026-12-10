@@ -47,6 +47,7 @@ fn mode(m: &Option<DeviceAllocationMode>) -> DeviceAllocationMode {
 /// `exactDeviceRequestAccessor` (:1341-1375). Upstream dereferences
 /// `request.Exactly` unconditionally (callers only build it for requests with
 /// `Exactly` set); an absent `Exactly` reads as an empty request here.
+#[derive(Clone)]
 pub struct ExactDeviceRequestAccessor<'a> {
     pub request: &'a DeviceRequest,
 }
@@ -106,6 +107,7 @@ impl RequestAccessor for ExactDeviceRequestAccessor<'_> {
 }
 
 /// `deviceSubRequestAccessor` (:1379-1413): sub-requests never have admin access.
+#[derive(Clone)]
 pub struct DeviceSubRequestAccessor<'a> {
     pub sub_request: &'a DeviceSubRequest,
 }

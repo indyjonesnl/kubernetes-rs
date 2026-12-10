@@ -10,6 +10,7 @@ pub mod debugger;
 pub mod default_preemption;
 pub mod device_taint_rules;
 pub mod diagnosis;
+pub mod dra_allocator;
 pub mod dra_cel;
 pub mod dra_claim;
 pub mod dra_constraints;

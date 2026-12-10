@@ -419,6 +419,27 @@ struct Args {
     #[arg(long, default_value_t = 0.1)]
     horizontal_pod_autoscaler_tolerance: f64,
 
+    /// Upstream `--horizontal-pod-autoscaler-sync-period`
+    /// (`options/hpacontroller.go:40`, default 15s,
+    /// `config/v1alpha1/defaults.go:41`).
+    #[arg(long, default_value = "15s", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_sync_period: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-downscale-stabilization`
+    /// (`hpacontroller.go:41`, default 5m, `defaults.go:44`).
+    #[arg(long, default_value = "5m", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_downscale_stabilization: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-cpu-initialization-period`
+    /// (default 5m, `defaults.go:47`).
+    #[arg(long, default_value = "5m", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_cpu_initialization_period: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-initial-readiness-delay`
+    /// (default 30s, `defaults.go:50`).
+    #[arg(long, default_value = "30s", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_initial_readiness_delay: std::time::Duration,
+
     /// Skip api-server cert verification for the HPA metrics client. Defaults to
     /// true because the cluster ships a self-signed api-server cert.
     #[arg(long, default_value_t = true)]
@@ -1818,7 +1839,13 @@ async fn main() -> Result<()> {
     };
     let hpa_controller = Arc::new(
         HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)
-            .with_tolerance(args.horizontal_pod_autoscaler_tolerance),
+            .with_tolerance(args.horizontal_pod_autoscaler_tolerance)
+            .with_sync_period(args.horizontal_pod_autoscaler_sync_period)
+            .with_timing(
+                args.horizontal_pod_autoscaler_downscale_stabilization,
+                args.horizontal_pod_autoscaler_cpu_initialization_period,
+                args.horizontal_pod_autoscaler_initial_readiness_delay,
+            ),
     );
     spawn_controller!("HPA controller", leader_elector, {
         let controller = hpa_controller.clone();
@@ -2328,6 +2355,47 @@ mod hpa_tolerance_flag_tests {
         ])
         .unwrap();
         assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.25);
+    }
+}
+
+#[cfg(test)]
+mod hpa_timing_flag_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn hpa_timing_flags_default_to_upstream_and_parse() {
+        let a = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_cpu_initialization_period,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_initial_readiness_delay,
+            Duration::from_secs(30)
+        );
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-sync-period=1m",
+            "--horizontal-pod-autoscaler-downscale-stabilization=10m",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(600)
+        );
     }
 }
 

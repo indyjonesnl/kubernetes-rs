@@ -1,3 +1,4 @@
+use crate::controllers::hpa_pod_grouping as grp_defaults;
 use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use chrono::Utc;
@@ -7,7 +8,7 @@ use kubernetes_rs_common::resources::{
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -33,6 +34,15 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     /// default 0.1): the controller-wide tolerance, overridden per direction
     /// by `spec.behavior.{scaleUp,scaleDown}.tolerance` (`tolerancesForHpa`).
     tolerance: f64,
+    /// `--horizontal-pod-autoscaler-downscale-stabilization` (default 5m,
+    /// `HorizontalPodAutoscalerDownscaleStabilizationWindow`).
+    downscale_stabilization: chrono::Duration,
+    /// `--horizontal-pod-autoscaler-sync-period` (default 15s): the resync tick.
+    sync_period: std::time::Duration,
+    /// `--horizontal-pod-autoscaler-cpu-initialization-period` (default 5m).
+    cpu_initialization_period: chrono::Duration,
+    /// `--horizontal-pod-autoscaler-initial-readiness-delay` (default 30s).
+    initial_readiness_delay: chrono::Duration,
 }
 
 impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
@@ -57,12 +67,38 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             scale_events: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
+            downscale_stabilization: chrono::Duration::minutes(5),
+            sync_period: std::time::Duration::from_secs(15),
+            cpu_initialization_period: grp_defaults::cpu_initialization_period(),
+            initial_readiness_delay: grp_defaults::initial_readiness_delay(),
         }
     }
 
     /// Set the controller-wide `--horizontal-pod-autoscaler-tolerance`.
     pub fn with_tolerance(mut self, tolerance: f64) -> Self {
         self.tolerance = tolerance;
+        self
+    }
+
+    /// Set `--horizontal-pod-autoscaler-sync-period`.
+    pub fn with_sync_period(mut self, sync_period: std::time::Duration) -> Self {
+        self.sync_period = sync_period;
+        self
+    }
+
+    /// Set `--horizontal-pod-autoscaler-downscale-stabilization`,
+    /// `--horizontal-pod-autoscaler-cpu-initialization-period` and
+    /// `--horizontal-pod-autoscaler-initial-readiness-delay`.
+    pub fn with_timing(
+        mut self,
+        downscale_stabilization: std::time::Duration,
+        cpu_initialization_period: std::time::Duration,
+        initial_readiness_delay: std::time::Duration,
+    ) -> Self {
+        let c = |d: std::time::Duration| chrono::Duration::from_std(d).unwrap_or_default();
+        self.downscale_stabilization = c(downscale_stabilization);
+        self.cpu_initialization_period = c(cpu_initialization_period);
+        self.initial_readiness_delay = c(initial_readiness_delay);
         self
     }
 
@@ -74,6 +110,10 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             scale_events: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
+            downscale_stabilization: chrono::Duration::minutes(5),
+            sync_period: std::time::Duration::from_secs(15),
+            cpu_initialization_period: grp_defaults::cpu_initialization_period(),
+            initial_readiness_delay: grp_defaults::initial_readiness_delay(),
         }
     }
 
@@ -82,7 +122,11 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         info!("Starting HorizontalPodAutoscaler controller");
 
-        let queue = WorkQueue::named("horizontalpodautoscaler");
+        // `NewDefaultHPARateLimiter(resyncPeriod)` (horizontal.go:156-161,
+        // rate_limiters.go:53-57): every enqueue and requeue below is
+        // `AddRateLimited`, delayed by the sync period.
+        let queue =
+            WorkQueue::named_with_fixed_interval("horizontalpodautoscaler", self.sync_period);
 
         // Upstream launches `ConcurrentHorizontalPodAutoscalerSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
@@ -108,8 +152,16 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
+            // `AddEventHandlerWithResyncPeriod(..., resyncPeriod)` (horizontal.go:172-178):
+            // client-go disables the resync for a zero period, and the fixed
+            // rate limiter requeues immediately, so zero never reaches an
+            // interval API (`tokio::time::interval` panics on a zero period).
+            let mut resync = (!self.sync_period.is_zero()).then(|| {
+                tokio::time::interval_at(
+                    tokio::time::Instant::now() + self.sync_period,
+                    self.sync_period,
+                )
+            });
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -118,7 +170,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 let key = extract_key(&ev);
-                                queue.add(key).await;
+                                if matches!(ev, WatchEvent::Deleted(..)) {
+                                    // `deleteHPA`: `a.queue.Forget(key)` (horizontal.go:263).
+                                    queue.forget(&key).await;
+                                } else {
+                                    // `enqueueHPA`: `a.queue.AddRateLimited(key)` (:241).
+                                    queue.requeue_rate_limited(key).await;
+                                }
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Watch error: {}, reconnecting", e);
@@ -130,7 +188,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                             }
                         }
                     }
-                    _ = resync.tick() => {
+                    _ = async { resync.as_mut().expect("guarded").tick().await }, if resync.is_some() => {
                         self.enqueue_all(&queue).await;
                     }
                 }
@@ -153,13 +211,15 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .get::<HorizontalPodAutoscaler>(&storage_key)
                 .await
             {
-                Ok(resource) => match self.reconcile_hpa(&resource).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
+                Ok(resource) => {
+                    if let Err(e) = self.reconcile_hpa(&resource).await {
                         error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
                     }
-                },
+                    // `processNextWorkItem` (horizontal.go:285-302): after every
+                    // reconcile, success or not, an HPA that still exists is
+                    // `AddRateLimited` so it is processed every sync period.
+                    queue.requeue_rate_limited(key.clone()).await;
+                }
                 Err(_) => {
                     // Resource was deleted — nothing to reconcile
                     queue.forget(&key).await;
@@ -181,7 +241,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         let ns = item.metadata.namespace.as_deref().unwrap_or("");
                         format!("horizontalpodautoscalers/{}/{}", ns, item.metadata.name)
                     };
-                    queue.add(key).await;
+                    // `enqueueHPA` -> `AddRateLimited` (horizontal.go:241).
+                    queue.requeue_rate_limited(key).await;
                 }
             }
             Err(e) => {
@@ -429,8 +490,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             &pods,
             &info,
             Utc::now(),
-            grp::cpu_initialization_period(),
-            grp::initial_readiness_delay(),
+            self.cpu_initialization_period,
+            self.initial_readiness_delay,
         );
         info.into_iter()
             .filter(|(k, _)| ready.contains(k))
@@ -506,8 +567,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // periodSeconds history) before the final min/max clamp; mirrors
         // upstream normalizeDesiredReplicasWithBehaviors. Without behavior, the
         // plain clamp is unchanged.
+        use crate::controllers::hpa_behavior as bhv;
         let rated = if let Some(behavior) = hpa.spec.behavior.as_ref() {
-            use crate::controllers::hpa_behavior as bhv;
             let key = format!("{}/{}", namespace, hpa.metadata.name);
             let now = Utc::now();
 
@@ -524,7 +585,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .scale_down
                 .as_ref()
                 .and_then(|r| r.stabilization_window_seconds)
-                .unwrap_or(0);
+                .unwrap_or(self.downscale_stabilization.num_seconds() as i32);
             let recs = self.recommendations.snapshot(&key);
             let stabilized = bhv::stabilize_recommendation(
                 current_replicas,
@@ -549,7 +610,24 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 now,
             )
         } else {
-            max_desired
+            // No spec.behavior: upstream normalizeDesiredReplicas ->
+            // stabilizeRecommendation over the downscale stabilization window.
+            let key = format!("{}/{}", namespace, hpa.metadata.name);
+            let now = Utc::now();
+            let recs = self.recommendations.snapshot(&key);
+            let stabilized = bhv::stabilize_recommendation_default(
+                max_desired,
+                self.downscale_stabilization,
+                &recs,
+                now,
+            );
+            self.recommendations.record(
+                &key,
+                max_desired,
+                self.downscale_stabilization.num_seconds() as i32,
+                now,
+            );
+            stabilized
         };
         let bounded = rated.max(min_replicas).min(max_replicas);
         Ok((bounded, statuses))

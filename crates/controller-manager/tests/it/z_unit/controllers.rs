@@ -221,9 +221,15 @@ mod worker_pool_tests {
                 })
             },
             |s| async move {
-                let _ = Arc::new(kubernetes_rs_controller_manager::controllers::hpa::HorizontalPodAutoscalerController::new(s))
-                    .run()
-                    .await;
+                // Upstream enqueues every HPA with `AddRateLimited`, i.e. after the
+                // sync period (horizontal.go:241, rate_limiters.go:55); a short
+                // period keeps the pool test from waiting the default 15s.
+                let _ = Arc::new(
+                    kubernetes_rs_controller_manager::controllers::hpa::HorizontalPodAutoscalerController::new(s)
+                        .with_sync_period(std::time::Duration::from_millis(10)),
+                )
+                .run()
+                .await;
             },
         )
         .await;

@@ -527,4 +527,61 @@ mod tests {
             .expect("queue should not be shut down");
         assert_eq!(again, "key1");
     }
+
+    // `FixedItemIntervalRateLimiter` (pkg/controller/podautoscaler/rate_limiters.go:25-51):
+    // `When` is the interval for every item and every requeue, `NumRequeues` is
+    // always 1 and `Forget` does nothing, so the delay never escalates.
+    #[tokio::test]
+    async fn test_fixed_interval_limiter_requeues_at_the_interval() {
+        let interval = Duration::from_millis(60);
+        let q = WorkQueue::named_with_fixed_interval("", interval);
+
+        for _ in 0..3 {
+            q.requeue_rate_limited("a".into()).await;
+            assert_eq!(q.num_requeues("a").await, 1);
+            q.forget("a").await;
+            assert_eq!(q.num_requeues("a").await, 1);
+            let start = std::time::Instant::now();
+            assert_eq!(q.get().await.as_deref(), Some("a"));
+            let waited = start.elapsed();
+            assert!(waited >= interval - Duration::from_millis(15), "{waited:?}");
+            assert!(waited < interval * 3, "{waited:?}");
+            q.done("a").await;
+        }
+    }
+
+    // A zero interval is not special in upstream: `When` returns 0, so the item
+    // is requeued immediately.
+    #[tokio::test]
+    async fn test_fixed_interval_limiter_zero_interval_requeues_immediately() {
+        let q = WorkQueue::named_with_fixed_interval("", Duration::ZERO);
+        q.requeue_rate_limited("a".into()).await;
+        let got = tokio::time::timeout(Duration::from_secs(2), q.get()).await;
+        assert_eq!(got.unwrap().as_deref(), Some("a"));
+    }
+
+    // A fixed-interval requeue that matures while its key is still being
+    // processed is re-queued by `Done` at once, as client-go does
+    // (queue.go:289-305); the generic 200ms re-process cooldown must not add to
+    // the limiter's interval (here zero: "requeue immediately").
+    #[tokio::test]
+    async fn test_fixed_interval_requeue_maturing_while_processing_skips_cooldown() {
+        let q = WorkQueue::named_with_fixed_interval("", Duration::ZERO);
+        q.add("k".into()).await;
+        assert_eq!(q.get().await.as_deref(), Some("k"));
+
+        // The worker requeues before Done (processNextWorkItem); a second
+        // consumer promotes the matured entry into dirty while k is processing.
+        q.requeue_rate_limited("k".into()).await;
+        let q2 = q.clone();
+        let next = tokio::spawn(async move { q2.get().await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        q.done("k").await;
+        let got = tokio::time::timeout(Duration::from_millis(100), next)
+            .await
+            .expect("requeue must not wait out the 200ms re-process cooldown")
+            .unwrap();
+        assert_eq!(got.as_deref(), Some("k"));
+    }
 }

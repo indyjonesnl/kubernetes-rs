@@ -679,3 +679,30 @@ mod tests {
         );
     }
 }
+
+mod stabilization_default {
+    //! `stabilizeRecommendation` (horizontal.go:977): max over the window.
+    use chrono::{Duration, Utc};
+    use kubernetes_rs_controller_manager::controllers::hpa_behavior::stabilize_recommendation_default;
+
+    #[test]
+    fn holds_recent_high_and_ignores_expired() {
+        let now = Utc::now();
+        let recs = vec![
+            (now - Duration::minutes(6), 10),
+            (now - Duration::minutes(2), 7),
+        ];
+        assert_eq!(
+            stabilize_recommendation_default(3, Duration::minutes(5), &recs, now),
+            7
+        );
+        assert_eq!(
+            stabilize_recommendation_default(9, Duration::minutes(5), &recs, now),
+            9
+        );
+        assert_eq!(
+            stabilize_recommendation_default(3, Duration::minutes(1), &recs, now),
+            3
+        );
+    }
+}

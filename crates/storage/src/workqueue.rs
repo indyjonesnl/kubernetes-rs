@@ -83,6 +83,11 @@ pub struct WorkQueue {
     /// `true` once the loop has exited (or never ran): every shutdown caller
     /// waits on it, as every caller runs `wg.Wait()`.
     metrics_exited: Arc<tokio::sync::watch::Sender<bool>>,
+    /// `FixedItemIntervalRateLimiter` (kubernetes `pkg/controller/podautoscaler/rate_limiters.go:25-51`):
+    /// when set, `requeue_rate_limited` always delays by this interval
+    /// (`When` returns the interval), `num_requeues` reports 1 and `forget`
+    /// is a no-op, instead of the default per-item exponential backoff.
+    pub fixed_interval: Option<Duration>,
 }
 
 pub struct WorkQueueInner {
@@ -172,6 +177,16 @@ impl WorkQueue {
         q
     }
 
+    /// A named queue whose rate limiter is the upstream HPA one:
+    /// `workqueue.NewTypedRateLimitingQueueWithConfig(NewDefaultHPARateLimiter(interval), ...)`
+    /// (`horizontal.go:156-161`), a `FixedItemIntervalRateLimiter`
+    /// (`rate_limiters.go:53-57`). A zero interval requeues immediately.
+    pub fn named_with_fixed_interval(name: &str, interval: Duration) -> Self {
+        let mut q = Self::named(name);
+        q.fixed_interval = Some(interval);
+        q
+    }
+
     /// Create a new work queue with custom rate limiting configuration.
     pub fn with_config(config: WorkQueueConfig) -> Self {
         Self::build(config, None)
@@ -195,6 +210,7 @@ impl WorkQueue {
             drained: Arc::new(Notify::new()),
             metrics_stop: Arc::new(Notify::new()),
             metrics_exited: Arc::new(tokio::sync::watch::channel(true).0),
+            fixed_interval: None,
         }
     }
 
@@ -392,8 +408,14 @@ impl WorkQueue {
             // Check if this key was dequeued recently — if so, delay to
             // prevent self-write feedback loops (controller writes status,
             // which triggers watch event, which re-enqueues same key).
+            //
+            // client-go's `Done` has no such cooldown (queue.go:289-305): it
+            // re-pushes a dirty key at once. The HPA queue's fixed-interval
+            // limiter (`When` = the sync period, zero meaning "now") must not
+            // gain an extra 200ms when a matured requeue lands while its key is
+            // still being processed, so the cooldown is skipped for it.
             let now = Instant::now();
-            if let Some(dequeued_at) = last_dequeued {
+            if let Some(dequeued_at) = last_dequeued.filter(|_| self.fixed_interval.is_none()) {
                 let elapsed = now - dequeued_at;
                 // The cooldown is ours, not client-go's (`Done` re-queues a dirty
                 // key at once, queue.go:289-299). Once the queue is shutting down a
@@ -437,6 +459,12 @@ impl WorkQueue {
     /// Re-queue a key with exponential backoff. Called when reconciliation
     /// fails. Increments the failure counter and delays the re-queue.
     pub async fn requeue_rate_limited(&self, key: String) {
+        // `AddRateLimited` is `AddAfter(item, limiter.When(item))`; the fixed
+        // limiter's `When` is its interval and it keeps no per-item state.
+        if let Some(interval) = self.fixed_interval {
+            self.add_after(key, interval).await;
+            return;
+        }
         let delay = {
             let mut inner = self.inner.lock().await;
             let failures = inner.failures.entry(key.clone()).or_insert(0);
@@ -449,6 +477,10 @@ impl WorkQueue {
     /// `NumRequeues`: how many times the key has been rate-limit requeued
     /// since the last `forget`.
     pub async fn num_requeues(&self, key: &str) -> u32 {
+        // `FixedItemIntervalRateLimiter.NumRequeues` is always 1.
+        if self.fixed_interval.is_some() {
+            return 1;
+        }
         let inner = self.inner.lock().await;
         inner.failures.get(key).copied().unwrap_or(0)
     }
@@ -456,6 +488,10 @@ impl WorkQueue {
     /// Clear the failure counter for a key. Called after successful
     /// reconciliation.
     pub async fn forget(&self, key: &str) {
+        // `FixedItemIntervalRateLimiter.Forget` does nothing.
+        if self.fixed_interval.is_some() {
+            return;
+        }
         let mut inner = self.inner.lock().await;
         inner.failures.remove(key);
     }

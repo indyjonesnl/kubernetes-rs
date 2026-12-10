@@ -18,6 +18,8 @@ use kubernetes_rs_client::api_status::{
 use kubernetes_rs_client::retry_watcher::RetryWatcher;
 use kubernetes_rs_client::watch::WatchEvent;
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 type Script = Vec<Result<WatchEvent<Value>>>;
 
@@ -436,6 +438,71 @@ async fn unauthorized_stops_only_for_unauthorized_status() {
         expected: vec![Exp::Err(401)],
     })
     .await;
+}
+
+/// A one-route HTTP server answering every request with `code` and `body`;
+/// returns its URL and the number of requests it saw.
+async fn serve_status(code: u16, body: &'static str) -> (String, Arc<AtomicU32>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let hits = Arc::new(AtomicU32::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            h.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let r = format!(
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(r.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+/// The real watch path: `watch_stream` over `ApiClient::get_stream`. A 401 or
+/// 403 on the watch request must reach `doReceive` as a typed status
+/// (`Request.Watch` -> `transformResponse`, rest/request.go), so the watcher
+/// forwards it and stops (retrywatcher.go:112-143) instead of retrying forever.
+#[tokio::test]
+async fn watch_stream_401_and_403_stop_the_watcher() {
+    use kubernetes_rs_client::http::ApiClient;
+    let unauthorized = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}"#;
+    for (code, body) in [(401, unauthorized), (403, "nope")] {
+        let (url, hits) = serve_status(code, body).await;
+        let client = Arc::new(ApiClient::new(&url, false, None).unwrap());
+        let mut rw = RetryWatcher::<Value>::with_min_restart_delay(
+            "5",
+            Duration::from_millis(5),
+            move |rv: String| {
+                let client = client.clone();
+                async move {
+                    let s = kubernetes_rs_client::watch::watch_stream::<Value>(
+                        &client,
+                        "/api/v1/pods",
+                        Some(&rv),
+                    )
+                    .await?;
+                    Ok(s.boxed())
+                }
+            },
+        )
+        .unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(3), rw.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{code}: the watcher kept retrying instead of stopping"))
+            .unwrap_or_else(|| panic!("{code}: closed without forwarding the status"))
+            .err()
+            .unwrap_or_else(|| panic!("{code}: expected the status as an error"));
+        assert_eq!(reason_and_code_for_error(&err).1, code, "{err:#}");
+        assert!(rw.recv().await.is_none(), "{code}: still running");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "{code}: watch was retried");
+    }
 }
 
 /// A missing resourceVersion aborts with a NewInternalError Status

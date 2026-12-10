@@ -11,15 +11,21 @@
 //! - Go sends the result on a `pullChan`; here [`ImagePuller::pull_image`]
 //!   returns it.
 //! - `serialImagePuller` is a goroutine draining a `maxImagePullRequests = 10`
-//!   channel. The service here is borrowed per call, so the goroutine is
-//!   replaced by a one-permit FIFO tokio semaphore: the same single consumer
-//!   and arrival order, but the queue of waiting callers is not capped at 10.
+//!   channel (`puller.go:79-90`). The service here is borrowed per call, so
+//!   the goroutine is replaced by a one-permit FIFO tokio semaphore (the same
+//!   single consumer and arrival order) behind an admission semaphore of
+//!   `maxImagePullRequests + 1` permits: one request being processed plus
+//!   10 queued; further callers block on admission, as a send on the full Go
+//!   channel does (`puller.go:96-108`).
 //! - `throttleImagePulling` (qps/burst) is not part of this slice.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
+
+/// `maxImagePullRequests` (`puller.go:79`): queued serial pull requests.
+pub const MAX_IMAGE_PULL_REQUESTS: usize = 10;
 
 /// The pull-relevant half of `kubecontainer.ImageService`, bound to one image
 /// spec (and its credentials / sandbox config) by the implementor.
@@ -53,11 +59,12 @@ pub struct PullResult<C> {
 #[derive(Debug, Clone)]
 pub enum ImagePuller {
     /// `tokens == nil` is unbounded.
-    Parallel {
-        tokens: Option<Arc<Semaphore>>,
-    },
+    Parallel { tokens: Option<Arc<Semaphore>> },
     Serial {
         queue: Arc<Semaphore>,
+        /// The `pullRequests` channel capacity plus the request the worker
+        /// has taken out of it.
+        admission: Arc<Semaphore>,
     },
 }
 
@@ -85,6 +92,7 @@ impl ImagePuller {
     pub fn new_serial() -> Self {
         Self::Serial {
             queue: Arc::new(Semaphore::new(1)),
+            admission: Arc::new(Semaphore::new(MAX_IMAGE_PULL_REQUESTS + 1)),
         }
     }
 
@@ -92,9 +100,14 @@ impl ImagePuller {
     /// token / turn, pull, then best-effort fetch the image size when the pull
     /// returned a non-empty ref.
     pub async fn pull_image<S: ImageService>(&self, service: &mut S) -> PullResult<S::Creds> {
+        // Serial: block while the request channel is full (`puller.go:96-108`).
+        let _admitted = match self {
+            Self::Serial { admission, .. } => admission.acquire().await.ok(),
+            Self::Parallel { .. } => None,
+        };
         let gate = match self {
             Self::Parallel { tokens } => tokens,
-            Self::Serial { queue } => &Some(queue.clone()),
+            Self::Serial { queue, .. } => &Some(queue.clone()),
         };
         // The semaphore is never closed, so acquire cannot fail.
         let _permit = match gate {
@@ -207,6 +220,38 @@ mod tests {
         let probe = run(ImagePuller::new(true, Some(5)), 4).await;
         assert_eq!(probe.peak.load(Ordering::SeqCst), 1);
         assert_eq!(*probe.order.lock().unwrap(), vec![0, 1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn serial_admits_one_active_plus_ten_queued() {
+        // `puller.go:79`: the channel holds 10 requests and the worker has
+        // taken one out; the 12th sender blocks until a slot frees.
+        let puller = ImagePuller::new_serial();
+        let probe = Probe::default();
+        let mut handles = Vec::new();
+        for id in 0..12u32 {
+            let (p, probe) = (puller.clone(), probe.clone());
+            handles.push(tokio::spawn(async move {
+                let mut f = Fake {
+                    id,
+                    probe,
+                    result: Ok("ref"),
+                    sizes: Default::default(),
+                };
+                p.pull_image(&mut f).await
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let ImagePuller::Serial { admission, .. } = &puller else {
+            unreachable!()
+        };
+        assert_eq!(admission.available_permits(), 0);
+        assert_eq!(probe.order.lock().unwrap().len(), 1, "one pull active");
+        for h in handles {
+            assert!(h.await.unwrap().err.is_none());
+        }
+        assert_eq!(admission.available_permits(), MAX_IMAGE_PULL_REQUESTS + 1);
+        assert_eq!(probe.peak.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -81,3 +81,23 @@ fn non_default_values_are_reported() {
     );
     assert!(f.validate().is_empty());
 }
+
+// pflag DurationVar uses time.ParseDuration, which accepts negatives; none of the
+// three upstream Validate() funcs reject them (endpoint*controller.go).
+#[test]
+fn negative_batch_periods_accepted() {
+    let f = parse(&[
+        "--endpoint-updates-batch-period=-1s",
+        "--endpointslice-updates-batch-period",
+        "-500ms",
+        "--mirroring-endpointslice-updates-batch-period=-1m",
+    ]);
+    assert_eq!(f.endpoint_updates_batch_period, -1_000_000_000);
+    assert_eq!(f.endpointslice_updates_batch_period, -500_000_000);
+    assert_eq!(
+        f.mirroring_endpointslice_updates_batch_period,
+        -60_000_000_000
+    );
+    assert!(f.validate().is_empty());
+    assert_eq!(f.given().len(), 3);
+}

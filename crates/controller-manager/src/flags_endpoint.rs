@@ -19,12 +19,12 @@ const MAX_MIRRORING_CONCURRENT_SERVICE_ENDPOINT_SYNCS: i32 = 50;
 const MIN_MIRRORING_MAX_ENDPOINTS_PER_SUBSET: i32 = 1;
 const MAX_MIRRORING_MAX_ENDPOINTS_PER_SUBSET: i32 = 1000;
 
-/// Parse a Go duration for a clap flag (non-negative).
-pub fn parse_duration_flag(s: &str) -> Result<std::time::Duration, String> {
-    let nanos = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
-    u64::try_from(nanos)
-        .map(std::time::Duration::from_nanos)
-        .map_err(|_| format!("negative duration {s:?}"))
+/// Parse a Go duration (`time.ParseDuration`, as pflag `DurationVar`) into signed
+/// nanoseconds. Go durations may be negative and upstream's `Validate()` does
+/// not reject negative batching periods, so the sign is preserved
+/// (`std::time::Duration` cannot hold it).
+pub fn parse_duration_flag(s: &str) -> Result<i64, String> {
+    kubernetes_rs_common::go_duration::parse_go_duration(s)
 }
 
 #[derive(Args, Debug, Clone, PartialEq)]
@@ -34,8 +34,8 @@ pub struct EndpointFlags {
     pub concurrent_endpoint_syncs: i32,
 
     /// `--endpoint-updates-batch-period` (endpointcontroller.go:37). Default 0.
-    #[arg(long = "endpoint-updates-batch-period", value_parser = parse_duration_flag, default_value = "0s")]
-    pub endpoint_updates_batch_period: std::time::Duration,
+    #[arg(long = "endpoint-updates-batch-period", value_parser = parse_duration_flag, allow_hyphen_values = true, default_value = "0s")]
+    pub endpoint_updates_batch_period: i64,
 
     /// `--concurrent-service-endpoint-syncs` (endpointslicecontroller.go:45). Default 5.
     #[arg(long = "concurrent-service-endpoint-syncs", default_value_t = 5)]
@@ -46,8 +46,8 @@ pub struct EndpointFlags {
     pub max_endpoints_per_slice: i32,
 
     /// `--endpointslice-updates-batch-period` (endpointslicecontroller.go:47). Default 0.
-    #[arg(long = "endpointslice-updates-batch-period", value_parser = parse_duration_flag, default_value = "0s")]
-    pub endpointslice_updates_batch_period: std::time::Duration,
+    #[arg(long = "endpointslice-updates-batch-period", value_parser = parse_duration_flag, allow_hyphen_values = true, default_value = "0s")]
+    pub endpointslice_updates_batch_period: i64,
 
     /// `--mirroring-concurrent-service-endpoint-syncs` (endpointslicemirroringcontroller.go:48). Default 5.
     #[arg(
@@ -61,21 +61,21 @@ pub struct EndpointFlags {
     pub mirroring_max_endpoints_per_subset: i32,
 
     /// `--mirroring-endpointslice-updates-batch-period` (endpointslicemirroringcontroller.go:50). Default 0.
-    #[arg(long = "mirroring-endpointslice-updates-batch-period", value_parser = parse_duration_flag, default_value = "0s")]
-    pub mirroring_endpointslice_updates_batch_period: std::time::Duration,
+    #[arg(long = "mirroring-endpointslice-updates-batch-period", value_parser = parse_duration_flag, allow_hyphen_values = true, default_value = "0s")]
+    pub mirroring_endpointslice_updates_batch_period: i64,
 }
 
 impl Default for EndpointFlags {
     fn default() -> Self {
         Self {
             concurrent_endpoint_syncs: 5,
-            endpoint_updates_batch_period: std::time::Duration::ZERO,
+            endpoint_updates_batch_period: 0,
             concurrent_service_endpoint_syncs: 5,
             max_endpoints_per_slice: 100,
-            endpointslice_updates_batch_period: std::time::Duration::ZERO,
+            endpointslice_updates_batch_period: 0,
             mirroring_concurrent_service_endpoint_syncs: 5,
             mirroring_max_endpoints_per_subset: 1000,
-            mirroring_endpointslice_updates_batch_period: std::time::Duration::ZERO,
+            mirroring_endpointslice_updates_batch_period: 0,
         }
     }
 }
@@ -123,7 +123,7 @@ impl EndpointFlags {
         errs
     }
 
-    /// Flags set to a non-default value; the controllers do not honour them yet.
+    /// Batch periods are signed Go-duration nanoseconds. Flags set to a non-default value; the controllers do not honour them yet.
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         [

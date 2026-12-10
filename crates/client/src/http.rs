@@ -146,11 +146,14 @@ impl BaseTls {
     /// ServerName set). Without one, `tlsTransportCache.get` returns the shared
     /// `http.DefaultTransport` (transport/cache.go:103-105) before
     /// `DisableCompression` is applied (cache.go:140), so gzip stays on. No
-    /// proxy-url, dialer or exec-cert callback is wired into this client.
-    fn has_custom_tls_config(&self) -> bool {
+    /// proxy-url or dialer is wired into this client.
+    ///
+    /// `identity` is the effective client identity of the client being built:
+    /// the static one, or an exec-plugin certificate (`HasCertCallback`).
+    fn has_custom_tls_config(&self, identity: Option<&ClientIdentity>) -> bool {
         self.insecure_skip_tls_verify
             || self.ca_pem.is_some()
-            || self.identity.is_some()
+            || identity.is_some()
             || self.server_name_set
     }
 }
@@ -408,7 +411,7 @@ fn build_reqwest_client(
     // `DisableCompression: config.DisableCompression`). reqwest's `gzip`
     // feature does the same by default; `no_gzip` is the opt-out. Only a
     // dedicated (custom-TLS) transport honours it: see `has_custom_tls_config`.
-    if tls.disable_compression && tls.has_custom_tls_config() {
+    if tls.disable_compression && tls.has_custom_tls_config(identity) {
         builder = builder.no_gzip();
     }
     if let Some(resolver) = &tls.pinned {
@@ -2017,6 +2020,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An exec-plugin client certificate is `HasCertCallback`: `TLSConfigFor`
+    /// is non-nil, so a dedicated transport applies `DisableCompression`
+    /// (transport.go:78, cache.go:140) even with no static TLS config.
+    #[tokio::test]
+    async fn exec_identity_client_honours_disable_compression() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .self_signed(&kp)
+            .unwrap();
+        let client_cert = crate::exec_auth::ClientCert {
+            certificate_pem: cert.pem(),
+            key_pem: kp.serialize_pem(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let client = ApiClient::with_transport_options(
+            "http://127.0.0.1:1",
+            false,
+            None,
+            None,
+            None,
+            None,
+            &TransportOptions {
+                tls_server_name: None,
+                disable_compression: true,
+            },
+        )
+        .unwrap();
+        let c = client.exec_identity_client(&client_cert, false).unwrap();
+        c.get(&url).send().await.unwrap();
+        assert!(!server.await.unwrap().contains("accept-encoding: gzip"));
     }
 
     /// `with_request_timeout` replaces the built-in timeout: from 100ms to

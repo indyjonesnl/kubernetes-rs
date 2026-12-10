@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 /// id. JSON object keys are the decimal node ids, as with Go's `map[int64]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct DevicesPerNuma(pub BTreeMap<i64, Vec<String>>);
+pub struct DevicesPerNuma(#[serde(deserialize_with = "null_map")] pub BTreeMap<i64, Vec<String>>);
 
 impl DevicesPerNuma {
     /// `NewDevicesPerNUMA`.
@@ -36,13 +36,15 @@ impl<const N: usize> From<[(i64, Vec<String>); N]> for DevicesPerNuma {
 /// `PodDevicesEntry`: connects pod information to devices. `AllocResp` is a
 /// marshalled `ContainerAllocateResponse` (base64 in JSON, like Go `[]byte`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "PascalCase", default)]
 pub struct PodDevicesEntry {
-    #[serde(rename = "PodUID")]
+    #[serde(rename = "PodUID", deserialize_with = "null_default")]
     pub pod_uid: String,
+    #[serde(deserialize_with = "null_default")]
     pub container_name: String,
+    #[serde(deserialize_with = "null_default")]
     pub resource_name: String,
-    #[serde(rename = "DeviceIDs")]
+    #[serde(rename = "DeviceIDs", deserialize_with = "null_default")]
     pub device_ids: DevicesPerNuma,
     #[serde(with = "go_bytes")]
     pub alloc_resp: Vec<u8>,
@@ -51,10 +53,35 @@ pub struct PodDevicesEntry {
 /// `checkpointData`: pod to device allocation information stored in a
 /// checkpoint file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "PascalCase", default)]
 pub struct CheckpointData {
+    #[serde(deserialize_with = "null_default")]
     pub pod_device_entries: Vec<PodDevicesEntry>,
+    #[serde(deserialize_with = "null_map")]
     pub registered_devices: BTreeMap<String, Vec<String>>,
+}
+
+/// Go `encoding/json` (used by checkpoint.go via json.Unmarshal) decodes JSON `null` into a nil map, slice or string
+/// (the zero value); an omitted field is likewise left at its zero value.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// `null_default` for maps whose values are themselves nullable slices.
+fn null_map<'de, D, K, V>(d: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Ord + Deserialize<'de>,
+    V: Default + Deserialize<'de>,
+{
+    let m = Option::<BTreeMap<K, Option<V>>>::deserialize(d)?.unwrap_or_default();
+    Ok(m.into_iter()
+        .map(|(k, v)| (k, v.unwrap_or_default()))
+        .collect())
 }
 
 mod go_bytes {
@@ -66,7 +93,8 @@ mod go_bytes {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let s = String::deserialize(d)?;
+        // Go `[]byte`: JSON null decodes to a nil slice.
+        let s = Option::<String>::deserialize(d)?.unwrap_or_default();
         base64::engine::general_purpose::STANDARD
             .decode(s)
             .map_err(serde::de::Error::custom)
@@ -101,5 +129,28 @@ mod tests {
             r#"{"PodUID":"p","ContainerName":"c","ResourceName":"r","DeviceIDs":{"1":["d"]},"AllocResp":"AQID"}"#
         );
         assert_eq!(serde_json::from_str::<PodDevicesEntry>(&j).unwrap(), e);
+    }
+
+    // Go encoding/json: null -> zero value, omitted field -> zero value.
+    #[test]
+    fn json_null_and_omitted_fields_decode_to_zero_values() {
+        let e: PodDevicesEntry = serde_json::from_str(
+            r#"{"PodUID":"p","ContainerName":null,"DeviceIDs":null,"AllocResp":null}"#,
+        )
+        .unwrap();
+        assert_eq!(e.pod_uid, "p");
+        assert_eq!(e.container_name, "");
+        assert_eq!(e.resource_name, "");
+        assert_eq!(e.device_ids, DevicesPerNuma::new());
+        assert!(e.alloc_resp.is_empty());
+
+        let e: PodDevicesEntry = serde_json::from_str(r#"{"DeviceIDs":{"0":null}}"#).unwrap();
+        assert_eq!(e.device_ids, DevicesPerNuma::from([(0, vec![])]));
+
+        let d: CheckpointData = serde_json::from_str(r#"{"PodDeviceEntries":null}"#).unwrap();
+        assert_eq!(d, CheckpointData::default());
+        let d: CheckpointData =
+            serde_json::from_str(r#"{"RegisteredDevices":{"r":null}}"#).unwrap();
+        assert_eq!(d.registered_devices["r"], Vec::<String>::new());
     }
 }

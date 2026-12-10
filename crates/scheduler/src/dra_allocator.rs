@@ -243,17 +243,21 @@ pub struct Run<'r> {
 }
 
 impl<'r> Run<'r> {
-    /// The struct literal of `Allocate` (:98-109) plus `GatherPools` (:116).
+    /// The struct literal of `Allocate` (:98-109) plus `GatherPools` (:116-120):
+    /// a `GatherPools` error is returned as `gather pool information: <err>`
+    /// (:117-119), e.g. for an invalid node selector.
     pub fn new(
         alloc: &'r Allocator<'r>,
         node: Option<&'r Node>,
         claims: &'r [ResourceClaim],
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        let pools = gather_pools(alloc.slices, node, alloc.features)
+            .map_err(|e| format!("gather pool information: {e}"))?;
+        Ok(Self {
             alloc,
             node,
             claims_to_allocate: claims,
-            pools: gather_pools(alloc.slices, node, alloc.features),
+            pools,
             device_matches_request: HashMap::new(),
             constraints: Vec::new(),
             consumed_counters: HashMap::new(),
@@ -261,7 +265,7 @@ impl<'r> Run<'r> {
             allocating_devices: HashMap::new(),
             allocating_admin_devices: HashMap::new(),
             result: vec![Vec::new(); claims.len()],
-        }
+        })
     }
 
     /// The constraint loop of `Allocate` (:204-224) for one claim.
@@ -683,7 +687,7 @@ mod tests {
             "deviceClassName": "gpu", "allocationMode": "All",
             "selectors": [{"cel": {"expression": "device.attributes['d'].model == 'x'"}}]
         }}]}))];
-        let mut run = Run::new(&alloc, None, &claims);
+        let mut run = Run::new(&alloc, None, &claims).unwrap();
         let key = RequestIndices::default();
         let data = run
             .validate_device_request(Req::exact(&claims[0].spec.devices.requests[0]), None, key)
@@ -706,7 +710,7 @@ mod tests {
             claim(json!({"requests": [{"name": "r", "exactly": {"deviceClassName": "nope"}}]})),
             claim(json!({"requests": [{"name": "r", "exactly": {"deviceClassName": ""}}]})),
         ];
-        let mut run = Run::new(&alloc, None, &claims);
+        let mut run = Run::new(&alloc, None, &claims).unwrap();
         let mut err = |i: usize| {
             run.validate_device_request(
                 Req::exact(&claims[i].spec.devices.requests[0]),
@@ -734,7 +738,7 @@ mod tests {
             "requests": [{"name": "r", "exactly": {"deviceClassName": "gpu", "count": 2}}],
             "constraints": [{"requests": ["r"], "matchAttribute": "d/model"}]
         }))];
-        let mut run = Run::new(&alloc, None, &claims);
+        let mut run = Run::new(&alloc, None, &claims).unwrap();
         run.add_constraints(0).unwrap();
         let key = RequestIndices::default();
         let data = run
@@ -787,7 +791,7 @@ mod tests {
                 {"name": "s", "exactly": {"deviceClassName": "gpu"}}
             ]})),
         ];
-        let mut run = Run::new(&alloc, None, &claims);
+        let mut run = Run::new(&alloc, None, &claims).unwrap();
         let mut idx = Vec::new();
         for (ci, c) in claims.iter().enumerate() {
             run.add_constraints(ci).unwrap();
@@ -851,7 +855,7 @@ mod tests {
             {"name": "plain", "exactly": {"deviceClassName": "gpu"}},
             {"name": "tol", "exactly": {"deviceClassName": "gpu", "tolerations": [{"key": "k", "operator": "Exists"}]}}
         ]}))];
-        let mut run = Run::new(&alloc, None, &claims);
+        let mut run = Run::new(&alloc, None, &claims).unwrap();
         run.add_constraints(0).unwrap();
         for (i, request) in claims[0].spec.devices.requests.iter().enumerate() {
             let key = RequestIndices {

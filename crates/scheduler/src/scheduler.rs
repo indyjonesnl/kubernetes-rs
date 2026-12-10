@@ -3905,8 +3905,6 @@ fn random_offset(num_nodes: usize) -> usize {
     (std::collections::hash_map::RandomState::new().hash_one(0u8) as usize) % num_nodes
 }
 
-/// A node that passed every filter, with the per-plugin score inputs computed
-/// while filtering.
 /// The per-rejection part of `findNodesThatPassFilters`
 /// (schedule_one.go:709-715): `NodeToStatus.Set` + `AddPluginStatus`, plus the
 /// reasons `Diagnosis` keeps for the FitError message.
@@ -3916,6 +3914,8 @@ fn record_node_status(diag: &mut Diagnosis, node: &str, status: &crate::fwk::Sta
     diag.set_node_code(node, status.code());
 }
 
+/// A node that passed every filter, with the per-plugin score inputs computed
+/// while filtering.
 struct NodeEval<'a> {
     node: &'a Node,
 }

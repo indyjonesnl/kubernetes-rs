@@ -13,6 +13,7 @@ pub mod metadata;
 pub mod pager;
 pub mod ratelimit;
 pub mod reflector;
+pub mod synctrack;
 pub mod token_source;
 pub mod urlbackoff;
 pub mod warnings;

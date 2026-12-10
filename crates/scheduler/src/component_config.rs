@@ -8,10 +8,10 @@
 //!   `RecommendedDefaultLeaderElectionConfiguration`
 //! - `cmd/kube-scheduler/app/options/configfile.go` `LogOrWriteConfig`/`encodeConfig`
 //!
-//! Slice 1 of #4930: the top-level scalar/struct fields and the default profile
-//! name. `profiles[].plugins` default-plugin merging and per-plugin `pluginConfig`
-//! defaults (`setDefaults_KubeSchedulerProfile`) are not rendered yet; profiles and
-//! extenders are carried through verbatim.
+//! Also `setDefaults_KubeSchedulerProfile` (v1/defaults.go:67-103): default
+//! plugins are merged into each profile (`mergePlugins`) and a defaulted
+//! `pluginConfig` entry is added for every enabled plugin that takes args.
+//! Extenders are carried through verbatim.
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +83,10 @@ pub struct KubeSchedulerConfiguration {
     pub pod_initial_backoff_seconds: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_max_backoff_seconds: Option<i64>,
+    /// `DelayCacheUntilActive bool json:"delayCacheUntilActive,omitempty"`
+    /// (kube-scheduler/config/v1/types.go:98).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delay_cache_until_active: bool,
     #[serde(default)]
     pub profiles: Vec<serde_yaml::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +118,10 @@ impl KubeSchedulerConfiguration {
                     m.insert(key, DEFAULT_SCHEDULER_NAME.into());
                 }
             }
+        }
+        // "Add the default set of plugins and apply the configuration."
+        for prof in &mut self.profiles {
+            set_defaults_profile(prof);
         }
         if self.percentage_of_nodes_to_score.is_none() {
             // config.DefaultPercentageOfNodesToScore
@@ -180,6 +188,118 @@ impl KubeSchedulerConfiguration {
     }
 }
 
+/// `setDefaults_KubeSchedulerProfile` (v1/defaults.go:67-103).
+fn set_defaults_profile(prof: &mut serde_yaml::Value) {
+    use crate::framework_runtime::{default_plugins, merge_plugins, Plugins};
+    use serde_yaml::Value;
+    let Value::Mapping(m) = prof else { return };
+    let key = |s: &str| Value::String(s.to_owned());
+    // prof.Plugins = mergePlugins(getDefaultPlugins(), prof.Plugins)
+    let custom: Option<Plugins> = m
+        .get(key("plugins"))
+        .and_then(|v| serde_yaml::from_value(v.clone()).ok());
+    let merged = merge_plugins(default_plugins(), custom.as_ref());
+    if let Ok(v) = serde_yaml::to_value(&merged) {
+        m.insert(key("plugins"), v);
+    }
+    // Default the args of explicitly configured plugins; unknown (out-of-tree)
+    // args are skipped, as upstream skips runtime.Unknown.
+    let mut configs: Vec<Value> = match m.remove(key("pluginConfig")) {
+        Some(Value::Sequence(s)) => s,
+        _ => Vec::new(),
+    };
+    let mut existing = std::collections::BTreeSet::new();
+    for pc in &mut configs {
+        let Some(name) = pc.get("name").and_then(|n| n.as_str()).map(str::to_owned) else {
+            continue;
+        };
+        existing.insert(name.clone());
+        if let Some(args) = pc.get("args").cloned() {
+            if let Some(d) = default_args(&name, args) {
+                pc["args"] = d;
+            }
+        }
+    }
+    // Append default configs for plugins that didn't have one explicitly set,
+    // in sorted name order (pluginsNames).
+    let mut names = std::collections::BTreeSet::new();
+    let all = [
+        &merged.multi_point,
+        &merged.pre_filter,
+        &merged.filter,
+        &merged.post_filter,
+        &merged.reserve,
+        &merged.pre_score,
+        &merged.score,
+        &merged.pre_bind,
+        &merged.bind,
+        &merged.post_bind,
+        &merged.permit,
+        &merged.pre_enqueue,
+        &merged.queue_sort,
+    ];
+    for set in all {
+        for p in &set.enabled {
+            names.insert(p.name.clone());
+        }
+    }
+    for name in names {
+        if existing.contains(&name) {
+            continue;
+        }
+        if let Some(args) = default_args(&name, Value::Mapping(Default::default())) {
+            let mut pc = serde_yaml::Mapping::new();
+            pc.insert(key("name"), Value::String(name));
+            pc.insert(key("args"), args);
+            configs.push(Value::Mapping(pc));
+        }
+    }
+    if !configs.is_empty() {
+        m.insert(key("pluginConfig"), Value::Sequence(configs));
+    }
+}
+
+/// `scheme.Default(args)` for the registered `<Plugin>Args` kinds
+/// (kube-scheduler/config/v1/register.go:41-48), with the apiVersion/kind
+/// upstream sets on the object. `None` for a plugin that takes no args.
+fn default_args(name: &str, args: serde_yaml::Value) -> Option<serde_yaml::Value> {
+    use crate::scheduler_config::*;
+    use kubernetes_rs_common::feature_gates::{enabled, Feature};
+    fn go<T: serde::de::DeserializeOwned + Serialize>(
+        args: serde_yaml::Value,
+        f: impl FnOnce(&mut T),
+    ) -> Option<serde_yaml::Value> {
+        let mut a: T = serde_yaml::from_value(args).ok()?;
+        f(&mut a);
+        serde_yaml::to_value(&a).ok()
+    }
+    let mut v = match name {
+        "DefaultPreemption" => go::<DefaultPreemptionArgs>(args, |a| a.set_defaults()),
+        "InterPodAffinity" => go::<InterPodAffinityArgs>(args, |a| a.set_defaults()),
+        "NodeAffinity" => go::<NodeAffinityArgs>(args, |_| {}),
+        "NodeResourcesBalancedAllocation" => {
+            go::<NodeResourcesBalancedAllocationArgs>(args, |a| a.set_defaults())
+        }
+        "NodeResourcesFit" => go::<NodeResourcesFitArgs>(args, |a| a.set_defaults()),
+        "PodTopologySpread" => go::<PodTopologySpreadArgs>(args, |a| a.set_defaults()),
+        "VolumeBinding" => go::<VolumeBindingArgs>(args, |a| {
+            a.set_defaults(enabled(Feature::StorageCapacityScoring))
+        }),
+        "DynamicResources" => go::<DynamicResourcesArgs>(args, |a| {
+            a.set_defaults(DynamicResourcesFeatures::from_gates())
+        }),
+        _ => None,
+    }?;
+    if let serde_yaml::Value::Mapping(m) = &mut v {
+        let mut out = serde_yaml::Mapping::new();
+        out.insert("apiVersion".into(), API_VERSION.into());
+        out.insert("kind".into(), format!("{name}Args").into());
+        out.extend(std::mem::take(m));
+        return Some(serde_yaml::Value::Mapping(out));
+    }
+    Some(v)
+}
+
 /// `LogOrWriteConfig` write half: write the defaulted configuration to `file`.
 /// The caller exits the process afterwards (configfile.go:97-108).
 pub fn write_config(file: &str, cfg: &KubeSchedulerConfiguration) -> Result<(), String> {
@@ -223,6 +343,47 @@ mod tests {
         assert_eq!(cfg.enable_profiling, Some(false));
         assert_eq!(cfg.enable_contention_profiling, None);
         assert_eq!(cfg.profiles.len(), 2);
+    }
+
+    #[test]
+    fn delay_cache_until_active_round_trips() {
+        let cfg = KubeSchedulerConfiguration::from_yaml("delayCacheUntilActive: true").unwrap();
+        assert!(cfg.delay_cache_until_active);
+        assert!(cfg
+            .to_yaml()
+            .unwrap()
+            .contains("delayCacheUntilActive: true"));
+    }
+
+    #[test]
+    fn default_plugins_and_plugin_config_are_completed() {
+        let y = KubeSchedulerConfiguration::from_yaml("{}")
+            .unwrap()
+            .to_yaml()
+            .unwrap();
+        assert!(y.contains("multiPoint:"), "{y}");
+        assert!(y.contains("name: PrioritySort"), "{y}");
+        assert!(y.contains("kind: DefaultPreemptionArgs"), "{y}");
+        assert!(y.contains("minCandidateNodesPercentage: 10"), "{y}");
+        assert!(y.contains("kind: NodeResourcesFitArgs"), "{y}");
+        assert!(y.contains("kind: VolumeBindingArgs"), "{y}");
+        assert!(y.contains("bindTimeoutSeconds: 600"), "{y}");
+    }
+
+    #[test]
+    fn explicit_plugin_args_are_defaulted_not_duplicated() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- pluginConfig:\n  - name: InterPodAffinity\n    args: {}\n",
+        )
+        .unwrap();
+        let n = cfg.profiles[0]["pluginConfig"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"].as_str() == Some("InterPodAffinity"))
+            .count();
+        assert_eq!(n, 1);
+        assert!(cfg.to_yaml().unwrap().contains("hardPodAffinityWeight: 1"));
     }
 
     #[test]

@@ -18,4 +18,5 @@ pub mod token_source;
 pub mod urlbackoff;
 pub mod warnings;
 pub mod watch;
+pub mod watch_until;
 pub mod with_retry;

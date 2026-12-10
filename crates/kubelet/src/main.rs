@@ -397,6 +397,8 @@ fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
     }
     kubernetes_rs_common::feature_gates::set_from_map(&from_file)
         .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
+    // options.go: --runonce overrides the file's runOnce before validation.
+    config.run_once |= args.runonce;
     config.validate()?;
     Ok(config)
 }
@@ -424,17 +426,22 @@ async fn main() -> Result<()> {
         server::set_flagz_reader(kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches));
     }
 
-    // `--runonce` sets KubeletConfiguration.RunOnce, which validation rejects
-    // (validation.go:153-155).
-    if args.runonce {
-        anyhow::bail!("{}", config::RUN_ONCE_DEPRECATED);
-    }
-
     // Load configuration file if specified
     let config_file = if let Some(config_path) = &args.config {
         info!("Loading kubelet configuration from: {}", config_path);
         Some(load_config_file(&args, config_path)?)
     } else {
+        // options.go registers --runonce into KubeletConfiguration.RunOnce and
+        // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
+        // or without a config file: run the same validation on the flag-built
+        // default config rather than an early exit.
+        if args.runonce {
+            KubeletConfiguration {
+                run_once: true,
+                ..Default::default()
+            }
+            .validate()?;
+        }
         None
     };
 
@@ -1109,6 +1116,17 @@ mod feature_gates_flag_tests {
 
     /// A `featureGates` entry in the config file changes runtime behaviour,
     /// not just validation: the /logs/ query handler reads the process gate.
+    #[test]
+    #[serial]
+    fn runonce_flag_is_rejected_by_config_validation() {
+        reset_to_defaults();
+        let f =
+            write_cfg("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n");
+        let err = load_config_file(&parse("--runonce"), f.path().to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), config::RUN_ONCE_DEPRECATED);
+        reset_to_defaults();
+    }
+
     #[test]
     #[serial]
     fn config_file_gate_reaches_runtime() {

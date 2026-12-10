@@ -2719,8 +2719,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             // slot and the diagnosis is filled after the search
             // (schedule_one.go:709-715), so `checkNode` itself touches no
             // shared state and can run on any thread.
-            let mut rejected: Vec<(usize, crate::fwk::Status)> = Vec::new();
-            for &ix in &order {
+            let mut rejected: Vec<Option<crate::fwk::Status>> =
+                std::iter::repeat_with(|| None).take(order.len()).collect();
+            for (pos, &ix) in order.iter().enumerate() {
                 let node = &nodes[ix];
                 processed_nodes += 1;
                 let eval = async {
@@ -2740,7 +2741,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         .await;
                     if !status.is_success() {
                         if status.is_rejected() {
-                            rejected.push((ix, status));
+                            rejected[pos] = Some(status);
                         } else {
                             // `findNodesThatPassFilters` (schedule_one.go:664-668):
                             // an Error status aborts the whole search.
@@ -2758,8 +2759,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     // error replaces the whole result; no feasible nodes.
                     // The statuses recorded so far are still applied
                     // (:709-715 runs before the error is received).
-                    for (ix, status) in rejected.drain(..) {
-                        record_node_status(diag, &nodes[ix].metadata.name, &status);
+                    for (pos, slot) in rejected.iter_mut().enumerate() {
+                        if let Some(status) = slot.take() {
+                            record_node_status(diag, &nodes[order[pos]].metadata.name, &status);
+                        }
                     }
                     diag.scheduling_error = Some(e);
                     fw.observe_extension_point(
@@ -2777,9 +2780,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 }
             }
             // schedule_one.go:709-715: `diagnosis.NodeToStatus.Set` and
-            // `AddPluginStatus` for every recorded rejection, in node order.
-            for (ix, status) in rejected {
-                record_node_status(diag, &nodes[ix].metadata.name, &status);
+            // `AddPluginStatus` for every recorded rejection, in scan order
+            // (the `result` slice is walked by index).
+            for (pos, slot) in rejected.into_iter().enumerate() {
+                if let Some(status) = slot {
+                    record_node_status(diag, &nodes[order[pos]].metadata.name, &status);
+                }
             }
             fw.observe_extension_point(
                 crate::metrics::FILTER,

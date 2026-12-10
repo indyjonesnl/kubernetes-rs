@@ -184,6 +184,19 @@ pub fn webhook_denial_status(
         "",
         400,
     );
+    // statuserror.go:40-43: only "" and "Success" become Failure; any other
+    // non-empty status the webhook sent is kept.
+    if let Some(s) = result
+        .map(|r| r.status.as_str())
+        .filter(|s| !s.is_empty() && *s != "Success")
+    {
+        status.status = Some(s.to_string());
+    }
+    // statuserror.go:54-56 returns the webhook's Status as is, including its
+    // ListMeta (metav1/types.go:761-766).
+    status.metadata = result
+        .and_then(|r| r.metadata.clone())
+        .and_then(|m| serde_json::from_value(m).ok());
     status.reason = result
         .and_then(|r| r.reason.clone())
         .filter(|r| !r.is_empty());
@@ -579,6 +592,23 @@ mod tests {
                 metadata: None,
             }
         };
+        // statuserror.go:40-43: "" / "Success" -> Failure; others kept.
+        let with_status = |s: &str| {
+            let mut a = st(None, None);
+            a.status = s.into();
+            webhook_denial_status("w", Some(&a)).status
+        };
+        assert_eq!(with_status("").as_deref(), Some("Failure"));
+        assert_eq!(with_status("Success").as_deref(), Some("Failure"));
+        assert_eq!(with_status("Custom").as_deref(), Some("Custom"));
+        // ListMeta survives (statuserror.go:54-56).
+        let mut a = st(None, None);
+        a.metadata = Some(serde_json::json!({"resourceVersion": "7", "continue": "tok"}));
+        let m = webhook_denial_status("w", Some(&a))
+            .metadata
+            .expect("metadata kept");
+        assert_eq!(m.resource_version.as_deref(), Some("7"));
+        assert_eq!(m.continue_token.as_deref(), Some("tok"));
         let nil = webhook_denial_status("w", None);
         assert_eq!(nil.code, Some(400));
         assert_eq!(nil.status.as_deref(), Some("Failure"));

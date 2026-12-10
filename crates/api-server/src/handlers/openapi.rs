@@ -1138,11 +1138,15 @@ fn openapi_path_served(path: &str) -> bool {
 /// `/apis/<group>/<version>/...`, `/apis/<group>/`); other paths are served.
 fn v2_path_served(path: &str) -> bool {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    match parts.as_slice() {
+    let gv_served = match parts.as_slice() {
         ["apis", group] => openapi_path_served(&format!("apis/{group}")),
         ["apis", group, version, ..] => openapi_path_served(&format!("apis/{group}/{version}")),
         _ => true,
-    }
+    };
+    // `--runtime-config` on the complete path, as the v3 documents and the
+    // served `/openapi/v2` do (`filter_openapi_paths`): a disabled resource or
+    // core version drops its operations.
+    gv_served && crate::request_scope::runtime_config_serves_path(path)
 }
 
 /// Parse the group and version from an OpenAPI v3 path.
@@ -2114,6 +2118,32 @@ mod v2_path_tests {
         assert_eq!(scale["get"]["x-kubernetes-action"], "get");
         assert!(paths["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
         assert!(paths.contains_key("/version/"));
+    }
+
+    /// `--runtime-config` gates v2 paths per resource and for core versions.
+    #[serial_test::serial]
+    #[test]
+    fn v2_path_gating_follows_runtime_config() {
+        use kubernetes_rs_discovery::{resource_config::ResourceConfig, set_runtime_config};
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("", "v1"), gv("apps", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        set_runtime_config(Some(c));
+        assert!(!v2_path_served(
+            "/apis/apps/v1/namespaces/{namespace}/daemonsets"
+        ));
+        assert!(v2_path_served(
+            "/apis/apps/v1/namespaces/{namespace}/deployments"
+        ));
+        assert!(v2_path_served("/api/v1/namespaces/{namespace}/pods"));
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("apps", "v1")]);
+        c.disable_versions(&[gv("", "v1")]);
+        set_runtime_config(Some(c));
+        assert!(!v2_path_served("/api/v1/namespaces/{namespace}/pods"));
+        assert!(v2_path_served("/version/"));
+        set_runtime_config(None);
     }
 
     #[serial_test::serial]

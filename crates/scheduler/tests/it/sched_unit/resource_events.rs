@@ -185,20 +185,29 @@ mod tests {
     }
 
     /// `buildEvtResHandler` observes `EventHandlingLatency{event}` per dispatched
-    /// event (eventhandlers.go:520-580).
+    /// event (eventhandlers.go:520-580). Uses a CSIDriver/DELETE event, a label no
+    /// other test dispatches, so the process-global histogram delta is exactly
+    /// this test's one dispatch.
     #[tokio::test]
     async fn dispatch_observes_event_handling_latency() {
         let count = Arc::new(AtomicUsize::new(0));
-        let pvr = EventResource::PersistentVolume;
-        let ev = ClusterEvent::new(pvr, ActionType::ADD);
+        let res = EventResource::CsiDriver;
+        let ev = ClusterEvent::new(res, ActionType::DELETE);
         let hist = kubernetes_rs_scheduler::metrics::metrics()
             .event_handling_latency
             .with_label_values(&[ev.label().as_str()]);
         let before = hist.get_sample_count();
         let q = queue_with(&[ev], &count);
-        let mut h =
-            ResourceEventHandler::<PersistentVolume>::new(Arc::clone(&q), pvr, ActionType::ADD);
-        h.on_upsert(pv("a", "1"));
-        assert!(hist.get_sample_count() > before);
+        let mut h = ResourceEventHandler::<CSIDriver>::new(Arc::clone(&q), res, ActionType::DELETE);
+        let drv: CSIDriver = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "d", "resourceVersion": "1"},
+            "spec": {}
+        }))
+        .unwrap();
+        // Seen-but-not-dispatched (the handler only subscribes to DELETE), so the
+        // delete below is the single observation.
+        h.on_upsert(drv.clone());
+        h.on_delete(drv);
+        assert_eq!(hist.get_sample_count(), before + 1);
     }
 }

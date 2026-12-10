@@ -207,6 +207,18 @@ fn set_defaults_profile(prof: &mut serde_yaml::Value) -> Result<(), String> {
     let Value::Mapping(m) = prof else {
         return Err("profile must be a mapping".to_owned());
     };
+    // Typed fields of KubeSchedulerProfile (SchedulerName *string,
+    // PercentageOfNodesToScore *int32) must decode.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct ProfileFields {
+        #[serde(default, rename = "schedulerName")]
+        scheduler_name: Option<String>,
+        #[serde(default, rename = "percentageOfNodesToScore")]
+        percentage_of_nodes_to_score: Option<i32>,
+    }
+    let _: ProfileFields =
+        serde_yaml::from_value(Value::Mapping(m.clone())).map_err(|e| e.to_string())?;
     let key = |s: &str| Value::String(s.to_owned());
     // prof.Plugins = mergePlugins(getDefaultPlugins(), prof.Plugins)
     let custom: Option<Plugins> = match m.get(key("plugins")) {
@@ -296,6 +308,21 @@ fn default_args(name: &str, args: serde_yaml::Value) -> Result<Option<serde_yaml
             .map_err(|e| e.to_string())
     }
     // TypeMeta of the args object (set by a prior encode); not an args field.
+    const KNOWN: [&str; 8] = [
+        "DefaultPreemption",
+        "InterPodAffinity",
+        "NodeAffinity",
+        "NodeResourcesBalancedAllocation",
+        "NodeResourcesFit",
+        "PodTopologySpread",
+        "VolumeBinding",
+        "DynamicResources",
+    ];
+    // decodeNestedObjects skips an unregistered (out-of-tree) plugin: its args
+    // are preserved raw with no GVK requirement.
+    if !KNOWN.contains(&name) {
+        return Ok(None);
+    }
     // A JSON null decodes into the args struct as a no-op in Go.
     let mut args = match args {
         serde_yaml::Value::Null => serde_yaml::Value::Mapping(Default::default()),
@@ -460,6 +487,21 @@ mod tests {
             empty.profiles[0]["schedulerName"],
             serde_yaml::Value::from("")
         );
+    }
+
+    #[test]
+    fn out_of_tree_args_keep_their_own_type_meta_and_bad_profile_types_fail() {
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- pluginConfig:\n  - name: MyPlugin\n    args:\n      apiVersion: my.io/v1\n      kind: Foo\n",
+        )
+        .unwrap();
+        assert!(cfg.to_yaml().unwrap().contains("my.io/v1"));
+        for bad in [
+            "profiles:\n- schedulerName: 123\n",
+            "profiles:\n- percentageOfNodesToScore: abc\n",
+        ] {
+            assert!(KubeSchedulerConfiguration::from_yaml(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

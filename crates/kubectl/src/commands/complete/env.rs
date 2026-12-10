@@ -393,20 +393,49 @@ fn active_pods_cmp(a: &Value, b: &Value) -> std::cmp::Ordering {
             return after_or_zero(&ta, &tb);
         }
     }
-    // 5. Higher max restart count < lower.
-    let restarts = |p: &Value| {
-        p.pointer("/status/containerStatuses")
+    // 5. Higher max restart count < lower: compareMaxContainerRestarts
+    // (kubectl/pkg/util/podutils/podutils.go:194-230): regular containers
+    // first, then restartable init-container sidecars.
+    let restarts = |p: &Value| -> (i64, i64) {
+        let max_of = |ptr: &str, only: Option<&std::collections::HashSet<String>>| {
+            p.pointer(ptr)
+                .and_then(|c| c.as_array())
+                .map(|c| {
+                    c.iter()
+                        .filter(|s| {
+                            only.is_none_or(|n| {
+                                s.get("name")
+                                    .and_then(|x| x.as_str())
+                                    .is_some_and(|x| n.contains(x))
+                            })
+                        })
+                        .filter_map(|s| s.get("restartCount").and_then(|r| r.as_i64()))
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0)
+        };
+        let sidecars: std::collections::HashSet<String> = p
+            .pointer("/spec/initContainers")
             .and_then(|c| c.as_array())
             .map(|c| {
                 c.iter()
-                    .filter_map(|s| s.get("restartCount").and_then(|r| r.as_i64()))
-                    .max()
-                    .unwrap_or(0)
+                    .filter(|x| x.get("restartPolicy").and_then(|r| r.as_str()) == Some("Always"))
+                    .filter_map(|x| x.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
             })
-            .unwrap_or(0)
+            .unwrap_or_default();
+        (
+            max_of("/status/containerStatuses", None),
+            max_of("/status/initContainerStatuses", Some(&sidecars)),
+        )
     };
-    if restarts(a) != restarts(b) {
-        return restarts(b).cmp(&restarts(a));
+    let (ra, rb) = (restarts(a), restarts(b));
+    if ra.0 != rb.0 {
+        return rb.0.cmp(&ra.0);
+    }
+    if ra.1 != rb.1 {
+        return rb.1.cmp(&ra.1);
     }
     // 6. Empty creation time < newer < older.
     let created = |p: &Value| {
@@ -430,5 +459,36 @@ fn after_or_zero(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering {
         (None, _) => Ordering::Less,
         (_, None) => Ordering::Greater,
         (Some(x), Some(y)) => y.cmp(x),
+    }
+}
+
+#[cfg(test)]
+mod active_pods_tests {
+    use super::active_pods_cmp;
+    use serde_json::json;
+    use std::cmp::Ordering;
+
+    fn pod(sidecar_restarts: i64, regular: i64) -> serde_json::Value {
+        json!({
+            "spec": {"nodeName": "n", "initContainers": [
+                {"name": "sc", "restartPolicy": "Always"},
+                {"name": "plain"}]},
+            "status": {"phase": "Running",
+                "containerStatuses": [{"name": "c", "restartCount": regular}],
+                "initContainerStatuses": [
+                    {"name": "sc", "restartCount": sidecar_restarts},
+                    {"name": "plain", "restartCount": 99}]},
+            "metadata": {"creationTimestamp": "2026-01-01T00:00:00Z"}
+        })
+    }
+
+    // podutils.go compareMaxContainerRestarts: sidecar restarts break a tie on
+    // regular restarts; non-restartable init containers are ignored.
+    #[test]
+    fn sidecar_restarts_break_regular_restart_ties() {
+        assert_eq!(active_pods_cmp(&pod(3, 1), &pod(1, 1)), Ordering::Less);
+        assert_eq!(active_pods_cmp(&pod(1, 1), &pod(3, 1)), Ordering::Greater);
+        assert_eq!(active_pods_cmp(&pod(2, 1), &pod(2, 1)), Ordering::Equal);
+        assert_eq!(active_pods_cmp(&pod(0, 2), &pod(9, 1)), Ordering::Less);
     }
 }

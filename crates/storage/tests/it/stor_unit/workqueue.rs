@@ -238,6 +238,21 @@ mod tests {
         q.done(&key2).await;
     }
 
+    /// With `min_reprocess_interval = 0` a key re-dirtied while processing is
+    /// re-queued by `done()` at once, as client-go's `Done` (queue.go:289-305).
+    #[tokio::test]
+    async fn test_zero_min_reprocess_interval_requeues_immediately() {
+        let q = WorkQueue::with_config(WorkQueueConfig {
+            min_reprocess_interval: Duration::ZERO,
+            ..WorkQueueConfig::default()
+        });
+        q.add("key1".into()).await;
+        let key = q.get().await.unwrap();
+        q.add("key1".into()).await;
+        q.done(&key).await;
+        assert_eq!(q.len().await, 1);
+    }
+
     #[tokio::test]
     async fn test_done_removes_from_processing() {
         let q = WorkQueue::new();
@@ -395,6 +410,7 @@ mod tests {
         let q = WorkQueue::with_config(WorkQueueConfig {
             base_delay: Duration::from_millis(10),
             max_delay: Duration::from_millis(100),
+            ..WorkQueueConfig::default()
         });
 
         q.add("key1".into()).await;

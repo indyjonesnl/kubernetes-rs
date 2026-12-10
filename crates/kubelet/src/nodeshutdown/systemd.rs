@@ -257,8 +257,9 @@ mod tests {
         let f = std::fs::File::open("/dev/null").unwrap();
         let fd = f.into_raw_fd() as u32;
         release_inhibit_lock(InhibitLock(fd)).unwrap();
-        // Already closed: close(2) now fails with EBADF.
-        let err = release_inhibit_lock(InhibitLock(fd)).unwrap_err();
+        // Error path uses a never-valid fd (-1 as RawFd), not the one just
+        // closed: another test thread could have reused that number.
+        let err = release_inhibit_lock(InhibitLock(u32::MAX)).unwrap_err();
         assert!(
             err.contains("unable to close systemd inhibitor lock"),
             "{err}"

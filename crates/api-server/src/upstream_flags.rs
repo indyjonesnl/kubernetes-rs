@@ -271,7 +271,7 @@ pub struct UpstreamCompatArgs {
     /// type objects are persisted with, `application/json` or
     /// `application/vnd.kubernetes.protobuf`. Applied by
     /// [`UpstreamCompatArgs::apply_storage_media_type`].
-    #[arg(long, default_value = kubernetes_rs_storage::codec::MEDIA_TYPE_JSON)]
+    #[arg(long, default_value = kubernetes_rs_storage::codec::MEDIA_TYPE_PROTOBUF)]
     pub storage_media_type: String,
 
     /// `--cloud-provider` (options.go). Accepted, ignored.
@@ -1356,8 +1356,16 @@ mod tests {
     #[test]
     fn storage_media_type_flag() {
         let a = Args::try_parse_from(["kube-apiserver"]).unwrap();
-        assert_eq!(a.upstream.storage_media_type, "application/json");
-        for ok in ["", "application/json", "application/yaml"] {
+        assert_eq!(
+            a.upstream.storage_media_type,
+            "application/vnd.kubernetes.protobuf"
+        );
+        for ok in [
+            "",
+            "application/json",
+            "application/yaml",
+            "application/vnd.kubernetes.protobuf",
+        ] {
             let a = Args::try_parse_from(["kube-apiserver", &format!("--storage-media-type={ok}")])
                 .unwrap();
             a.upstream.apply_storage_media_type().unwrap();

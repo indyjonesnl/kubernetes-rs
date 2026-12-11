@@ -131,6 +131,10 @@ struct Args {
     /// (options.go `--iptables-masquerade-bit`).
     #[arg(long, default_value_t = 14)]
     iptables_masquerade_bit: i32,
+    /// Perform the initialization that needs full root privileges, then exit
+    /// (options.go:129 `--init-only`).
+    #[arg(long)]
+    init_only: bool,
 
     /// Mode to use to detect local traffic (options.go `--detect-local-mode`):
     /// ClusterCIDR, NodeCIDR, BridgeInterface, InterfaceNamePrefix or empty.
@@ -395,6 +399,7 @@ async fn main() -> Result<()> {
     }
 
     let config = KubeProxyConfig {
+        init_only: args.init_only,
         node_name: args.node_name.clone(),
         sync_interval: args.sync_interval,
         cluster_cidr: args.cluster_cidr.clone(),
@@ -609,5 +614,19 @@ mod platform_flags_tests {
         );
         assert!(ct.tcp_be_liberal);
         assert_eq!(ct.udp_timeout.0, 30_000_000_000);
+    }
+}
+
+#[cfg(test)]
+mod init_only_flag_tests {
+    use super::*;
+
+    /// options.go:129 `--init-only` defaults to false and is a plain bool flag.
+    #[test]
+    fn init_only_flag_parses() {
+        let off = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
+        assert!(!off.init_only);
+        let on = Args::try_parse_from(["kube-proxy", "--node-name", "n", "--init-only"]).unwrap();
+        assert!(on.init_only);
     }
 }

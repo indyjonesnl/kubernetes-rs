@@ -13,6 +13,7 @@ mod commands__cluster_info;
 mod commands__complete;
 mod commands__completion;
 mod commands__config;
+mod commands__convert;
 mod commands__cp;
 mod commands__create;
 mod commands__create_common;

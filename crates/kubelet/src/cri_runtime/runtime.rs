@@ -1318,16 +1318,22 @@ impl CriContainerRuntime {
         sandbox_cfg: Option<&v1::PodSandboxConfig>,
         creds_cell: &PullCredsCell,
     ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
-        // `throttledImageService.PullImage` (`images/helpers.go:47-52`).
+        // Credentials are resolved first: `EnsureImageExists` calls
+        // `lookupPullCredentials` (`image_manager.go:276`) before
+        // `puller.pullImage` (`:358`), and only then reaches the throttle.
+        let creds = self
+            .pull_credentials(creds_cell, pod, &spec.image)
+            .await?
+            .clone();
+        // `throttledImageService.PullImage` (`images/helpers.go:47-52`) wraps
+        // the runtime manager's `PullImage`, which loops over all credentials
+        // itself (`kuberuntime_image.go:50-68`): one token per logical pull,
+        // not per credential attempt.
         if let Some(t) = &self.image_pull_throttle {
             if !t.try_accept() {
                 anyhow::bail!("pull QPS exceeded");
             }
         }
-        let creds = self
-            .pull_credentials(creds_cell, pod, &spec.image)
-            .await?
-            .clone();
         if creds.is_empty() {
             return cri
                 .pull_image_spec(spec, sandbox_cfg.cloned())

@@ -118,6 +118,7 @@ async fn unresolvable_service_is_a_dial_error_not_a_fallback() {
             body: b"{}".to_vec(),
             timeout: Duration::from_secs(5),
             ca_bundle: None,
+            credentials: &Default::default(),
         })
         .await
         .unwrap_err();
@@ -155,6 +156,7 @@ async fn url_webhook_posts_json_over_the_default_dial() {
             body: br#"{"a":1}"#.to_vec(),
             timeout: Duration::from_secs(5),
             ca_bundle: None,
+            credentials: &Default::default(),
         })
         .await
         .unwrap();
@@ -185,6 +187,7 @@ async fn service_webhook_dials_the_resolved_address() {
             body: b"{}".to_vec(),
             timeout: Duration::from_secs(5),
             ca_bundle: None,
+            credentials: &Default::default(),
         })
         .await
         .unwrap_err();
@@ -206,6 +209,7 @@ async fn ca_bundle_is_the_only_trust_root() {
             body: b"{}".to_vec(),
             timeout: Duration::from_secs(5),
             ca_bundle: Some(b"not a pem"),
+            credentials: &Default::default(),
         })
         .await
         .unwrap_err();

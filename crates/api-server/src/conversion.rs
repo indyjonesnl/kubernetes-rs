@@ -187,6 +187,16 @@ impl ConversionWebhookClient {
                     body,
                     timeout: Duration::from_secs(30),
                     ca_bundle: ca_data.as_deref(),
+                    // converter/webhook.go: an empty `AuthenticationInfoResolver` (no kubeConfigFile).
+                    credentials: &kubernetes_rs_admission_webhook::auth_info::credentials_for(
+                        kubernetes_rs_admission_webhook::transport::Plugin::None,
+                        &target.credentials_key(),
+                    )
+                    .map_err(|e| {
+                        kubernetes_rs_common::Error::Network(format!(
+                            "Conversion webhook {url}: could not get REST client: {e}"
+                        ))
+                    })?,
                 },
             )
             .await

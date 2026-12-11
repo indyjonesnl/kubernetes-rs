@@ -188,6 +188,10 @@ struct Args {
     /// Idle timeout for ASSURED UDP connections (options.go:170; 0 = as-is).
     #[arg(long, value_parser = parse_duration_flag)]
     conntrack_udp_timeout_stream: Option<kubernetes_rs_kube_proxy::config::Duration>,
+    /// SNAT all traffic sent via Service cluster IPs (options.go:134
+    /// `--masquerade-all`). May be required with some CNI plugins.
+    #[arg(long)]
+    masquerade_all: bool,
 
     /// Exit after a diagnostic listener bind failure (options.go:120).
     #[arg(long)]
@@ -281,6 +285,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.conntrack_tcp_be_liberal = cfg.conntrack.tcp_be_liberal;
     args.conntrack_udp_timeout = Some(cfg.conntrack.udp_timeout);
     args.conntrack_udp_timeout_stream = Some(cfg.conntrack.udp_stream_timeout);
+    args.masquerade_all = cfg.iptables.masquerade_all;
     args.detect_local_mode = cfg.detect_local_mode.clone();
     args.pod_bridge_interface = cfg.detect_local.bridge_interface.clone();
     args.pod_interface_name_prefix = cfg.detect_local.interface_name_prefix.clone();
@@ -422,6 +427,7 @@ async fn main() -> Result<()> {
             .collect(),
         pod_bridge_interface: args.pod_bridge_interface.clone(),
         pod_interface_name_prefix: args.pod_interface_name_prefix.clone(),
+        masquerade_all: args.masquerade_all,
     };
 
     let diagnostics = kubernetes_rs_kube_proxy::serve_metrics::DiagnosticsOptions {

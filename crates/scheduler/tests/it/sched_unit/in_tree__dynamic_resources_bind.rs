@@ -89,7 +89,7 @@ fn allocated(reserved: &[&str]) -> ResourceClaim {
 /// PreFilter has resolved the pod's claims.
 async fn state(h: &Claims, p: &Pod) -> CycleState {
     let mut state = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut state, p, &[], &[], h)
         .await;
     assert!(s.is_success(), "{s:?}");
@@ -101,14 +101,16 @@ async fn pre_bind_records_the_pod_in_reserved_for() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
     let st = state(&h, &p).await;
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .reserve(&st, &p, "n1", &h)
         .await
         .is_success());
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind_pre_flight(&st, &p, "n1")
         .is_success());
-    let s = DynamicResources.pre_bind(&st, &p, "n1", &h).await;
+    let s = DynamicResources::default()
+        .pre_bind(&st, &p, "n1", &h)
+        .await;
     assert!(s.is_success(), "{s:?}");
     assert_eq!(h.reserved_for(), ["other", "p1"]);
     assert_eq!(h.writes(), 1);
@@ -119,7 +121,7 @@ async fn pre_bind_skips_a_claim_already_reserved_for_the_pod() {
     let h = Claims::new(allocated(&["p1"]));
     let p = pod("p1");
     let st = state(&h, &p).await;
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind(&st, &p, "n1", &h)
         .await
         .is_success());
@@ -135,7 +137,7 @@ async fn pre_bind_retries_a_conflict_with_the_latest_claim() {
     // Someone else reserved the claim while the first write was in flight;
     // the retry builds on the latest claim.
     *h.claim.lock().unwrap() = allocated(&["racer"]);
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind(&st, &p, "n1", &h)
         .await
         .is_success());
@@ -148,14 +150,18 @@ async fn pre_bind_errors_are_wrapped_and_a_deleted_claim_is_refused() {
     let h = Claims::new(allocated(&[])).failing(vec![ClaimWriteError::Other("boom".to_string())]);
     let p = pod("p1");
     let st = state(&h, &p).await;
-    let s = DynamicResources.pre_bind(&st, &p, "n1", &h).await;
+    let s = DynamicResources::default()
+        .pre_bind(&st, &p, "n1", &h)
+        .await;
     assert_eq!(s.code(), Code::Error);
     assert_eq!(s.message(), "add reservation to claim default/c: boom");
 
     let h = Claims::new(allocated(&[])).failing(vec![ClaimWriteError::Conflict("rv".to_string())]);
     let st = state(&h, &p).await;
     h.claim.lock().unwrap().metadata.deletion_timestamp = Some(chrono::Utc::now());
-    let s = DynamicResources.pre_bind(&st, &p, "n1", &h).await;
+    let s = DynamicResources::default()
+        .pre_bind(&st, &p, "n1", &h)
+        .await;
     assert_eq!(s.message(), "claim default/c got deleted in the meantime");
 }
 
@@ -163,15 +169,15 @@ async fn pre_bind_errors_are_wrapped_and_a_deleted_claim_is_refused() {
 async fn pre_flight_skips_without_claims() {
     let p = pod("p1");
     // No PreFilter state: the pod has no claims, PreFilter skipped.
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind_pre_flight(&CycleState::new(), &p, "n1")
         .is_skip());
     // PreBind and Unreserve are no-ops without state.
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind(&CycleState::new(), &p, "n1", &NoHandle)
         .await
         .is_success());
-    DynamicResources
+    DynamicResources::default()
         .unreserve(&CycleState::new(), &p, "n1", &NoHandle)
         .await;
 }
@@ -181,15 +187,19 @@ async fn unreserve_removes_only_this_pod_after_a_failed_binding_cycle() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
     let st = state(&h, &p).await;
-    assert!(DynamicResources
+    assert!(DynamicResources::default()
         .pre_bind(&st, &p, "n1", &h)
         .await
         .is_success());
     assert_eq!(h.reserved_for(), ["other", "p1"]);
-    DynamicResources.unreserve(&st, &p, "n1", &h).await;
+    DynamicResources::default()
+        .unreserve(&st, &p, "n1", &h)
+        .await;
     assert_eq!(h.reserved_for(), ["other"]);
     // Idempotent (the entry is already gone): the result does not change.
-    DynamicResources.unreserve(&st, &p, "n1", &h).await;
+    DynamicResources::default()
+        .unreserve(&st, &p, "n1", &h)
+        .await;
     assert_eq!(h.reserved_for(), ["other"]);
 }
 
@@ -198,7 +208,9 @@ async fn unreserve_leaves_a_claim_that_never_listed_the_pod() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
     let st = state(&h, &p).await;
-    DynamicResources.unreserve(&st, &p, "n1", &h).await;
+    DynamicResources::default()
+        .unreserve(&st, &p, "n1", &h)
+        .await;
     assert_eq!(h.writes(), 0);
     assert_eq!(h.reserved_for(), ["other"]);
 }
@@ -209,7 +221,9 @@ async fn unreserve_retries_a_conflict() {
     let p = pod("p1");
     let st = state(&h, &p).await;
     *h.script.lock().unwrap() = vec![ClaimWriteError::Conflict("rv".to_string())].into();
-    DynamicResources.unreserve(&st, &p, "n1", &h).await;
+    DynamicResources::default()
+        .unreserve(&st, &p, "n1", &h)
+        .await;
     assert_eq!(h.reserved_for(), ["other"]);
     assert_eq!(h.writes(), 2);
 }

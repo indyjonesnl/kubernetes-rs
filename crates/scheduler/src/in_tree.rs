@@ -36,6 +36,10 @@ pub struct FilterPluginArgs<'a> {
     pub fit_ignored: Option<&'a FitIgnoredResources>,
     /// `VolumeBindingArgs.Shape`.
     pub volume_shape: Option<&'a [crate::volume_binding::FunctionShapePoint]>,
+    /// `DynamicResourcesArgs` (`FilterTimeout`, `BindingTimeout`), defaulted;
+    /// `None` when the profile has no such pluginConfig, in which case the
+    /// scheme defaults apply.
+    pub dynamic_resources: Option<crate::scheduler_config::DynamicResourcesArgs>,
 }
 
 /// The factory for an in-tree Filter plugin by name, `None` for names
@@ -53,7 +57,7 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
         })),
@@ -79,7 +83,9 @@ pub fn new_pre_filter_plugin(
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
@@ -142,7 +148,7 @@ pub fn new_score_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<d
 pub fn new_reserve_plugin(name: &str) -> Option<Arc<dyn ReservePlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
         _ => None,
     }
 }
@@ -151,7 +157,7 @@ pub fn new_reserve_plugin(name: &str) -> Option<Arc<dyn ReservePlugin>> {
 pub fn new_pre_bind_plugin(name: &str) -> Option<Arc<dyn PreBindPlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
         _ => None,
     }
 }
@@ -206,7 +212,7 @@ pub fn new_sign_plugin(name: &str) -> Option<Arc<dyn SignPlugin>> {
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpread)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
         names::IMAGE_LOCALITY => Some(Arc::new(ImageLocality)),
@@ -1379,7 +1385,40 @@ pub fn dynamic_resources_state_slices(
 /// and the extended-resource and binding-condition parts of PreBind are not
 /// ported. Claims and slices are read once in
 /// PreFilter rather than per node.
-pub struct DynamicResources;
+pub struct DynamicResources {
+    /// `pl.filterTimeout` (dynamicresources.go:141); only used with
+    /// `DRASchedulerFilterTimeout`, which the defaulting already accounts for.
+    pub filter_timeout: Option<std::time::Duration>,
+    /// `pl.bindingTimeout` (dynamicresources.go:142).
+    pub binding_timeout: Option<std::time::Duration>,
+}
+
+impl Default for DynamicResources {
+    /// `SetDefaults_DynamicResourcesArgs` for the default feature gates.
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl DynamicResources {
+    /// `New` (dynamicresources.go:150-195): the timeouts from the plugin's
+    /// args, or the scheme defaults when the profile has none. A non-positive
+    /// timeout means none (`pl.filterTimeout > 0`, :693).
+    pub fn new(args: Option<&crate::scheduler_config::DynamicResourcesArgs>) -> Self {
+        let mut a = args.cloned().unwrap_or_default();
+        if args.is_none() {
+            a.set_defaults(crate::scheduler_config::DynamicResourcesFeatures::from_gates());
+        }
+        let duration = |n: Option<i64>| {
+            n.filter(|n| *n > 0)
+                .map(|n| std::time::Duration::from_nanos(n as u64))
+        };
+        Self {
+            filter_timeout: duration(a.filter_timeout),
+            binding_timeout: duration(a.binding_timeout),
+        }
+    }
+}
 
 impl Plugin for DynamicResources {
     fn name(&self) -> &'static str {
@@ -1604,7 +1643,7 @@ impl PreFilterPlugin for DynamicResources {
                 classes,
                 slices.clone(),
             );
-            setup.filter_timeout = crate::dra_setup::default_filter_timeout();
+            setup.filter_timeout = self.filter_timeout;
             Some(setup)
         } else {
             None

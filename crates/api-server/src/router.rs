@@ -245,7 +245,29 @@ async fn apis_handler_group_list(resp: Response) -> Response {
 /// Fallback handler for custom resources defined by CRDs
 /// This handler is called for any route not matched by the static routes
 /// It checks if the request matches a CRD and routes to the appropriate handler
+///
+/// `notfoundhandler.New` at the end of the delegation chain
+/// (util/notfoundhandler/not_found_handler.go:47-69): a request nothing
+/// served (`Err(NOT_FOUND)`) that was made before all known HTTP paths were
+/// installed gets a 503, not a 404.
 async fn custom_resource_fallback(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
+    uri: Uri,
+    method: Method,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    let incomplete = !crate::lifecycle::no_mux_and_discovery_incomplete_key(&req);
+    match custom_resource_fallback_inner(State(state), Extension(auth_ctx), uri, method, req).await
+    {
+        Err(StatusCode::NOT_FOUND) => {
+            crate::lifecycle::not_found_handler_unavailable(incomplete).ok_or(StatusCode::NOT_FOUND)
+        }
+        other => other,
+    }
+}
+
+async fn custom_resource_fallback_inner(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
     uri: Uri,
@@ -3457,6 +3479,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // Carries the revision a LIST was read at to the RV it stamps (#3078).
     .layer(axum::middleware::from_fn(
         crate::handlers::list_options::list_snapshot_middleware,
+    ))
+    // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
+    .layer(axum::middleware::from_fn(
+        crate::lifecycle::mux_and_discovery_complete_middleware,
     ))
     // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
     // outermost recovery; a panicking handler answers `http.Error(w,

@@ -1272,6 +1272,9 @@ async fn main() -> Result<()> {
         drained.signaled().await;
         flush_audit_backends(&audit_buffered).await;
     });
+    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
+    // (genericapiserver.go:541-556).
+    kubernetes_rs_api_server::lifecycle::watch_mux_and_discovery_complete(stop.clone());
     spawn_stop_signal_handler(stop);
     let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
     // `stopHTTPServerCtx`: the HTTP server stops listening (and drains

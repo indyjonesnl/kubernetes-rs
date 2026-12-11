@@ -240,6 +240,10 @@ pub struct Run<'r> {
     /// so admin access never blocks ordinary allocation by another claim.
     pub allocating_admin_devices: HashMap<DeviceId, HashSet<usize>>,
     pub result: Vec<Vec<InternalDeviceResult<'r>>>,
+    /// The `ctx` deadline of `Allocate` (`DRASchedulerFilterTimeout`).
+    pub deadline: Option<std::time::Instant>,
+    /// Set by `allocateOne` when it saw the deadline pass.
+    pub timed_out: bool,
 }
 
 impl<'r> Run<'r> {
@@ -265,6 +269,8 @@ impl<'r> Run<'r> {
             allocating_devices: HashMap::new(),
             allocating_admin_devices: HashMap::new(),
             result: vec![Vec::new(); claims.len()],
+            deadline: None,
+            timed_out: false,
         })
     }
 

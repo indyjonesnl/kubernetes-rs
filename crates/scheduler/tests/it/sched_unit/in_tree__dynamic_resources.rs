@@ -135,6 +135,7 @@ async fn filter(handle: &Dra, p: &Pod, n: &Node) -> (Code, Vec<String>) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pod_without_claims_is_skipped() {
     let (r, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod(None), &[], &[], &NoHandle)
@@ -143,6 +144,7 @@ async fn pod_without_claims_is_skipped() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn missing_claim_is_unresolvable() {
     let (_, s) = DynamicResources::default()
         .pre_filter(
@@ -157,6 +159,7 @@ async fn missing_claim_is_unresolvable() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_device() {
     let h = Dra {
         claims: vec![requesting_claim("c")],
@@ -173,6 +176,7 @@ async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_devi
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_device_already_allocated_to_another_claim_is_not_reused() {
     let taken = claim(
         "taken",
@@ -192,6 +196,7 @@ async fn a_device_already_allocated_to_another_claim_is_not_reused() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn missing_device_class_is_unschedulable_in_prefilter() {
     let h = Dra {
         claims: vec![requesting_claim("c")],
@@ -208,6 +213,7 @@ async fn missing_device_class_is_unschedulable_in_prefilter() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn allocated_claim_needs_the_node_selector_and_device() {
     let status = json!({"allocation": {
         "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
@@ -234,6 +240,7 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
     use kubernetes_rs_scheduler::fwk::ReservePlugin;
     let h = Dra {
@@ -280,6 +287,7 @@ async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
     use kubernetes_rs_scheduler::fwk::{PreBindPlugin, ReservePlugin};
     let h = Dra {
@@ -351,6 +359,7 @@ fn profile_args_set_the_filter_timeout() {
 /// (dynamicresources.go:660-663, :748-760); PostFilter then deallocates it
 /// (:777-830) when nobody else uses it.
 #[tokio::test]
+#[serial_test::serial]
 async fn post_filter_deallocates_an_unavailable_unused_claim() {
     use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
     let status = json!({"allocation": {
@@ -382,6 +391,7 @@ async fn post_filter_deallocates_an_unavailable_unused_claim() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn post_filter_leaves_a_claim_reserved_for_another_pod() {
     use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
     let status = json!({"allocation": {

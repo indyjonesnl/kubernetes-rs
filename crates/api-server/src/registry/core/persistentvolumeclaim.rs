@@ -31,7 +31,7 @@ pub const BETA_STORAGE_CLASS_ANNOTATION: &str = "volume.beta.kubernetes.io/stora
 /// volume mode `Filesystem`. Status is a struct upstream, so it is always
 /// there to default.
 pub fn convert_to_internal(pvc: &mut PersistentVolumeClaim) {
-    crate::handlers::defaults::apply_pvc_defaults(pvc);
+    kubernetes_rs_apiserver_defaults::defaults::apply_pvc_defaults(pvc);
 }
 
 /// `DropDisabledFields` (util.go:37-58). VolumeAttributesClass and

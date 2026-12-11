@@ -2616,6 +2616,7 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
@@ -2662,6 +2663,19 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-defaults"
+version = "0.1.0"
+dependencies = [
+ "cel",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "serde",
+ "serde_ignored",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

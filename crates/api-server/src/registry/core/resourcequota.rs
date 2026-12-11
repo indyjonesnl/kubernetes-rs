@@ -25,7 +25,7 @@ const KNOWN_RESOURCE_NAMES: &[&str] = &["cpu", "memory", "storage", "ephemeral-s
 /// `SetObjectDefaults_ResourceQuota` (zz_generated.defaults.go:1258-1262): the
 /// ResourceList rounding of `spec.hard`, `status.hard` and `status.used`.
 pub fn convert_to_internal(rq: &mut ResourceQuota) {
-    let d = crate::handlers::defaults::default_resource_list;
+    let d = kubernetes_rs_apiserver_defaults::defaults::default_resource_list;
     d(&mut rq.spec.hard);
     if let Some(status) = rq.status.as_mut() {
         d(&mut status.hard);

@@ -26,8 +26,8 @@ pub fn convert_to_internal(node: &mut Node) {
         status.allocatable = status.capacity.clone();
     }
     // SetObjectDefaults_Node (zz_generated.defaults.go:121-125).
-    crate::handlers::defaults::default_resource_list(&mut status.capacity);
-    crate::handlers::defaults::default_resource_list(&mut status.allocatable);
+    kubernetes_rs_apiserver_defaults::defaults::default_resource_list(&mut status.capacity);
+    kubernetes_rs_apiserver_defaults::defaults::default_resource_list(&mut status.allocatable);
 }
 
 /// `dropDisabledFields` (strategy.go:94-118). `spec.configSource` is cleared on

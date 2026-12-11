@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/api-server",
+    "crates/apiserver-defaults",
     "crates/middleware",
     "crates/discovery",
     "crates/scheduler",

@@ -18,7 +18,7 @@ use crate::registry::rest::{
 /// The v1 defaulting a decoded LimitRange goes through:
 /// `SetDefaults_LimitRangeItem` (pkg/apis/core/v1/defaults.go:360-390).
 pub fn convert_to_internal(lr: &mut LimitRange) {
-    crate::handlers::defaults::apply_limit_range_defaults(lr);
+    kubernetes_rs_apiserver_defaults::defaults::apply_limit_range_defaults(lr);
 }
 
 /// `limitrangeStrategy` (strategy.go:31-38).

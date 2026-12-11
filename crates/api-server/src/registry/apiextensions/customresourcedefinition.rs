@@ -189,7 +189,9 @@ pub fn schema_rule_errors_in(
     // `findPreexistingExpressions(&oldObj.Spec)` (validation.go:241); empty
     // on create (validation.go:153).
     let preexisting = old
-        .map(|o| crate::handlers::cel_validation::find_preexisting_expressions(&o.spec))
+        .map(|o| {
+            kubernetes_rs_apiserver_defaults::cel_validation::find_preexisting_expressions(&o.spec)
+        })
         .unwrap_or_default();
     // `findVersionsWithUnchangedSchemas(obj, oldObj)` (validation.go:242);
     // empty on create.
@@ -205,18 +207,20 @@ pub fn schema_rule_errors_in(
         else {
             continue;
         };
-        errs.extend(crate::handlers::cel_validation::validate_crd_schema_rules(
-            schema,
-            &Path::new("spec")
-                .child("versions")
-                .index(i)
-                .child("schema")
-                .child("openAPIV3Schema"),
-            env_set,
-            &preexisting,
-            // `suppressExpressionCostForUnchangedSchema` (validation.go:219-226).
-            unchanged.contains(&version.name),
-        ));
+        errs.extend(
+            kubernetes_rs_apiserver_defaults::cel_validation::validate_crd_schema_rules(
+                schema,
+                &Path::new("spec")
+                    .child("versions")
+                    .index(i)
+                    .child("schema")
+                    .child("openAPIV3Schema"),
+                env_set,
+                &preexisting,
+                // `suppressExpressionCostForUnchangedSchema` (validation.go:219-226).
+                unchanged.contains(&version.name),
+            ),
+        );
     }
     errs
 }

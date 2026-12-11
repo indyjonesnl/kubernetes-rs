@@ -30,7 +30,7 @@ use crate::ssa::ResetFields;
 /// `SetDefaults_StatefulSet` (pkg/apis/apps/v1/defaults.go) and the pod
 /// template's defaults.
 pub fn convert_to_internal(ss: &mut StatefulSet) {
-    crate::handlers::defaults::apply_statefulset_defaults(ss);
+    kubernetes_rs_apiserver_defaults::defaults::apply_statefulset_defaults(ss);
 }
 
 /// `maxUnavailableInUse` (strategy.go:84-93).

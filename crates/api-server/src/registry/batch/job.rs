@@ -44,7 +44,7 @@ pub const PARALLELISM_SOFT_LIMIT_FOR_UNLIMITED_COMPLETIONS: i32 = 10_000;
 /// The v1 defaulting a decoded Job goes through: `SetDefaults_Job`
 /// (pkg/apis/batch/v1/defaults.go) and the pod template's defaults.
 pub fn convert_to_internal(job: &mut Job) {
-    crate::handlers::defaults::apply_job_defaults(job);
+    kubernetes_rs_apiserver_defaults::defaults::apply_job_defaults(job);
 }
 
 /// `generateSelectorIfNeeded` (strategy.go:221-225). `manualSelector` is

@@ -8,13 +8,27 @@
 //! (`listPodStatsPartiallyFromCRI`, :193-198). Any other error is a legitimate
 //! failure and is returned as is.
 //!
-//! Only the source decision and the CRI calls are ported here; building
-//! `statsapi.PodStats` from the result is a later slice.
+//! [`list_pod_stats`] also ports `listPodStatsStrictlyFromCRI` (:257-288) and
+//! its helpers for the CRI-derived parts of `statsapi.PodStats`: `buildPodStats`
+//! (:587), `makeContainerStats` (:736, the CPU/memory/swap part),
+//! `addCRIPodNetworkStats`, `addCRIPodMemoryStats`, `addCRIPodCPUStats` and
+//! `addCRIPodProcessStats` (`cri_stats_provider_linux.go:60-130`), and
+//! `getPodAndContainerMaps` with `removeTerminatedPods` /
+//! `removeTerminatedContainers` (:476, :1052, :1089).
+//!
+//! Not ported yet (later slices): rootfs/log/ephemeral-storage stats
+//! (`makePodStorageStats` beyond the volume list the caller attaches), PSI
+//! and IO stats (`KubeletPSI`), the `cpuUsageCache` fallback for
+//! `UsageNanoCores`, and the partially-CRI path's cAdvisor merge.
 //!
 //! Deliberate deviation: the fallback is logged at `debug` (upstream
 //! `logger.V(5)`), and there is no cAdvisor to merge with in the fallback path.
 
+use std::collections::HashMap;
+
+use chrono::{DateTime, TimeZone, Utc};
 use kubernetes_rs_cri::{v1, CriClient, CriError};
+use serde::Serialize;
 use tonic::Code;
 use tracing::debug;
 
@@ -54,4 +68,373 @@ pub async fn list_cri_stats(cri: &mut CriClient, from_cri: bool) -> Result<CriSt
         .list_container_stats(Some(v1::ContainerStatsFilter::default()))
         .await?;
     Ok(CriStats::Container(stats))
+}
+
+/// `statsapi.PodReference` (`stats/v1alpha1/types.go`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
+pub struct PodReference {
+    pub name: String,
+    pub namespace: String,
+    pub uid: String,
+}
+
+/// `statsapi.CPUStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_nano_cores: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_core_nano_seconds: Option<u64>,
+}
+
+/// `statsapi.MemoryStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_set_bytes: Option<u64>,
+    #[serde(rename = "rssBytes", skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_faults: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub major_page_faults: Option<u64>,
+}
+
+/// `statsapi.SwapStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_usage_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap_available_bytes: Option<u64>,
+}
+
+/// `statsapi.InterfaceStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceStats {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rx_errors: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tx_errors: Option<u64>,
+}
+
+/// `statsapi.NetworkStats` (the embedded `InterfaceStats` is flattened).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    pub interface: InterfaceStats,
+    pub interfaces: Vec<InterfaceStats>,
+}
+
+/// `statsapi.ProcessStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessStats {
+    #[serde(rename = "process_count", skip_serializing_if = "Option::is_none")]
+    pub process_count: Option<u64>,
+}
+
+/// `statsapi.ContainerStats`, limited to the CRI-derived fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerStats {
+    pub name: String,
+    pub start_time: Option<DateTime<Utc>>,
+    pub cpu: CpuStats,
+    pub memory: MemoryStats,
+    pub swap: SwapStats,
+}
+
+/// `statsapi.PodStats`, limited to the CRI-derived fields. `volume` is
+/// attached by the caller from the fs resource analyzer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodStats {
+    pub pod_ref: PodReference,
+    pub start_time: Option<DateTime<Utc>>,
+    pub containers: Vec<ContainerStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<CpuStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkStats>,
+    #[serde(rename = "process_stats", skip_serializing_if = "Option::is_none")]
+    pub process_stats: Option<ProcessStats>,
+}
+
+/// `time.Unix(0, nanos)`.
+fn unix_nanos(nanos: i64) -> Option<DateTime<Utc>> {
+    Some(Utc.timestamp_nanos(nanos))
+}
+
+/// `valueOfUInt64Value`.
+fn value_of(v: &Option<v1::UInt64Value>) -> Option<u64> {
+    v.as_ref().map(|v| v.value)
+}
+
+/// `buildPodStats` (`cri_stats_provider.go:587`): the summary start time is
+/// the sandbox creation time.
+pub fn build_pod_stats(sandbox: &v1::PodSandbox) -> PodStats {
+    let meta = sandbox.metadata.clone().unwrap_or_default();
+    PodStats {
+        pod_ref: PodReference {
+            name: meta.name,
+            uid: meta.uid,
+            namespace: meta.namespace,
+        },
+        start_time: unix_nanos(sandbox.created_at),
+        ..Default::default()
+    }
+}
+
+/// `makeContainerStats` (`:736-854`) without the rootfs and log stats
+/// (cAdvisor / host filesystem backed). `UsageNanoCores` is the CRI-reported
+/// value; upstream's `cpuUsageCache` fallback is a later slice.
+pub fn make_container_stats(
+    stats: &v1::ContainerStats,
+    container: &v1::Container,
+) -> ContainerStats {
+    let now = Utc::now();
+    let mut result = ContainerStats {
+        name: stats
+            .attributes
+            .as_ref()
+            .and_then(|a| a.metadata.as_ref())
+            .map(|m| m.name.clone())
+            .unwrap_or_default(),
+        start_time: unix_nanos(container.created_at),
+        ..Default::default()
+    };
+    match &stats.cpu {
+        Some(cpu) => {
+            result.cpu.time = unix_nanos(cpu.timestamp);
+            result.cpu.usage_core_nano_seconds = value_of(&cpu.usage_core_nano_seconds);
+            result.cpu.usage_nano_cores = value_of(&cpu.usage_nano_cores);
+        }
+        None => {
+            result.cpu.time = Some(now);
+            result.cpu.usage_core_nano_seconds = Some(0);
+            result.cpu.usage_nano_cores = Some(0);
+        }
+    }
+    match &stats.memory {
+        Some(mem) => {
+            result.memory.time = unix_nanos(mem.timestamp);
+            result.memory.working_set_bytes = value_of(&mem.working_set_bytes);
+            result.memory.usage_bytes = value_of(&mem.usage_bytes);
+            result.memory.rss_bytes = value_of(&mem.rss_bytes);
+        }
+        None => {
+            result.memory.time = Some(now);
+            result.memory.working_set_bytes = Some(0);
+            result.memory.usage_bytes = Some(0);
+            result.memory.rss_bytes = Some(0);
+        }
+    }
+    match &stats.swap {
+        Some(swap) => {
+            result.swap.time = unix_nanos(swap.timestamp);
+            result.swap.swap_usage_bytes = value_of(&swap.swap_usage_bytes);
+            result.swap.swap_available_bytes = value_of(&swap.swap_available_bytes);
+        }
+        None => {
+            result.swap.time = Some(now);
+            result.swap.swap_usage_bytes = Some(0);
+            result.swap.swap_available_bytes = Some(0);
+        }
+    }
+    result
+}
+
+fn interface_to_summary(iface: &v1::NetworkInterfaceUsage) -> InterfaceStats {
+    InterfaceStats {
+        name: iface.name.clone(),
+        rx_bytes: value_of(&iface.rx_bytes),
+        rx_errors: value_of(&iface.rx_errors),
+        tx_bytes: value_of(&iface.tx_bytes),
+        tx_errors: value_of(&iface.tx_errors),
+    }
+}
+
+/// `addCRIPodNetworkStats` + `addCRIPodMemoryStats` + `addCRIPodCPUStats` +
+/// `addCRIPodProcessStats` (`cri_stats_provider_linux.go:60-130`); each is a
+/// no-op when the corresponding CRI field is absent.
+pub fn add_cri_pod_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats) {
+    let Some(linux) = sandbox_stats.linux.as_ref() else {
+        return;
+    };
+    if let Some(net) = &linux.network {
+        ps.network = Some(NetworkStats {
+            time: unix_nanos(net.timestamp),
+            interface: net
+                .default_interface
+                .as_ref()
+                .map(interface_to_summary)
+                .unwrap_or_default(),
+            interfaces: net.interfaces.iter().map(interface_to_summary).collect(),
+        });
+    }
+    if let Some(mem) = &linux.memory {
+        ps.memory = Some(MemoryStats {
+            time: unix_nanos(mem.timestamp),
+            available_bytes: value_of(&mem.available_bytes),
+            usage_bytes: value_of(&mem.usage_bytes),
+            working_set_bytes: value_of(&mem.working_set_bytes),
+            rss_bytes: value_of(&mem.rss_bytes),
+            page_faults: value_of(&mem.page_faults),
+            major_page_faults: value_of(&mem.major_page_faults),
+        });
+    }
+    if let Some(cpu) = &linux.cpu {
+        ps.cpu = Some(CpuStats {
+            time: unix_nanos(cpu.timestamp),
+            usage_nano_cores: value_of(&cpu.usage_nano_cores),
+            usage_core_nano_seconds: value_of(&cpu.usage_core_nano_seconds),
+        });
+    }
+    if let Some(process) = &linux.process {
+        ps.process_stats = Some(ProcessStats {
+            process_count: value_of(&process.process_count),
+        });
+    }
+}
+
+/// `removeTerminatedPods` (`:1052-1087`): per (name, namespace) keep the
+/// READY sandboxes, or the newest one if none is ready.
+fn remove_terminated_pods(mut pods: Vec<v1::PodSandbox>) -> Vec<v1::PodSandbox> {
+    pods.sort_by_key(|p| p.created_at);
+    let mut groups: HashMap<(String, String), Vec<v1::PodSandbox>> = HashMap::new();
+    for pod in pods {
+        let meta = pod.metadata.clone().unwrap_or_default();
+        groups
+            .entry((meta.name, meta.namespace))
+            .or_default()
+            .push(pod);
+    }
+    let mut result = Vec::new();
+    for mut refs in groups.into_values() {
+        if refs.len() == 1 {
+            result.extend(refs);
+            continue;
+        }
+        let ready: Vec<_> = refs
+            .iter()
+            .filter(|p| p.state == v1::PodSandboxState::SandboxReady as i32)
+            .cloned()
+            .collect();
+        if ready.is_empty() {
+            result.extend(refs.pop());
+        } else {
+            result.extend(ready);
+        }
+    }
+    result
+}
+
+/// `removeTerminatedContainers` (`:1089-1112`): only running containers are
+/// used for usage calculations.
+fn remove_terminated_containers(containers: Vec<v1::Container>) -> Vec<v1::Container> {
+    containers
+        .into_iter()
+        .filter(|c| c.state == v1::ContainerState::ContainerRunning as i32)
+        .collect()
+}
+
+/// `getPodAndContainerMaps` (`:476-501`): (containerMap, podSandboxMap).
+async fn get_pod_and_container_maps(
+    cri: &mut CriClient,
+) -> Result<
+    (
+        HashMap<String, v1::Container>,
+        HashMap<String, v1::PodSandbox>,
+    ),
+    CriError,
+> {
+    let containers = cri
+        .list_containers(Some(v1::ContainerFilter::default()))
+        .await?;
+    let sandboxes = cri
+        .list_pod_sandbox(Some(v1::PodSandboxFilter::default()))
+        .await?;
+    let sandboxes = remove_terminated_pods(sandboxes);
+    let containers = remove_terminated_containers(containers);
+    Ok((
+        containers.into_iter().map(|c| (c.id.clone(), c)).collect(),
+        sandboxes.into_iter().map(|s| (s.id.clone(), s)).collect(),
+    ))
+}
+
+/// `listPodStatsStrictlyFromCRI` (`:257-288`): one `PodStats` per sandbox
+/// that CRI returned stats for and that is in the sandbox map.
+pub fn pod_stats_strictly_from_cri(
+    sandbox_stats: &[v1::PodSandboxStats],
+    containers: &HashMap<String, v1::Container>,
+    sandboxes: &HashMap<String, v1::PodSandbox>,
+) -> Vec<PodStats> {
+    let mut out = Vec::with_capacity(sandboxes.len());
+    for stat in sandbox_stats {
+        let Some(attrs) = stat.attributes.as_ref() else {
+            debug!("Unable to find CRI stats for sandbox");
+            continue;
+        };
+        let Some(sandbox) = sandboxes.get(&attrs.id) else {
+            continue;
+        };
+        let mut ps = build_pod_stats(sandbox);
+        // `addCRIPodContainerStats` (`cri_stats_provider_linux.go:36-58`).
+        for cstat in stat.linux.iter().flat_map(|l| l.containers.iter()) {
+            let Some(container) = cstat
+                .attributes
+                .as_ref()
+                .and_then(|a| containers.get(&a.id))
+            else {
+                continue;
+            };
+            ps.containers.push(make_container_stats(cstat, container));
+        }
+        add_cri_pod_stats(&mut ps, stat);
+        out.push(ps);
+    }
+    out
+}
+
+/// `criStatsProvider.listPodStats` for the strictly-from-CRI path. Returns
+/// `Ok(None)` when the stats are not available strictly from CRI (gate off,
+/// or the runtime answered `Unimplemented` and upstream would fall back to
+/// the cAdvisor-merging partial path, which this kubelet does not have).
+pub async fn list_pod_stats(
+    cri: &mut CriClient,
+    from_cri: bool,
+) -> Result<Option<Vec<PodStats>>, CriError> {
+    if !from_cri {
+        return Ok(None);
+    }
+    let (containers, sandboxes) = get_pod_and_container_maps(cri).await?;
+    match list_cri_stats(cri, true).await? {
+        CriStats::PodSandbox(stats) => Ok(Some(pod_stats_strictly_from_cri(
+            &stats,
+            &containers,
+            &sandboxes,
+        ))),
+        CriStats::Container(_) => Ok(None),
+    }
 }

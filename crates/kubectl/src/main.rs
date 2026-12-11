@@ -2439,7 +2439,7 @@ mod proxy_flag_tests {
             assert_eq!(accept_paths, "^.*");
             assert_eq!(
                 reject_paths,
-                "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach"
+                "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
             );
             assert_eq!(accept_hosts, "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$");
             assert_eq!(reject_methods, "^$");

@@ -379,7 +379,7 @@ mod proxy_flag_filters {
     fn default_filter_rejects_exec_and_attach_only() {
         assert_eq!(
             DEFAULT_PATH_REJECT_RE,
-            "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach"
+            "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
         );
         let f = FilterServer::with_defaults();
         assert!(!f.accept("GET", "/api/v1/namespaces/d/pods/p/exec", "localhost"));

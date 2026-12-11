@@ -6,7 +6,7 @@
 # entrypoint.sh), so a job's `docker compose up` stacks, networks and images
 # die with the container and concurrent jobs cannot collide on the host daemon.
 #
-# Pre-bakes: Rust stable (+clippy, rustfmt), cargo-nextest, sccache, protoc,
+# Pre-bakes: Rust pinned to 1.100.1 (+clippy, rustfmt; matches rust-toolchain.toml), cargo-nextest, sccache, protoc,
 # mold + clang, docker engine + compose plugin, jq, kubectl-free (workflows
 # fetch what else they need).
 #
@@ -38,9 +38,14 @@ ENV RUSTUP_HOME=/home/runner/.rustup \
     CARGO_HOME=/home/runner/.cargo \
     PATH=/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --default-toolchain stable --profile minimal \
-        --component clippy --component rustfmt \
+# Skip the download when 1.100.1 is already in the image (e.g. a rebuild
+# layered on a baked 1.100.1 base); a fresh base image still installs it.
+RUN if ! rustup toolchain list | grep -qE '^1\.100\.1(-|$)'; then \
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --default-toolchain 1.100.1 --profile minimal \
+          --component clippy --component rustfmt ; \
+    fi \
+ && rustup default 1.100.1 \
  && cargo --version && rustfmt --version && cargo clippy --version
 
 # cargo-nextest, prebuilt from the official release feed

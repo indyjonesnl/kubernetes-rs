@@ -51,6 +51,19 @@ env:
   # `line-tables-only`, or reproduce locally where the profile still applies.
   CARGO_PROFILE_DEV_DEBUG: "0"
 
+  # mold linker for the link-heavy test-binary phase. The checked-in
+  # .cargo/config.toml keeps mold commented out deliberately — *release*
+  # builds keep system `ld` so a mold-specific link issue never ships.
+  # This workflow never builds release, so the link-heavy nextest phase
+  # (77 test binaries, ~27 GiB of target/ artifacts) can use mold's 3-5x
+  # link speedup. mold + clang are preinstalled on the CI runners (the
+  # same rationale as the commented-out local block).
+  #
+  # Set at workflow level, like CARGO_PROFILE_DEV_DEBUG: clippy and
+  # nextest must agree on rustflags, or cargo re-fingerprints and rebuilds
+  # the whole graph for the second job.
+  RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+
 
 # Three jobs. `clippy` and `nextest` are independent and run in PARALLEL, so
 # the wall clock of a PR is max(clippy, nextest) instead of their sum (they

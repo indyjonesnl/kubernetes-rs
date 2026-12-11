@@ -92,7 +92,7 @@ rand = "0.9"
 # Node log query (`/logs/?query=`): query parsing, gzip, streamed body.
 url = "2.5"
 flate2 = "1"
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["net"] }
 
 [build-dependencies]
 tonic-build = "0.12"

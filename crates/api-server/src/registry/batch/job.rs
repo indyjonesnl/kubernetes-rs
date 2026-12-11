@@ -29,7 +29,7 @@ use crate::registry::rest::{
     RequestContext, RestCreateStrategy, RestDeleteStrategy, RestStorage, RestUpdateStrategy,
     UpdatedObjectInfo, ValidateObject, ValidateObjectUpdate,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 // `pkg/apis/batch/types.go` label keys.
 const LEGACY_JOB_NAME_LABEL: &str = "job-name";
@@ -297,7 +297,7 @@ impl RestStorage<Job> for JobRest {
 
     /// The REST embeds `*genericregistry.Store`, so `GetResetFields` is promoted
     /// from it (store.go:1698-1703).
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
         RestStorage::get_reset_fields(&self.store)
     }
 

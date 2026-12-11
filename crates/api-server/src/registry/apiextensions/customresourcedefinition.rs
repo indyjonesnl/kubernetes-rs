@@ -52,7 +52,7 @@ use crate::registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestStorage, RestUpdateStrategy, UpdatedObjectInfo, ValidateObject, ValidateObjectUpdate,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// `SetDefaults_CustomResourceDefinition` (apiextensions/v1/defaults.go:30-40),
 /// run by the codec on every decode.
@@ -1264,7 +1264,7 @@ impl RestStorage<CustomResourceDefinition> for CrdRest {
 
     /// The REST embeds `*genericregistry.Store`, so `GetResetFields` is promoted
     /// from it (store.go:1698-1703).
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
         RestStorage::get_reset_fields(&self.store)
     }
 
@@ -1449,7 +1449,7 @@ impl RestStorage<CustomResourceDefinition> for CrdStatusRest {
 
     /// The REST embeds `*genericregistry.Store`, so `GetResetFields` is promoted
     /// from it (store.go:1698-1703).
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
         RestStorage::get_reset_fields(&self.store)
     }
 

@@ -23,7 +23,7 @@ use crate::registry::rest::{
     reset_object_meta_for_status, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 pub const API_VERSION: &str = "internal.apiserver.k8s.io/v1alpha1";
 

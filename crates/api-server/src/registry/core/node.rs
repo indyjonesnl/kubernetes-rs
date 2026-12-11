@@ -15,7 +15,7 @@ use crate::registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// `SetDefaults_NodeStatus` (pkg/apis/core/v1/defaults.go:346-354): with no
 /// allocatable, allocatable is capacity. `NodeStatus` is a struct upstream,

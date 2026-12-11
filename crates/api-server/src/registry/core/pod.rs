@@ -33,7 +33,7 @@ use crate::registry::rest::{
     RequestContext, RestCreateStrategy, RestDeleteStrategy, RestGracefulDeleteStrategy,
     RestUpdateStrategy, TransformFunc, UpdatedObjectInfo,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// What decoding a Pod does beyond the field mapping: `SetDefaults_PodSpec`,
 /// `SetDefaults_Container` and `SetDefaults_Probe` (pkg/apis/core/v1/
@@ -42,8 +42,8 @@ use crate::ssa::ResetFields;
 /// `ValidatePod` sees the object.
 pub fn convert_to_internal(pod: &mut Pod) {
     if let Some(spec) = pod.spec.as_mut() {
-        crate::handlers::defaults::apply_pod_spec_defaults(spec);
-        crate::handlers::defaults::apply_pod_defaults(spec);
+        kubernetes_rs_apiserver_defaults::defaults::apply_pod_spec_defaults(spec);
+        kubernetes_rs_apiserver_defaults::defaults::apply_pod_defaults(spec);
     }
 }
 

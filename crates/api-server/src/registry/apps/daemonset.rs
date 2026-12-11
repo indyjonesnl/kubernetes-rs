@@ -22,7 +22,7 @@ use crate::registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded DaemonSet goes through:
 /// `SetDefaults_DaemonSet` (pkg/apis/apps/v1/defaults.go) and the pod

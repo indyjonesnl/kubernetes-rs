@@ -26,6 +26,7 @@ mod pager_test;
 mod reflector_live_test;
 mod reflector_test;
 mod register_node_insecure_https_test;
+mod resync_test;
 mod retry_watcher_test;
 mod synctrack_test;
 mod tls_server_name_test;

@@ -14,6 +14,7 @@ pub mod metadata;
 pub mod pager;
 pub mod ratelimit;
 pub mod reflector;
+pub mod resync;
 pub mod retry_watcher;
 pub mod synctrack;
 pub mod token_source;

@@ -7,6 +7,9 @@
 use kubernetes_rs_kubelet::credentialprovider_plugin::*;
 use std::collections::BTreeMap;
 
+/// One table-driven case: (name, annotations, expected key suffix, expected bytes).
+type CacheKeyCase<'a> = (&'a str, BTreeMap<String, String>, &'a str, Vec<u8>);
+
 fn ann(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -69,7 +72,7 @@ fn service_account_cache_key() {
         ("domain.io/annotation-2", "value2"),
         ("domain.io/annotation-1", "value1"),
     ]);
-    let cases: Vec<(&str, BTreeMap<String, String>, &str, Vec<u8>)> = vec![
+    let cases: Vec<CacheKeyCase> = vec![
         (
             "no annotations",
             ann(&[]),

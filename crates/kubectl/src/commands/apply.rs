@@ -317,6 +317,44 @@ pub fn strip_last_applied(value: &Value) -> Value {
     clean
 }
 
+/// Outcome of `RunSetLastApplied` planning.
+#[derive(Debug, PartialEq)]
+pub enum SetLastAppliedPlan {
+    NoChange,
+    /// JSON merge patch setting the annotation.
+    Patch(Value),
+}
+
+/// `SetLastAppliedOptions.Validate` per object (apply_set_last_applied.go:148-164):
+/// no annotation on the live object needs `--create-annotation`; an annotation
+/// equal to the file's configuration needs no change; otherwise the annotation
+/// is patched to the file's configuration (`editor.GetApplyPatch`).
+pub fn plan_set_last_applied(
+    live: &Value,
+    file_obj: &Value,
+    create_annotation: bool,
+    name: &str,
+) -> Result<SetLastAppliedPlan> {
+    let original = live
+        .pointer("/metadata/annotations")
+        .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
+        .and_then(|v| v.as_str());
+    if original.is_none() && !create_annotation {
+        anyhow::bail!(
+            "no last-applied-configuration annotation found on resource: {name}, to create the annotation, run the command with --create-annotation"
+        );
+    }
+    let modified = strip_last_applied(file_obj);
+    if let Some(orig) = original {
+        if serde_json::from_str::<Value>(orig).ok().as_ref() == Some(&modified) {
+            return Ok(SetLastAppliedPlan::NoChange);
+        }
+    }
+    Ok(SetLastAppliedPlan::Patch(json!({
+        "metadata": {"annotations": {LAST_APPLIED_ANNOTATION: serde_json::to_string(&modified)?}}
+    })))
+}
+
 // ---------------------------------------------------------------------------
 // Core apply logic
 // ---------------------------------------------------------------------------
@@ -500,59 +538,72 @@ pub async fn execute_subcommand(
         ApplyCommands::SetLastApplied {
             filename,
             create_annotation,
+            dry_run,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-
-            // Read the file
-            let contents = fs::read_to_string(&filename).context("Failed to read file")?;
-
-            // Parse to get kind/name
-            let value: serde_yaml::Value = serde_yaml::from_str(&contents)?;
-            let kind = value
-                .get("kind")
-                .and_then(|k| k.as_str())
-                .context("Missing 'kind' field")?;
-            let name = value
-                .get("metadata")
-                .and_then(|m| m.get("name"))
-                .and_then(|n| n.as_str())
-                .context("Missing 'metadata.name' field")?;
-
-            let resource_type = kind.to_lowercase();
-            let path = resolve_api_path(&resource_type, name, ns)?;
-
-            // Convert the YAML to JSON for the annotation value
-            let json_value: Value = serde_yaml::from_str(&contents)?;
-            let annotation_value = serde_json::to_string(&json_value)?;
-
-            // Check if resource exists
-            let exists: Result<Value, _> = client.get(&path).await;
-            match exists {
-                Ok(_) => {
-                    // Patch the annotation
-                    let patch = json!({
-                        "metadata": {
-                            "annotations": {
-                                LAST_APPLIED_ANNOTATION: annotation_value,
-                            }
+            let dry_run = crate::commands::create_common::get_dry_run_strategy(
+                dry_run.as_deref().unwrap_or("none"),
+            )?;
+            let mapper = RestMapper::from_server(client).await?;
+            for value in crate::manifest::read_documents(&filename)? {
+                let file_obj: Value = serde_json::to_value(&value)?;
+                let kind = file_obj
+                    .get("kind")
+                    .and_then(|k| k.as_str())
+                    .context("Missing 'kind' field")?;
+                let name = file_obj
+                    .pointer("/metadata/name")
+                    .and_then(|n| n.as_str())
+                    .context("Missing 'metadata.name' field")?;
+                let mapping = mapper.resolve(kind).ok_or_else(|| {
+                    anyhow::anyhow!("no matches for kind {kind:?} in the server's API")
+                })?;
+                let obj_ns = file_obj
+                    .pointer("/metadata/namespace")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or(ns);
+                let path = crate::ops::build_path(mapping, Some(obj_ns), Some(name));
+                // "Verify the object exists in the cluster before trying to
+                // patch it" (apply_set_last_applied.go:140-146).
+                let live: Value = client
+                    .get(&path)
+                    .await
+                    .map_err(crate::ops::map_get_error)
+                    .with_context(|| {
+                        format!("retrieving current configuration of {kind}/{name} from server")
+                    })?;
+                match plan_set_last_applied(&live, &file_obj, create_annotation, name)? {
+                    SetLastAppliedPlan::NoChange => {
+                        println!("set-last-applied {name}: no changes required.");
+                    }
+                    SetLastAppliedPlan::Patch(patch) => {
+                        if dry_run != crate::commands::create_common::DryRunStrategy::Client {
+                            let q = if dry_run
+                                == crate::commands::create_common::DryRunStrategy::Server
+                            {
+                                "?dryRun=All"
+                            } else {
+                                ""
+                            };
+                            client
+                                .patch::<Value, Value>(
+                                    &format!("{path}{q}"),
+                                    &patch,
+                                    "application/merge-patch+json",
+                                )
+                                .await
+                                .context("Failed to set last-applied-configuration")?;
                         }
-                    });
-                    let _: Value = client
-                        .patch(&path, &patch, "application/strategic-merge-patch+json")
-                        .await
-                        .context("Failed to set last-applied-configuration")?;
-                    println!("{}/{} last-applied-configuration set", resource_type, name);
-                }
-                Err(_) if create_annotation => {
-                    anyhow::bail!(
-                        "resource {}/{} not found; --create-annotation requires the resource to exist",
-                        resource_type,
-                        name
-                    );
-                }
-                Err(e) => {
-                    return Err(anyhow::anyhow!("{}", e)).context("Failed to get resource");
+                        let suffix = match dry_run {
+                            crate::commands::create_common::DryRunStrategy::Client => " (dry run)",
+                            crate::commands::create_common::DryRunStrategy::Server => {
+                                " (server dry run)"
+                            }
+                            crate::commands::create_common::DryRunStrategy::None => "",
+                        };
+                        println!("{}/{} configured{suffix}", kind.to_lowercase(), name);
+                    }
                 }
             }
         }

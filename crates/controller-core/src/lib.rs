@@ -10,6 +10,7 @@
 pub mod apiservice;
 pub mod clusterrole_aggregation;
 pub mod controller_selection;
+pub mod known_controllers;
 pub mod parallelizer;
 pub mod worker_pool;
 

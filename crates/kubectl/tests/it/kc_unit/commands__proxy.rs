@@ -373,10 +373,10 @@ mod proxy_flag_filters {
         assert!(!f.accept("GET", "/api/v1/namespaces/a", "localhost"));
     }
 
-    /// 1.35 `DefaultPathRejectRE` (proxy_server.go:43) lists exactly exec and
-    /// attach (the `nodes/*/proxy/run` entry is master-only).
+    /// 1.35 `DefaultPathRejectRE` (proxy_server.go:43) lists exactly three
+    /// paths: pods exec, pods attach and nodes proxy/run.
     #[test]
-    fn default_filter_rejects_exec_and_attach_only() {
+    fn default_filter_rejects_upstream_default_paths() {
         assert_eq!(
             DEFAULT_PATH_REJECT_RE,
             "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
@@ -384,6 +384,7 @@ mod proxy_flag_filters {
         let f = FilterServer::with_defaults();
         assert!(!f.accept("GET", "/api/v1/namespaces/d/pods/p/exec", "localhost"));
         assert!(!f.accept("POST", "/api/v1/namespaces/d/pods/p/attach", "localhost"));
+        assert!(!f.accept("GET", "/api/v1/nodes/n/proxy/run", "localhost"));
         assert!(f.accept("GET", "/api/v1/namespaces/d/pods/p/log", "localhost"));
     }
 

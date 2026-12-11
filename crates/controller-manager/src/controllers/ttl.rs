@@ -208,7 +208,7 @@ impl<S: Storage + 'static> TtlController<S> {
             }
             // Processing all updates of nodes guarantees that we will update
             // the ttl annotation when cluster size changes.
-            StoreEvent::Modified(node) => self.enqueue(node).await,
+            StoreEvent::Modified { new: node, .. } => self.enqueue(node).await,
             // The Node is not processed: it no longer exists.
             StoreEvent::Deleted(_) | StoreEvent::DeletedFinalStateUnknown { .. } => {
                 self.count_deleted()

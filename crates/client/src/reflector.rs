@@ -70,7 +70,13 @@ pub trait ListWatch<T>: Send + Sync {
 #[derive(Clone, Debug)]
 pub enum StoreEvent<T> {
     Added(T),
-    Modified(T),
+    /// `OnUpdate(oldObj, newObj)` (controller.go `ResourceEventHandlerFuncs`):
+    /// `old` is the object the store held before this event, `None` when the
+    /// store had no entry for the key.
+    Modified {
+        old: Option<T>,
+        new: T,
+    },
     Deleted(T),
     /// `OnDelete(cache.DeletedFinalStateUnknown{Key, Obj})`
     /// (delta_fifo.go:597): a re-list found the object gone, so the delete
@@ -435,11 +441,12 @@ where
             let mut seen = std::collections::HashSet::new();
             for (key, item) in items {
                 seen.insert(key.clone());
-                let existed = store.insert(key, item.clone()).is_some();
-                events.push(if existed {
-                    StoreEvent::Modified(item)
-                } else {
-                    StoreEvent::Added(item)
+                events.push(match store.insert(key, item.clone()) {
+                    Some(old) => StoreEvent::Modified {
+                        old: Some(old),
+                        new: item,
+                    },
+                    None => StoreEvent::Added(item),
                 });
             }
             let mut gone: Vec<String> = store
@@ -475,16 +482,13 @@ where
         match event {
             WatchEvent::Added(o) | WatchEvent::Modified(o) => {
                 let (key, obj) = self.apply_transform(o)?;
-                let existed = self
-                    .store
-                    .write()
-                    .unwrap()
-                    .insert(key, obj.clone())
-                    .is_some();
-                let _ = self.tx.send(if existed {
-                    StoreEvent::Modified(obj)
-                } else {
-                    StoreEvent::Added(obj)
+                let old = self.store.write().unwrap().insert(key, obj.clone());
+                let _ = self.tx.send(match old {
+                    Some(old) => StoreEvent::Modified {
+                        old: Some(old),
+                        new: obj,
+                    },
+                    None => StoreEvent::Added(obj),
                 });
             }
             WatchEvent::Deleted(o) => {

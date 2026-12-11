@@ -24,7 +24,7 @@ use crate::registry::rest::{
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
 use crate::registry::scale::{Scalable, ScaleRest};
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded StatefulSet goes through:
 /// `SetDefaults_StatefulSet` (pkg/apis/apps/v1/defaults.go) and the pod

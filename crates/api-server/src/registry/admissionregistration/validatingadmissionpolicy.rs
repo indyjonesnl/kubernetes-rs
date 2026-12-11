@@ -418,8 +418,8 @@ impl RestCreateStrategy<ValidatingAdmissionPolicy> for Strategy {
 
 impl RestUpdateStrategy<ValidatingAdmissionPolicy> for Strategy {
     /// `GetResetFields` (pkg/registry/admissionregistration/validatingadmissionpolicy/strategy.go:133): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("admissionregistration.k8s.io/v1alpha1", &[&["status"]])
             .with("admissionregistration.k8s.io/v1beta1", &[&["status"]])
             .with("admissionregistration.k8s.io/v1", &[&["status"]])
@@ -504,8 +504,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<ValidatingAdmissionPolicy> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/admissionregistration/validatingadmissionpolicy/strategy.go:173): spec, metadata.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with(
                 "admissionregistration.k8s.io/v1alpha1",
                 &[&["spec"], &["metadata"]],

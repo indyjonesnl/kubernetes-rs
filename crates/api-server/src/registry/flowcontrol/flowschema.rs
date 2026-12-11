@@ -77,8 +77,8 @@ impl RestCreateStrategy<FlowSchema> for Strategy {
 
 impl RestUpdateStrategy<FlowSchema> for Strategy {
     /// `GetResetFields` (pkg/registry/flowcontrol/flowschema/strategy.go:48): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("flowcontrol.apiserver.k8s.io/v1beta1", &[&["status"]])
             .with("flowcontrol.apiserver.k8s.io/v1beta2", &[&["status"]])
             .with("flowcontrol.apiserver.k8s.io/v1beta3", &[&["status"]])
@@ -124,8 +124,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<FlowSchema> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/flowcontrol/flowschema/strategy.go:128): metadata, spec.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with(
                 "flowcontrol.apiserver.k8s.io/v1beta1",
                 &[&["metadata"], &["spec"]],

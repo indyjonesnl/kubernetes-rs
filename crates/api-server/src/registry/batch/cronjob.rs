@@ -19,7 +19,7 @@ use crate::registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// Where `WarningsForJobSpec` reports for a CronJob (strategy.go:126, :158).
 const JOB_TEMPLATE_SPEC_PATH: &str = "spec.jobTemplate.spec";

@@ -23,7 +23,7 @@ use crate::registry::rest::{
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
 use crate::registry::scale::{Scalable, ScaleRest};
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded Deployment goes through: `SetDefaults_Deployment`
 /// (pkg/apis/apps/v1/defaults.go:38-73) and the pod template's defaults.

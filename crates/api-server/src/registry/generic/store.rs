@@ -1789,7 +1789,7 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::registry::rest::RestS
     /// `ResetFieldsStrategy` and swaps it for the status store
     /// (servicecidr/storage/storage.go:62); here that is the update strategy
     /// `with_update_strategy` swaps.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
         self.update_strategy.get_reset_fields()
     }
 

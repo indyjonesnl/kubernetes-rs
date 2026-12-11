@@ -31,7 +31,7 @@ use crate::registry::rest::{
     reset_object_meta_for_status, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// `autoscaling.DefaultCPUUtilization` (pkg/apis/autoscaling/annotations.go:34).
 const DEFAULT_CPU_UTILIZATION: i32 = 80;

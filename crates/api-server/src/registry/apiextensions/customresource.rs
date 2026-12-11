@@ -71,7 +71,7 @@ use kubernetes_rs_common::validation::structural::Structural;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::handlers::custom_resource::{
+use crate::registry::apiextensions::crd_schema::{
     apply_schema_defaults, has_cel_rules, validate_custom_resource_phase,
     validate_field_selector_paths, CrPhase,
 };
@@ -82,7 +82,7 @@ use crate::registry::rest::{
     RestDeleteStrategy, RestStorage, RestUpdateStrategy, UpdatedObjectInfo, ValidateObject,
     ValidateObjectUpdate,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The first segment of a custom resource's storage key
 /// (`/registry/{this}/{ns}/{name}`): the group with `.` as `_`, then the
@@ -494,7 +494,10 @@ impl Strategy {
 
     /// The served version's structural schema (`structuralSchemas[gv.Version]`).
     fn structural_schema(&self) -> Option<Structural> {
-        crate::handlers::custom_resource::serving_structural_schema(&self.crd, &self.version)
+        crate::registry::apiextensions::crd_schema::serving_structural_schema(
+            &self.crd,
+            &self.version,
+        )
     }
 
     /// `schemaobjectmeta.CoerceWithOptions(nil, u.Object,

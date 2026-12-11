@@ -95,8 +95,9 @@ impl NamespaceScopedStrategy for StatusStrategy {
 impl RestUpdateStrategy<PodCertificateRequest> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/certificates/podcertificaterequest/strategy.go:120-127):
     /// `spec`. Only the status strategy defines it; `Strategy` does not.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("certificates.k8s.io/v1alpha1", &[&["spec"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
+            .with("certificates.k8s.io/v1alpha1", &[&["spec"]])
     }
 
     fn allow_create_on_update(&self) -> bool {

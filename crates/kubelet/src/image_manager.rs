@@ -35,6 +35,8 @@ pub mod image_pull_manager_core;
 pub mod image_pull_metrics;
 #[path = "image_pull_policies.rs"]
 pub mod image_pull_policies;
+#[path = "image_pull_throttle.rs"]
+pub mod image_pull_throttle;
 #[path = "image_puller.rs"]
 pub mod image_puller;
 

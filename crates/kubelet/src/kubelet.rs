@@ -1616,6 +1616,17 @@ impl Kubelet {
         mut self,
         config: &crate::config::KubeletConfiguration,
     ) -> Result<Self> {
+        // `NewImageManager` -> `throttleImagePulling(qps, burst)`
+        // (`images/image_manager.go:88`), fed `RegistryPullQPS`/`RegistryBurst`
+        // (`kubelet.go:783-784`).
+        let throttle = crate::image_manager::image_pull_throttle::PullThrottle::new(
+            config.effective_registry_pull_qps() as f32,
+            config.effective_registry_burst(),
+        )
+        .map(Arc::new);
+        Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time")
+            .image_pull_throttle = throttle;
         let policy = config.effective_image_pull_credentials_verification_policy();
         if policy.is_none() {
             return Ok(self);

@@ -190,8 +190,8 @@ async fn plain_replace_puts_each_object() {
     assert_eq!(
         m.calls(),
         [
-            "PUT /api/v1/namespaces/default/pods/p",
-            "PUT /api/v1/namespaces/default/pods/q"
+            "PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace",
+            "PUT /api/v1/namespaces/default/pods/q?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out, ["pod/p replaced", "pod/q replaced"]);
@@ -241,7 +241,7 @@ async fn server_dry_run_puts_with_dry_run_all() {
     r.unwrap();
     assert_eq!(
         m.calls(),
-        ["PUT /api/v1/namespaces/default/pods/p?dryRun=All"]
+        ["PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace&dryRun=All"]
     );
     assert_eq!(out, ["pod/p replaced (server dry run)"]);
 }
@@ -289,7 +289,10 @@ async fn default_namespace_applies_when_object_has_none() {
     };
     let (r, _) = run(&m, POD_Q, &o).await;
     r.unwrap();
-    assert_eq!(m.calls(), ["PUT /api/v1/namespaces/team/pods/q"]);
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/team/pods/q?fieldManager=kubectl-replace"]
+    );
 }
 
 #[tokio::test]
@@ -311,7 +314,7 @@ async fn force_existing_deletes_waits_then_creates() {
         .all(|c| c == &format!("GET {p}")));
     assert_eq!(
         calls.last().unwrap(),
-        "POST /api/v1/namespaces/default/pods"
+        "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace"
     );
     // Three GETs reach NotFound in the wait phase (2 alive, then gone) and
     // one more in the poll phase.
@@ -334,7 +337,7 @@ async fn force_nonexistent_continues_to_create() {
         [
             "DELETE /api/v1/namespaces/default/pods/p?gracePeriodSeconds=1",
             "GET /api/v1/namespaces/default/pods/p",
-            "POST /api/v1/namespaces/default/pods"
+            "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out, ["No resources found", "pod/p replaced"]);
@@ -421,8 +424,8 @@ async fn force_flattens_kind_list() {
     assert_eq!(
         posts,
         [
-            "POST /api/v1/namespaces/default/pods",
-            "POST /api/v1/namespaces/default/configmaps"
+            "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace",
+            "POST /api/v1/namespaces/default/configmaps?fieldManager=kubectl-replace"
         ]
     );
     assert!(out.contains(&"pod/a replaced".to_string()), "{out:?}");
@@ -439,8 +442,8 @@ async fn plain_replace_flattens_kind_list() {
     assert_eq!(
         m.calls(),
         [
-            "PUT /api/v1/namespaces/default/pods/a",
-            "PUT /api/v1/namespaces/default/pods/b"
+            "PUT /api/v1/namespaces/default/pods/a?fieldManager=kubectl-replace",
+            "PUT /api/v1/namespaces/default/pods/b?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out.len(), 2);

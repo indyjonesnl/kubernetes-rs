@@ -577,6 +577,15 @@ pub trait Handle: Send + Sync {
         Err("no cluster access".to_string())
     }
 
+    /// `ClientSet().ResourceV1().ResourceClaims(ns).Update(claim)` (adds the
+    /// finalizer in `bindClaim`): the updated claim.
+    async fn update_resource_claim(
+        &self,
+        _claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, ClaimWriteError> {
+        Err(ClaimWriteError::Other("no cluster access".to_string()))
+    }
+
     /// `ClientSet().ResourceV1().ResourceClaims(ns).UpdateStatus(claim)`
     /// (dynamicresources.go `bindClaim`, `Unreserve`): the updated claim.
     async fn update_resource_claim_status(

@@ -15,6 +15,8 @@ struct Dra {
     slices: Vec<ResourceSlice>,
     classes: Vec<DeviceClass>,
     pending: std::sync::Mutex<std::collections::HashMap<String, ResourceClaim>>,
+    /// Every claim written through the handle, in order.
+    written: std::sync::Mutex<Vec<ResourceClaim>>,
 }
 
 #[async_trait]
@@ -43,6 +45,20 @@ impl Handle for Dra {
     }
     fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
         self.pending.lock().unwrap().values().cloned().collect()
+    }
+    async fn update_resource_claim(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
+    }
+    async fn update_resource_claim_status(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
     }
     async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
         Ok(self.claims.clone())
@@ -256,5 +272,49 @@ async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
         vec!["resource claim default/c is in the process of being allocated"]
     );
     DynamicResources.unreserve(&state, &p, "n", &h).await;
+    assert!(!h.claim_has_pending_allocation("u-c"));
+}
+
+#[tokio::test]
+async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
+    use kubernetes_rs_scheduler::fwk::{PreBindPlugin, ReservePlugin};
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let mut p = pod(Some("c"));
+    p.metadata.uid = "pod-uid".into();
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success());
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    assert!(DynamicResources
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await
+        .is_success());
+    assert!(DynamicResources
+        .reserve(&state, &p, "n", &h)
+        .await
+        .is_success());
+    assert!(h.claim_has_pending_allocation("u-c"));
+    let s = DynamicResources.pre_bind(&state, &p, "n", &h).await;
+    assert!(s.is_success(), "{s:?}");
+    // Finalizer first (normal update), then allocation + reservedFor (status).
+    let written = h.written.lock().unwrap();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        written[0].metadata.finalizers.as_deref(),
+        Some(&["resource.kubernetes.io/delete-protection".to_string()][..])
+    );
+    let st = written[1].status.as_ref().unwrap();
+    let alloc = st.allocation.as_ref().unwrap();
+    assert_eq!(alloc.devices.results[0].device, "dev0");
+    assert_eq!(st.reserved_for[0].uid, "pod-uid");
+    // No longer in flight.
     assert!(!h.claim_has_pending_allocation("u-c"));
 }

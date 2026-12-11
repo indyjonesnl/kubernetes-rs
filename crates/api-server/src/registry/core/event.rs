@@ -212,7 +212,7 @@ fn strict_decode_events_v1(
 ) -> kubernetes_rs_common::Result<Vec<String>> {
     let v1: EventV1 = serde_json::from_slice(patched)
         .map_err(|e| kubernetes_rs_common::Error::BadRequest(e.to_string()))?;
-    crate::handlers::validation::validate_strict_fields(params, patched, &v1)
+    kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(params, patched, &v1)
 }
 
 /// Server-side apply on `events.k8s.io/v1`: the apply configuration is written

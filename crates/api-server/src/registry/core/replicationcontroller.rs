@@ -33,7 +33,7 @@ pub const NON_CONVERTIBLE_ANNOTATION_PREFIX: &str = "non-convertible.kubernetes.
 /// `SetDefaults_ReplicationController` (pkg/apis/core/v1/defaults.go:50-65)
 /// and the pod template's defaults.
 pub fn convert_to_internal(rc: &mut ReplicationController) {
-    crate::handlers::defaults::apply_replicationcontroller_defaults(rc);
+    kubernetes_rs_apiserver_defaults::defaults::apply_replicationcontroller_defaults(rc);
 }
 
 /// `rcStrategy` (strategy.go:51-58).

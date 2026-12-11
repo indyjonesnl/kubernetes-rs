@@ -28,7 +28,7 @@ use crate::registry::rest::{GroupResource, RequestContext};
 /// The v1 defaulting a decoded Service goes through: `SetDefaults_Service`
 /// (pkg/apis/core/v1/defaults.go:106-162).
 pub fn convert_to_internal(svc: &mut Service) {
-    crate::handlers::defaults::apply_service_defaults(svc);
+    kubernetes_rs_apiserver_defaults::defaults::apply_service_defaults(svc);
 }
 
 pub fn cluster_ip(svc: &Service) -> &str {

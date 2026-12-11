@@ -28,7 +28,7 @@ use crate::ssa::ResetFields;
 /// The v1 defaulting a decoded Deployment goes through: `SetDefaults_Deployment`
 /// (pkg/apis/apps/v1/defaults.go:38-73) and the pod template's defaults.
 pub fn convert_to_internal(deployment: &mut Deployment) {
-    crate::handlers::defaults::apply_deployment_defaults(deployment);
+    kubernetes_rs_apiserver_defaults::defaults::apply_deployment_defaults(deployment);
 }
 
 /// `deploymentStrategy` (strategy.go:38-46).

@@ -2,6 +2,85 @@ use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
+/// TTL of the on-disk discovery cache (`config_flags.go:315`: `6*time.Hour`).
+pub const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// `computeDiscoverCacheDir` (config_flags.go:507-514): the scheme is dropped
+/// and every character outside `[\w/.()]` becomes `_`.
+pub fn compute_discovery_cache_dir(parent: &Path, host: &str) -> PathBuf {
+    let schemeless = host.replacen("https://", "", 1).replacen("http://", "", 1);
+    let safe: String = schemeless
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '_' | '/' | '.' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    parent.join(safe)
+}
+
+/// `getDefaultCacheDir` (config_flags.go:321-327): `$KUBECACHEDIR`, else
+/// `~/.kube/cache`.
+pub fn default_cache_dir() -> Option<PathBuf> {
+    match std::env::var("KUBECACHEDIR") {
+        Ok(d) if !d.is_empty() => Some(PathBuf::from(d)),
+        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".kube").join("cache")),
+    }
+}
+
+static DISCOVERY_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Enable the disk cache for [`RestMapper::from_server`], rooted at
+/// `<cache_dir>/discovery/<host>` like `ToDiscoveryClient` (config_flags.go:302-315).
+///
+/// Deviation: client-go caches by default; callers here cannot yet reset the
+/// cache and retry on a missing resource type (`DeferredDiscoveryRESTMapper`),
+/// so a stale cache would hide a freshly created CRD for 6h. It is therefore
+/// only enabled when the user passes `--cache-dir` or sets `KUBECACHEDIR`.
+pub fn enable_disk_cache(cache_dir: &Path, host: &str) {
+    let _ = DISCOVERY_CACHE_DIR.set(compute_discovery_cache_dir(
+        &cache_dir.join("discovery"),
+        host,
+    ));
+}
+
+/// Read `name` from the cache when younger than `ttl` (`getCachedFile`,
+/// cached_discovery.go:143-161).
+pub fn read_cached(dir: &Path, name: &str, ttl: Duration) -> Option<Value> {
+    let path = dir.join(name);
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    if SystemTime::now() > modified + ttl {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// `writeCachedFile` (cached_discovery.go:164-): 0750 directory, 0660 file.
+/// Failures are ignored; the cache is best effort.
+pub fn write_cached(dir: &Path, name: &str, v: &Value) {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+        .is_err()
+    {
+        return;
+    }
+    let path = dir.join(name);
+    if let Ok(bytes) = serde_json::to_vec(v) {
+        if std::fs::write(&path, bytes).is_ok() {
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660));
+        }
+    }
+}
 
 /// A resolved mapping from a resource (by any of its names) to the
 /// information every kubectl verb needs to build an API path.
@@ -178,14 +257,34 @@ impl RestMapper {
     /// the core group (`/api`) and all named groups (`/apis`) — one HTTP call
     /// each — and merges them.
     pub async fn from_server(client: &ApiClient) -> anyhow::Result<Self> {
-        let core = client
-            .get_raw_with_accept("/api", Self::AGG_ACCEPT)
-            .await
-            .context("unable to fetch core API discovery")?;
-        let apis = client
-            .get_raw_with_accept("/apis", Self::AGG_ACCEPT)
-            .await
-            .context("unable to fetch API group discovery")?;
+        let cache = DISCOVERY_CACHE_DIR.get();
+        let cached = |name: &str| cache.and_then(|d| read_cached(d, name, DISCOVERY_CACHE_TTL));
+        let core = match cached("aggregated-api.json") {
+            Some(v) => v,
+            None => {
+                let v = client
+                    .get_raw_with_accept("/api", Self::AGG_ACCEPT)
+                    .await
+                    .context("unable to fetch core API discovery")?;
+                if let Some(d) = cache {
+                    write_cached(d, "aggregated-api.json", &v);
+                }
+                v
+            }
+        };
+        let apis = match cached("aggregated-apis.json") {
+            Some(v) => v,
+            None => {
+                let v = client
+                    .get_raw_with_accept("/apis", Self::AGG_ACCEPT)
+                    .await
+                    .context("unable to fetch API group discovery")?;
+                if let Some(d) = cache {
+                    write_cached(d, "aggregated-apis.json", &v);
+                }
+                v
+            }
+        };
         let mut mappings = parse_aggregated_discovery(&core)?;
         mappings.extend(parse_aggregated_discovery(&apis)?);
         Ok(Self::new(mappings))

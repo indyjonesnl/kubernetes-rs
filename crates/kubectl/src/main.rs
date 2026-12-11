@@ -1501,6 +1501,21 @@ async fn main() -> Result<()> {
     let resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
     let default_namespace = resolved.namespace.clone();
+    // `--cache-dir` / `$KUBECACHEDIR` enable the discovery disk cache.
+    if let Some(dir) = cli
+        .config_flags
+        .cache_dir
+        .clone()
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("KUBECACHEDIR")
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+    {
+        kubernetes_rs_kubectl::discovery::enable_disk_cache(&dir, &resolved.cluster.server);
+    }
     let client = build_api_client(&resolved)
         .map_err(anyhow::Error::msg)?
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.

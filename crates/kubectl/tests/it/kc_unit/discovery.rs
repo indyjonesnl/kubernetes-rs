@@ -257,4 +257,32 @@ mod tests {
             "live RestMapper failed to resolve writable kind(s): {unresolved:?}",
         );
     }
+
+    #[test]
+    fn compute_discovery_cache_dir_sanitises_host() {
+        let d = compute_discovery_cache_dir(
+            std::path::Path::new("/c/discovery"),
+            "https://10.0.0.1:6443",
+        );
+        assert_eq!(d, std::path::PathBuf::from("/c/discovery/10.0.0.1_6443"));
+    }
+
+    #[test]
+    fn disk_cache_honours_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = serde_json::json!({"a": 1});
+        write_cached(dir.path(), "f.json", &v);
+        assert_eq!(
+            read_cached(dir.path(), "f.json", std::time::Duration::from_secs(60)),
+            Some(v)
+        );
+        assert_eq!(
+            read_cached(dir.path(), "f.json", std::time::Duration::ZERO),
+            None
+        );
+        assert_eq!(
+            read_cached(dir.path(), "missing", DISCOVERY_CACHE_TTL),
+            None
+        );
+    }
 }

@@ -264,6 +264,12 @@ struct Args {
     #[arg(long, default_value = None)]
     eviction_pressure_transition_period: Option<String>,
 
+    /// Maximum grace period (seconds) when terminating pods for a soft
+    /// eviction threshold (upstream `--eviction-max-pod-grace-period`,
+    /// options.go:492). Default 0; negative values are passed through.
+    #[arg(long, allow_hyphen_values = true)]
+    eviction_max_pod_grace_period: Option<i32>,
+
     /// Directory of static pod manifests (upstream --pod-manifest-path /
     /// staticPodPath). Disabled when unset.
     #[arg(long, value_name = "DIR")]
@@ -315,6 +321,12 @@ fn build_eviction_manager(
         config_file,
     )?;
 
+    // Flag wins over the config file (kubeletConfigFlagPrecedence); unset is 0.
+    let max_pod_grace = args
+        .eviction_max_pod_grace_period
+        .or_else(|| config_file.map(|c| c.effective_eviction_max_pod_grace_period()))
+        .unwrap_or(0);
+
     // If the user did NOT pass --eviction-hard at all, we use upstream defaults.
     // If they passed an empty string, eviction is disabled.
     let (use_defaults, hard_raw, soft_raw) = match (&args.eviction_hard, &args.eviction_soft) {
@@ -330,10 +342,10 @@ fn build_eviction_manager(
             transition_period
         );
         let defaults = EvictionManager::new();
-        return Ok(EvictionManager::with_config(
-            defaults.thresholds,
-            transition_period,
-        ));
+        return Ok(
+            EvictionManager::with_config(defaults.thresholds, transition_period)
+                .with_max_pod_grace_period(max_pod_grace),
+        );
     }
 
     let hard = parse_eviction_flag(hard_raw).context("parsing --eviction-hard")?;
@@ -346,7 +358,8 @@ fn build_eviction_manager(
             "Eviction: explicitly disabled by empty --eviction-hard/--eviction-soft \
              (no node-condition updates, no eviction sync)"
         );
-        return Ok(EvictionManager::with_config(Vec::new(), transition_period));
+        return Ok(EvictionManager::with_config(Vec::new(), transition_period)
+            .with_max_pod_grace_period(max_pod_grace));
     }
 
     let thresholds = build_thresholds(hard, soft, grace);
@@ -355,7 +368,8 @@ fn build_eviction_manager(
         thresholds.len(),
         transition_period
     );
-    Ok(EvictionManager::with_config(thresholds, transition_period))
+    Ok(EvictionManager::with_config(thresholds, transition_period)
+        .with_max_pod_grace_period(max_pod_grace))
 }
 
 /// A Go `time.Duration` flag value (`fs.DurationVar`).

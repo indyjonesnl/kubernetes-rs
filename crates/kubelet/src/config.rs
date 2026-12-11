@@ -250,6 +250,13 @@ pub struct KubeletConfiguration {
     )]
     pub eviction_pressure_transition_period: Option<std::time::Duration>,
 
+    /// `evictionMaxPodGracePeriod` (int32 seconds): maximum grace period used
+    /// when terminating pods for a soft eviction threshold. Not defaulted
+    /// upstream (0 when unset); negative is passed through
+    /// (`pkg/kubelet/apis/config/types.go:337`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_max_pod_grace_period: Option<i32>,
+
     /// `containerLogMonitorInterval` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
@@ -960,6 +967,7 @@ impl Default for KubeletConfiguration {
             cpu_manager_reconcile_period: None,
             runtime_request_timeout: None,
             eviction_pressure_transition_period: None,
+            eviction_max_pod_grace_period: None,
             container_log_monitor_interval: None,
             container_log_max_size: None,
             container_log_max_files: None,
@@ -1124,6 +1132,11 @@ impl KubeletConfiguration {
     /// `evictionPressureTransitionPeriod` with the upstream default applied (300s).
     pub fn effective_eviction_pressure_transition_period(&self) -> std::time::Duration {
         nonzero_or(self.eviction_pressure_transition_period, 300)
+    }
+
+    /// `evictionMaxPodGracePeriod`; unset is 0 (no defaulting upstream).
+    pub fn effective_eviction_max_pod_grace_period(&self) -> i32 {
+        self.eviction_max_pod_grace_period.unwrap_or(0)
     }
 
     /// `containerLogMonitorInterval` with the upstream default applied (10s).

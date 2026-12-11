@@ -10,7 +10,7 @@
 //! [`EndpointsMap`] so it can be tested like `TestOverallIPTablesRules`.
 //! Not ported here: `largeClusterMode` comment dropping, partial syncs
 //! (`doFullSync`, every call renders everything), the nfacct
-//! localhost-nodeport counter rule and `--masquerade-all`.
+//! localhost-nodeport counter rule.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

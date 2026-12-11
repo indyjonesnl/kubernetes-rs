@@ -324,15 +324,13 @@ not checked in:
   rebuild of one crate drops from ~35s to ~5s. CI runs on the ARC runner
   scale sets (see `docs/CI.md`) with their own sccache volume, independent of
   local — leave that alone.
-- **mold linker.** Uncomment the `[target.x86_64-unknown-linux-gnu]` block in
-  `~/.cargo/config.toml` (`linker = "clang"`, `-fuse-ld=mold`; needs
-  `apt-get install mold clang`). 3–5× faster links. The checked-in
-  `.cargo/config.toml` keeps this commented so CI links with system `ld` and
-  doesn't paper over mold-specific release issues. **Do not** add a
+- **mold linker.** Enabled in the checked-in `.cargo/config.toml`
+  (`linker = "clang"`, `-fuse-ld=mold`; needs `apt-get install mold clang`; the
+  ARC runner image installs both). Measured on api-server's debug binary:
+  system ld 29.8s, mold 11.7s, lld 12.6s per relink. **Do not** add a
   `[build] rustflags = ["-Z", "threads=24"]` line: `-Z` is nightly-only (the
   pinned toolchain is stable) and cargo silently drops `[build].rustflags`
-  whenever a `[target.*].rustflags` exists — it's dead config that breaks
-  stable builds the moment the mold block is removed.
+  whenever a `[target.*].rustflags` exists, so it is dead config.
 
 **Shared target dir across worktrees.** Set
 `CARGO_TARGET_DIR=$HOME/.cache/kubernetes-rs-target` and symlink each checkout's

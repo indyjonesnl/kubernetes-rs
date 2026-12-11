@@ -148,23 +148,17 @@ fn delete_all(ops: &dyn CanaryChains) {
 
 /// `forceSyncProxyRules` (proxier.go:724-730): set `needFullSync`, then run
 /// `syncProxyRules` right away. Here `force` is `needFullSync` and the sync
-/// runs on the sync worker, woken at once through `queue` (the
-/// `RECONCILE_ALL_SENTINEL` key the watch loop also uses), so there is no wait
-/// for the periodic resync. The flag is set before the wake-up so the worker
+/// runs on the sync runner, woken at once through `run_now`
+/// (`syncRunner.Run`, proxier.go:724-730), so there is no wait for the
+/// periodic resync. The flag is set before the wake-up so the worker
 /// can never see the key without it. Called from the monitor thread.
 pub fn force_sync_reload(
     force: Arc<AtomicBool>,
-    queue: kubernetes_rs_storage::WorkQueue,
-    handle: tokio::runtime::Handle,
+    run_now: Arc<dyn Fn() + Send + Sync>,
 ) -> impl Fn() + Send + 'static {
     move || {
         force.store(true, Ordering::SeqCst);
-        let queue = queue.clone();
-        handle.spawn(async move {
-            queue
-                .add(kubernetes_rs_storage::RECONCILE_ALL_SENTINEL.into())
-                .await
-        });
+        run_now();
     }
 }
 
@@ -294,25 +288,21 @@ mod tests {
     }
 
     /// forceSyncProxyRules syncs immediately: the reload sets the flag and the
-    /// sync worker's queue holds the reconcile key without any periodic tick.
-    #[tokio::test]
-    async fn force_reload_requests_immediate_sync() {
+    /// sync runner is asked to run without any periodic tick.
+    #[test]
+    fn force_reload_requests_immediate_sync() {
         let force = Arc::new(AtomicBool::new(false));
-        let queue = kubernetes_rs_storage::WorkQueue::new();
-        let reload = force_sync_reload(
-            Arc::clone(&force),
-            queue.clone(),
-            tokio::runtime::Handle::current(),
-        );
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let run_now: Arc<dyn Fn() + Send + Sync> = {
+            let runs = Arc::clone(&runs);
+            Arc::new(move || {
+                runs.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let reload = force_sync_reload(Arc::clone(&force), run_now);
         // The monitor calls the reload from its own thread.
         std::thread::spawn(reload).join().unwrap();
-        let key = tokio::time::timeout(Duration::from_secs(2), queue.get())
-            .await
-            .expect("sync was not requested immediately");
-        assert_eq!(
-            key.as_deref(),
-            Some(kubernetes_rs_storage::RECONCILE_ALL_SENTINEL)
-        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert!(force.load(Ordering::SeqCst));
     }
 

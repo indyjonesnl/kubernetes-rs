@@ -9,7 +9,8 @@
 //! - **Fair FIFO**: keys processed in arrival order
 //! - **Shutdown**: graceful drain via `shutdown()`
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
@@ -101,6 +102,12 @@ pub struct WorkQueueInner {
     pub failures: HashMap<String, u32>,
     /// Keys delayed until a deadline (waiting for backoff).
     pub delayed: HashMap<String, Instant>,
+    /// Min-heap over `delayed` deadlines (`waitForPriorityQueue`,
+    /// delaying_queue.go:38-84), so promotion pops only matured entries
+    /// instead of scanning every delayed key on each `get()`. Entries are
+    /// removed lazily: one is live only while `delayed[key]` still holds the
+    /// same deadline (a later `add`/earlier re-insert leaves a stale twin).
+    delayed_heap: BinaryHeap<Reverse<(Instant, String)>>,
     /// When each key was last dequeued for processing.
     /// Used to prevent self-write feedback loops: if a key is re-dirtied
     /// within `min_reprocess_interval` of being dequeued, the re-queue
@@ -200,6 +207,7 @@ impl WorkQueue {
                 processing: HashSet::new(),
                 failures: HashMap::new(),
                 delayed: HashMap::new(),
+                delayed_heap: BinaryHeap::new(),
                 last_dequeued: HashMap::new(),
                 shutdown: false,
                 drain: false,
@@ -267,9 +275,25 @@ impl WorkQueue {
         let deadline = Instant::now() + delay;
         // delaying_queue.go `insert`: "if the entry already exists, update
         // the time only if it would cause the item to be queued sooner".
-        let entry = inner.delayed.entry(key).or_insert(deadline);
-        if deadline < *entry {
-            *entry = deadline;
+        // A heap entry is pushed only for a new key or an earlier deadline;
+        // otherwise nothing changes (upstream returns without touching the
+        // heap), so repeated AddAfter calls cannot grow `delayed_heap`.
+        let push = match inner.delayed.entry(key.clone()) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(deadline);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if deadline < *e.get() {
+                    e.insert(deadline);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if push {
+            inner.delayed_heap.push(Reverse((deadline, key)));
         }
         drop(inner);
         // Wake up get() so it can recalculate its sleep deadline
@@ -327,15 +351,18 @@ impl WorkQueue {
                     return None;
                 }
 
-                // Promote delayed items that are now ready
+                // Promote delayed items that are now ready (`waitingLoop`,
+                // delaying_queue.go:276-307: pop the heap while the head is due).
                 let now = Instant::now();
-                let ready: Vec<String> = inner
-                    .delayed
-                    .iter()
-                    .filter(|(_, &deadline)| now >= deadline)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in ready {
+                while let Some(Reverse((deadline, _))) = inner.delayed_heap.peek() {
+                    if *deadline > now {
+                        break;
+                    }
+                    let Reverse((deadline, key)) = inner.delayed_heap.pop().expect("peeked");
+                    // Stale twin: the key was promoted, re-added or moved earlier.
+                    if inner.delayed.get(&key) != Some(&deadline) {
+                        continue;
+                    }
                     inner.delayed.remove(&key);
                     // `waitingLoop` hands the matured entry to `Add`
                     // (delaying_queue.go:305): a key being processed is only
@@ -363,7 +390,16 @@ impl WorkQueue {
                 if inner.shutdown {
                     return None;
                 }
-                inner.delayed.values().copied().min()
+                // Skip stale heap heads so the sleep targets a live deadline.
+                loop {
+                    let Some(Reverse((deadline, key))) = inner.delayed_heap.peek() else {
+                        break None;
+                    };
+                    if inner.delayed.get(key) == Some(deadline) {
+                        break Some(*deadline);
+                    }
+                    inner.delayed_heap.pop();
+                }
             };
 
             // Nothing ready — wait for notification or next delayed deadline
@@ -430,6 +466,9 @@ impl WorkQueue {
                     }
                     inner.dirty.remove(key);
                     inner.delayed.insert(key.to_string(), now + remaining);
+                    inner
+                        .delayed_heap
+                        .push(Reverse((now + remaining, key.to_string())));
                     drop(inner);
                     self.notify.notify_one();
                     if processing_empty {
@@ -576,4 +615,24 @@ pub fn backoff_duration(failures: u32, base: Duration, max: Duration) -> Duratio
     let delay_ms = (base.as_millis() as u64).saturating_mul(multiplier);
     let delay = Duration::from_millis(delay_ms.min(max.as_millis() as u64));
     delay.min(max)
+}
+
+#[cfg(test)]
+mod delay_heap_tests {
+    use super::*;
+
+    /// delaying_queue.go `insert`: an existing key with an earlier-or-equal
+    /// deadline leaves the heap untouched; an earlier deadline adds one entry.
+    #[tokio::test]
+    async fn repeated_add_after_does_not_grow_heap() {
+        let q = WorkQueue::new();
+        for _ in 0..50 {
+            q.add_after("k".to_string(), Duration::from_secs(60)).await;
+        }
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 1);
+        q.add_after("k".to_string(), Duration::from_secs(30)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+        q.add_after("k".to_string(), Duration::from_secs(90)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+    }
 }

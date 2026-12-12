@@ -1253,21 +1253,110 @@ async fn tracked_subscription_syncs_after_replayed_items_are_processed() {
         watch_calls: Mutex::new(vec![]),
     });
     let r = Arc::new(Reflector::new(lw, key));
-    // Registered before the list: nothing to replay, but not synced either
-    // (the reflector itself has not listed).
-    let early = r.subscribe_tracked();
+    // Registered before the list: nothing to replay yet, and not synced.
+    let mut early = r.subscribe_tracked();
     assert!(early.items.is_empty());
     assert!(!early.has_synced());
 
     r.sync_once().await.unwrap();
+    // The reflector has listed, but the early registration has not handled the
+    // initial list yet: shared_informer.go processorListener.add Start()s each
+    // isInInitialList add, run() Finished()es it after OnAdd.
+    assert!(!early.has_synced());
+    let mut names = vec![];
+    while let Ok(ev) = early.initial.try_recv() {
+        match ev {
+            StoreEvent::Added(o) => names.push(o.name),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!early.has_synced());
+        early.processed();
+    }
+    names.sort();
+    assert_eq!(names, ["a", "b"]);
     assert!(early.has_synced());
 
-    // Registered after: two items to replay; synced only once both processed.
-    let late = r.subscribe_tracked();
+    // Registered after: two items to replay; synced only once both processed,
+    // and nothing is delivered on `initial`.
+    let mut late = r.subscribe_tracked();
     assert_eq!(late.items.len(), 2);
+    assert!(late.initial.try_recv().is_err());
     assert!(!late.has_synced());
     late.processed();
     assert!(!late.has_synced());
     late.processed();
     assert!(late.has_synced());
+}
+
+// A registration made before the first list whose list is empty is synced as
+// soon as the reflector is (no notifications to wait for), and an early
+// registration does not make plain subscribers see the initial list.
+#[tokio::test]
+async fn early_tracked_subscription_with_empty_list_syncs_and_plain_subscribers_unaffected() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "n".into(),
+                v: 1,
+            }),
+            Some("2".into()),
+        )]]),
+        list_result: (vec![], "1".into()),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    let mut plain = r.subscribe();
+    let early = r.subscribe_tracked();
+    assert!(!early.has_synced());
+    r.sync_once().await.unwrap();
+    assert!(early.has_synced());
+    // Only the watch event reaches the plain subscriber, as before.
+    assert!(matches!(plain.try_recv(), Ok(StoreEvent::Added(_))));
+    assert!(plain.try_recv().is_err());
+}
+
+// Initial-list adds queued for an early registration are counted at queue
+// time: an unprocessed one keeps it unsynced even after later watch events.
+#[tokio::test]
+async fn early_tracked_subscription_stays_unsynced_until_all_initial_adds_processed() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "a".into(),
+                v: 2,
+            }),
+            Some("3".into()),
+        )]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    let mut early = r.subscribe_tracked();
+    r.sync_once().await.unwrap();
+    assert!(r.has_synced());
+    assert!(!early.has_synced());
+    assert!(early.initial.try_recv().is_ok());
+    early.processed();
+    assert!(!early.has_synced());
+    assert!(early.initial.try_recv().is_ok());
+    early.processed();
+    assert!(early.has_synced());
+    // The watch event arrived on the live receiver, not on `initial`.
+    assert!(early.initial.try_recv().is_err());
+    assert!(matches!(
+        early.rx.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
 }

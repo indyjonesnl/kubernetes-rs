@@ -562,6 +562,11 @@ struct Args {
     concurrent_syncs_flags:
         kubernetes_rs_controller_manager::flags_concurrent_syncs::ConcurrentSyncsFlags,
 
+    /// Node-lifecycle grace-period flags (`options/nodelifecyclecontroller.go`).
+    #[command(flatten)]
+    node_lifecycle_flags:
+        kubernetes_rs_controller_manager::flags_node_lifecycle::NodeLifecycleFlags,
+
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
     leader_elect_lease_duration: Option<String>,
@@ -2253,15 +2258,21 @@ async fn main() -> Result<()> {
     });
 
     // Start Node controller (watch-based)
-    let node_controller = Arc::new(NodeController::with_eviction_config(
-        storage.clone(),
-        controllers::node_lifecycle_zone::EvictionConfig {
-            eviction_limiter_qps: args.node_eviction_rate,
-            secondary_eviction_limiter_qps: args.secondary_node_eviction_rate,
-            large_cluster_threshold: args.large_cluster_size_threshold,
-            unhealthy_zone_threshold: args.unhealthy_zone_threshold,
-        },
-    ));
+    let node_controller = Arc::new(
+        NodeController::with_eviction_config(
+            storage.clone(),
+            controllers::node_lifecycle_zone::EvictionConfig {
+                eviction_limiter_qps: args.node_eviction_rate,
+                secondary_eviction_limiter_qps: args.secondary_node_eviction_rate,
+                large_cluster_threshold: args.large_cluster_size_threshold,
+                unhealthy_zone_threshold: args.unhealthy_zone_threshold,
+            },
+        )
+        .with_grace_periods(
+            args.node_lifecycle_flags.node_startup_grace_period,
+            args.node_lifecycle_flags.node_monitor_grace_period,
+        ),
+    );
     spawn_controller!("Node controller", leader_elector, {
         let controller = node_controller.clone();
         async move {

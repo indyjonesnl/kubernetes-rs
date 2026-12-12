@@ -663,6 +663,7 @@ async fn async_main() -> Result<()> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cm_config = kubernetes_rs_controller_manager::ControllerManagerConfig {
+        csr_sar_reviewer: None,
         sync_interval: args.sync_interval,
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
         // recycler template aborts startup.

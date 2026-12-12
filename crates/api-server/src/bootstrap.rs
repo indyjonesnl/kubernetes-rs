@@ -1557,7 +1557,7 @@ pub async fn repair_service_cluster_ips_once(
 fn ip_address_loopback(
     state: &Arc<crate::state::ApiServerState>,
 ) -> Arc<dyn crate::registry::core::service::ipallocator::IpAddressClient> {
-    Arc::new(crate::registry::networking::ipaddress::Loopback::new(state))
+    Arc::new(crate::endpoints::ipaddress_loopback::Loopback::new(state))
 }
 
 /// Run `pass` now and every `REPAIR_INTERVAL` after, signalling the first

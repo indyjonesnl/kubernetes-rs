@@ -9507,6 +9507,16 @@ fn decode_string_list_map_entry(
     Ok((key, items))
 }
 
+/// `ExtraValue.Unmarshal` (authentication/v1 generated.pb.go) for the
+/// differential oracle test; the items are lossy UTF-8.
+#[doc(hidden)]
+pub fn decode_extra_value_for_oracle(data: &[u8]) -> Result<Vec<String>, DecodeError> {
+    Ok(decode_extra_value_items(data)?
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect())
+}
+
 /// Decode `ExtraValue { repeated string items = 1; }` to its strings.
 fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
     // ExtraValue is `type ExtraValue []string`; its generated Unmarshal
@@ -9529,7 +9539,8 @@ fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
                 tag,
             ));
         }
-        if tag >> 3 == 1 {
+        // `switch fieldNum` on the int32 (`0x1_0000_0001` wraps to 1).
+        if (tag >> 3) as i32 == 1 {
             if wire_type != WIRE_LENGTH_DELIMITED {
                 return Err(DecodeError::wrong_wire_type(wire_type, "Items"));
             }

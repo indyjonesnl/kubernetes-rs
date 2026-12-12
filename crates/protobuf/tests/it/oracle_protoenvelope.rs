@@ -7,6 +7,7 @@
 //! A mismatch not listed in `known-divergences.json` (with the exact Rust
 //! output) fails, and so does a listed one that no longer differs.
 
+use kubernetes_rs_protobuf::decode_extra_value_for_oracle;
 use kubernetes_rs_protobuf::envelope::{decode_unknown, encode_unknown, Unknown};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -77,6 +78,29 @@ fn envelope_matches_upstream() {
                     up
                 } else {
                     render(&s(e, "err"), "", "", None, "", "")
+                };
+                (up, rust)
+            }
+            "extravalue" => {
+                // authentication/v1 ExtraValue.Unmarshal.
+                let up = match s(e, "err").as_str() {
+                    "" => format!(
+                        "items={:?}",
+                        e["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|v| v.as_str().unwrap().to_string())
+                            .collect::<Vec<_>>()
+                    ),
+                    err => format!("err={err:?}"),
+                };
+                let rust = match decode_extra_value_for_oracle(&unhex(&s(c, "hex"))) {
+                    Ok(items) => format!(
+                        "items={:?}",
+                        items.iter().map(|i| hex(i.as_bytes())).collect::<Vec<_>>()
+                    ),
+                    Err(err) => format!("err={:?}", err.to_string()),
                 };
                 (up, rust)
             }

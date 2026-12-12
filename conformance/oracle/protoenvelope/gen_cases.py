@@ -123,6 +123,32 @@ enc("only-type", b"", b"Pod", b"abc")
 enc("big-raw", b"v1", b"Pod", bytes(range(256)) * 3)
 enc("invalid-utf8", b"\xff", b"\xfe", None)
 
+# ExtraValue.Unmarshal (authentication/v1): repeated string items = 1.
+def ev(name, data):
+    cases.append({"id": "extravalue/" + name, "op": "extravalue", "hex": data.hex()})
+
+
+ev("empty", b"")
+ev("two-items", ld(0x0A, b"a") + ld(0x0A, b"bc"))
+ev("empty-item", ld(0x0A, b""))
+ev("wrong-wiretype-varint", b"\x08\x01")
+ev("wrong-wiretype-fixed32", b"\x0d\x00\x00\x00\x00")
+ev("field0", b"\x02\x00")
+ev("end-group", b"\x0c")
+ev("unknown-varint", b"\x10\x05" + ld(0x0A, b"a"))
+ev("unknown-ld", ld(0x12, b"zz") + ld(0x0A, b"a"))
+ev("unknown-group", b"\x13\x08\x01\x14" + ld(0x0A, b"a"))
+ev("illegal-wiretype6", b"\x16")
+ev("truncated", b"\x0a\x05ab")
+ev("varint-eof", b"\x0a\x80")
+ev("length-negative", b"\x0a" + b"\xff" * 9 + b"\x01")
+for f in (0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFF, 0x100000000, 0x100000001, 0x100000002,
+          0x1FFFFFFFF, 0x7FFFFFFFFFFFFFFF >> 3):
+    for wt in (0, 2, 5):
+        body = {0: b"\x01", 2: b"\x01a", 5: b"\x00" * 4}[wt]
+        ev("bigfield-%x-wt%d" % (f, wt), tag_of(f, wt) + body)
+        ev("bigfield-%x-wt%d-then-item" % (f, wt), tag_of(f, wt) + body + ld(0x0A, b"z"))
+
 # seeded mutations of valid envelopes
 rng = random.Random(5133)
 bases = [

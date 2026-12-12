@@ -91,7 +91,7 @@ finds.
 | Request authenticators (front-proxy headers, anonymous, union, group adder) | P1 | done (`authnreq/`, 126 cases, 0 pinned) |
 | Bootstrap-token authenticator | P1 | done (`authnboot/`, 133 cases, 0 pinned) |
 | Aggregator, OpenAPI, CEL | P2 | not started |
-| protobuf envelope (`Serializer.Decode`/`Encode` of `runtime.Unknown`) | P2 | done (`protoenvelope/`, ~630 cases, 0 pinned) |
+| protobuf envelope (`Serializer.Decode`/`Encode` of `runtime.Unknown`) | P2 | done (`protoenvelope/`, ~700 cases, 0 pinned) |
 | kube-aggregator: APIService strategy/validation, availability sync, resolvers, sort order, autoregister | P2 | done for those pieces (`aggregator/`, 305 cases); proxy routing, `/apis` handlers, OpenAPI aggregation not covered |
 
 Go oracle vs Kubernetes conformance: the oracle shows one Rust function behaves

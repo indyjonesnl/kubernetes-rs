@@ -6,6 +6,9 @@
 //   - runtime/serializer/protobuf.Serializer.Encode of a *runtime.Unknown
 //     (protobuf.go doEncode -> Unknown.MarshalTo)
 //
+//   - authentication/v1 ExtraValue.Unmarshal (op "extravalue"): the other
+//     generated Unmarshal that dispatches on int32(wire >> 3).
+//
 // Usage: oracle <cases.json>; prints JSON to stdout. Strings are hex so
 // invalid UTF-8 (legal in Go strings) survives JSON.
 package main
@@ -16,6 +19,7 @@ import (
 	"encoding/json"
 	"os"
 
+	authnv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer/protobuf"
 )
@@ -42,6 +46,8 @@ type Out struct {
 	ContentEncoding string  `json:"contentEncoding"`
 	ContentType     string  `json:"contentType"`
 	Hex             string  `json:"hex"`
+	// extravalue: the decoded items (hex strings).
+	Items []string `json:"items"`
 }
 
 func mustHex(s string) []byte {
@@ -80,6 +86,19 @@ func main() {
 				}
 				o.ContentEncoding = hex.EncodeToString([]byte(unk.ContentEncoding))
 				o.ContentType = hex.EncodeToString([]byte(unk.ContentType))
+			}
+		case "extravalue":
+			// authentication/v1 ExtraValue.Unmarshal (generated.pb.go): the
+			// value type of map<string, ExtraValue> (UserInfo.extra,
+			// CertificateSigningRequestSpec.extra).
+			var ev authnv1.ExtraValue
+			if err := ev.Unmarshal(mustHex(c.Hex)); err != nil {
+				o.Err = err.Error()
+			} else {
+				o.Items = []string{}
+				for _, it := range ev {
+					o.Items = append(o.Items, hex.EncodeToString([]byte(it)))
+				}
 			}
 		case "encode":
 			unk := &runtime.Unknown{

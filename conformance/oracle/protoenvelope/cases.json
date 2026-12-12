@@ -698,6 +698,346 @@
   "contentType": ""
  },
  {
+  "id": "extravalue/empty",
+  "op": "extravalue",
+  "hex": ""
+ },
+ {
+  "id": "extravalue/two-items",
+  "op": "extravalue",
+  "hex": "0a01610a026263"
+ },
+ {
+  "id": "extravalue/empty-item",
+  "op": "extravalue",
+  "hex": "0a00"
+ },
+ {
+  "id": "extravalue/wrong-wiretype-varint",
+  "op": "extravalue",
+  "hex": "0801"
+ },
+ {
+  "id": "extravalue/wrong-wiretype-fixed32",
+  "op": "extravalue",
+  "hex": "0d00000000"
+ },
+ {
+  "id": "extravalue/field0",
+  "op": "extravalue",
+  "hex": "0200"
+ },
+ {
+  "id": "extravalue/end-group",
+  "op": "extravalue",
+  "hex": "0c"
+ },
+ {
+  "id": "extravalue/unknown-varint",
+  "op": "extravalue",
+  "hex": "10050a0161"
+ },
+ {
+  "id": "extravalue/unknown-ld",
+  "op": "extravalue",
+  "hex": "12027a7a0a0161"
+ },
+ {
+  "id": "extravalue/unknown-group",
+  "op": "extravalue",
+  "hex": "130801140a0161"
+ },
+ {
+  "id": "extravalue/illegal-wiretype6",
+  "op": "extravalue",
+  "hex": "16"
+ },
+ {
+  "id": "extravalue/truncated",
+  "op": "extravalue",
+  "hex": "0a056162"
+ },
+ {
+  "id": "extravalue/varint-eof",
+  "op": "extravalue",
+  "hex": "0a80"
+ },
+ {
+  "id": "extravalue/length-negative",
+  "op": "extravalue",
+  "hex": "0affffffffffffffffff01"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt0",
+  "op": "extravalue",
+  "hex": "f8ffffff3f01"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt0-then-item",
+  "op": "extravalue",
+  "hex": "f8ffffff3f010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt2",
+  "op": "extravalue",
+  "hex": "faffffff3f0161"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt2-then-item",
+  "op": "extravalue",
+  "hex": "faffffff3f01610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt5",
+  "op": "extravalue",
+  "hex": "fdffffff3f00000000"
+ },
+ {
+  "id": "extravalue/bigfield-7fffffff-wt5-then-item",
+  "op": "extravalue",
+  "hex": "fdffffff3f000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt0",
+  "op": "extravalue",
+  "hex": "808080804001"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt0-then-item",
+  "op": "extravalue",
+  "hex": "8080808040010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt2",
+  "op": "extravalue",
+  "hex": "82808080400161"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt2-then-item",
+  "op": "extravalue",
+  "hex": "828080804001610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt5",
+  "op": "extravalue",
+  "hex": "858080804000000000"
+ },
+ {
+  "id": "extravalue/bigfield-80000000-wt5-then-item",
+  "op": "extravalue",
+  "hex": "8580808040000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt0",
+  "op": "extravalue",
+  "hex": "888080804001"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt0-then-item",
+  "op": "extravalue",
+  "hex": "8880808040010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt2",
+  "op": "extravalue",
+  "hex": "8a808080400161"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt2-then-item",
+  "op": "extravalue",
+  "hex": "8a8080804001610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt5",
+  "op": "extravalue",
+  "hex": "8d8080804000000000"
+ },
+ {
+  "id": "extravalue/bigfield-80000001-wt5-then-item",
+  "op": "extravalue",
+  "hex": "8d80808040000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt0",
+  "op": "extravalue",
+  "hex": "f8ffffff7f01"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt0-then-item",
+  "op": "extravalue",
+  "hex": "f8ffffff7f010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt2",
+  "op": "extravalue",
+  "hex": "faffffff7f0161"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt2-then-item",
+  "op": "extravalue",
+  "hex": "faffffff7f01610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt5",
+  "op": "extravalue",
+  "hex": "fdffffff7f00000000"
+ },
+ {
+  "id": "extravalue/bigfield-ffffffff-wt5-then-item",
+  "op": "extravalue",
+  "hex": "fdffffff7f000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt0",
+  "op": "extravalue",
+  "hex": "80808080800101"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt0-then-item",
+  "op": "extravalue",
+  "hex": "808080808001010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt2",
+  "op": "extravalue",
+  "hex": "8280808080010161"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt2-then-item",
+  "op": "extravalue",
+  "hex": "82808080800101610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt5",
+  "op": "extravalue",
+  "hex": "85808080800100000000"
+ },
+ {
+  "id": "extravalue/bigfield-100000000-wt5-then-item",
+  "op": "extravalue",
+  "hex": "858080808001000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt0",
+  "op": "extravalue",
+  "hex": "88808080800101"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt0-then-item",
+  "op": "extravalue",
+  "hex": "888080808001010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt2",
+  "op": "extravalue",
+  "hex": "8a80808080010161"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt2-then-item",
+  "op": "extravalue",
+  "hex": "8a808080800101610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt5",
+  "op": "extravalue",
+  "hex": "8d808080800100000000"
+ },
+ {
+  "id": "extravalue/bigfield-100000001-wt5-then-item",
+  "op": "extravalue",
+  "hex": "8d8080808001000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt0",
+  "op": "extravalue",
+  "hex": "90808080800101"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt0-then-item",
+  "op": "extravalue",
+  "hex": "908080808001010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt2",
+  "op": "extravalue",
+  "hex": "9280808080010161"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt2-then-item",
+  "op": "extravalue",
+  "hex": "92808080800101610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt5",
+  "op": "extravalue",
+  "hex": "95808080800100000000"
+ },
+ {
+  "id": "extravalue/bigfield-100000002-wt5-then-item",
+  "op": "extravalue",
+  "hex": "958080808001000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt0",
+  "op": "extravalue",
+  "hex": "f8ffffffff0101"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt0-then-item",
+  "op": "extravalue",
+  "hex": "f8ffffffff01010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt2",
+  "op": "extravalue",
+  "hex": "faffffffff010161"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt2-then-item",
+  "op": "extravalue",
+  "hex": "faffffffff0101610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt5",
+  "op": "extravalue",
+  "hex": "fdffffffff0100000000"
+ },
+ {
+  "id": "extravalue/bigfield-1ffffffff-wt5-then-item",
+  "op": "extravalue",
+  "hex": "fdffffffff01000000000a017a"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt0",
+  "op": "extravalue",
+  "hex": "f8ffffffffffffff7f01"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt0-then-item",
+  "op": "extravalue",
+  "hex": "f8ffffffffffffff7f010a017a"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt2",
+  "op": "extravalue",
+  "hex": "faffffffffffffff7f0161"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt2-then-item",
+  "op": "extravalue",
+  "hex": "faffffffffffffff7f01610a017a"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt5",
+  "op": "extravalue",
+  "hex": "fdffffffffffffff7f00000000"
+ },
+ {
+  "id": "extravalue/bigfield-fffffffffffffff-wt5-then-item",
+  "op": "extravalue",
+  "hex": "fdffffffffffffff7f000000000a017a"
+ },
+ {
   "id": "decode/mutant-000",
   "op": "decode",
   "hex": "6b3873000a090a0276312c120350"

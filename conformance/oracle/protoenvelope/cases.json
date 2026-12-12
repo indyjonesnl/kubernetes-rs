@@ -1,0 +1,2925 @@
+[
+ {
+  "id": "decode/empty",
+  "op": "decode",
+  "hex": ""
+ },
+ {
+  "id": "decode/short-prefix",
+  "op": "decode",
+  "hex": "6b3873"
+ },
+ {
+  "id": "decode/wrong-prefix",
+  "op": "decode",
+  "hex": "7b226b696e64223a22506f64227d"
+ },
+ {
+  "id": "decode/prefix-only",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/empty-body-field",
+  "op": "decode",
+  "hex": "6b3873000a00"
+ },
+ {
+  "id": "decode/valid",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/valid-no-raw",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a002200"
+ },
+ {
+  "id": "decode/valid-empty-raw",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412001a002200"
+ },
+ {
+  "id": "decode/valid-content-type",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a04677a697022236170706c69636174696f6e2f766e642e6b756265726e657465732e70726f746f627566"
+ },
+ {
+  "id": "decode/raw-has-prefix",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412076b3873006162631a002200"
+ },
+ {
+  "id": "decode/raw-has-prefix-keeps-type",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412046b3873001a00220178"
+ },
+ {
+  "id": "decode/repeated-raw-last-wins",
+  "op": "decode",
+  "hex": "6b38730012016112026263"
+ },
+ {
+  "id": "decode/repeated-typemeta-merges",
+  "op": "decode",
+  "hex": "6b3873000a040a0276310a051203506f64"
+ },
+ {
+  "id": "decode/invalid-utf8-kind",
+  "op": "decode",
+  "hex": "6b3873000a041202fffe"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype0",
+  "op": "decode",
+  "hex": "6b3873000805"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype1",
+  "op": "decode",
+  "hex": "6b387300090000000000000000"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype5",
+  "op": "decode",
+  "hex": "6b3873000d00000000"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype3",
+  "op": "decode",
+  "hex": "6b3873000b"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype6",
+  "op": "decode",
+  "hex": "6b3873000e"
+ },
+ {
+  "id": "decode/unknown-field1-wiretype7",
+  "op": "decode",
+  "hex": "6b3873000f"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype0",
+  "op": "decode",
+  "hex": "6b3873001005"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype1",
+  "op": "decode",
+  "hex": "6b387300110000000000000000"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype5",
+  "op": "decode",
+  "hex": "6b3873001500000000"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype3",
+  "op": "decode",
+  "hex": "6b38730013"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype6",
+  "op": "decode",
+  "hex": "6b38730016"
+ },
+ {
+  "id": "decode/unknown-field2-wiretype7",
+  "op": "decode",
+  "hex": "6b38730017"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype0",
+  "op": "decode",
+  "hex": "6b3873001805"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype1",
+  "op": "decode",
+  "hex": "6b387300190000000000000000"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype5",
+  "op": "decode",
+  "hex": "6b3873001d00000000"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype3",
+  "op": "decode",
+  "hex": "6b3873001b"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype6",
+  "op": "decode",
+  "hex": "6b3873001e"
+ },
+ {
+  "id": "decode/unknown-field3-wiretype7",
+  "op": "decode",
+  "hex": "6b3873001f"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype0",
+  "op": "decode",
+  "hex": "6b3873002005"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype1",
+  "op": "decode",
+  "hex": "6b387300210000000000000000"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype5",
+  "op": "decode",
+  "hex": "6b3873002500000000"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype3",
+  "op": "decode",
+  "hex": "6b38730023"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype6",
+  "op": "decode",
+  "hex": "6b38730026"
+ },
+ {
+  "id": "decode/unknown-field4-wiretype7",
+  "op": "decode",
+  "hex": "6b38730027"
+ },
+ {
+  "id": "decode/typemeta-field1-wiretype0",
+  "op": "decode",
+  "hex": "6b3873000a020805"
+ },
+ {
+  "id": "decode/typemeta-field1-wiretype1",
+  "op": "decode",
+  "hex": "6b3873000a09090000000000000000"
+ },
+ {
+  "id": "decode/typemeta-field1-wiretype5",
+  "op": "decode",
+  "hex": "6b3873000a050d00000000"
+ },
+ {
+  "id": "decode/typemeta-field1-wiretype3",
+  "op": "decode",
+  "hex": "6b3873000a010b"
+ },
+ {
+  "id": "decode/typemeta-field2-wiretype0",
+  "op": "decode",
+  "hex": "6b3873000a021005"
+ },
+ {
+  "id": "decode/typemeta-field2-wiretype1",
+  "op": "decode",
+  "hex": "6b3873000a09110000000000000000"
+ },
+ {
+  "id": "decode/typemeta-field2-wiretype5",
+  "op": "decode",
+  "hex": "6b3873000a051500000000"
+ },
+ {
+  "id": "decode/typemeta-field2-wiretype3",
+  "op": "decode",
+  "hex": "6b3873000a0113"
+ },
+ {
+  "id": "decode/field0-varint",
+  "op": "decode",
+  "hex": "6b3873000001"
+ },
+ {
+  "id": "decode/field0-ld",
+  "op": "decode",
+  "hex": "6b3873000200"
+ },
+ {
+  "id": "decode/typemeta-field0",
+  "op": "decode",
+  "hex": "6b3873000a020001"
+ },
+ {
+  "id": "decode/end-group",
+  "op": "decode",
+  "hex": "6b3873000c"
+ },
+ {
+  "id": "decode/typemeta-end-group",
+  "op": "decode",
+  "hex": "6b3873000a010c"
+ },
+ {
+  "id": "decode/unknown-end-group",
+  "op": "decode",
+  "hex": "6b3873002c"
+ },
+ {
+  "id": "decode/unknown-varint",
+  "op": "decode",
+  "hex": "6b3873002807120109"
+ },
+ {
+  "id": "decode/unknown-fixed64",
+  "op": "decode",
+  "hex": "6b387300290000000000000000120109"
+ },
+ {
+  "id": "decode/unknown-fixed32",
+  "op": "decode",
+  "hex": "6b3873002d00000000120109"
+ },
+ {
+  "id": "decode/unknown-ld",
+  "op": "decode",
+  "hex": "6b3873002a027a7a120109"
+ },
+ {
+  "id": "decode/unknown-group",
+  "op": "decode",
+  "hex": "6b3873002b08012c120109"
+ },
+ {
+  "id": "decode/unknown-nested-group",
+  "op": "decode",
+  "hex": "6b3873002b33342c120109"
+ },
+ {
+  "id": "decode/unknown-group-unterminated",
+  "op": "decode",
+  "hex": "6b3873002b0801"
+ },
+ {
+  "id": "decode/typemeta-unknown-group",
+  "op": "decode",
+  "hex": "6b3873000a082b08012c0a027631"
+ },
+ {
+  "id": "decode/illegal-wiretype6-unknown",
+  "op": "decode",
+  "hex": "6b3873002e"
+ },
+ {
+  "id": "decode/illegal-wiretype7-unknown",
+  "op": "decode",
+  "hex": "6b3873002f"
+ },
+ {
+  "id": "decode/truncated-len",
+  "op": "decode",
+  "hex": "6b3873000a056162"
+ },
+ {
+  "id": "decode/varint-eof",
+  "op": "decode",
+  "hex": "6b3873000a80"
+ },
+ {
+  "id": "decode/varint-overflow",
+  "op": "decode",
+  "hex": "6b3873000affffffffffffffffffff01"
+ },
+ {
+  "id": "decode/length-negative",
+  "op": "decode",
+  "hex": "6b38730012ffffffffffffffffff01"
+ },
+ {
+  "id": "decode/length-huge",
+  "op": "decode",
+  "hex": "6b38730012ffffffff0f6162"
+ },
+ {
+  "id": "decode/tag-overflow",
+  "op": "decode",
+  "hex": "6b387300ffffffffffffffffffff01"
+ },
+ {
+  "id": "decode/typemeta-inner-truncated",
+  "op": "decode",
+  "hex": "6b3873000a040a056162"
+ },
+ {
+  "id": "decode/unknown-ld-truncated",
+  "op": "decode",
+  "hex": "6b3873002a056162"
+ },
+ {
+  "id": "decode/typemeta-error-before-later-error",
+  "op": "decode",
+  "hex": "6b3873000a0200011209"
+ },
+ {
+  "id": "decode/later-error-after-ok-typemeta",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641209"
+ },
+ {
+  "id": "encode/zero",
+  "op": "encode",
+  "apiVersion": "",
+  "kind": "",
+  "rawHex": null,
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "encode/nil-raw",
+  "op": "encode",
+  "apiVersion": "7631",
+  "kind": "506f64",
+  "rawHex": null,
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "encode/empty-raw",
+  "op": "encode",
+  "apiVersion": "7631",
+  "kind": "506f64",
+  "rawHex": "",
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "encode/full",
+  "op": "encode",
+  "apiVersion": "617070732f7631",
+  "kind": "4465706c6f796d656e74",
+  "rawHex": "010203",
+  "contentEncoding": "677a6970",
+  "contentType": "6170706c69636174696f6e2f766e642e6b756265726e657465732e70726f746f627566"
+ },
+ {
+  "id": "encode/only-type",
+  "op": "encode",
+  "apiVersion": "",
+  "kind": "506f64",
+  "rawHex": "616263",
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "encode/big-raw",
+  "op": "encode",
+  "apiVersion": "7631",
+  "kind": "506f64",
+  "rawHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "encode/invalid-utf8",
+  "op": "encode",
+  "apiVersion": "ff",
+  "kind": "fe",
+  "rawHex": null,
+  "contentEncoding": "",
+  "contentType": ""
+ },
+ {
+  "id": "decode/mutant-000",
+  "op": "decode",
+  "hex": "6b3873000a090a0276312c120350"
+ },
+ {
+  "id": "decode/mutant-001",
+  "op": "decode",
+  "hex": "6b387300bf0a090a0276311203506f641a04677a697022"
+ },
+ {
+  "id": "decode/mutant-002",
+  "op": "decode",
+  "hex": "6b3873000a090a3276311203506f641a04677ab769702203782f79"
+ },
+ {
+  "id": "decode/mutant-003",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412000102030405060708090a0b0c0d0e"
+ },
+ {
+  "id": "decode/mutant-004",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021af9002200"
+ },
+ {
+  "id": "decode/mutant-005",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641201021a002200"
+ },
+ {
+  "id": "decode/mutant-006",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425271a002200"
+ },
+ {
+  "id": "decode/mutant-007",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203046c060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-008",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7678120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-009",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708e90ae90c0d0e0f101112111415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-010",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112036f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-011",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202ff021a2300"
+ },
+ {
+  "id": "decode/mutant-012",
+  "op": "decode",
+  "hex": "6b3873000a090a027631"
+ },
+ {
+  "id": "decode/mutant-013",
+  "op": "decode",
+  "hex": "6b3873000a095e0a0277311203506f64120201311a002200"
+ },
+ {
+  "id": "decode/mutant-014",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120350df6f641202011a002200"
+ },
+ {
+  "id": "decode/mutant-015",
+  "op": "decode",
+  "hex": "6b3873000a090a42fc76311203506f641202011a002200"
+ },
+ {
+  "id": "decode/mutant-016",
+  "op": "decode",
+  "hex": "6b3873000a09320a0276311250e26f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-017",
+  "op": "decode",
+  "hex": "6b3873000a65"
+ },
+ {
+  "id": "decode/mutant-018",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a8022"
+ },
+ {
+  "id": "decode/mutant-019",
+  "op": "decode",
+  "hex": "6b3873000e0a02"
+ },
+ {
+  "id": "decode/mutant-020",
+  "op": "decode",
+  "hex": "6b3873000a090a761203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-021",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64441a"
+ },
+ {
+  "id": "decode/mutant-022",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f1a04677a694e702203782f"
+ },
+ {
+  "id": "decode/mutant-023",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-024",
+  "op": "decode",
+  "hex": "6b3873002b0abf090a0276"
+ },
+ {
+  "id": "decode/mutant-025",
+  "op": "decode",
+  "hex": "6b3873000a090a890276311203506f80641a0467367a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-026",
+  "op": "decode",
+  "hex": "6b3873000a090276311203e5506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-027",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203ac0405060708090a0b0c0d0e0f10111258131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-028",
+  "op": "decode",
+  "hex": "6b3873000a090a02763103506f641a"
+ },
+ {
+  "id": "decode/mutant-029",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112030c506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-030",
+  "op": "decode",
+  "hex": "6b3873000a1507617070732f7631120a4465706c6f796d65"
+ },
+ {
+  "id": "decode/mutant-031",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506412b60201021a002200"
+ },
+ {
+  "id": "decode/mutant-032",
+  "op": "decode",
+  "hex": "6b3873000a090a0276471203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-033",
+  "op": "decode",
+  "hex": "6b3873000a090a"
+ },
+ {
+  "id": "decode/mutant-034",
+  "op": "decode",
+  "hex": "6b3873000a090a0276711203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-035",
+  "op": "decode",
+  "hex": "6b3873000a090a"
+ },
+ {
+  "id": "decode/mutant-036",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e1228000102030405060708090a0b0c0d0e0f101112131415161718191a5b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-037",
+  "op": "decode",
+  "hex": "6b3873000a150a076170732f7631120a4465706c6f796d656e741228000102030405060708090b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526279d1a002200"
+ },
+ {
+  "id": "decode/mutant-038",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203"
+ },
+ {
+  "id": "decode/mutant-039",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202011a0022d8"
+ },
+ {
+  "id": "decode/mutant-040",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d65e86e74122800010203040506070809"
+ },
+ {
+  "id": "decode/mutant-041",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f763112"
+ },
+ {
+  "id": "decode/mutant-042",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-043",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311003506f641a046772697022"
+ },
+ {
+  "id": "decode/mutant-044",
+  "op": "decode",
+  "hex": "6b3873000a090a0502"
+ },
+ {
+  "id": "decode/mutant-045",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-046",
+  "op": "decode",
+  "hex": "6b3873000a010a0276311203506f64120201021a0822"
+ },
+ {
+  "id": "decode/mutant-047",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741208000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-048",
+  "op": "decode",
+  "hex": "6b3873000a090a0276317d1203504f641a2304677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-049",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-050",
+  "op": "decode",
+  "hex": "6b3873000a1e0a"
+ },
+ {
+  "id": "decode/mutant-051",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311211506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-052",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202b6021a002200"
+ },
+ {
+  "id": "decode/mutant-053",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a2200"
+ },
+ {
+  "id": "decode/mutant-054",
+  "op": "decode",
+  "hex": "6b387300090a0276317a03106f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-055",
+  "op": "decode",
+  "hex": "6b3873000a090a027631b403506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-056",
+  "op": "decode",
+  "hex": "6b3873000a090a02763103506f641a04677269702203782f79"
+ },
+ {
+  "id": "decode/mutant-057",
+  "op": "decode",
+  "hex": "6b3873000a090a"
+ },
+ {
+  "id": "decode/mutant-058",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708fa090a0b0c0d0e0f10111213141516171819921a1b1c1d1e1f202122232425263b1a002200"
+ },
+ {
+  "id": "decode/mutant-059",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070737631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-060",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6404677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-061",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a697003782f79"
+ },
+ {
+  "id": "decode/mutant-062",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070182f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fbc21222324252627002200"
+ },
+ {
+  "id": "decode/mutant-063",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6970"
+ },
+ {
+  "id": "decode/mutant-064",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64581a04677a697022782f79"
+ },
+ {
+  "id": "decode/mutant-065",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-066",
+  "op": "decode",
+  "hex": "6b3873000af9090a0274311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-067",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d653b741228000102030405060708090a0b0c0d0e0f101112131c151617"
+ },
+ {
+  "id": "decode/mutant-068",
+  "op": "decode",
+  "hex": "6b3873000a290a0276311203586f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-069",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f79a86d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-070",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f"
+ },
+ {
+  "id": "decode/mutant-071",
+  "op": "decode",
+  "hex": "6b3873000a090a3e311203506f64"
+ },
+ {
+  "id": "decode/mutant-072",
+  "op": "decode",
+  "hex": "6b3873000a090a0272311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-073",
+  "op": "decode",
+  "hex": "6b3873000a090a03766512"
+ },
+ {
+  "id": "decode/mutant-074",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782f78"
+ },
+ {
+  "id": "decode/mutant-075",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718198d1a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-076",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0467727928702203782f79"
+ },
+ {
+  "id": "decode/mutant-077",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412ae01021a002200"
+ },
+ {
+  "id": "decode/mutant-078",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641204677a6970"
+ },
+ {
+  "id": "decode/mutant-079",
+  "op": "decode",
+  "hex": "6b3873000a09a40a0276311203506f64cc04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-080",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708095b0a0b0c0d0e0f101112131415161718191a1b1c1d5e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-081",
+  "op": "decode",
+  "hex": "6b3873000a090a2c0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-082",
+  "op": "decode",
+  "hex": "6b3873000a090a76331203506f64120201021a54002200"
+ },
+ {
+  "id": "decode/mutant-083",
+  "op": "decode",
+  "hex": "6b3873000a090a0276120a03506f64120201021a00224600"
+ },
+ {
+  "id": "decode/mutant-084",
+  "op": "decode",
+  "hex": "6b3873000a09b9027631"
+ },
+ {
+  "id": "decode/mutant-085",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a2d0022"
+ },
+ {
+  "id": "decode/mutant-086",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f1a05677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-087",
+  "op": "decode",
+  "hex": "6b3873000a090a0a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-088",
+  "op": "decode",
+  "hex": "6b3873000a490a0276311243506f641202010212002200"
+ },
+ {
+  "id": "decode/mutant-089",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324"
+ },
+ {
+  "id": "decode/mutant-090",
+  "op": "decode",
+  "hex": "6b3873000a090276311203506f64126201021a002200"
+ },
+ {
+  "id": "decode/mutant-091",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202f4021a002200"
+ },
+ {
+  "id": "decode/mutant-092",
+  "op": "decode",
+  "hex": "6b3873000a090a027631491203506f641a04677a69702203782f4579"
+ },
+ {
+  "id": "decode/mutant-093",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465db6c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a0022"
+ },
+ {
+  "id": "decode/mutant-094",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-095",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311a03506f6412020601021a0000"
+ },
+ {
+  "id": "decode/mutant-096",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d65d7741268000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-097",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-098",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f763112c30a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-099",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69eb702203782f79"
+ },
+ {
+  "id": "decode/mutant-100",
+  "op": "decode",
+  "hex": "6b3873000e090a4176311203506f64120201021a0000"
+ },
+ {
+  "id": "decode/mutant-101",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f763112024465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415"
+ },
+ {
+  "id": "decode/mutant-102",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f"
+ },
+ {
+  "id": "decode/mutant-103",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201061a006200"
+ },
+ {
+  "id": "decode/mutant-104",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a00e82200"
+ },
+ {
+  "id": "decode/mutant-105",
+  "op": "decode",
+  "hex": "6b3873000a1a02763112037b6f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-106",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6970"
+ },
+ {
+  "id": "decode/mutant-107",
+  "op": "decode",
+  "hex": "6b3873000a090a763103506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-108",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203504f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-109",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412020102c8fc0022"
+ },
+ {
+  "id": "decode/mutant-110",
+  "op": "decode",
+  "hex": "6b3873000a090a0276fa120374ea6f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-111",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324562526271a002200"
+ },
+ {
+  "id": "decode/mutant-112",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0478677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-113",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f648f120201021a002200"
+ },
+ {
+  "id": "decode/mutant-114",
+  "op": "decode",
+  "hex": "6b3873000a150a0761"
+ },
+ {
+  "id": "decode/mutant-115",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6fe6796d656e741228000102030405060708090a0b230d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-116",
+  "op": "decode",
+  "hex": "6b3873000a095f0a027631120350641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-117",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f4412020102ab002200"
+ },
+ {
+  "id": "decode/mutant-118",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f961a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-119",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800"
+ },
+ {
+  "id": "decode/mutant-120",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a"
+ },
+ {
+  "id": "decode/mutant-121",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203106f641ae7677a69702204782f79"
+ },
+ {
+  "id": "decode/mutant-122",
+  "op": "decode",
+  "hex": "6b3873000a09"
+ },
+ {
+  "id": "decode/mutant-123",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-124",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a8d04677a69702203782f5079"
+ },
+ {
+  "id": "decode/mutant-125",
+  "op": "decode",
+  "hex": "6b3873000a090a0276791203506f641a04677a69702203782f0479"
+ },
+ {
+  "id": "decode/mutant-126",
+  "op": "decode",
+  "hex": "6b3873000a1502076170b970732f7631120a4465706c6f796d656e741228000102030405060708090a0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-127",
+  "op": "decode",
+  "hex": "6b3873000a090a1f763112506f6412025201021a002200"
+ },
+ {
+  "id": "decode/mutant-128",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120350641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-129",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203932f79"
+ },
+ {
+  "id": "decode/mutant-130",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-131",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a84677a6953702203782f79"
+ },
+ {
+  "id": "decode/mutant-132",
+  "op": "decode",
+  "hex": "6b387300090a0276111203506f641a04677a69709a2203782f79"
+ },
+ {
+  "id": "decode/mutant-133",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a0022"
+ },
+ {
+  "id": "decode/mutant-134",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120350641a04677aa4702203782f79"
+ },
+ {
+  "id": "decode/mutant-135",
+  "op": "decode",
+  "hex": "6b3873000a090a0276"
+ },
+ {
+  "id": "decode/mutant-136",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405ec060708090a0b0c0d0e0f10111213"
+ },
+ {
+  "id": "decode/mutant-137",
+  "op": "decode",
+  "hex": "6b3873000a090a82de76311203506f64120201020a002200"
+ },
+ {
+  "id": "decode/mutant-138",
+  "op": "decode",
+  "hex": "6b3873000a098a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-139",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796df56e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627e11a002200"
+ },
+ {
+  "id": "decode/mutant-140",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64d704677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-141",
+  "op": "decode",
+  "hex": "6b3873000a0908027631120398506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-142",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1bc71c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-143",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6997700203786079"
+ },
+ {
+  "id": "decode/mutant-144",
+  "op": "decode",
+  "hex": "6b387300420a09"
+ },
+ {
+  "id": "decode/mutant-145",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311303506f601a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-146",
+  "op": "decode",
+  "hex": "6b3873000a090a02cd391203506f641202011a002200"
+ },
+ {
+  "id": "decode/mutant-147",
+  "op": "decode",
+  "hex": "6b3873000a090a76311203"
+ },
+ {
+  "id": "decode/mutant-148",
+  "op": "decode",
+  "hex": "6b3873000a090a02"
+ },
+ {
+  "id": "decode/mutant-149",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f696d656e741228000102030405060708090a0b0c0d0e"
+ },
+ {
+  "id": "decode/mutant-150",
+  "op": "decode",
+  "hex": "6b3873000a154a07617070732f7631120a4465706c3c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+ },
+ {
+  "id": "decode/mutant-151",
+  "op": "decode",
+  "hex": "6b3873000a090a02311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-152",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102d7030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-153",
+  "op": "decode",
+  "hex": "6b3873000a010a0289311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-154",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d256e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-155",
+  "op": "decode",
+  "hex": "6b3873000a090aca76d21203502f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-156",
+  "op": "decode",
+  "hex": "6b3873000a090a02311203506f"
+ },
+ {
+  "id": "decode/mutant-157",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a706c"
+ },
+ {
+  "id": "decode/mutant-158",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e8f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-159",
+  "op": "decode",
+  "hex": "6b3873000a090a02e076311203506f120201021a002200"
+ },
+ {
+  "id": "decode/mutant-160",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c"
+ },
+ {
+  "id": "decode/mutant-161",
+  "op": "decode",
+  "hex": "6b3873000a096602761203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-162",
+  "op": "decode",
+  "hex": "6b3873000a290a0276311203506f64"
+ },
+ {
+  "id": "decode/mutant-163",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641ac504677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-164",
+  "op": "decode",
+  "hex": "6b3873000a150a"
+ },
+ {
+  "id": "decode/mutant-165",
+  "op": "decode",
+  "hex": "6b3873000a470a0276211203506f64"
+ },
+ {
+  "id": "decode/mutant-166",
+  "op": "decode",
+  "hex": "6b3873000a2c090a0276311203506f641a04677a69702203782f"
+ },
+ {
+  "id": "decode/mutant-167",
+  "op": "decode",
+  "hex": "6b3873000a090a0276b9311203506fab64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-168",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04676970220378ff2f79"
+ },
+ {
+  "id": "decode/mutant-169",
+  "op": "decode",
+  "hex": "6b3873000a0a02"
+ },
+ {
+  "id": "decode/mutant-170",
+  "op": "decode",
+  "hex": "6b38730007090a02763112"
+ },
+ {
+  "id": "decode/mutant-171",
+  "op": "decode",
+  "hex": "6b3873000a095a02763112"
+ },
+ {
+  "id": "decode/mutant-172",
+  "op": "decode",
+  "hex": "6b3873000a090a6876311203506f641a04677a69702203"
+ },
+ {
+  "id": "decode/mutant-173",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415169a1718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-174",
+  "op": "decode",
+  "hex": "6b3873000a15710761707073e07631120a4465706c6f796d656e741228000102030405060708090a"
+ },
+ {
+  "id": "decode/mutant-175",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a697022"
+ },
+ {
+  "id": "decode/mutant-176",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-177",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-178",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102034405060708090a0b0c0d0e0f501112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-179",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69972203782f79"
+ },
+ {
+  "id": "decode/mutant-180",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202021a002200"
+ },
+ {
+  "id": "decode/mutant-181",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412000102030405060708090a900b0c0d0e0f101112131415161718191a1b951d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-182",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280102550405060708090a0b0c0d0e0f101112131415161718191a1b"
+ },
+ {
+  "id": "decode/mutant-183",
+  "op": "decode",
+  "hex": "6b3873000a94090a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-184",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001"
+ },
+ {
+  "id": "decode/mutant-185",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112036f641202"
+ },
+ {
+  "id": "decode/mutant-186",
+  "op": "decode",
+  "hex": "6b3873000a150a076170f7732f7631120a44656c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-187",
+  "op": "decode",
+  "hex": "6b3873000a150a0761"
+ },
+ {
+  "id": "decode/mutant-188",
+  "op": "decode",
+  "hex": "6b3873000a090a02762c311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-189",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-190",
+  "op": "decode",
+  "hex": "6b3873000a090a0076313203"
+ },
+ {
+  "id": "decode/mutant-191",
+  "op": "decode",
+  "hex": "6b3873000a090a0266311203506f641a04677a6970222b03782f79"
+ },
+ {
+  "id": "decode/mutant-192",
+  "op": "decode",
+  "hex": "6b3873000a09800276316b03506f641a04677a"
+ },
+ {
+  "id": "decode/mutant-193",
+  "op": "decode",
+  "hex": "6b3873000a150a0761707073052f7631120a4465706c6f79e66d656e741228000102030405060708090a0b0c"
+ },
+ {
+  "id": "decode/mutant-194",
+  "op": "decode",
+  "hex": "6b387300150a07617070732f7631120a4465706c6f796d656e74122800019602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252e271a002200"
+ },
+ {
+  "id": "decode/mutant-195",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121315161718191a1b1c1d1e1f20212223242526e21a002200"
+ },
+ {
+  "id": "decode/mutant-196",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506fe4120201021a002200"
+ },
+ {
+  "id": "decode/mutant-197",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203040506070804090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a00225e"
+ },
+ {
+  "id": "decode/mutant-198",
+  "op": "decode",
+  "hex": "6b3873000a15f607617070732f7631120a4465706c6f796d656e1228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-199",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631124465706c6f796d656e741228000102030405060708090aea0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-200",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311283506f641202010a1a002200"
+ },
+ {
+  "id": "decode/mutant-201",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-202",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203516f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-203",
+  "op": "decode",
+  "hex": "6b3873000a090a2f0276311203506f"
+ },
+ {
+  "id": "decode/mutant-204",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a44706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c991e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-205",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a00242200"
+ },
+ {
+  "id": "decode/mutant-206",
+  "op": "decode",
+  "hex": "6b3873000a09240a0276311203506f44120201021a2200"
+ },
+ {
+  "id": "decode/mutant-207",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a0022"
+ },
+ {
+  "id": "decode/mutant-208",
+  "op": "decode",
+  "hex": "6b3873000f0a090a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-209",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a2200"
+ },
+ {
+  "id": "decode/mutant-210",
+  "op": "decode",
+  "hex": "6b3873000a090ad1070276"
+ },
+ {
+  "id": "decode/mutant-211",
+  "op": "decode",
+  "hex": "6b387300b90a150a076170c1732f7631120a"
+ },
+ {
+  "id": "decode/mutant-212",
+  "op": "decode",
+  "hex": "6b3873000a150a07"
+ },
+ {
+  "id": "decode/mutant-213",
+  "op": "decode",
+  "hex": "6b3873000a09"
+ },
+ {
+  "id": "decode/mutant-214",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-215",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a679069702203782f79"
+ },
+ {
+  "id": "decode/mutant-216",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a446570"
+ },
+ {
+  "id": "decode/mutant-217",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112036fbf1a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-218",
+  "op": "decode",
+  "hex": "6b3873001f0a090a0276311203506f641a04677a697022782f79"
+ },
+ {
+  "id": "decode/mutant-219",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f640202010b002200"
+ },
+ {
+  "id": "decode/mutant-220",
+  "op": "decode",
+  "hex": "6b3873000a350a02311203506f641a04677a69702203782f"
+ },
+ {
+  "id": "decode/mutant-221",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412290001d6030405060708090a0bbe0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-222",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120a01ec1a002280"
+ },
+ {
+  "id": "decode/mutant-223",
+  "op": "decode",
+  "hex": "6b3873000a090a02761203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-224",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-225",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64d70201021a0000"
+ },
+ {
+  "id": "decode/mutant-226",
+  "op": "decode",
+  "hex": "6b3873000a090a3d0276311203506f64ab04677a69"
+ },
+ {
+  "id": "decode/mutant-227",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120350"
+ },
+ {
+  "id": "decode/mutant-228",
+  "op": "decode",
+  "hex": "6b387300950a150761"
+ },
+ {
+  "id": "decode/mutant-229",
+  "op": "decode",
+  "hex": "6b3873000a090a027631"
+ },
+ {
+  "id": "decode/mutant-230",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311233506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-231",
+  "op": "decode",
+  "hex": "6b3873000a09"
+ },
+ {
+  "id": "decode/mutant-232",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201"
+ },
+ {
+  "id": "decode/mutant-233",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070e22f7631120a4465706c6f6d656e7412280001020305060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-234",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112"
+ },
+ {
+  "id": "decode/mutant-235",
+  "op": "decode",
+  "hex": "6b3873000a090a02c0311203506f64120241021a002200"
+ },
+ {
+  "id": "decode/mutant-236",
+  "op": "decode",
+  "hex": "6b3873000a8e0a0276311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-237",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201191a00226b00"
+ },
+ {
+  "id": "decode/mutant-238",
+  "op": "decode",
+  "hex": "6b3873000a090a0277311203506f64120201021a0000"
+ },
+ {
+  "id": "decode/mutant-239",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a0022"
+ },
+ {
+  "id": "decode/mutant-240",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a00"
+ },
+ {
+  "id": "decode/mutant-241",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-242",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0467457a6970220378"
+ },
+ {
+  "id": "decode/mutant-243",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203"
+ },
+ {
+  "id": "decode/mutant-244",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101102131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-245",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112b16f641a04677a69072203782f79"
+ },
+ {
+  "id": "decode/mutant-246",
+  "op": "decode",
+  "hex": "6b3873000a090a029e311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-247",
+  "op": "decode",
+  "hex": "6b3873000a09590276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-248",
+  "op": "decode",
+  "hex": "6b3873000a090aa1025f3112"
+ },
+ {
+  "id": "decode/mutant-249",
+  "op": "decode",
+  "hex": "6b3873000a090a02761203506f641a84677a69702203782f7c79"
+ },
+ {
+  "id": "decode/mutant-250",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203"
+ },
+ {
+  "id": "decode/mutant-251",
+  "op": "decode",
+  "hex": "6b3873000a090a0272391203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-252",
+  "op": "decode",
+  "hex": "6b3873000a8cde0276311203506f641202"
+ },
+ {
+  "id": "decode/mutant-253",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001020304050708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425b226271a002200"
+ },
+ {
+  "id": "decode/mutant-254",
+  "op": "decode",
+  "hex": "6b3873000a090a500276311203506f641a04677a9169702203a92f79"
+ },
+ {
+  "id": "decode/mutant-255",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-256",
+  "op": "decode",
+  "hex": "6b3873000a090a0276211203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-257",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121315151618191a1b1c1d1e1f202122232426271a002200"
+ },
+ {
+  "id": "decode/mutant-258",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a677a6970225e782f79"
+ },
+ {
+  "id": "decode/mutant-259",
+  "op": "decode",
+  "hex": "6b3873000a090e0276311203506f649e04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-260",
+  "op": "decode",
+  "hex": "6b3873000e090a027631120350"
+ },
+ {
+  "id": "decode/mutant-261",
+  "op": "decode",
+  "hex": "6b3873000a0d0a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-262",
+  "op": "decode",
+  "hex": "6b3873000a090a0276711203506f64"
+ },
+ {
+  "id": "decode/mutant-263",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001020304050708090a0b0c0d0e0f101112131495161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-264",
+  "op": "decode",
+  "hex": "6b3873000a090a025e3103506f64020201021a002200"
+ },
+ {
+  "id": "decode/mutant-265",
+  "op": "decode",
+  "hex": "6b3873000a09"
+ },
+ {
+  "id": "decode/mutant-266",
+  "op": "decode",
+  "hex": "6b3873000a090a0276310b03506f641a04677ae9701903782f79"
+ },
+ {
+  "id": "decode/mutant-267",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e101112131415161718191a1b1c1d1eb71f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-268",
+  "op": "decode",
+  "hex": "6b3873000a0a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-269",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203"
+ },
+ {
+  "id": "decode/mutant-270",
+  "op": "decode",
+  "hex": "6b3873000a09b1027631120b506f6418120201021a002200"
+ },
+ {
+  "id": "decode/mutant-271",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f763112fd4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161708191a1b1c1d1e1f202122232425261a002200"
+ },
+ {
+  "id": "decode/mutant-272",
+  "op": "decode",
+  "hex": "6b3873000a09c90276311203506f64"
+ },
+ {
+  "id": "decode/mutant-273",
+  "op": "decode",
+  "hex": "6b3873000a090a02761203506f641a04677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-274",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74124f000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-275",
+  "op": "decode",
+  "hex": "6b3873000a150a07267070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-276",
+  "op": "decode",
+  "hex": "6b3873000a090a027662311203506fca641a0467fa69702203782f79"
+ },
+ {
+  "id": "decode/mutant-277",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706b6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-278",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0dc70f101112131415161718191a261c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-279",
+  "op": "decode",
+  "hex": "6b3873000a090a0276"
+ },
+ {
+  "id": "decode/mutant-280",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64"
+ },
+ {
+  "id": "decode/mutant-281",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203040607"
+ },
+ {
+  "id": "decode/mutant-282",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a"
+ },
+ {
+  "id": "decode/mutant-283",
+  "op": "decode",
+  "hex": "6b3873000a0902dc311203506f6412020102"
+ },
+ {
+  "id": "decode/mutant-284",
+  "op": "decode",
+  "hex": "6b3873000a090a0276891203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-285",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121314161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-286",
+  "op": "decode",
+  "hex": "6b3873000e096d"
+ },
+ {
+  "id": "decode/mutant-287",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120501021a002200"
+ },
+ {
+  "id": "decode/mutant-288",
+  "op": "decode",
+  "hex": "6b3873000a090a02763113"
+ },
+ {
+  "id": "decode/mutant-289",
+  "op": "decode",
+  "hex": "6b3873000a09170a0276311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-290",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202021e002200"
+ },
+ {
+  "id": "decode/mutant-291",
+  "op": "decode",
+  "hex": "6b3873000a550a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-292",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001020304050607"
+ },
+ {
+  "id": "decode/mutant-293",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f1a04677a692203782ffb"
+ },
+ {
+  "id": "decode/mutant-294",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64"
+ },
+ {
+  "id": "decode/mutant-295",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a446570686f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-296",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-297",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706cc16f796d656e74122800010203040506070809"
+ },
+ {
+  "id": "decode/mutant-298",
+  "op": "decode",
+  "hex": "6b3873000a090a021c76311203506f641a04677a69"
+ },
+ {
+  "id": "decode/mutant-299",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1012131415161718191a1b1c1d751e1f2021222324c02526271a002200"
+ },
+ {
+  "id": "decode/mutant-300",
+  "op": "decode",
+  "hex": "6b3873000a150c07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-301",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d6e741228000102030405060708090a0b0c0d0e0f1011121b1415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-302",
+  "op": "decode",
+  "hex": "6b3873000a090a027631125303506f641a04677a69702203785479"
+ },
+ {
+  "id": "decode/mutant-303",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641201"
+ },
+ {
+  "id": "decode/mutant-304",
+  "op": "decode",
+  "hex": "6b3873000a090a7202"
+ },
+ {
+  "id": "decode/mutant-305",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203c82f79"
+ },
+ {
+  "id": "decode/mutant-306",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20213223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-307",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201"
+ },
+ {
+  "id": "decode/mutant-308",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702603782f79"
+ },
+ {
+  "id": "decode/mutant-309",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f1e120201021a002200"
+ },
+ {
+  "id": "decode/mutant-310",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-311",
+  "op": "decode",
+  "hex": "6b3873000a090a0276b3311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-312",
+  "op": "decode",
+  "hex": "6b3873000ab7090a0276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-313",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0467697022"
+ },
+ {
+  "id": "decode/mutant-314",
+  "op": "decode",
+  "hex": "6b3873000a760a02311203506f64120201031a002200"
+ },
+ {
+  "id": "decode/mutant-315",
+  "op": "decode",
+  "hex": "6b3873000aea090a0276311203506fca641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-316",
+  "op": "decode",
+  "hex": "6b3873000a090a027e311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-317",
+  "op": "decode",
+  "hex": "6b3873000a41090a027631120350641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-318",
+  "op": "decode",
+  "hex": "6b3873000a09430276311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-319",
+  "op": "decode",
+  "hex": "6b3873000a150a07db7070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-320",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060700090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627002200"
+ },
+ {
+  "id": "decode/mutant-321",
+  "op": "decode",
+  "hex": "6b38730008090a02763112506f641202011a002200"
+ },
+ {
+  "id": "decode/mutant-322",
+  "op": "decode",
+  "hex": "6b3873000a090a027631ea1b1203506f37641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-323",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0eae101112131415161718191a1ba61d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-324",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120349506f641a04677a702203787379"
+ },
+ {
+  "id": "decode/mutant-325",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800050203040506070809260b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223c12526271a002200"
+ },
+ {
+  "id": "decode/mutant-326",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c3a6f796d656e741228000102030405060708090a0b0c0d0e0f10111213141516171819621a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-327",
+  "op": "decode",
+  "hex": "6b387300330a090a0276311203506f641a04677a69702203"
+ },
+ {
+  "id": "decode/mutant-328",
+  "op": "decode",
+  "hex": "6b387300150a090a0276311203506f0d641202021a002200"
+ },
+ {
+  "id": "decode/mutant-329",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f76a7120a4465706c6f796d656e741228000102030405060708090a0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-330",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311603501c6f641202"
+ },
+ {
+  "id": "decode/mutant-331",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0467aa7a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-332",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6970220378eb2f79"
+ },
+ {
+  "id": "decode/mutant-333",
+  "op": "decode",
+  "hex": "6b3873000a150a07aa7070"
+ },
+ {
+  "id": "decode/mutant-334",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d"
+ },
+ {
+  "id": "decode/mutant-335",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d916e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a41002200"
+ },
+ {
+  "id": "decode/mutant-336",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203f90405060708090a0b0c0d0e0f9010111213141516171819"
+ },
+ {
+  "id": "decode/mutant-337",
+  "op": "decode",
+  "hex": "6b3873000a094c0276311203506f641a04677a69705303782f79"
+ },
+ {
+  "id": "decode/mutant-338",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782f"
+ },
+ {
+  "id": "decode/mutant-339",
+  "op": "decode",
+  "hex": "6b3873000a090a02763103506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-340",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-341",
+  "op": "decode",
+  "hex": "6b387300ab090a027631120350096f641a04677a69703a2203782f79"
+ },
+ {
+  "id": "decode/mutant-342",
+  "op": "decode",
+  "hex": "6b3873000a090a02763003506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-343",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030445060708090a0b0c0d0e0f101112131415161718191a1b4d3d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-344",
+  "op": "decode",
+  "hex": "6b3873000a090a027631123103506f641a04677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-345",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311201506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-346",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070712f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-347",
+  "op": "decode",
+  "hex": "6b38730078090a027631d403506f64120201021a222200"
+ },
+ {
+  "id": "decode/mutant-348",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e749228000102030405060708090a0b0c0d0e0f10111212cc1415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-349",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800010203040506ef08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-350",
+  "op": "decode",
+  "hex": "6b3873000a090a027631506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-351",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782f0b"
+ },
+ {
+  "id": "decode/mutant-352",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0201021a002200"
+ },
+ {
+  "id": "decode/mutant-353",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641202ac01021a002200"
+ },
+ {
+  "id": "decode/mutant-354",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a"
+ },
+ {
+  "id": "decode/mutant-355",
+  "op": "decode",
+  "hex": "6b3873000a02763112f403506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-356",
+  "op": "decode",
+  "hex": "6b3873000a010a0076311203506f64"
+ },
+ {
+  "id": "decode/mutant-357",
+  "op": "decode",
+  "hex": "6b3873000a090276311203506f"
+ },
+ {
+  "id": "decode/mutant-358",
+  "op": "decode",
+  "hex": "6b3873000a090b0276311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-359",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405068708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-360",
+  "op": "decode",
+  "hex": "6b3873000a150a0761ba707064732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e140f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-361",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506d64120201021a002220"
+ },
+ {
+  "id": "decode/mutant-362",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f6412"
+ },
+ {
+  "id": "decode/mutant-363",
+  "op": "decode",
+  "hex": "6b3873000a090a0c0276311203506f641202021a002200"
+ },
+ {
+  "id": "decode/mutant-364",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102230405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-365",
+  "op": "decode",
+  "hex": "6b3873000a090a02763103526f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-366",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121315161718191a1b1c1d1e1f2021452223242526271a002600"
+ },
+ {
+  "id": "decode/mutant-367",
+  "op": "decode",
+  "hex": "6b3873000a150a076170"
+ },
+ {
+  "id": "decode/mutant-368",
+  "op": "decode",
+  "hex": "6b3873000a090a0274611203506f641a04677a69705003782f79"
+ },
+ {
+  "id": "decode/mutant-369",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f79b0656e741228000102030405060708090a0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-370",
+  "op": "decode",
+  "hex": "6b3873000a15"
+ },
+ {
+  "id": "decode/mutant-371",
+  "op": "decode",
+  "hex": "6b387300cb150a07617070732f7631120a4465706c2f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425271a002200"
+ },
+ {
+  "id": "decode/mutant-372",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311243506f641a04677a69702203782f69"
+ },
+ {
+  "id": "decode/mutant-373",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69708503782f79"
+ },
+ {
+  "id": "decode/mutant-374",
+  "op": "decode",
+  "hex": "6b3873000a150a07612c70732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-375",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228004102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-376",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112035067641a04677af2702203782f79"
+ },
+ {
+  "id": "decode/mutant-377",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a2200"
+ },
+ {
+  "id": "decode/mutant-378",
+  "op": "decode",
+  "hex": "6b3873000a090e02761203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-379",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741262000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202123242526271a002200"
+ },
+ {
+  "id": "decode/mutant-380",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121314161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-381",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120308506f120201021a002a00"
+ },
+ {
+  "id": "decode/mutant-382",
+  "op": "decode",
+  "hex": "6b3873000a090a02d676311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-383",
+  "op": "decode",
+  "hex": "6b3873000a090a02761203506f64120201021a9a002200"
+ },
+ {
+  "id": "decode/mutant-384",
+  "op": "decode",
+  "hex": "6b3873000a090a02311203506f641a04677afe702203782f79"
+ },
+ {
+  "id": "decode/mutant-385",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6983702203782f79"
+ },
+ {
+  "id": "decode/mutant-386",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f88641a04677a69ee2201782f79"
+ },
+ {
+  "id": "decode/mutant-387",
+  "op": "decode",
+  "hex": "6b3873000a09af027658311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-388",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425261a002200"
+ },
+ {
+  "id": "decode/mutant-389",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311a03506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-390",
+  "op": "decode",
+  "hex": "6b3873000a0a0276311203506f641a046769702203787d79"
+ },
+ {
+  "id": "decode/mutant-391",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d6e74122800010203041b060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-392",
+  "op": "decode",
+  "hex": "6b3873000a098c0276311211506f641a04677a697022782f79"
+ },
+ {
+  "id": "decode/mutant-393",
+  "op": "decode",
+  "hex": "6b3873000a090a027631124f506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-394",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a0022"
+ },
+ {
+  "id": "decode/mutant-395",
+  "op": "decode",
+  "hex": "6b3873000a090276312403506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-396",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a6970220324782f"
+ },
+ {
+  "id": "decode/mutant-397",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a"
+ },
+ {
+  "id": "decode/mutant-398",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021ab82200"
+ },
+ {
+  "id": "decode/mutant-399",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1c1d1e1f206123242526271a002200"
+ },
+ {
+  "id": "decode/mutant-400",
+  "op": "decode",
+  "hex": "6b3873000a156d07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-401",
+  "op": "decode",
+  "hex": "6b3873000a090a02762112f7506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-402",
+  "op": "decode",
+  "hex": "6b3873000a09"
+ },
+ {
+  "id": "decode/mutant-403",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112b303506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-404",
+  "op": "decode",
+  "hex": "6b3873000a09027631e90350cd6f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-405",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f640201020a002200"
+ },
+ {
+  "id": "decode/mutant-406",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e1f741228000102030405060708090a0b0c0d0e0f101112411415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-407",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0cf30d4e0f101112131415161718191a1b1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-408",
+  "op": "decode",
+  "hex": "6b3873000a090a027631125403506f641a"
+ },
+ {
+  "id": "decode/mutant-409",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782ff5"
+ },
+ {
+  "id": "decode/mutant-410",
+  "op": "decode",
+  "hex": "6b3873000a090a4276311269506f641a04677a702203782f79"
+ },
+ {
+  "id": "decode/mutant-411",
+  "op": "decode",
+  "hex": "6b3873000a090a027631a103506f641aad"
+ },
+ {
+  "id": "decode/mutant-412",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a0201021a002200"
+ },
+ {
+  "id": "decode/mutant-413",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-414",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021acd002200"
+ },
+ {
+  "id": "decode/mutant-415",
+  "op": "decode",
+  "hex": "6b3873002a090a02763112039b6f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-416",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002204"
+ },
+ {
+  "id": "decode/mutant-417",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6ff96d656e741228000102030405060708090a0b0c0d0e0f101112131515161718191a1b1c1d1e1f20212223242526271a022200"
+ },
+ {
+  "id": "decode/mutant-418",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c1e6f796d656e741228000102032405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-419",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112"
+ },
+ {
+  "id": "decode/mutant-420",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311385526f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-421",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203706f641202018f1a0022"
+ },
+ {
+  "id": "decode/mutant-422",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641b04677a697022037886ef"
+ },
+ {
+  "id": "decode/mutant-423",
+  "op": "decode",
+  "hex": "6b3873000a090a127631641203506f640201021a002200"
+ },
+ {
+  "id": "decode/mutant-424",
+  "op": "decode",
+  "hex": "6b3873000a0a02763112035064120201021a022200"
+ },
+ {
+  "id": "decode/mutant-425",
+  "op": "decode",
+  "hex": "6b3873000ade090a0276311203506f641a04677a690b2203782f79"
+ },
+ {
+  "id": "decode/mutant-426",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-427",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191b1b1c1d1e1f202223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-428",
+  "op": "decode",
+  "hex": "6b3873000a090a"
+ },
+ {
+  "id": "decode/mutant-429",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a0365706c6f796d656e741228000102030405060708090a0b0c0d0e0f101152131415161718191a1b1c1d1e1f20212223242526c91a002200"
+ },
+ {
+  "id": "decode/mutant-430",
+  "op": "decode",
+  "hex": "6b3873000a090a027631120350f5641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-431",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0c0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-432",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782f57"
+ },
+ {
+  "id": "decode/mutant-433",
+  "op": "decode",
+  "hex": "6b3873000a"
+ },
+ {
+  "id": "decode/mutant-434",
+  "op": "decode",
+  "hex": "6b3873000a890aca76311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-435",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203546f641a0467"
+ },
+ {
+  "id": "decode/mutant-436",
+  "op": "decode",
+  "hex": "6b3873002a090a02"
+ },
+ {
+  "id": "decode/mutant-437",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112026f641201021a002200"
+ },
+ {
+  "id": "decode/mutant-438",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a2200"
+ },
+ {
+  "id": "decode/mutant-439",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465"
+ },
+ {
+  "id": "decode/mutant-440",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a"
+ },
+ {
+  "id": "decode/mutant-441",
+  "op": "decode",
+  "hex": "6b3873000a090a027631"
+ },
+ {
+  "id": "decode/mutant-442",
+  "op": "decode",
+  "hex": "6b3873000a152a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-443",
+  "op": "decode",
+  "hex": "6b3873000a090a0676311203506f64122201021a002200"
+ },
+ {
+  "id": "decode/mutant-444",
+  "op": "decode",
+  "hex": "6b3873002b090a0276311203506f64123d01021a002200"
+ },
+ {
+  "id": "decode/mutant-445",
+  "op": "decode",
+  "hex": "6b3873000a158a07617070732f7631120a4465706c6f796d656e7412280001030405060708090a0b0c0d0e0fcc101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-446",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f10111213141516175c191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-447",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311224506f64920301021a002200"
+ },
+ {
+  "id": "decode/mutant-448",
+  "op": "decode",
+  "hex": "6b387300"
+ },
+ {
+  "id": "decode/mutant-449",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7630120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f1011121314151617181a1b1c1d1e1f24212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-450",
+  "op": "decode",
+  "hex": "6b387300ac09"
+ },
+ {
+  "id": "decode/mutant-451",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a"
+ },
+ {
+  "id": "decode/mutant-452",
+  "op": "decode",
+  "hex": "6b3873000a090a"
+ },
+ {
+  "id": "decode/mutant-453",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001020304050e0708090a0b540d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-454",
+  "op": "decode",
+  "hex": "6b3873001a090a0276311203506f64120201401a002200"
+ },
+ {
+  "id": "decode/mutant-455",
+  "op": "decode",
+  "hex": "6b3873000a190aad0276311203506f64120201241a002200"
+ },
+ {
+  "id": "decode/mutant-456",
+  "op": "decode",
+  "hex": "6b3873007e090a0276771203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-457",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201591a002200"
+ },
+ {
+  "id": "decode/mutant-458",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74ff28000102030405060708090a0b0c0d0e0f101112131415161718191a191c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-459",
+  "op": "decode",
+  "hex": "6b3873000a090a0276eb311203506f64"
+ },
+ {
+  "id": "decode/mutant-460",
+  "op": "decode",
+  "hex": "6b3873000a090a027631127b506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-461",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a"
+ },
+ {
+  "id": "decode/mutant-462",
+  "op": "decode",
+  "hex": "6b3873000aac"
+ },
+ {
+  "id": "decode/mutant-463",
+  "op": "decode",
+  "hex": "6b3873000a7f0a0276311203506f64120201826e1a002200"
+ },
+ {
+  "id": "decode/mutant-464",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465"
+ },
+ {
+  "id": "decode/mutant-465",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f76311244"
+ },
+ {
+  "id": "decode/mutant-466",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120afe4465706c6f796d656e7412280001020304050608090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-467",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203546f641a04677a6970220378"
+ },
+ {
+  "id": "decode/mutant-468",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0c0f101112131415161618191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-469",
+  "op": "decode",
+  "hex": "6b3873008a0a09d7020276311203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-470",
+  "op": "decode",
+  "hex": "6b3873006f0a090a0276921203506f64120201021a0022"
+ },
+ {
+  "id": "decode/mutant-471",
+  "op": "decode",
+  "hex": "6b3873000a090a5e76311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-472",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d456e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202223"
+ },
+ {
+  "id": "decode/mutant-473",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f141112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-474",
+  "op": "decode",
+  "hex": "6b387300150a0761707073"
+ },
+ {
+  "id": "decode/mutant-475",
+  "op": "decode",
+  "hex": "6b3873000a090a0a76311203506f641a1504677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-476",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04c4677a69702203782f"
+ },
+ {
+  "id": "decode/mutant-477",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631121a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002204"
+ },
+ {
+  "id": "decode/mutant-478",
+  "op": "decode",
+  "hex": "6b3873000a270a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f10701112131415161718191a1b1c1d1e1f20212223242526271a002270"
+ },
+ {
+  "id": "decode/mutant-479",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e74122800"
+ },
+ {
+  "id": "decode/mutant-480",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101312131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-481",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d"
+ },
+ {
+  "id": "decode/mutant-482",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64"
+ },
+ {
+  "id": "decode/mutant-483",
+  "op": "decode",
+  "hex": "6b3873000a090a02311203506f65120201021a002200"
+ },
+ {
+  "id": "decode/mutant-484",
+  "op": "decode",
+  "hex": "6b387300b40a150a07617070732f7631120a4465706c6f796d656e74122800010203e205060708090b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-485",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f64120201021a0022a100"
+ },
+ {
+  "id": "decode/mutant-486",
+  "op": "decode",
+  "hex": "6b3873000a090a02763112036f641a04677a69702303782f74"
+ },
+ {
+  "id": "decode/mutant-487",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070737631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122231f242526271a002200"
+ },
+ {
+  "id": "decode/mutant-488",
+  "op": "decode",
+  "hex": "6b3873000a0902c3311203506f641a04677a69702203782f79"
+ },
+ {
+  "id": "decode/mutant-489",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641201021a002200"
+ },
+ {
+  "id": "decode/mutant-490",
+  "op": "decode",
+  "hex": "6b3873000a090a0276313c12"
+ },
+ {
+  "id": "decode/mutant-491",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f642f120201021a022200"
+ },
+ {
+  "id": "decode/mutant-492",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e0f101112131415165718191a1b1c1d1e1f20212223242526271a"
+ },
+ {
+  "id": "decode/mutant-493",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e741228000102030405060708090a0b0c0d0e92101112131415161718191a1b1c1d1e1f2021222324"
+ },
+ {
+  "id": "decode/mutant-494",
+  "op": "decode",
+  "hex": "6b3873000a35090a027576311203506f641a04677a69"
+ },
+ {
+  "id": "decode/mutant-495",
+  "op": "decode",
+  "hex": "6b3873000a090a76311203506f641a04677a6970"
+ },
+ {
+  "id": "decode/mutant-496",
+  "op": "decode",
+  "hex": "6b3873000a150a07617070732f7631120a4465706c6f796d656e7412280001ee030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526271a002200"
+ },
+ {
+  "id": "decode/mutant-497",
+  "op": "decode",
+  "hex": "6b3873000a090a0276311203506f641a04677a69702203782b79"
+ },
+ {
+  "id": "decode/mutant-498",
+  "op": "decode",
+  "hex": "6b3873000a290a027631521203506f64120201021a002200"
+ },
+ {
+  "id": "decode/mutant-499",
+  "op": "decode",
+  "hex": "6b3873000a090a02763103506f641202021a002200"
+ }
+]

@@ -34,6 +34,7 @@ const WIRE_32BIT: u8 = 5;
 // Fields whose tag lacks `omitempty` (containerPort, exitCode, ...) are always
 // present in JSON, so they stay. Plain strings need no table: the string
 // decoder drops an empty one, except pointer strings (POINTER_STRINGS, #2952).
+pub mod envelope;
 pub mod plain_zero_scalars;
 mod versioned_schemas;
 use plain_zero_scalars::{ALWAYS_WRITTEN_SCALARS, PLAIN_ZERO_SCALARS, POINTER_STRINGS};

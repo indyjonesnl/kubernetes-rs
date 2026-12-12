@@ -1392,6 +1392,21 @@ pub enum StorageBackend {
 /// `serde_json::Value` equality is structural (key order independent), so this
 /// is a faithful "byte-identical modulo resourceVersion" check for our
 /// deterministic struct serialization.
+/// The decoded object read for the no-op comparison, with the `resourceVersion`
+/// of the revision it was read at (what `Storage::get` would return), so the
+/// stale flag and the compared object come from one read.
+#[cfg(any(feature = "sqlite", feature = "redis"))]
+fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
+    // Upstream `getState` (etcd3/store.go) fails the operation when the stored
+    // object cannot be decoded; it never treats that as permission to overwrite.
+    let mut v: serde_json::Value = serde_json::from_slice(data).map_err(Error::Serialization)?;
+    if let Some(metadata) = v.get_mut("metadata") {
+        metadata["resourceVersion"] =
+            serde_json::Value::String(concurrency::mod_revision_to_resource_version(mod_revision));
+    }
+    Ok(v)
+}
+
 fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     fn without_rv(v: &serde_json::Value) -> serde_json::Value {
         let mut v = v.clone();
@@ -1700,9 +1715,52 @@ impl Storage for StorageBackend {
                     false
                 }
             };
-            if !is_api_backend {
+            // `getState` (etcd3/store.go) returns the decoded data and the `stale`
+            // flag of ONE read: `!origState.stale &&` of the check above means a
+            // stale object is always rewritten, so the write re-encrypts it under
+            // the primary. A failed read or transform is an error, not "fresh".
+            #[allow(unused_mut)]
+            let mut skip_noop = is_api_backend;
+            #[allow(unused_mut)]
+            let mut current: Option<serde_json::Value> = None;
+            match self {
+                #[cfg(feature = "sqlite")]
+                StorageBackend::Sqlite(s) => {
+                    match s.backend.get_with_stale(key).await.map_err(|e| {
+                        Error::Storage(format!("failed to read {key} for update: {e}"))
+                    })? {
+                        Some((data, false, rev)) => {
+                            current = Some(noop_candidate(&data, rev)?);
+                        }
+                        // stale, or no such key (the backend update reports it)
+                        _ => skip_noop = true,
+                    }
+                }
+                #[cfg(feature = "redis")]
+                StorageBackend::Redis(s) => {
+                    match s.backend.get_with_stale(key).await.map_err(|e| {
+                        Error::Storage(format!("failed to read {key} for update: {e}"))
+                    })? {
+                        Some((data, false, rev)) => {
+                            current = Some(noop_candidate(&data, rev)?);
+                        }
+                        _ => skip_noop = true,
+                    }
+                }
+                _ => {}
+            }
+            if !skip_noop {
                 if let Ok(incoming) = serde_json::to_value(value) {
-                    if let Ok(current) = Storage::get::<serde_json::Value>(self, key).await {
+                    let current = match current {
+                        Some(c) => Some(c),
+                        None => match Storage::get::<serde_json::Value>(self, key).await {
+                            Ok(c) => Some(c),
+                            // Missing key: the backend update reports it.
+                            Err(Error::NotFound(_)) => None,
+                            Err(e) => return Err(e),
+                        },
+                    };
+                    if let Some(current) = current {
                         // Only short-circuit when the caller's resourceVersion is
                         // absent or matches the stored one. A stale RV with
                         // otherwise-identical content must still surface a Conflict

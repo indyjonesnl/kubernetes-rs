@@ -142,6 +142,34 @@ mod tests {
         );
     }
 
+    /// certificates.go `get*SignerFiles`: with per-signer CAs only the signers
+    /// that have one run; a CSR for a built-in signer without a CA stays unsigned
+    /// (no fallback to another signer's CA).
+    #[tokio::test]
+    async fn per_signer_ca_signs_only_its_own_signer() {
+        use kubernetes_rs_controller_manager::controllers::csr_signer_verify::{
+            KUBELET_SERVING_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
+        };
+        for (ca_signer, expect_signed) in [
+            (KUBE_APISERVER_CLIENT_SIGNER_NAME, true),
+            (KUBELET_SERVING_SIGNER_NAME, false),
+        ] {
+            let (ca, request_b64) = ca_and_request("system:node:n1");
+            let storage = Arc::new(MemoryStorage::new());
+            let controller = CertificateSigningRequestController::new(storage.clone())
+                .with_signer_certificate_authority(ca_signer, ca);
+            let csr = approved_csr("per-signer", request_b64);
+            let key = "/registry/certificatesigningrequests/per-signer";
+            storage.create(key, &csr).await.unwrap();
+
+            controller.reconcile_csr(&csr).await.unwrap();
+
+            let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+            let signed = after.status.and_then(|s| s.certificate).is_some();
+            assert_eq!(signed, expect_signed, "CA for {ca_signer}");
+        }
+    }
+
     /// signer.go `handle`: a CSR for a signerName without a built-in signing
     /// controller (custom or unknown kubernetes.io name) is never signed or
     /// failed by us.

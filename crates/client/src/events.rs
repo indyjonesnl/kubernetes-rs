@@ -130,6 +130,13 @@ pub struct ClientEventRecorder {
     /// (`recorderImpl` owns one `eventCorrelator` per `EventBroadcaster`,
     /// tools/record/event.go `StartRecordingToSink`).
     correlator: Arc<Mutex<EventCorrelator<RealClock>>>,
+    /// Serialises the whole correlate -> write -> `UpdateState` sequence.
+    /// Upstream runs it from the broadcaster's single event-watcher goroutine
+    /// (`StartRecordingToSink` -> `StartEventWatcher` -> `recordToSink`,
+    /// tools/record/event.go), so one event is fully recorded before the next
+    /// is correlated. Concurrent `event()` calls here must keep that order,
+    /// or a PATCH of count 2 can overtake the CREATE of count 1.
+    record_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ClientEventRecorder {
@@ -138,6 +145,7 @@ impl ClientEventRecorder {
             client,
             component: component.into(),
             correlator: Arc::new(Mutex::new(EventCorrelator::new(RealClock))),
+            record_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -230,6 +238,7 @@ impl ClientEventRecorder {
                 return;
             }
         };
+        let _recording = self.record_lock.lock().await;
         let result = self.correlate(
             namespace,
             reason,
@@ -268,7 +277,9 @@ impl ClientEventRecorder {
 
     /// `recordEvent` (tools/record/event.go): Patch when the correlator saw
     /// this event before (`Count > 1`), falling back to Create when the Event
-    /// no longer exists (`IsKeyNotFoundError`); otherwise Create. On success
+    /// no longer exists (`IsKeyNotFoundError`); otherwise Create. The patch is
+    /// sent as `types.StrategicMergePatchType` (`EventExpansion.PatchWithEventNamespace`,
+    /// kubernetes/typed/core/v1/event_expansion.go). On success
     /// the correlator is told the server state (`UpdateState`). Best-effort: a
     /// failure is logged and not retried (see the module docs).
     async fn record_event(
@@ -290,7 +301,11 @@ impl ClientEventRecorder {
                 let object_path = format!("{collection}/{}", correlated.name);
                 match self
                     .client
-                    .patch::<Value, Value>(&object_path, &patch, "application/merge-patch+json")
+                    .patch::<Value, Value>(
+                        &object_path,
+                        &patch,
+                        "application/strategic-merge-patch+json",
+                    )
                     .await
                 {
                     Err(e) if is_not_found(&e) => {}
@@ -365,6 +380,79 @@ mod tests {
         assert_eq!(
             event_name("p", "Scheduled", "ab"),
             event_name("p", "Scheduled", "ab")
+        );
+    }
+
+    /// Concurrent identical events must be recorded one at a time (upstream's
+    /// single event-watcher goroutine): the CREATE (count 1) reaches the server
+    /// before the PATCH (count 2), and the PATCH is a strategic merge patch.
+    #[tokio::test]
+    async fn concurrent_events_are_recorded_in_order() {
+        use axum::{
+            extract::State,
+            http::{HeaderMap, Method},
+            routing::any,
+            Router,
+        };
+        type Log = Arc<Mutex<Vec<(String, String)>>>;
+        async fn handler(
+            State(log): State<Log>,
+            method: Method,
+            headers: HeaderMap,
+        ) -> (axum::http::StatusCode, String) {
+            let ct = headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let created = log.lock().unwrap().iter().any(|(m, _)| m == "POST");
+            if method == Method::POST {
+                // A slow CREATE: without serialisation the second event's PATCH
+                // overtakes it and falls back to a duplicate CREATE.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                log.lock().unwrap().push(("POST".into(), ct));
+                return (
+                    axum::http::StatusCode::CREATED,
+                    r#"{"metadata":{"name":"p.1","resourceVersion":"1"},"count":1}"#.into(),
+                );
+            }
+            log.lock().unwrap().push((method.to_string(), ct));
+            if created {
+                (
+                    axum::http::StatusCode::OK,
+                    r#"{"metadata":{"name":"p.1","resourceVersion":"2"},"count":2}"#.into(),
+                )
+            } else {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"nf"}"#.into(),
+                )
+            }
+        }
+        let log: Log = Arc::default();
+        let app = Router::new().fallback(any(handler)).with_state(log.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = Arc::new(ApiClient::new(&format!("http://{addr}"), true, None).unwrap());
+        let rec = ClientEventRecorder::new(client, "test");
+        let involved = ("Pod", "ns", "p", "uid1");
+        let ev = |r: ClientEventRecorder| async move {
+            r.event("ns", "Reason", "same message", "Normal", involved)
+                .await
+        };
+        tokio::join!(ev(rec.clone()), ev(rec.clone()));
+        let seen = log.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                ("POST".to_string(), "application/json".to_string()),
+                (
+                    "PATCH".to_string(),
+                    "application/strategic-merge-patch+json".to_string()
+                ),
+            ]
         );
     }
 

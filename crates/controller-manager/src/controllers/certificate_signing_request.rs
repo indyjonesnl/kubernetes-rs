@@ -59,6 +59,13 @@ pub struct CertificateSigningRequestController<S: Storage> {
     /// kubelet CSR is approved only if a SubjectAccessReview allows the
     /// requestor. When `None` the controller approves nothing.
     sar_reviewer: Option<Arc<dyn SubjectAccessReviewer>>,
+    /// Upstream runs the approver and the signers as separate controllers
+    /// (`certificatesigningrequest-approving-controller`,
+    /// `certificatesigningrequest-signing-controller`; certificates.go:47,188),
+    /// each selectable through `--controllers`. This one struct plays both
+    /// roles; these flags switch a role off.
+    approving: bool,
+    signing: bool,
 }
 
 impl<S: Storage + 'static> CertificateSigningRequestController<S> {
@@ -68,7 +75,21 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             auto_approve_kubelet_certs: true,
             ca: HashMap::new(),
             sar_reviewer: None,
+            approving: true,
+            signing: true,
         }
+    }
+
+    /// Enable/disable the approving role (`certificatesigningrequest-approving-controller`).
+    pub fn with_approving(mut self, enabled: bool) -> Self {
+        self.approving = enabled;
+        self
+    }
+
+    /// Enable/disable the signing role (`certificatesigningrequest-signing-controller`).
+    pub fn with_signing(mut self, enabled: bool) -> Self {
+        self.signing = enabled;
+        self
     }
 
     /// Approve through SubjectAccessReviews (`sarApprover.handle`) instead of
@@ -289,7 +310,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             }
             // Sign it ourselves if a cluster CA is configured; otherwise leave
             // issuance to an external signer (unchanged behaviour).
-            if self.signs(&csr.spec.signer_name) {
+            if self.signing && self.signs(&csr.spec.signer_name) {
                 return self.issue_certificate(csr).await;
             }
             debug!("CSR {} approved, awaiting external signer", csr_name);
@@ -298,11 +319,15 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         // Auto-approve if policy allows, then issue immediately when we are the
         // signer so a freshly auto-approved kubelet CSR gets its cert in one pass.
-        let approval_message = self.approval_message(csr).await?;
+        let approval_message = if self.approving {
+            self.approval_message(csr).await?
+        } else {
+            None
+        };
         if let Some(message) = approval_message {
             info!("Auto-approving CSR {}", csr_name);
             self.approve_csr(csr, &message).await?;
-            if self.signs(&csr.spec.signer_name) {
+            if self.signing && self.signs(&csr.spec.signer_name) {
                 let key = format!("/registry/certificatesigningrequests/{}", csr.metadata.name);
                 if let Ok(approved_csr) = self.storage.get::<CertificateSigningRequest>(&key).await
                 {

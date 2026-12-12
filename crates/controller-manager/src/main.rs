@@ -2016,7 +2016,9 @@ async fn main() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
-        let mut controller = CertificateSigningRequestController::new(storage.clone());
+        let mut controller = CertificateSigningRequestController::new(storage.clone())
+            .with_signing(controller_selector.csr_signing_enabled())
+            .with_approving(controller_selector.csr_approving_enabled());
         if args.csr_signing_flags.any_specific_files_set() {
             // getKubelet{Serving,Client}/KubeAPIServerClient/LegacyUnknownSignerFiles
             // (certificates.go:155-185): the shared CA is used for no signer and a
@@ -2036,10 +2038,10 @@ async fn main() -> Result<()> {
         }
         Arc::new(controller)
     };
-    // One controller does both the signing and the approving, so it starts only
-    // when both upstream controllers are enabled (see
-    // `ControllerSelector::csr_signing_and_approving_enabled`).
-    if controller_selector.csr_signing_and_approving_enabled() {
+    // One struct plays the signing and the approving roles; each role follows
+    // its own upstream controller selection, and the controller starts when
+    // either is selected.
+    if controller_selector.csr_signing_enabled() || controller_selector.csr_approving_enabled() {
         spawn_controller!("CertificateSigningRequest controller", leader_elector, {
             let controller = csr_controller.clone();
             async move {
@@ -2052,7 +2054,7 @@ async fn main() -> Result<()> {
         info!(
             "CertificateSigningRequest controller is disabled by --controllers \
              (certificatesigningrequest-signing-controller and \
-             certificatesigningrequest-approving-controller run as one)"
+             certificatesigningrequest-approving-controller are both off)"
         );
     }
 

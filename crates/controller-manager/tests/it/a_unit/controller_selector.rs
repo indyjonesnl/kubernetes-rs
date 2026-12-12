@@ -69,20 +69,19 @@ fn disabled_by_default_controllers_follow_controllers_flag() {
     assert!(!vetoed.is_enabled("TokenCleaner controller"));
 }
 
-/// The combined CSR controller does signing and approving: either upstream
-/// controller disabled keeps it from starting.
+/// Signing and approving are selected independently, as upstream's two
+/// controllers are (`IsControllerEnabled`, helper.go:60).
 #[test]
-fn csr_controller_needs_signing_and_approving() {
-    assert!(sel(&[]).csr_signing_and_approving_enabled());
-    assert!(
-        !sel(&["*", "-certificatesigningrequest-signing-controller"])
-            .csr_signing_and_approving_enabled()
-    );
-    assert!(!sel(&["*", "-csrapproving"]).csr_signing_and_approving_enabled());
-    assert!(
-        sel(&["csrsigning", "csrapproving"]).csr_signing_and_approving_enabled(),
-        "named explicitly without *"
-    );
+fn csr_signing_and_approving_are_independent() {
+    assert!(sel(&[]).csr_signing_enabled() && sel(&[]).csr_approving_enabled());
+    let no_sign = sel(&["*", "-certificatesigningrequest-signing-controller"]);
+    assert!(!no_sign.csr_signing_enabled() && no_sign.csr_approving_enabled());
+    let no_approve = sel(&["*", "-csrapproving"]);
+    assert!(no_approve.csr_signing_enabled() && !no_approve.csr_approving_enabled());
+    let only_signing = sel(&["csrsigning"]);
+    assert!(only_signing.csr_signing_enabled() && !only_signing.csr_approving_enabled());
+    let only_approving = sel(&["csrapproving"]);
+    assert!(!only_approving.csr_signing_enabled() && only_approving.csr_approving_enabled());
 }
 
 /// Every `spawn_controller!` site in main.rs is either mapped to an upstream

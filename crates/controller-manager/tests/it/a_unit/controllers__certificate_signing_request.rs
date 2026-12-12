@@ -170,6 +170,36 @@ mod tests {
         }
     }
 
+    /// Signing and approving are separate upstream controllers; with the signing
+    /// role off an approved CSR is left unsigned, with the approving role off a
+    /// recognized node CSR is left pending.
+    #[tokio::test]
+    async fn disabled_roles_do_nothing() {
+        let (ca, request_b64) = ca_and_request("system:node:n1");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca)
+            .with_signing(false);
+        let csr = approved_csr("no-sign", request_b64.clone());
+        let key = "/registry/certificatesigningrequests/no-sign";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.and_then(|s| s.certificate).is_none());
+
+        let (ca, request_b64) = ca_and_request("system:node:n1");
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca)
+            .with_approving(false);
+        let mut csr = approved_csr("no-approve", request_b64);
+        csr.status = None;
+        let key = "/registry/certificatesigningrequests/no-approve";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.is_none_or(|s| s.conditions.is_none()));
+    }
+
     /// signer.go `handle`: a CSR for a signerName without a built-in signing
     /// controller (custom or unknown kubernetes.io name) is never signed or
     /// failed by us.

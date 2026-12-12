@@ -22,8 +22,9 @@ use std::collections::HashSet;
 /// cleaner, SELinux warning) are listed too: `--controllers=name` enables them
 /// and `-name` disables them (see [`ControllerSelector::enable_by_flag`] for
 /// their kubernetes-rs enabling flags). The combined CSR signing+approving
-/// controller is not a single upstream controller; see
-/// [`ControllerSelector::csr_signing_and_approving_enabled`].
+/// controller is not a single upstream controller; its two roles follow
+/// [`ControllerSelector::csr_signing_enabled`] and
+/// [`ControllerSelector::csr_approving_enabled`].
 pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
     ("BootstrapSigner controller", "bootstrap-signer-controller"),
     ("TokenCleaner controller", "token-cleaner-controller"),
@@ -143,7 +144,7 @@ pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "NetworkPolicy controller",
     "Ingress controller",
     // The combined signer + approver; gated by
-    // `csr_signing_and_approving_enabled` before it is spawned.
+    // `csr_signing_enabled` / `csr_approving_enabled` before it is spawned.
     "CertificateSigningRequest controller",
     "Service controller",
     "PriorityClass controller",
@@ -198,14 +199,16 @@ impl ControllerSelector {
         is_controller_enabled(name, &self.disabled_by_default, &self.controllers)
     }
 
-    /// The combined CSR controller does both the signing and the approving
-    /// (upstream: `certificatesigningrequest-signing-controller` and
-    /// `certificatesigningrequest-approving-controller`; the cleaner is a
-    /// separate spawn). It cannot run half, so it starts only when both are
-    /// enabled; disabling either prevents it.
-    pub fn csr_signing_and_approving_enabled(&self) -> bool {
+    /// `certificatesigningrequest-signing-controller` selected
+    /// (`IsControllerEnabled`, helper.go:60), independent of the approver.
+    pub fn csr_signing_enabled(&self) -> bool {
         self.is_upstream_enabled("certificatesigningrequest-signing-controller")
-            && self.is_upstream_enabled("certificatesigningrequest-approving-controller")
+    }
+
+    /// `certificatesigningrequest-approving-controller` selected, independent
+    /// of the signer.
+    pub fn csr_approving_enabled(&self) -> bool {
+        self.is_upstream_enabled("certificatesigningrequest-approving-controller")
     }
 
     /// Whether the controller spawned as `display` should run.

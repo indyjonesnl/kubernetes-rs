@@ -39,7 +39,13 @@ impl ApiCall for Mock {
         })
     }
     fn call_type(&self) -> &'static str {
-        LOW
+        // Its own label: the cancelled call is counted as an error after its
+        // test returns and must not leak into the `LOW` counters.
+        if self.wait_cancel {
+            "dispatcher_test_cancel"
+        } else {
+            LOW
+        }
     }
     fn uid(&self) -> String {
         self.uid.clone()

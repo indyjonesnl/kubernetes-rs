@@ -683,6 +683,16 @@ fn validate_pod_spec_for(
         ));
     }
 
+    // overhead (upstream `validateOverhead`, validation.go:369 / :4712): reuse
+    // the ResourceRequirements validation with the overhead as `limits` and no
+    // requests (`ValidateContainerResourceRequirements`).
+    if let Some(overhead) = spec.overhead.as_ref() {
+        errs.extend(crate::validation::runtimeclass::validate_overhead_limits(
+            overhead,
+            &fld_path.child("overhead").child("limits"),
+        ));
+    }
+
     // os (upstream `:4717`).
     if let Some(pod_os) = spec.os.as_ref() {
         let os_errs = validate_os(pod_os, &fld_path.child("os"));

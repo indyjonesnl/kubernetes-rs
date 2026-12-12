@@ -76,6 +76,20 @@ dec("typemeta-field0", PFX + ld(0x0A, b"\x00\x01"))
 dec("end-group", PFX + b"\x0c")
 dec("typemeta-end-group", PFX + ld(0x0A, b"\x0c"))
 dec("unknown-end-group", PFX + b"\x2c")
+# field numbers beyond int32: Go decodes int32(wire >> 3), so the error prints
+# a signed number, and numbers that wrap to 1..4 select a known field.
+def tag_of(field, wt):
+    return varint((field << 3) | wt)
+
+
+for f in (0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFF, 0x100000000, 0x100000001, 0x100000002,
+          0x1FFFFFFFF, 0x7FFFFFFFFFFFFFFF >> 3):
+    for wt in (0, 2, 5):
+        body = {0: b"\x01", 2: b"\x01a", 5: b"\x00" * 4}[wt]
+        dec("bigfield-%x-wt%d" % (f, wt), PFX + tag_of(f, wt) + body)
+        dec("typemeta-bigfield-%x-wt%d" % (f, wt), PFX + ld(0x0A, tag_of(f, wt) + body))
+dec("bigfield-then-raw", PFX + tag_of(0x7FFFFFFF, 0) + b"\x01" + ld(0x12, b"\x09"))
+
 # unknown fields and groups
 dec("unknown-varint", PFX + b"\x28\x07" + ld(0x12, b"\x09"))
 dec("unknown-fixed64", PFX + b"\x29" + b"\x00" * 8 + ld(0x12, b"\x09"))

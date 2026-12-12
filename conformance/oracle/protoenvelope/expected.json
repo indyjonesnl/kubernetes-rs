@@ -525,6 +525,556 @@
   "contentType": "",
   "err": "",
   "hex": "",
+  "id": "decode/bigfield-7fffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-7fffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/bigfield-7fffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-7fffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/bigfield-7fffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-7fffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483648 (wire type 17179869184)",
+  "hex": "",
+  "id": "decode/bigfield-80000000-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483648 (wire type 17179869184)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000000-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483648 (wire type 17179869186)",
+  "hex": "",
+  "id": "decode/bigfield-80000000-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483648 (wire type 17179869186)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000000-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483648 (wire type 17179869189)",
+  "hex": "",
+  "id": "decode/bigfield-80000000-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483648 (wire type 17179869189)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000000-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483647 (wire type 17179869192)",
+  "hex": "",
+  "id": "decode/bigfield-80000001-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483647 (wire type 17179869192)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000001-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483647 (wire type 17179869194)",
+  "hex": "",
+  "id": "decode/bigfield-80000001-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483647 (wire type 17179869194)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000001-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -2147483647 (wire type 17179869197)",
+  "hex": "",
+  "id": "decode/bigfield-80000001-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -2147483647 (wire type 17179869197)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-80000001-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 34359738360)",
+  "hex": "",
+  "id": "decode/bigfield-ffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 34359738360)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-ffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 34359738362)",
+  "hex": "",
+  "id": "decode/bigfield-ffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 34359738362)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-ffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 34359738365)",
+  "hex": "",
+  "id": "decode/bigfield-ffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 34359738365)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-ffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag 0 (wire type 34359738368)",
+  "hex": "",
+  "id": "decode/bigfield-100000000-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag 0 (wire type 34359738368)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000000-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag 0 (wire type 34359738370)",
+  "hex": "",
+  "id": "decode/bigfield-100000000-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag 0 (wire type 34359738370)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000000-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag 0 (wire type 34359738373)",
+  "hex": "",
+  "id": "decode/bigfield-100000000-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag 0 (wire type 34359738373)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000000-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 0 for field TypeMeta",
+  "hex": "",
+  "id": "decode/bigfield-100000001-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 0 for field APIVersion",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000001-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "unexpected EOF",
+  "hex": "",
+  "id": "decode/bigfield-100000001-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "61",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000001-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 5 for field TypeMeta",
+  "hex": "",
+  "id": "decode/bigfield-100000001-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 5 for field APIVersion",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000001-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 0 for field Raw",
+  "hex": "",
+  "id": "decode/bigfield-100000002-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 0 for field Kind",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000002-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/bigfield-100000002-wt2",
+  "kind": "",
+  "rawHex": "61"
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000002-wt2",
+  "kind": "61",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 5 for field Raw",
+  "hex": "",
+  "id": "decode/bigfield-100000002-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: wrong wireType = 5 for field Kind",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-100000002-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 68719476728)",
+  "hex": "",
+  "id": "decode/bigfield-1ffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 68719476728)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-1ffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 68719476730)",
+  "hex": "",
+  "id": "decode/bigfield-1ffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 68719476730)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-1ffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 68719476733)",
+  "hex": "",
+  "id": "decode/bigfield-1ffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 68719476733)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-1ffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 9223372036854775800)",
+  "hex": "",
+  "id": "decode/bigfield-fffffffffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 9223372036854775800)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt0",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 9223372036854775802)",
+  "hex": "",
+  "id": "decode/bigfield-fffffffffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 9223372036854775802)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt2",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: Unknown: illegal tag -1 (wire type 9223372036854775805)",
+  "hex": "",
+  "id": "decode/bigfield-fffffffffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "proto: TypeMeta: illegal tag -1 (wire type 9223372036854775805)",
+  "hex": "",
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt5",
+  "kind": "",
+  "rawHex": null
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
+  "id": "decode/bigfield-then-raw",
+  "kind": "",
+  "rawHex": "09"
+ },
+ {
+  "apiVersion": "",
+  "contentEncoding": "",
+  "contentType": "",
+  "err": "",
+  "hex": "",
   "id": "decode/unknown-varint",
   "kind": "",
   "rawHex": "09"

@@ -15,7 +15,7 @@ type on every known field of `Unknown` and `TypeMeta`, field number zero, end
 groups, unknown fields incl. nested groups, truncation, varint overflow,
 negative and huge lengths, nested-error ordering, invalid UTF-8, repeated
 fields, the `RecognizesData` content-type rule, encode cases (nil vs empty
-`Raw`, empty strings), and 500 seeded byte mutations of valid envelopes.
+`Raw`, empty strings), field numbers beyond int32 (signed error text, wrap onto known fields), and 500 seeded byte mutations of valid envelopes.
 
 ## Compared
 Decode: the error string, or apiVersion / kind / raw (nil vs empty) /

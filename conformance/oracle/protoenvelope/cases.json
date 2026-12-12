@@ -260,6 +260,281 @@
   "hex": "6b3873002c"
  },
  {
+  "id": "decode/bigfield-7fffffff-wt0",
+  "op": "decode",
+  "hex": "6b387300f8ffffff3f01"
+ },
+ {
+  "id": "decode/typemeta-bigfield-7fffffff-wt0",
+  "op": "decode",
+  "hex": "6b3873000a06f8ffffff3f01"
+ },
+ {
+  "id": "decode/bigfield-7fffffff-wt2",
+  "op": "decode",
+  "hex": "6b387300faffffff3f0161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-7fffffff-wt2",
+  "op": "decode",
+  "hex": "6b3873000a07faffffff3f0161"
+ },
+ {
+  "id": "decode/bigfield-7fffffff-wt5",
+  "op": "decode",
+  "hex": "6b387300fdffffff3f00000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-7fffffff-wt5",
+  "op": "decode",
+  "hex": "6b3873000a09fdffffff3f00000000"
+ },
+ {
+  "id": "decode/bigfield-80000000-wt0",
+  "op": "decode",
+  "hex": "6b387300808080804001"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000000-wt0",
+  "op": "decode",
+  "hex": "6b3873000a06808080804001"
+ },
+ {
+  "id": "decode/bigfield-80000000-wt2",
+  "op": "decode",
+  "hex": "6b38730082808080400161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000000-wt2",
+  "op": "decode",
+  "hex": "6b3873000a0782808080400161"
+ },
+ {
+  "id": "decode/bigfield-80000000-wt5",
+  "op": "decode",
+  "hex": "6b387300858080804000000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000000-wt5",
+  "op": "decode",
+  "hex": "6b3873000a09858080804000000000"
+ },
+ {
+  "id": "decode/bigfield-80000001-wt0",
+  "op": "decode",
+  "hex": "6b387300888080804001"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000001-wt0",
+  "op": "decode",
+  "hex": "6b3873000a06888080804001"
+ },
+ {
+  "id": "decode/bigfield-80000001-wt2",
+  "op": "decode",
+  "hex": "6b3873008a808080400161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000001-wt2",
+  "op": "decode",
+  "hex": "6b3873000a078a808080400161"
+ },
+ {
+  "id": "decode/bigfield-80000001-wt5",
+  "op": "decode",
+  "hex": "6b3873008d8080804000000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-80000001-wt5",
+  "op": "decode",
+  "hex": "6b3873000a098d8080804000000000"
+ },
+ {
+  "id": "decode/bigfield-ffffffff-wt0",
+  "op": "decode",
+  "hex": "6b387300f8ffffff7f01"
+ },
+ {
+  "id": "decode/typemeta-bigfield-ffffffff-wt0",
+  "op": "decode",
+  "hex": "6b3873000a06f8ffffff7f01"
+ },
+ {
+  "id": "decode/bigfield-ffffffff-wt2",
+  "op": "decode",
+  "hex": "6b387300faffffff7f0161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-ffffffff-wt2",
+  "op": "decode",
+  "hex": "6b3873000a07faffffff7f0161"
+ },
+ {
+  "id": "decode/bigfield-ffffffff-wt5",
+  "op": "decode",
+  "hex": "6b387300fdffffff7f00000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-ffffffff-wt5",
+  "op": "decode",
+  "hex": "6b3873000a09fdffffff7f00000000"
+ },
+ {
+  "id": "decode/bigfield-100000000-wt0",
+  "op": "decode",
+  "hex": "6b38730080808080800101"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000000-wt0",
+  "op": "decode",
+  "hex": "6b3873000a0780808080800101"
+ },
+ {
+  "id": "decode/bigfield-100000000-wt2",
+  "op": "decode",
+  "hex": "6b3873008280808080010161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000000-wt2",
+  "op": "decode",
+  "hex": "6b3873000a088280808080010161"
+ },
+ {
+  "id": "decode/bigfield-100000000-wt5",
+  "op": "decode",
+  "hex": "6b38730085808080800100000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000000-wt5",
+  "op": "decode",
+  "hex": "6b3873000a0a85808080800100000000"
+ },
+ {
+  "id": "decode/bigfield-100000001-wt0",
+  "op": "decode",
+  "hex": "6b38730088808080800101"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000001-wt0",
+  "op": "decode",
+  "hex": "6b3873000a0788808080800101"
+ },
+ {
+  "id": "decode/bigfield-100000001-wt2",
+  "op": "decode",
+  "hex": "6b3873008a80808080010161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000001-wt2",
+  "op": "decode",
+  "hex": "6b3873000a088a80808080010161"
+ },
+ {
+  "id": "decode/bigfield-100000001-wt5",
+  "op": "decode",
+  "hex": "6b3873008d808080800100000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000001-wt5",
+  "op": "decode",
+  "hex": "6b3873000a0a8d808080800100000000"
+ },
+ {
+  "id": "decode/bigfield-100000002-wt0",
+  "op": "decode",
+  "hex": "6b38730090808080800101"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000002-wt0",
+  "op": "decode",
+  "hex": "6b3873000a0790808080800101"
+ },
+ {
+  "id": "decode/bigfield-100000002-wt2",
+  "op": "decode",
+  "hex": "6b3873009280808080010161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000002-wt2",
+  "op": "decode",
+  "hex": "6b3873000a089280808080010161"
+ },
+ {
+  "id": "decode/bigfield-100000002-wt5",
+  "op": "decode",
+  "hex": "6b38730095808080800100000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-100000002-wt5",
+  "op": "decode",
+  "hex": "6b3873000a0a95808080800100000000"
+ },
+ {
+  "id": "decode/bigfield-1ffffffff-wt0",
+  "op": "decode",
+  "hex": "6b387300f8ffffffff0101"
+ },
+ {
+  "id": "decode/typemeta-bigfield-1ffffffff-wt0",
+  "op": "decode",
+  "hex": "6b3873000a07f8ffffffff0101"
+ },
+ {
+  "id": "decode/bigfield-1ffffffff-wt2",
+  "op": "decode",
+  "hex": "6b387300faffffffff010161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-1ffffffff-wt2",
+  "op": "decode",
+  "hex": "6b3873000a08faffffffff010161"
+ },
+ {
+  "id": "decode/bigfield-1ffffffff-wt5",
+  "op": "decode",
+  "hex": "6b387300fdffffffff0100000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-1ffffffff-wt5",
+  "op": "decode",
+  "hex": "6b3873000a0afdffffffff0100000000"
+ },
+ {
+  "id": "decode/bigfield-fffffffffffffff-wt0",
+  "op": "decode",
+  "hex": "6b387300f8ffffffffffffff7f01"
+ },
+ {
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt0",
+  "op": "decode",
+  "hex": "6b3873000a0af8ffffffffffffff7f01"
+ },
+ {
+  "id": "decode/bigfield-fffffffffffffff-wt2",
+  "op": "decode",
+  "hex": "6b387300faffffffffffffff7f0161"
+ },
+ {
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt2",
+  "op": "decode",
+  "hex": "6b3873000a0bfaffffffffffffff7f0161"
+ },
+ {
+  "id": "decode/bigfield-fffffffffffffff-wt5",
+  "op": "decode",
+  "hex": "6b387300fdffffffffffffff7f00000000"
+ },
+ {
+  "id": "decode/typemeta-bigfield-fffffffffffffff-wt5",
+  "op": "decode",
+  "hex": "6b3873000a0dfdffffffffffffff7f00000000"
+ },
+ {
+  "id": "decode/bigfield-then-raw",
+  "op": "decode",
+  "hex": "6b387300f8ffffff3f01120109"
+ },
+ {
   "id": "decode/unknown-varint",
   "op": "decode",
   "hex": "6b3873002807120109"

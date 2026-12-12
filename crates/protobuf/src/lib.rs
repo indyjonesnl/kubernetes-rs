@@ -216,7 +216,7 @@ impl DecodeError {
     }
     /// `fmt.Errorf("proto: %s: illegal tag %d (wire type %d)", msg, fieldNum, wire)`;
     /// upstream prints the whole tag varint (`wire`) as the "wire type".
-    fn illegal_tag(msg_type: &str, field: u32, tag: u64) -> Self {
+    fn illegal_tag(msg_type: &str, field: i32, tag: u64) -> Self {
         Self(format!(
             "proto: {msg_type}: illegal tag {field} (wire type {tag})"
         ))
@@ -8221,8 +8221,9 @@ impl ProtoRegistry {
             if wire_type == WIRE_END_GROUP {
                 return Err(DecodeError::end_group_for_non_group(msg_type));
             }
-            if field_num == 0 {
-                return Err(DecodeError::illegal_tag(msg_type, field_num, tag));
+            // `fieldNum := int32(wire >> 3); if fieldNum <= 0`.
+            if (tag >> 3) as i32 <= 0 {
+                return Err(DecodeError::illegal_tag(msg_type, (tag >> 3) as i32, tag));
             }
             let Some((name, field_type)) = schema.fields.get(&field_num) else {
                 // Unknown field: `default:` arm of the generated Unmarshal ->
@@ -9422,8 +9423,8 @@ fn walk_known_fields<'a>(
             return Err(DecodeError::end_group_for_non_group(msg));
         }
         // `fieldNum := int32(wire >> 3); if fieldNum <= 0`.
-        if field_num == 0 || (tag >> 3) as i32 <= 0 {
-            return Err(DecodeError::illegal_tag(msg, field_num, tag));
+        if (tag >> 3) as i32 <= 0 {
+            return Err(DecodeError::illegal_tag(msg, (tag >> 3) as i32, tag));
         }
         let Some(&(_, want, name)) = known.iter().find(|k| k.0 == field_num) else {
             pos = skip_field(data, tag_start, data.len())?;
@@ -9521,8 +9522,12 @@ fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
         if wire_type == WIRE_END_GROUP {
             return Err(DecodeError::end_group_for_non_group("ExtraValue"));
         }
-        if tag >> 3 == 0 {
-            return Err(DecodeError::illegal_tag("ExtraValue", 0, tag));
+        if (tag >> 3) as i32 <= 0 {
+            return Err(DecodeError::illegal_tag(
+                "ExtraValue",
+                (tag >> 3) as i32,
+                tag,
+            ));
         }
         if tag >> 3 == 1 {
             if wire_type != WIRE_LENGTH_DELIMITED {

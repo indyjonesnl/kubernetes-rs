@@ -949,6 +949,9 @@ async fn main() -> Result<()> {
     }
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    // The server's "Stop" lifecycle signal (`ctx` of `RunWithContext`), created
+    // early so the reload controller's `Run(ctx)` ends with the server.
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
             let (set, hash) =
@@ -971,7 +974,7 @@ async fn main() -> Result<()> {
                     &hash,
                     &api_server_id,
                 );
-                tokio::spawn(controller.run(er::FILE_CHANGE_POLL_DURATION));
+                tokio::spawn(controller.run(er::FILE_CHANGE_POLL_DURATION, stop.clone()));
             }
             Some(handle)
         }
@@ -1277,7 +1280,6 @@ async fn main() -> Result<()> {
         args.shutdown_watch_termination_grace_period,
         args.request_timeout,
     );
-    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
     let listener_stopped =
         kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
     let lifecycle = kubernetes_rs_api_server::lifecycle::lifecycle();

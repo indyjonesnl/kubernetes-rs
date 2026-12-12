@@ -145,12 +145,12 @@ impl Metrics {
     }
 
     /// `RecordEncryptionConfigLastConfigInfo`: the second label is the file
-    /// content hash as the caller already computed it (`sha256:...`), so it is
-    /// hashed again exactly as upstream's `getHash` does.
+    /// content hash as the caller already computed it (`sha256:...`); only the
+    /// apiserver id is hashed (`SetHashes(getHash(apiServerID), hash)`).
     pub fn record_last_config_info(&self, api_server_id: &str, encryption_config_data_hash: &str) {
         *self.hashes.write().unwrap() = vec![
             get_hash(api_server_id),
-            get_hash(encryption_config_data_hash),
+            encryption_config_data_hash.to_string(),
         ];
     }
 }

@@ -131,8 +131,13 @@ impl DynamicEncryptionConfigContent {
     }
 
     /// `Run`: poll the file every `poll`, re-processing sooner after a
-    /// failure. Runs until the task is dropped (the server's lifetime).
-    pub async fn run(mut self, poll: Duration) {
+    /// failure. Blocks until `stop` is signaled (the server lifecycle,
+    /// `Run(ctx)` returning on `ctx.Done()`), as upstream.
+    pub async fn run(
+        mut self,
+        poll: Duration,
+        stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
+    ) {
         info!("Starting controller {}", self.name);
         let mut failures: u32 = 0;
         loop {
@@ -149,8 +154,15 @@ impl DynamicEncryptionConfigContent {
                     backoff.min(poll)
                 }
             };
-            tokio::time::sleep(wait).await;
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = stop.signaled() => break,
+            }
+            if stop.is_signaled() {
+                break;
+            }
         }
+        info!("Shutting down controller {}", self.name);
     }
 }
 
@@ -229,6 +241,44 @@ mod tests {
         assert_eq!(m.reloads("success", "id-1"), 1);
         // The new content is now the baseline: the next pass is a no-op.
         assert_eq!(c.process_work_item(), Ok(false));
+    }
+
+    #[tokio::test]
+    async fn run_stops_when_server_stops() {
+        use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(CONFIG_A.as_bytes()).unwrap();
+        let (c, _handle, _m) = controller(&f);
+        let stop = LifecycleSignal::new("Stop");
+        let task = tokio::spawn(c.run(Duration::from_secs(3600), stop.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!task.is_finished());
+        stop.signal();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("controller must stop on shutdown")
+            .unwrap();
+    }
+
+    #[test]
+    fn last_config_info_hash_label_is_not_rehashed() {
+        let m = Metrics::new();
+        let reg = prometheus::Registry::new();
+        m.register_with(&reg);
+        let file_hash = format!("sha256:{}", "ab".repeat(32));
+        m.record_last_config_info("id-1", &file_hash);
+        let fams = reg.gather();
+        let fam = fams
+            .iter()
+            .find(|f| f.name() == "apiserver_encryption_config_controller_last_config_info")
+            .expect("metric exported");
+        let labels: std::collections::HashMap<_, _> = fam.get_metric()[0]
+            .get_label()
+            .iter()
+            .map(|l| (l.name().to_string(), l.value().to_string()))
+            .collect();
+        assert_eq!(labels["hash"], file_hash);
+        assert_eq!(labels["apiserver_id_hash"], metrics::get_hash("id-1"));
     }
 
     #[test]

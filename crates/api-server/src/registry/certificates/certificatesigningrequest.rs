@@ -5,7 +5,7 @@
 //! Not modelled: declarative validation
 //! (`ValidateDeclarativelyWithMigrationChecks`). The `approve`/`sign` checks
 //! on the signer are admission plugins, in
-//! [`crate::admission::certificates`].
+//! `admission::certificates`.
 
 use std::sync::Arc;
 

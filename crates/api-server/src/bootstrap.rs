@@ -2062,10 +2062,9 @@ pub const APISERVICE_REMOTE_AVAILABLE_HOOK: &str = "apiservice-status-remote-ava
 pub const CLUSTER_AUTHENTICATION_INFO_HOOK: &str = "start-cluster-authentication-info-controller";
 /// `pkg/registry/rbac/rest/storage_rbac.go:59` (`PostStartHookName`).
 pub const RBAC_BOOTSTRAP_ROLES_HOOK: &str = "rbac/bootstrap-roles";
-/// `apiextensions-apiserver/pkg/apiserver/apiserver.go:228`.
-pub const APIEXTENSIONS_CONTROLLERS_HOOK: &str = "start-apiextensions-controllers";
-/// `apiextensions-apiserver/pkg/apiserver/apiserver.go:263`.
-pub const CRD_INFORMER_SYNCED_HOOK: &str = "crd-informer-synced";
+pub use crate::registry::post_start_hooks::{
+    APIEXTENSIONS_CONTROLLERS_HOOK, CRD_INFORMER_SYNCED_HOOK,
+};
 
 /// `PostStartHookName` (storage_scheduling.go:41).
 pub const SYSTEM_PRIORITY_CLASSES_HOOK: &str = "scheduling/bootstrap-system-priority-classes";

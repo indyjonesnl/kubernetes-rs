@@ -1689,11 +1689,11 @@ pub fn start_controllers(
 ) -> tokio::task::JoinHandle<()> {
     // `start-apiextensions-informers` (apiserver.go:224) precedes the
     // controllers hook.
-    crate::post_start_hooks::register_apiextensions_informers_hook(
-        crate::post_start_hooks::global(),
+    crate::registry::post_start_hooks::register_apiextensions_informers_hook(
+        crate::registry::post_start_hooks::global(),
     );
-    crate::post_start_hooks::spawn_starting_hook(
-        crate::bootstrap::APIEXTENSIONS_CONTROLLERS_HOOK,
+    crate::registry::post_start_hooks::spawn_starting_hook(
+        crate::registry::post_start_hooks::APIEXTENSIONS_CONTROLLERS_HOOK,
         move || {
             start_controllers_loop(storage, controllers);
         },
@@ -1726,11 +1726,14 @@ where
 /// resource paths 503 rather than 404 until sync; custom resource routes here
 /// are resolved per request from storage, with no install phase to guard.
 pub fn spawn_crd_informer_synced_hook(storage: Arc<StorageBackend>) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_hook(crate::bootstrap::CRD_INFORMER_SYNCED_HOOK, async move {
-        let rest = new_rest(storage);
-        wait_for_crd_informer_synced(|| async { rest.all_names().await.is_ok() }).await;
-        Ok::<(), std::convert::Infallible>(())
-    })
+    crate::registry::post_start_hooks::spawn_hook(
+        crate::registry::post_start_hooks::CRD_INFORMER_SYNCED_HOOK,
+        async move {
+            let rest = new_rest(storage);
+            wait_for_crd_informer_synced(|| async { rest.all_names().await.is_ok() }).await;
+            Ok::<(), std::convert::Infallible>(())
+        },
+    )
 }
 
 /// One CRD informer event, as `cache.SharedIndexInformer` hands it to the

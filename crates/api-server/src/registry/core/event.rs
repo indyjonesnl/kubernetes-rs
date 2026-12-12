@@ -197,8 +197,9 @@ pub fn events_v1_json_onto_core_event(
 
 /// The conversion a PATCH to the `events.k8s.io/v1` endpoint applies around
 /// the patch (patch.go:323-338, :449-462).
-pub const EVENTS_V1_PATCH_CONVERSION: crate::endpoints::handlers::RequestVersionConversion =
-    crate::endpoints::handlers::RequestVersionConversion {
+pub const EVENTS_V1_PATCH_CONVERSION:
+    crate::registry::request_version_conversion::RequestVersionConversion =
+    crate::registry::request_version_conversion::RequestVersionConversion {
         to_request_version: core_event_json_to_events_v1,
         from_request_version: events_v1_json_onto_core_event,
         strict_decode: Some(strict_decode_events_v1),

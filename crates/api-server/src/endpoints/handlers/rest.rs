@@ -267,12 +267,13 @@ pub(super) fn decode<T: Object>(
 
     // Strictness judges the body against the served version's fields, so it
     // runs before conversion drops any of them.
-    let mut warnings = crate::handlers::validation::validate_strict_fields(params, body, &obj)?;
+    let mut warnings =
+        kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(params, body, &obj)?;
     scope.store.decode_strict(&obj)?;
     // Warn: the codec's StrictDecodingError is only warned about
     // (rest.go:439-446 addStrictDecodingWarnings).
-    if crate::handlers::validation::FieldValidationMode::from_query(params)
-        == crate::handlers::validation::FieldValidationMode::Warn
+    if kubernetes_rs_apiserver_defaults::validation::FieldValidationMode::from_query(params)
+        == kubernetes_rs_apiserver_defaults::validation::FieldValidationMode::Warn
     {
         warnings.extend(
             scope

@@ -557,6 +557,11 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     leader_elect: Option<bool>,
 
+    /// `--concurrent-*-syncs` (`options/*controller.go`).
+    #[command(flatten)]
+    concurrent_syncs_flags:
+        kubernetes_rs_controller_manager::flags_concurrent_syncs::ConcurrentSyncsFlags,
+
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
     leader_elect_lease_duration: Option<String>,
@@ -724,6 +729,7 @@ impl Args {
             .map(|(_, n)| n)
             .collect();
         out.extend(self.endpoint_flags.given());
+        out.extend(self.concurrent_syncs_flags.given());
         out
     }
 }
@@ -1124,6 +1130,11 @@ async fn main() -> Result<()> {
     let endpoint_flags_errs = args.endpoint_flags.validate();
     if !endpoint_flags_errs.is_empty() {
         anyhow::bail!("invalid flags: {}", endpoint_flags_errs.join("; "));
+    }
+    // options.go `Validate()`: `concurrent-*-syncs` must be > 0 where upstream checks.
+    let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
+    if !concurrent_syncs_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", concurrent_syncs_flags_errs.join("; "));
     }
     let le = args
         .leader_election_settings()

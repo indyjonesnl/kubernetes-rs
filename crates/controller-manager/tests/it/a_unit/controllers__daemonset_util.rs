@@ -188,3 +188,55 @@ fn matching_toleration_is_replaced_not_duplicated() {
     // The daemon toleration is infinite, so the 300s one was replaced.
     assert_eq!(nr[0].toleration_seconds, None);
 }
+
+fn tol(key: &str, effect: &str) -> Toleration {
+    Toleration {
+        key: Some(key.into()),
+        operator: Some("Exists".into()),
+        value: None,
+        effect: Some(effect.into()),
+        toleration_seconds: None,
+    }
+}
+
+// helpers.go AddOrUpdateTolerationInPodSpec: an identical toleration returns
+// false before spec.Tolerations is assigned, so tolerations that follow it
+// are preserved.
+#[test]
+fn identical_toleration_leaves_following_tolerations_untouched() {
+    let original = vec![
+        tol("custom-a", "NoSchedule"),
+        tol(TAINT_NODE_NOT_READY, "NoExecute"),
+        tol("custom-b", "NoSchedule"),
+        tol("custom-c", "NoExecute"),
+    ];
+    let mut spec = PodSpec {
+        tolerations: Some(original.clone()),
+        ..Default::default()
+    };
+    assert!(!add_or_update_toleration_in_pod_spec(
+        &mut spec,
+        &tol(TAINT_NODE_NOT_READY, "NoExecute")
+    ));
+    assert_eq!(spec.tolerations, Some(original.clone()));
+
+    // The full daemon helper keeps the custom ones as well.
+    add_or_update_daemon_pod_tolerations(&mut spec);
+    let tols = spec.tolerations.unwrap();
+    for t in &original {
+        assert!(tols.contains(t), "lost {t:?}");
+    }
+    assert_eq!(tols.len(), 4 + 5);
+}
+
+// With no tolerations at all an identical-match return must not create an
+// empty list, and adding creates one.
+#[test]
+fn add_toleration_to_nil_list_appends() {
+    let mut spec = PodSpec::default();
+    assert!(add_or_update_toleration_in_pod_spec(
+        &mut spec,
+        &tol("k", "NoSchedule")
+    ));
+    assert_eq!(spec.tolerations, Some(vec![tol("k", "NoSchedule")]));
+}

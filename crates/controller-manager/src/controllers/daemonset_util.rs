@@ -30,21 +30,21 @@ fn match_toleration(a: &Toleration, b: &Toleration) -> bool {
 
 /// `AddOrUpdateTolerationInPodSpec`: returns whether the spec changed.
 pub fn add_or_update_toleration_in_pod_spec(spec: &mut PodSpec, toleration: &Toleration) -> bool {
-    let current = spec.tolerations.take().unwrap_or_default();
+    // An identical toleration returns before `spec.Tolerations` is assigned, so
+    // the original list is left untouched (helpers.go:266-290).
+    let current = spec.tolerations.as_deref().unwrap_or_default();
     let mut out = Vec::with_capacity(current.len() + 1);
     let mut updated = false;
     for t in current {
-        if match_toleration(toleration, &t) {
-            if *toleration == t {
-                out.push(t);
-                spec.tolerations = Some(out);
+        if match_toleration(toleration, t) {
+            if toleration == t {
                 return false;
             }
             out.push(toleration.clone());
             updated = true;
             continue;
         }
-        out.push(t);
+        out.push(t.clone());
     }
     if !updated {
         out.push(toleration.clone());

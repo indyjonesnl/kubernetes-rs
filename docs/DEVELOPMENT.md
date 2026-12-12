@@ -40,10 +40,11 @@ cargo build                    # Debug build (fast iteration)
 cargo build --release          # Release build
 
 # Test
-cargo test                     # All workspace tests
-cargo test -p kubernetes_rs_api_server  # Single crate (use underscores in package name)
-cargo test test_name           # Single test by name
-cargo test test_name -- --nocapture  # With stdout
+cargo nextest run                    # All workspace tests (mirrors CI)
+cargo nextest run -p kubernetes-rs-api-server  # Single crate (package name, with hyphens)
+cargo nextest run test_name           # Single test by name
+cargo nextest run test_name -- --nocapture  # With stdout
+cargo test --doc --workspace       # Doctests (nextest does not run them; `make test-doc`)
 
 # Lint and format
 cargo fmt --all                # Format all code
@@ -196,7 +197,7 @@ podman compose down -v         # Stop and remove volumes (clean slate)
 
 1. Make code changes
 2. `cargo build` to verify compilation
-3. `cargo test` to run tests
+3. `cargo nextest run` to run tests
 4. `podman compose build <service>` to rebuild the image for the changed crate
 5. `podman compose up -d <service>` to restart it
 6. `podman compose logs -f <service>` to verify

@@ -1,4 +1,4 @@
-.PHONY: help build test clean dev-up dev-down dev-logs dev-clean install-deps fmt check clippy run-api-server run-scheduler run-controller run-kubelet run-kube-proxy kubectl build-images push-images
+.PHONY: help build test test-doc clean dev-up dev-down dev-logs dev-clean install-deps fmt check clippy run-api-server run-scheduler run-controller run-kubelet run-kube-proxy kubectl build-images push-images
 
 # Detect container runtime (podman or docker)
 CONTAINER_RUNTIME := $(shell command -v podman 2> /dev/null || command -v docker 2> /dev/null)
@@ -41,13 +41,17 @@ build-dev: ## Build all Rust binaries in debug mode
 	@echo "$(GREEN)Building all binaries (debug mode)...$(NC)"
 	cargo build
 
-test: ## Run all tests
+test: ## Run all tests (cargo-nextest, mirrors CI)
 	@echo "$(GREEN)Running tests...$(NC)"
-	cargo test
+	cargo nextest run
 
-test-verbose: ## Run all tests with verbose output
+test-verbose: ## Run all tests with verbose output (serial, output not captured)
 	@echo "$(GREEN)Running tests (verbose)...$(NC)"
-	cargo test -- --nocapture
+	cargo nextest run -- --nocapture
+
+test-doc: ## Run doctests (cargo-nextest does not run them)
+	@echo "$(GREEN)Running doctests...$(NC)"
+	cargo test --doc --workspace
 
 check: ## Run cargo check
 	@echo "$(GREEN)Running cargo check...$(NC)"
@@ -245,9 +249,9 @@ quick-start: ## Interactive setup using dev-setup.sh script
 	./scripts/dev-setup.sh
 
 # Pre-commit checks
-pre-commit: fmt clippy test ## Run pre-commit checks (format, lint, test)
+pre-commit: fmt clippy test test-doc ## Run pre-commit checks (format, lint, test, doctests)
 	@echo "$(BOLD)$(GREEN)All pre-commit checks passed!$(NC)"
 
 # CI/CD simulation
-ci: fmt-check clippy test build ## Run CI checks locally
+ci: fmt-check clippy test test-doc build ## Run CI checks locally
 	@echo "$(BOLD)$(GREEN)All CI checks passed!$(NC)"

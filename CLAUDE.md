@@ -251,10 +251,11 @@ cargo build                    # Debug build (fast iteration)
 cargo build --release          # Release build
 
 # Test
-cargo test                     # All workspace tests
-cargo test -p kubernetes-rs-api-server  # Single crate
-cargo test test_name           # Single test by name
-cargo test test_name -- --nocapture  # With stdout
+cargo nextest run                    # All workspace tests (mirrors CI)
+cargo nextest run -p kubernetes-rs-api-server  # Single crate
+cargo nextest run test_name           # Single test by name
+cargo nextest run test_name -- --nocapture  # With stdout
+cargo test --doc --workspace       # Doctests (nextest does not run them)
 
 # Lint & Format
 cargo fmt --all                # Format (REQUIRED before every commit — see below)

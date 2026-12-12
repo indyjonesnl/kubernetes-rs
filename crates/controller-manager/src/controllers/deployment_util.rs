@@ -36,6 +36,27 @@ fn int_or_percent_value(v: &IntOrString) -> Result<(i64, bool), String> {
     }
 }
 
+/// Go's `int64(f)` on amd64 (`CVTTSD2SQ`): NaN and out-of-range give
+/// `math.MinInt64` (the spec leaves the value implementation-defined), where
+/// Rust's `as` saturates.
+fn go_f64_to_i64(f: f64) -> i64 {
+    if f.is_nan() || f >= 9_223_372_036_854_775_808.0 || f < -9_223_372_036_854_775_808.0 {
+        i64::MIN
+    } else {
+        f as i64
+    }
+}
+
+/// Go's `int32(f)` on amd64: the 32-bit `CVTTSD2SL` gives `math.MinInt32`
+/// for NaN and out-of-range values.
+fn go_f64_to_i32(f: f64) -> i32 {
+    if f.is_nan() || f >= 2_147_483_648.0 || f <= -2_147_483_649.0 {
+        i32::MIN
+    } else {
+        f as i32
+    }
+}
+
 /// `GetScaledValueFromIntOrPercent`.
 pub fn get_scaled_value_from_int_or_percent(
     v: Option<&IntOrString>,
@@ -53,7 +74,7 @@ pub fn get_scaled_value_from_int_or_percent(
             scaled.floor()
         };
         // Go: `int(math.Ceil(..))` (64-bit), later `int32(..)` wraps.
-        return Ok(scaled as i64 as i32);
+        return Ok(go_f64_to_i64(scaled) as i32);
     }
     Ok(value as i32)
 }
@@ -157,9 +178,10 @@ pub fn get_replica_set_fraction(
 ) -> i32 {
     // Scaling down to zero: the fraction is the whole (negative) size.
     if d_replicas == 0 {
-        return -rs_replicas;
+        return rs_replicas.wrapping_neg();
     }
-    let deployment_max_replicas = d_replicas + d_max_surge;
+    // Go int32 arithmetic wraps.
+    let deployment_max_replicas = d_replicas.wrapping_add(d_max_surge);
     let before_scale = match rs_max_replicas_annotation.filter(|v| *v != 0) {
         Some(v) => v,
         // Missing/zero annotation: fall back to the current deployment size.
@@ -170,8 +192,10 @@ pub fn get_replica_set_fraction(
             d_status_replicas
         }
     };
-    let new_size = f64::from(rs_replicas * deployment_max_replicas) / f64::from(before_scale);
-    new_size.round() as i32 - rs_replicas
+    let new_size =
+        f64::from(rs_replicas.wrapping_mul(deployment_max_replicas)) / f64::from(before_scale);
+    // `integer.RoundToInt32`: `int32(math.Round(a))`.
+    go_f64_to_i32(new_size.round()).wrapping_sub(rs_replicas)
 }
 
 /// `GetReplicaSetProportion`: how many of `to_add` (still `to_add - added`)
@@ -189,7 +213,7 @@ pub fn get_replica_set_proportion(
         return 0;
     }
     let rs_fraction = fraction();
-    let allowed = deployment_replicas_to_add - deployment_replicas_added;
+    let allowed = deployment_replicas_to_add.wrapping_sub(deployment_replicas_added);
     if deployment_replicas_to_add > 0 {
         // Scaling up: never more than the allowed replicas.
         rs_fraction.min(allowed)

@@ -189,3 +189,32 @@ fn percentage_strings_follow_get_int_or_percent_value_safely() {
     assert!(resolve_fenceposts(Some(&s("50")), None, 10).is_err());
     assert!(resolve_fenceposts(None, Some(&s("50%%")), 10).is_err());
 }
+
+// Go int / int32 arithmetic wraps and out-of-range float conversions are
+// MinInt on amd64; Rust debug builds must not panic or saturate instead.
+#[test]
+fn go_integer_wraparound_semantics() {
+    // getReplicaSetFraction: deploymentMaxReplicas := Replicas + MaxSurge wraps
+    // to MinInt32; scaleBase * deploymentMaxReplicas wraps to 0; 0/1 - 2 = -2.
+    assert_eq!(get_replica_set_fraction(2, Some(1), i32::MAX, 1, 0), -2);
+    // -*(rs.Spec.Replicas) of MinInt32 wraps to itself.
+    assert_eq!(get_replica_set_fraction(i32::MIN, None, 0, 0, 0), i32::MIN);
+    assert_eq!(
+        get_replica_set_fraction(i32::MAX, Some(1), 2, 0, 0),
+        // MaxInt32*2 wraps to -2; -2/1 = -2; minus MaxInt32 wraps.
+        (-2i32).wrapping_sub(i32::MAX)
+    );
+    // allowed := toAdd - added wraps (MaxInt32 - (-1)).
+    assert_eq!(get_replica_set_proportion(1, || 5, i32::MAX, -1), i32::MIN);
+
+    // GetScaledValueFromIntOrPercent: 64-bit int(math.Ceil(..)) then int32().
+    let get = |v: &str, total, up| get_scaled_value_from_int_or_percent(Some(&s(v)), total, up);
+    // 3e11 mod 2^32 as int32.
+    assert_eq!(get("300000000000%", 100, true), Ok(-647710720));
+    // float64(MaxInt64) is 2^63: out of int64 range -> MinInt64 -> int32 0.
+    assert_eq!(get("9223372036854775807%", 100, true), Ok(0));
+    // strconv.Atoi range: one past MaxInt64 is an error.
+    assert!(get("9223372036854775808%", 100, true).is_err());
+    // float64(MinInt64)*100/100 == -2^63 is representable: MinInt64 -> int32 0.
+    assert_eq!(get("-9223372036854775808%", 100, false), Ok(0));
+}

@@ -86,6 +86,31 @@ impl std::fmt::Display for CallError {
 /// `context.WithCancel` and `Close` cancels (becomes `true`).
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 
+/// Run `fut` under the dispatcher's context: Go passes `ctx` into the client
+/// request, so cancelling it aborts the in-flight request (`context canceled`).
+/// Dropping `fut` aborts the HTTP request.
+pub async fn with_cancel<T>(
+    mut cancel: CancelSignal,
+    fut: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    if *cancel.borrow() {
+        return Err("context canceled".to_string());
+    }
+    tokio::select! {
+        r = fut => r,
+        _ = async {
+            // A dropped sender never cancels (the context outlives Close only
+            // through the sender), so park instead of spinning.
+            loop {
+                if cancel.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                if *cancel.borrow() { break; }
+            }
+        } => Err("context canceled".to_string()),
+    }
+}
+
 /// The future returned by [`ApiCall::execute`]: it owns what it needs, so the
 /// dispatcher runs it without holding the queue's lock on the call.
 pub type ExecuteFuture =

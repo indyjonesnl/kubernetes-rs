@@ -616,7 +616,9 @@ pub fn total_scores(
                         p.name, s, MIN_NODE_SCORE, MAX_NODE_SCORE
                     ));
                 }
-                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Release pairs with the Acquire load in `until_cancellable`
+                // (upstream: `errCh.SendErrorWithCancel(err, cancel)`).
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
                 return;
             }
             sum += s * p.weight;

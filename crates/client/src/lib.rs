@@ -12,6 +12,7 @@ pub mod index;
 pub mod kubeconfig;
 pub mod metadata;
 pub mod pager;
+pub mod protobuf_envelope;
 pub mod ratelimit;
 pub mod reflector;
 pub mod resync;

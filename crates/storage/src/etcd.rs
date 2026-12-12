@@ -484,7 +484,11 @@ impl EtcdStorage {
             // transformers over its bytes, as upstream's codec feeds the
             // transformer in `etcd3/store.go`.
             Some(handle) => handle
-                .to_storage(key, &crate::codec::encode_value(json))
+                .to_storage_for(
+                    &from_etcd_key(&self.key_prefix, key),
+                    key,
+                    &crate::codec::encode_value(json),
+                )
                 .map_err(|e| Error::Storage(format!("failed to encode {key}: {e}"))),
             None => Ok(crate::codec::encode_value(json)),
         }
@@ -494,11 +498,12 @@ impl EtcdStorage {
     /// the event carries none (`prepareObjs`, watcher.go).
     fn decode_kv(
         transformers: &Option<crate::transform::TransformerHandle>,
+        key_prefix: &str,
         key: &str,
         kv: Option<&etcd_client::KeyValue>,
     ) -> Result<String> {
         match kv {
-            Some(kv) => Self::decode_value(transformers, key, kv.value()),
+            Some(kv) => Self::decode_value(transformers, key_prefix, key, kv.value()),
             None => Ok(String::new()),
         }
     }
@@ -507,19 +512,53 @@ impl EtcdStorage {
     /// the decoders read.
     fn decode_value(
         transformers: &Option<crate::transform::TransformerHandle>,
+        key_prefix: &str,
         key: &str,
         raw: &[u8],
     ) -> Result<String> {
-        let bytes = match transformers {
-            Some(handle) if !raw.is_empty() => {
-                handle
-                    .from_storage(key, raw)
-                    .map_err(|e| Error::Storage(format!("failed to decode {key}: {e}")))?
-                    .0
-            }
-            _ => raw.to_vec(),
+        Ok(Self::decode_value_stale(transformers, key_prefix, key, raw)?.0)
+    }
+
+    /// [`Self::decode_value`] plus the `stale` flag of `TransformFromStorage`
+    /// (the value was written by a non-primary provider or key).
+    fn decode_value_stale(
+        transformers: &Option<crate::transform::TransformerHandle>,
+        key_prefix: &str,
+        key: &str,
+        raw: &[u8],
+    ) -> Result<(String, bool)> {
+        let (bytes, stale) = match transformers {
+            Some(handle) if !raw.is_empty() => handle
+                .from_storage_for(&from_etcd_key(key_prefix, key), key, raw)
+                .map_err(|e| Error::Storage(format!("failed to decode {key}: {e}")))?,
+            _ => (raw.to_vec(), false),
         };
-        crate::codec::decode_value(&bytes)
+        Ok((crate::codec::decode_value(&bytes)?, stale))
+    }
+
+    /// The decoded JSON at the logical `key` with its `stale` flag and
+    /// `mod_revision`, from ONE read (`getState`, etcd3/store.go). `None` =
+    /// no such key. `GuaranteedUpdate` rewrites a stale object even when the
+    /// update is otherwise a no-op, which re-encrypts it under the primary
+    /// key after a rotation.
+    pub async fn get_with_stale(&self, key: &str) -> Result<Option<(Vec<u8>, bool, i64)>> {
+        let key = self.etcd_key(key);
+        let mut client = kv_client(&self.client);
+        let resp = crate::latency::tracked(client.get(key.as_ref(), None))
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
+        match resp.kvs().first() {
+            Some(kv) => {
+                let (json, stale) = Self::decode_value_stale(
+                    &self.transformers,
+                    &self.key_prefix,
+                    &key,
+                    kv.value(),
+                )?;
+                Ok(Some((json.into_bytes(), stale, kv.mod_revision())))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Override the number of keys fetched per page when listing a prefix.
@@ -695,7 +734,8 @@ impl EtcdStorage {
                     .key_str()
                     .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
 
-                let json = Self::decode_value(&self.transformers, key_str, kv.value())?;
+                let json =
+                    Self::decode_value(&self.transformers, &self.key_prefix, key_str, kv.value())?;
                 let json = json.as_str();
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key_str, json.len(), mod_revision);
@@ -929,7 +969,8 @@ impl Storage for EtcdStorage {
                 .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
 
             if let Some(kv) = resp.kvs().first() {
-                let json = Self::decode_value(&self.transformers, key, kv.value())?;
+                let json =
+                    Self::decode_value(&self.transformers, &self.key_prefix, key, kv.value())?;
 
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key, json.len(), mod_revision);
@@ -1114,7 +1155,8 @@ impl Storage for EtcdStorage {
                     .first()
                     .ok_or_else(|| Error::NotFound(key.to_string()))?;
                 let expected = kv.mod_revision();
-                let json = Self::decode_value(&self.transformers, key, kv.value())?;
+                let json =
+                    Self::decode_value(&self.transformers, &self.key_prefix, key, kv.value())?;
                 let obj: serde_json::Value =
                     serde_json::from_str(&Self::inject_resource_version(&json, expected))
                         .map_err(Error::Serialization)?;
@@ -1361,7 +1403,7 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value = match Self::decode_kv(&transformers, &key, event.kv()) {
+                                let raw_value = match Self::decode_kv(&transformers, &key_prefix, &key, event.kv()) {
                                     Ok(v) => v,
                                     Err(e) => return Err(e),
                                 };
@@ -1395,7 +1437,7 @@ impl Storage for EtcdStorage {
                                 // minimal JSON object with just metadata so watchers
                                 // can still deliver the DELETE event.
                                 let prev_value = if let Some(prev_kv) = event.prev_kv() {
-                                    let raw = match Self::decode_kv(&transformers, &key, Some(prev_kv)) {
+                                    let raw = match Self::decode_kv(&transformers, &key_prefix, &key, Some(prev_kv)) {
                                         Ok(v) => v,
                                         Err(e) => return Err(e),
                                     };
@@ -1472,11 +1514,15 @@ impl Storage for EtcdStorage {
                         }
                         match event.event_type() {
                             etcd_client::EventType::Put => {
-                                let raw_value =
-                                    match Self::decode_kv(&transformers, &key, event.kv()) {
-                                        Ok(v) => v,
-                                        Err(e) => return Err(e),
-                                    };
+                                let raw_value = match Self::decode_kv(
+                                    &transformers,
+                                    &key_prefix,
+                                    &key,
+                                    event.kv(),
+                                ) {
+                                    Ok(v) => v,
+                                    Err(e) => return Err(e),
+                                };
 
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
@@ -1499,11 +1545,15 @@ impl Storage for EtcdStorage {
                                 }
                             }
                             etcd_client::EventType::Delete => {
-                                let raw_prev =
-                                    match Self::decode_kv(&transformers, &key, event.prev_kv()) {
-                                        Ok(v) => v,
-                                        Err(e) => return Err(e),
-                                    };
+                                let raw_prev = match Self::decode_kv(
+                                    &transformers,
+                                    &key_prefix,
+                                    &key,
+                                    event.prev_kv(),
+                                ) {
+                                    Ok(v) => v,
+                                    Err(e) => return Err(e),
+                                };
                                 let mod_revision =
                                     event.kv().map(|kv| kv.mod_revision()).unwrap_or(0);
                                 let prev_value =

@@ -1395,7 +1395,6 @@ pub enum StorageBackend {
 /// The decoded object read for the no-op comparison, with the `resourceVersion`
 /// of the revision it was read at (what `Storage::get` would return), so the
 /// stale flag and the compared object come from one read.
-#[cfg(any(feature = "sqlite", feature = "redis"))]
 fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
     // Upstream `getState` (etcd3/store.go) fails the operation when the stored
     // object cannot be decoded; it never treats that as permission to overwrite.
@@ -1723,6 +1722,13 @@ impl Storage for StorageBackend {
             #[allow(unused_mut)]
             let mut current: Option<serde_json::Value> = None;
             match self {
+                StorageBackend::Etcd(s) => match s.get_with_stale(key).await? {
+                    Some((data, false, rev)) => {
+                        current = Some(noop_candidate(&data, rev)?);
+                    }
+                    // stale, or no such key (the backend update reports it)
+                    _ => skip_noop = true,
+                },
                 #[cfg(feature = "sqlite")]
                 StorageBackend::Sqlite(s) => {
                     match s.backend.get_with_stale(key).await.map_err(|e| {

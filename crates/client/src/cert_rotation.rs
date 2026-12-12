@@ -24,16 +24,18 @@ pub const CERT_CALLBACK_REFRESH_DURATION: Duration = Duration::from_secs(5 * 60)
 /// (cert_rotation.go:100-123): the certificate DER chain and the parsed private
 /// key are compared, never the PEM text, so re-encoded identical material is not
 /// a rotation. (`SignedCertificateTimestamps` and `OCSPStaple` are always empty
-/// for a pair read from files, as with `tls.LoadX509KeyPair`.) Deviation: the
-/// key is compared as its DER encoding, so the same key serialised as PKCS#1
-/// and as PKCS#8 compares unequal where Go's `reflect.DeepEqual` of the parsed
-/// key compares equal.
+/// for a pair read from files, as with `tls.LoadX509KeyPair`.) Go's
+/// `reflect.DeepEqual` of the parsed `PrivateKey` is encoding-independent (the
+/// same key as PKCS#1, SEC1 or PKCS#8 is equal), so the key is compared by its
+/// canonical identity: the SubjectPublicKeyInfo of the parsed key, which is
+/// determined by the key and not by how it was serialised.
 #[derive(Clone)]
 pub struct CertKeyPair {
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
     chain_der: Vec<Vec<u8>>,
-    key_der: Vec<u8>,
+    /// Canonical identity of the parsed private key (its SPKI DER).
+    key_id: Vec<u8>,
 }
 
 impl CertKeyPair {
@@ -52,13 +54,17 @@ impl CertKeyPair {
             .ok_or_else(|| "tls: failed to find any PEM data in key input".to_string())?;
         let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)
             .map_err(|e| format!("tls: failed to parse private key: {e}"))?;
+        let key_id = signer
+            .public_key()
+            .map(|spki| spki.as_ref().to_vec())
+            .unwrap_or_else(|| key.secret_der().to_vec());
         // X509KeyPair also rejects a key that does not match the certificate.
         rustls::sign::CertifiedKey::new(certs.clone(), signer)
             .keys_match()
             .map_err(|_| "tls: private key does not match public key".to_string())?;
         Ok(Self {
             chain_der: certs.iter().map(|c| c.as_ref().to_vec()).collect(),
-            key_der: key.secret_der().to_vec(),
+            key_id,
             cert_pem,
             key_pem,
         })
@@ -76,7 +82,7 @@ impl CertKeyPair {
 /// `certsEqual`.
 impl PartialEq for CertKeyPair {
     fn eq(&self, other: &Self) -> bool {
-        self.chain_der == other.chain_der && self.key_der == other.key_der
+        self.chain_der == other.chain_der && self.key_id == other.key_id
     }
 }
 

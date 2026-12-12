@@ -67,6 +67,41 @@ fn reencoded_pem_is_not_a_rotation() {
     assert!(!r.load_client_cert().unwrap().1);
 }
 
+/// `certsEqual` compares the parsed private key (reflect.DeepEqual), so the
+/// same EC key serialised as PKCS#8 and as SEC1 (`EC PRIVATE KEY`) is not a
+/// rotation. The SEC1 form is produced by `openssl ec` (SEC1 output).
+#[test]
+fn same_key_in_sec1_and_pkcs8_is_not_a_rotation() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let a = material("a");
+    let mut child = Command::new("openssl")
+        .arg("ec")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("openssl is required for this test");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(a.1.as_bytes())
+        .unwrap();
+    let sec1 = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(sec1.contains("BEGIN EC PRIVATE KEY"), "{sec1}");
+    assert_ne!(sec1, a.1);
+    let a2 = (a.0.clone(), sec1);
+    assert_eq!(pair(&a), pair(&a2));
+    let m = Arc::new(Mutex::new(a.clone()));
+    let m2 = m.clone();
+    let r = ClientCertRotator::new(move || Ok(pair(&m2.lock().unwrap())));
+    r.load_client_cert().unwrap();
+    *m.lock().unwrap() = a2;
+    assert!(!r.load_client_cert().unwrap().1);
+    assert_ne!(pair(&a), pair(&material("b")));
+}
+
 /// `tls.X509KeyPair`: garbage, empty and mismatched input is rejected.
 #[test]
 fn invalid_and_mismatched_pairs_are_rejected() {

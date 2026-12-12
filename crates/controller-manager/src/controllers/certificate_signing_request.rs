@@ -86,6 +86,42 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         self
     }
 
+    /// Configure the signing role the way `newCertificateSigningRequestSigningController`
+    /// (certificates.go:47-125) does: the signer CA files are read only when the
+    /// signing controller is enabled (`BuildControllers`,
+    /// controller-manager/app/helper.go, constructs only enabled controllers), so
+    /// a missing or unreadable CA file never fails startup while signing is off.
+    ///
+    /// With any per-signer file set, the shared CA is used for no signer and a
+    /// signer without its own files is skipped (certificates.go:155-185);
+    /// otherwise `shared_ca` supplies the cluster CA for all four signers.
+    pub fn with_signing_configuration(
+        mut self,
+        signing_enabled: bool,
+        flags: &crate::flags_csr_signing::CsrSigningFlags,
+        cert_ttl: std::time::Duration,
+        shared_ca: impl FnOnce() -> Result<Option<Arc<CertificateAuthority>>>,
+    ) -> Result<Self> {
+        self.signing = signing_enabled;
+        if !signing_enabled {
+            return Ok(self);
+        }
+        if flags.any_specific_files_set() {
+            for (signer, cert, key) in flags.signer_files() {
+                let ca = CertificateAuthority::from_files(&cert, &key).map_err(|e| {
+                    anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
+                })?;
+                self = self.with_signer_certificate_authority(
+                    signer,
+                    Arc::new(ca.with_cert_ttl(cert_ttl)),
+                );
+            }
+        } else if let Some(ca) = shared_ca()? {
+            self = self.with_certificate_authority(ca);
+        }
+        Ok(self)
+    }
+
     /// Enable/disable the signing role (`certificatesigningrequest-signing-controller`).
     pub fn with_signing(mut self, enabled: bool) -> Self {
         self.signing = enabled;

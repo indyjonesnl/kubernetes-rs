@@ -2016,26 +2016,14 @@ async fn main() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
-        let mut controller = CertificateSigningRequestController::new(storage.clone())
-            .with_signing(controller_selector.csr_signing_enabled())
-            .with_approving(controller_selector.csr_approving_enabled());
-        if args.csr_signing_flags.any_specific_files_set() {
-            // getKubelet{Serving,Client}/KubeAPIServerClient/LegacyUnknownSignerFiles
-            // (certificates.go:155-185): the shared CA is used for no signer and a
-            // signer without its own files is skipped.
-            for (signer, cert, key) in args.csr_signing_flags.signer_files() {
-                let ca = controllers::cert_authority::CertificateAuthority::from_files(&cert, &key)
-                    .map_err(|e| {
-                        anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
-                    })?;
-                controller = controller.with_signer_certificate_authority(
-                    signer,
-                    Arc::new(ca.with_cert_ttl(args.cluster_signing_duration)),
-                );
-            }
-        } else if let Some(ca) = signing_authority(&args)? {
-            controller = controller.with_certificate_authority(ca);
-        }
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_approving(controller_selector.csr_approving_enabled())
+            .with_signing_configuration(
+                controller_selector.csr_signing_enabled(),
+                &args.csr_signing_flags,
+                args.cluster_signing_duration,
+                || signing_authority(&args),
+            )?;
         Arc::new(controller)
     };
     // One struct plays the signing and the approving roles; each role follows

@@ -200,6 +200,48 @@ mod tests {
         assert!(after.status.is_none_or(|s| s.conditions.is_none()));
     }
 
+    /// `BuildControllers` constructs only enabled controllers, so with signing
+    /// disabled no signer CA file is read: missing files must not fail startup
+    /// while approving stays enabled; with signing enabled they do fail.
+    #[test]
+    fn disabled_signing_does_not_load_signer_cas() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags;
+        let ttl = std::time::Duration::from_secs(3600);
+        let storage = Arc::new(MemoryStorage::new());
+        let bad_specific = CsrSigningFlags {
+            kubelet_serving_cert_file: Some("/missing/serving.crt".into()),
+            kubelet_serving_key_file: Some("/missing/serving.key".into()),
+            ..Default::default()
+        };
+
+        // Per-signer files, signing disabled: not read, no error.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_approving(true)
+            .with_signing_configuration(false, &bad_specific, ttl, || {
+                panic!("shared CA must not be loaded while signing is disabled")
+            });
+        assert!(c.is_ok());
+
+        // Shared CA loader failing, signing disabled: not called, no error.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_signing_configuration(false, &CsrSigningFlags::default(), ttl, || {
+                Err(anyhow::anyhow!("unreadable cluster CA"))
+            });
+        assert!(c.is_ok());
+
+        // Signing enabled: the same bad inputs fail startup, as upstream.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_signing_configuration(true, &bad_specific, ttl, || Ok(None));
+        assert!(c.is_err());
+        let c = CertificateSigningRequestController::new(storage).with_signing_configuration(
+            true,
+            &CsrSigningFlags::default(),
+            ttl,
+            || Err(anyhow::anyhow!("unreadable cluster CA")),
+        );
+        assert!(c.is_err());
+    }
+
     /// An invalid CSR spec is the API server's to reject
     /// (`ValidateCertificateSigningRequestCreate`); neither upstream controller
     /// writes to the object for it (sarapprove.go:83-85 and signer.go

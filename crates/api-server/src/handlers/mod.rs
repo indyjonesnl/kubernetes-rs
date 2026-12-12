@@ -24,7 +24,6 @@ pub mod devicetaintrule;
 pub mod external_metrics;
 pub mod metric_selectors;
 pub use kubernetes_rs_discovery as discovery;
-pub mod aggregator;
 pub mod apiservice;
 pub mod endpoints;
 pub mod endpointslice;
@@ -88,4 +87,4 @@ pub use crate::list_revision::{
     collection_resource_version, list_collection_resource_version, list_resource_version,
     list_snapshot_revision, validate_synthesized_list_options,
 };
-pub use crate::{list_options, node_restriction};
+pub use crate::{aggregator, list_options, node_restriction};

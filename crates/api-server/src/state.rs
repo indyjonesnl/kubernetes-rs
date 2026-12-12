@@ -81,7 +81,7 @@ pub struct ApiServerState {
     pub crd_controllers: Arc<crate::registry::apiextensions::controller_queue::CrdControllers>,
     /// The custom.metrics provider's RESTMapper: one per process, with the
     /// periodic `Reset` of the kube-controller-manager's mapper (#3595).
-    pub custom_metrics_mapper: Arc<crate::handlers::custom_metrics::ServedRestMapper>,
+    pub custom_metrics_mapper: Arc<crate::served_rest_mapper::ServedRestMapper>,
 }
 
 /// `newServiceIPAllocators`' NodePort half (storage_core.go:484-495): one
@@ -138,8 +138,8 @@ impl ApiServerState {
         kubernetes_rs_middleware::authentication_metrics::register_metrics();
 
         let custom_metrics_mapper =
-            crate::handlers::custom_metrics::new_served_rest_mapper(storage.clone());
-        crate::handlers::custom_metrics::spawn_periodic_reset(&custom_metrics_mapper);
+            crate::served_rest_mapper::new_served_rest_mapper(storage.clone());
+        crate::served_rest_mapper::spawn_periodic_reset(&custom_metrics_mapper);
 
         Self {
             storage,

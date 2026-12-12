@@ -7,7 +7,7 @@
 //! through a loopback client (ipallocator.go:155, :382). Reads here go to
 //! storage directly, the lister's view replaced by a fresh read. Writes go
 //! through an [`IpAddressClient`] once the api-server has installed its
-//! loopback (`registry::networking::ipaddress::Loopback`), so strategy,
+//! loopback (`endpoints::ipaddress_loopback::Loopback`), so strategy,
 //! validation and admission run as for any request; before that (unit tests
 //! of the allocator alone) they go straight to storage.
 

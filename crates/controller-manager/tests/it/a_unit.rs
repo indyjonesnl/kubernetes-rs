@@ -21,6 +21,7 @@ mod controllers__csr_cleaner;
 mod controllers__csr_sar_approver;
 mod controllers__csr_signer_verify;
 mod controllers__daemonset;
+mod controllers__daemonset_util;
 mod controllers__deployment;
 mod controllers__device_taint_eviction;
 mod controllers__dynamic_provisioner;

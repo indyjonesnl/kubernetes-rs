@@ -1,0 +1,190 @@
+//! Cases from `pkg/controller/daemon/util/daemonset_util_test.go`
+//! (`TestReplaceDaemonSetPodNodeNameNodeAffinity`, `TestGetTargetNodeName`)
+//! and the toleration helper (`AddOrUpdateTolerationInPodSpec`).
+
+use kubernetes_rs_common::resources::pod::{
+    Affinity, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, Pod, PodSpec,
+    Toleration,
+};
+use kubernetes_rs_controller_manager::controllers::daemonset_util::*;
+
+fn name_req(values: &[&str]) -> NodeSelectorRequirement {
+    NodeSelectorRequirement {
+        key: "metadata.name".into(),
+        operator: "In".into(),
+        values: Some(values.iter().map(|s| s.to_string()).collect()),
+    }
+}
+
+fn term_fields(reqs: Vec<NodeSelectorRequirement>) -> NodeSelectorTerm {
+    NodeSelectorTerm {
+        match_expressions: None,
+        match_fields: Some(reqs),
+    }
+}
+
+fn affinity_with(terms: Vec<NodeSelectorTerm>) -> Affinity {
+    Affinity {
+        node_affinity: Some(NodeAffinity {
+            required_during_scheduling_ignored_during_execution: Some(NodeSelector {
+                node_selector_terms: terms,
+            }),
+            preferred_during_scheduling_ignored_during_execution: None,
+        }),
+        pod_affinity: None,
+        pod_anti_affinity: None,
+    }
+}
+
+fn required(a: &Affinity) -> &Vec<NodeSelectorTerm> {
+    &a.node_affinity
+        .as_ref()
+        .unwrap()
+        .required_during_scheduling_ignored_during_execution
+        .as_ref()
+        .unwrap()
+        .node_selector_terms
+}
+
+#[test]
+fn replace_affinity_creates_when_nil() {
+    let got = replace_daemon_set_pod_node_name_node_affinity(None, "n1");
+    assert_eq!(required(&got), &vec![term_fields(vec![name_req(&["n1"])])]);
+}
+
+#[test]
+fn replace_affinity_without_node_affinity_or_required() {
+    let a = Affinity {
+        node_affinity: None,
+        pod_affinity: None,
+        pod_anti_affinity: None,
+    };
+    let got = replace_daemon_set_pod_node_name_node_affinity(Some(a), "n1");
+    assert_eq!(required(&got).len(), 1);
+    let a = Affinity {
+        node_affinity: Some(NodeAffinity {
+            required_during_scheduling_ignored_during_execution: None,
+            preferred_during_scheduling_ignored_during_execution: Some(vec![]),
+        }),
+        pod_affinity: None,
+        pod_anti_affinity: None,
+    };
+    let got = replace_daemon_set_pod_node_name_node_affinity(Some(a), "n1");
+    assert_eq!(required(&got).len(), 1);
+    // The preferred terms are kept.
+    assert!(got
+        .node_affinity
+        .unwrap()
+        .preferred_during_scheduling_ignored_during_execution
+        .is_some());
+}
+
+#[test]
+fn replace_affinity_replaces_existing_terms() {
+    let existing = affinity_with(vec![
+        term_fields(vec![name_req(&["old"])]),
+        NodeSelectorTerm {
+            match_expressions: Some(vec![NodeSelectorRequirement {
+                key: "zone".into(),
+                operator: "In".into(),
+                values: Some(vec!["a".into()]),
+            }]),
+            match_fields: None,
+        },
+    ]);
+    let got = replace_daemon_set_pod_node_name_node_affinity(Some(existing), "n2");
+    assert_eq!(required(&got), &vec![term_fields(vec![name_req(&["n2"])])]);
+}
+
+fn pod(node_name: Option<&str>, affinity: Option<Affinity>) -> Pod {
+    let spec = PodSpec {
+        node_name: node_name.map(String::from),
+        affinity,
+        ..Default::default()
+    };
+    let mut p = Pod::new("p", spec);
+    p.metadata.namespace = Some("ns".into());
+    p
+}
+
+#[test]
+fn target_node_name_cases() {
+    // Bound pod.
+    assert_eq!(get_target_node_name(&pod(Some("n1"), None)).unwrap(), "n1");
+    // Unscheduled pod with the name match field.
+    let a = affinity_with(vec![term_fields(vec![name_req(&["n3"])])]);
+    assert_eq!(get_target_node_name(&pod(None, Some(a))).unwrap(), "n3");
+    // No affinity.
+    assert_eq!(
+        get_target_node_name(&pod(None, None)).unwrap_err(),
+        "no spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution for pod ns/p"
+    );
+    // No terms.
+    assert_eq!(
+        get_target_node_name(&pod(None, Some(affinity_with(vec![])))).unwrap_err(),
+        "no nodeSelectorTerms in requiredDuringSchedulingIgnoredDuringExecution of pod ns/p"
+    );
+    // Not unique.
+    let a = affinity_with(vec![term_fields(vec![name_req(&["a", "b"])])]);
+    assert_eq!(
+        get_target_node_name(&pod(None, Some(a))).unwrap_err(),
+        "the matchFields value of 'metadata.name' is not unique for pod ns/p"
+    );
+    // Other field only.
+    let other = NodeSelectorRequirement {
+        key: "other".into(),
+        operator: "In".into(),
+        values: Some(vec!["x".into()]),
+    };
+    let a = affinity_with(vec![term_fields(vec![other])]);
+    assert_eq!(
+        get_target_node_name(&pod(None, Some(a))).unwrap_err(),
+        "no node name found for pod ns/p"
+    );
+}
+
+#[test]
+fn daemon_tolerations_are_added_idempotently() {
+    let mut spec = PodSpec::default();
+    add_or_update_daemon_pod_tolerations(&mut spec);
+    assert_eq!(spec.tolerations.as_ref().unwrap().len(), 6);
+    add_or_update_daemon_pod_tolerations(&mut spec);
+    assert_eq!(spec.tolerations.as_ref().unwrap().len(), 6);
+
+    let mut host = PodSpec {
+        host_network: Some(true),
+        ..Default::default()
+    };
+    add_or_update_daemon_pod_tolerations(&mut host);
+    let keys: Vec<_> = host
+        .tolerations
+        .unwrap()
+        .into_iter()
+        .filter_map(|t| t.key)
+        .collect();
+    assert_eq!(keys.len(), 7);
+    assert!(keys.contains(&TAINT_NODE_NETWORK_UNAVAILABLE.to_string()));
+}
+
+#[test]
+fn matching_toleration_is_replaced_not_duplicated() {
+    let mut spec = PodSpec {
+        tolerations: Some(vec![Toleration {
+            key: Some(TAINT_NODE_NOT_READY.into()),
+            operator: Some("Exists".into()),
+            value: None,
+            effect: Some("NoExecute".into()),
+            toleration_seconds: Some(300),
+        }]),
+        ..Default::default()
+    };
+    add_or_update_daemon_pod_tolerations(&mut spec);
+    let tols = spec.tolerations.unwrap();
+    let nr: Vec<_> = tols
+        .iter()
+        .filter(|t| t.key.as_deref() == Some(TAINT_NODE_NOT_READY))
+        .collect();
+    assert_eq!(nr.len(), 1);
+    // The daemon toleration is infinite, so the 300s one was replaced.
+    assert_eq!(nr[0].toleration_seconds, None);
+}

@@ -12,7 +12,7 @@ use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::binding::Binding;
 
 use crate::call_queue::{
-    ApiCall, ApiCallRelevances, ApiCallType, ApiObject, CancelSignal, ExecuteFuture,
+    with_cancel, ApiCall, ApiCallRelevances, ApiCallType, ApiObject, CancelSignal, ExecuteFuture,
 };
 
 /// `apicalls.PodStatusPatch` (api_calls.go:24).
@@ -51,8 +51,8 @@ impl ApiCall for PodBindingCall {
     }
 
     /// `Execute`: `client.CoreV1().Pods(ns).Bind(ctx, binding, ...)`, i.e. a POST
-    /// to `pods/{name}/binding`.
-    fn execute(&self, _cancel: CancelSignal, client: Arc<ApiClient>) -> ExecuteFuture {
+    /// to `pods/{name}/binding`; `ctx` cancellation aborts the request.
+    fn execute(&self, cancel: CancelSignal, client: Arc<ApiClient>) -> ExecuteFuture {
         let binding = self.binding.clone();
         Box::pin(async move {
             let ns = binding.metadata.namespace.clone().unwrap_or_default();
@@ -62,16 +62,19 @@ impl ApiCall for PodBindingCall {
                 node = %binding.target.name,
                 "Attempting to bind pod to node"
             );
-            let _: serde_json::Value = client
-                .post(
-                    &format!(
-                        "/api/v1/namespaces/{ns}/pods/{}/binding",
-                        binding.metadata.name
-                    ),
-                    &binding,
-                )
-                .await
-                .map_err(|e| format!("{e:#}"))?;
+            let _: serde_json::Value = with_cancel(cancel, async {
+                client
+                    .post(
+                        &format!(
+                            "/api/v1/namespaces/{ns}/pods/{}/binding",
+                            binding.metadata.name
+                        ),
+                        &binding,
+                    )
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            })
+            .await?;
             Ok(())
         })
     }
@@ -156,5 +159,29 @@ mod tests {
             "{req}"
         );
         assert!(req.contains("\"name\":\"node\""), "{req}");
+    }
+
+    /// Upstream passes `ctx` to `Bind`: cancelling the dispatcher context
+    /// aborts a binding request that is still in flight.
+    #[tokio::test]
+    async fn execute_is_cancelled_with_the_dispatcher_context() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        // Accept and never answer.
+        tokio::spawn(async move {
+            let (_s, _) = l.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = Arc::new(ApiClient::new(&format!("http://{addr}"), true, None).unwrap());
+        let call = PodBindingCall::new(binding());
+        let (tx, cancel) = tokio::sync::watch::channel(false);
+        let fut = tokio::spawn(call.execute(cancel, client));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tx.send(true).unwrap();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+            .await
+            .expect("execute must return after cancel")
+            .unwrap();
+        assert_eq!(r.unwrap_err(), "context canceled");
     }
 }

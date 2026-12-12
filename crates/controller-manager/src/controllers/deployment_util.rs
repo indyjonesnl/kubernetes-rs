@@ -16,16 +16,23 @@ use chrono::Utc;
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
 use kubernetes_rs_common::resources::policy::IntOrString;
 
-/// `getIntOrPercentValueSafely`: a string is always read as a percentage,
-/// with every `%` stripped before `strconv.Atoi`.
+/// `getIntOrPercentValueSafely` (intstr.go:239-258): a string must end in `%`
+/// (else "invalid type: string is not a percentage"); exactly one trailing
+/// `%` is trimmed and the rest goes through `strconv.Atoi` (optional sign,
+/// decimal digits only, no whitespace, 64-bit range; `i64::from_str` has the
+/// same grammar).
 fn int_or_percent_value(v: &IntOrString) -> Result<(i64, bool), String> {
     match v {
         IntOrString::Int(i) => Ok((i64::from(*i), false)),
-        IntOrString::String(s) => s
-            .replace('%', "")
-            .parse::<i64>()
-            .map(|n| (n, true))
-            .map_err(|e| format!("invalid value {s:?}: {e}")),
+        IntOrString::String(s) => {
+            let digits = s
+                .strip_suffix('%')
+                .ok_or_else(|| "invalid type: string is not a percentage".to_string())?;
+            digits
+                .parse::<i64>()
+                .map(|n| (n, true))
+                .map_err(|e| format!("invalid value {s:?}: {e}"))
+        }
     }
 }
 
@@ -45,7 +52,8 @@ pub fn get_scaled_value_from_int_or_percent(
         } else {
             scaled.floor()
         };
-        return Ok(scaled as i32);
+        // Go: `int(math.Ceil(..))` (64-bit), later `int32(..)` wraps.
+        return Ok(scaled as i64 as i32);
     }
     Ok(value as i32)
 }

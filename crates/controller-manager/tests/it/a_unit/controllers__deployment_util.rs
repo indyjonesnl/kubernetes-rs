@@ -154,3 +154,38 @@ fn remove_and_get_condition() {
     remove_deployment_condition(&mut st, "Progressing");
     assert!(st.conditions.is_none());
 }
+
+// intstr.go getIntOrPercentValueSafely: a string must end in exactly one '%',
+// and the remainder must satisfy strconv.Atoi (sign allowed, no whitespace).
+#[test]
+fn percentage_strings_follow_get_int_or_percent_value_safely() {
+    let get = |v: &str| get_scaled_value_from_int_or_percent(Some(&s(v)), 10, false);
+    assert_eq!(get("50%"), Ok(5));
+    assert_eq!(get("+50%"), Ok(5));
+    assert_eq!(get("-50%"), Ok(-5));
+    for bad in [
+        "50",
+        "50%%",
+        "%50",
+        "5%0%",
+        "%",
+        "",
+        " 50%",
+        "50 %",
+        "50% ",
+        "5.5%",
+        "0x10%",
+        "1e2%",
+        "oops",
+        "99999999999999999999%",
+    ] {
+        assert!(get(bad).is_err(), "{bad:?} must be rejected");
+    }
+    assert_eq!(
+        get("50").unwrap_err(),
+        "invalid value for IntOrString: invalid type: string is not a percentage"
+    );
+    // ResolveFenceposts propagates both errors.
+    assert!(resolve_fenceposts(Some(&s("50")), None, 10).is_err());
+    assert!(resolve_fenceposts(None, Some(&s("50%%")), 10).is_err());
+}

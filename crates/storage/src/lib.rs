@@ -1395,7 +1395,6 @@ pub enum StorageBackend {
 /// The decoded object read for the no-op comparison, with the `resourceVersion`
 /// of the revision it was read at (what `Storage::get` would return), so the
 /// stale flag and the compared object come from one read.
-#[cfg(any(feature = "sqlite", feature = "redis"))]
 fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
     // Upstream `getState` (etcd3/store.go) fails the operation when the stored
     // object cannot be decoded; it never treats that as permission to overwrite.
@@ -1447,19 +1446,14 @@ impl StorageBackend {
 
     /// [`StorageBackend::new_with_etcd_compaction_interval`] plus the value
     /// transformers for encryption at rest (`--encryption-provider-config`).
-    /// Only the SQLite and Redis backends apply them; the etcd backend refuses
-    /// them rather than store plaintext the operator asked to encrypt.
+    /// The SQLite, Redis and etcd backends apply them at their read/write
+    /// boundary (`etcd3/store.go` `transformer.TransformToStorage` /
+    /// `TransformFromStorage`).
     pub async fn new_with_options(
         config: StorageConfig,
         etcd_compaction_interval: std::time::Duration,
         transformers: Option<transform::TransformerHandle>,
     ) -> Result<Self> {
-        if transformers.is_some() && matches!(config, StorageConfig::Etcd { .. }) {
-            return Err(Error::Storage(
-                "--encryption-provider-config is not supported with the etcd storage backend yet"
-                    .into(),
-            ));
-        }
         match config {
             StorageConfig::Etcd { endpoints, tls } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
@@ -1468,6 +1462,10 @@ impl StorageBackend {
                     tls,
                 )
                 .await?;
+                let storage = match transformers {
+                    Some(handle) => storage.with_transformers(handle),
+                    None => storage,
+                };
                 Ok(StorageBackend::Etcd(storage))
             }
             #[cfg(feature = "sqlite")]
@@ -1724,6 +1722,13 @@ impl Storage for StorageBackend {
             #[allow(unused_mut)]
             let mut current: Option<serde_json::Value> = None;
             match self {
+                StorageBackend::Etcd(s) => match s.get_with_stale(key).await? {
+                    Some((data, false, rev)) => {
+                        current = Some(noop_candidate(&data, rev)?);
+                    }
+                    // stale, or no such key (the backend update reports it)
+                    _ => skip_noop = true,
+                },
                 #[cfg(feature = "sqlite")]
                 StorageBackend::Sqlite(s) => {
                     match s.backend.get_with_stale(key).await.map_err(|e| {

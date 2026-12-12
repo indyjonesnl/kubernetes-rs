@@ -359,14 +359,34 @@ mod tests {
                 scores: vec![10, 90],
             },
         ];
-        assert_eq!(total_scores(&p, 2).unwrap(), vec![310, 90]);
+        assert_eq!(
+            total_scores(&p, 2, Default::default()).unwrap(),
+            vec![310, 90]
+        );
         let bad = vec![PluginScores {
             name: "A",
             weight: 1,
             scores: vec![101],
         }];
-        assert!(total_scores(&bad, 1)
+        assert!(total_scores(&bad, 1, Default::default())
             .unwrap_err()
             .contains("returns an invalid score 101"));
+    }
+
+    /// Several workers, many invalid nodes: the first error is reported and
+    /// cancellation stops workers from draining all pieces.
+    #[test]
+    fn total_scores_invalid_score_with_multiple_workers() {
+        let n = 10_000;
+        let bad = vec![PluginScores {
+            name: "A",
+            weight: 1,
+            scores: vec![101; n],
+        }];
+        let par = kubernetes_rs_scheduler::parallelize::Parallelizer::new(4);
+        for _ in 0..20 {
+            let e = total_scores(&bad, n, par).unwrap_err();
+            assert!(e.contains("returns an invalid score 101"));
+        }
     }
 }

@@ -2,8 +2,9 @@
 //!
 //! Ported from `cmd/kube-controller-manager/app/options/csrsigningcontroller.go`
 //! (`AddFlags` :36-47, `Validate` :78-120, `csrSigningFilesValid`). The
-//! signing controller still uses the single CA (`--cluster-signing-cert-file`);
-//! a per-signer file that is set is reported as accepted-but-ignored.
+//! signing controller applies them via `signer_files` (certificates.go
+//! `get*SignerFiles`): when any per-signer file is set the shared CA is used for
+//! no signer, and a signer without its own files is skipped.
 
 use clap::Args;
 
@@ -103,7 +104,41 @@ impl CsrSigningFlags {
         errs
     }
 
-    /// Per-signer flags that were set (not honoured yet).
+    /// `anySpecificFilesSet` (certificates.go:148-153): any per-signer cert or key set.
+    pub fn any_specific_files_set(&self) -> bool {
+        self.pairs().into_iter().any(|(_, c, k)| set(c) || set(k))
+    }
+
+    /// The per-signer (signerName, certFile, keyFile) triples with at least one
+    /// file set, i.e. the signers whose controller upstream starts when
+    /// `anySpecificFilesSet` (`get*SignerFiles`, certificates.go:155-185). Order
+    /// follows certificates.go:67-125. Signers with neither file are skipped.
+    pub fn signer_files(&self) -> Vec<(&'static str, String, String)> {
+        use crate::controllers::csr_signer_verify::{
+            KUBELET_SERVING_SIGNER_NAME, KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME,
+            KUBE_APISERVER_CLIENT_SIGNER_NAME, LEGACY_UNKNOWN_SIGNER_NAME,
+        };
+        let names = [
+            KUBELET_SERVING_SIGNER_NAME,
+            KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME,
+            KUBE_APISERVER_CLIENT_SIGNER_NAME,
+            LEGACY_UNKNOWN_SIGNER_NAME,
+        ];
+        self.pairs()
+            .into_iter()
+            .zip(names)
+            .filter(|((_, c, k), _)| set(c) || set(k))
+            .map(|((_, c, k), name)| {
+                (
+                    name,
+                    c.clone().unwrap_or_default(),
+                    k.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// Per-signer flags that were set (now honoured: see `signer_files`).
     pub fn given(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if set(&self.kubelet_serving_cert_file) {

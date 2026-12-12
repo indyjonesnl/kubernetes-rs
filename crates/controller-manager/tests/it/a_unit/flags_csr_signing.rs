@@ -58,3 +58,24 @@ fn single_ca_conflicts_with_specific_files() {
     assert!(e[0].starts_with("cannot specify --cluster-signing-{cert,key}-file and other"));
     assert!(f.validate(None, None).is_empty());
 }
+
+/// certificates.go anySpecificFilesSet + get*SignerFiles: signers without files
+/// are skipped once any per-signer file is set.
+#[test]
+fn signer_files_lists_only_configured_signers() {
+    assert!(!parse(&[]).any_specific_files_set());
+    assert!(parse(&[]).signer_files().is_empty());
+    let f = parse(&[
+        "--cluster-signing-kubelet-client-cert-file=/c",
+        "--cluster-signing-kubelet-client-key-file=/k",
+    ]);
+    assert!(f.any_specific_files_set());
+    assert_eq!(
+        f.signer_files(),
+        vec![(
+            "kubernetes.io/kube-apiserver-client-kubelet",
+            "/c".to_string(),
+            "/k".to_string()
+        )]
+    );
+}

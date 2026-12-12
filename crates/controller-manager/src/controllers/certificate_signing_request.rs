@@ -6,6 +6,7 @@ use kubernetes_rs_common::resources::{
     KeyUsage,
 };
 use kubernetes_rs_storage::{build_key, extract_key, Storage, WorkQueue};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -13,7 +14,20 @@ use super::cert_authority::CertificateAuthority;
 use super::csr_approver_recognizers::{
     is_node_client_cert, is_self_node_client_cert, parse_csr as parse_approver_csr,
 };
-use super::csr_signer_verify::{csr_verification_func_for_signer_name, parse_csr};
+use super::csr_signer_verify::{
+    csr_verification_func_for_signer_name, parse_csr, KUBELET_SERVING_SIGNER_NAME,
+    KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
+    LEGACY_UNKNOWN_SIGNER_NAME,
+};
+
+/// The four signers `newCertificateSigningRequestSigningController` builds
+/// (certificates.go:67-125).
+pub const BUILTIN_SIGNER_NAMES: [&str; 4] = [
+    KUBELET_SERVING_SIGNER_NAME,
+    KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME,
+    KUBE_APISERVER_CLIENT_SIGNER_NAME,
+    LEGACY_UNKNOWN_SIGNER_NAME,
+];
 
 /// Workers draining this controller's queue: upstream runs the signers and the
 /// approver with `Run(ctx, 5)` (cmd/kube-controller-manager/app/certificates.go:81,94,107,120,206).
@@ -38,7 +52,7 @@ pub struct CertificateSigningRequestController<S: Storage> {
     /// `status.certificate` for approved CSRs (mirroring the upstream
     /// kube-controller-manager signer). When `None`, issuance is left to an
     /// external signer — the controller only validates + auto-approves.
-    ca: Option<Arc<CertificateAuthority>>,
+    ca: HashMap<String, Arc<CertificateAuthority>>,
 }
 
 impl<S: Storage + 'static> CertificateSigningRequestController<S> {
@@ -46,15 +60,40 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Self {
             storage,
             auto_approve_kubelet_certs: true,
-            ca: None,
+            ca: HashMap::new(),
         }
     }
 
     /// Attach a cluster certificate authority so approved CSRs are signed
     /// in-process. Without it the controller behaves as before (approve only).
+    ///
+    /// The one CA serves all four built-in signers, as upstream does when only
+    /// `--cluster-signing-{cert,key}-file` is given (certificates.go:155-185,
+    /// `get*SignerFiles` return the cluster files when no per-signer file is set).
     pub fn with_certificate_authority(mut self, ca: Arc<CertificateAuthority>) -> Self {
-        self.ca = Some(ca);
+        for name in BUILTIN_SIGNER_NAMES {
+            self.ca.insert(name.to_string(), ca.clone());
+        }
         self
+    }
+
+    /// Attach the CA of one built-in signer (a per-signer
+    /// `--cluster-signing-<signer>-{cert,key}-file` pair). A built-in signer
+    /// with no CA is skipped, as in `newCertificateSigningRequestSigningController`
+    /// (certificates.go:66-125: "Skipping CSR signer controller because specific
+    /// files were specified for other signers and not this one").
+    pub fn with_signer_certificate_authority(
+        mut self,
+        signer_name: &str,
+        ca: Arc<CertificateAuthority>,
+    ) -> Self {
+        self.ca.insert(signer_name.to_string(), ca);
+        self
+    }
+
+    /// Whether a signer controller runs for `signer_name`.
+    fn signs(&self, signer_name: &str) -> bool {
+        self.ca.contains_key(signer_name)
     }
 
     pub async fn run(self: Arc<Self>) -> Result<()> {
@@ -236,7 +275,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             }
             // Sign it ourselves if a cluster CA is configured; otherwise leave
             // issuance to an external signer (unchanged behaviour).
-            if self.ca.is_some() {
+            if self.signs(&csr.spec.signer_name) {
                 return self.issue_certificate(csr).await;
             }
             debug!("CSR {} approved, awaiting external signer", csr_name);
@@ -248,7 +287,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         if self.should_auto_approve(csr)? {
             info!("Auto-approving CSR {}", csr_name);
             self.approve_csr(csr).await?;
-            if self.ca.is_some() {
+            if self.signs(&csr.spec.signer_name) {
                 let key = format!("/registry/certificatesigningrequests/{}", csr.metadata.name);
                 if let Ok(approved_csr) = self.storage.get::<CertificateSigningRequest>(&key).await
                 {
@@ -341,7 +380,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
     /// certificate into `status.certificate`. On a signing/parse error the CSR
     /// is marked `Failed` (terminal) rather than retried forever.
     async fn issue_certificate(&self, csr: &CertificateSigningRequest) -> Result<()> {
-        let Some(ca) = &self.ca else {
+        let Some(ca) = self.ca.get(&csr.spec.signer_name) else {
             return Ok(());
         };
 

@@ -739,7 +739,6 @@ impl Args {
             .collect();
         out.extend(self.endpoint_flags.given());
         out.extend(self.concurrent_syncs_flags.given());
-        out.extend(self.csr_signing_flags.given());
         out
     }
 }
@@ -1978,7 +1977,21 @@ async fn main() -> Result<()> {
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
         let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if let Some(ca) = signing_authority(&args)? {
+        if args.csr_signing_flags.any_specific_files_set() {
+            // getKubelet{Serving,Client}/KubeAPIServerClient/LegacyUnknownSignerFiles
+            // (certificates.go:155-185): the shared CA is used for no signer and a
+            // signer without its own files is skipped.
+            for (signer, cert, key) in args.csr_signing_flags.signer_files() {
+                let ca = controllers::cert_authority::CertificateAuthority::from_files(&cert, &key)
+                    .map_err(|e| {
+                        anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
+                    })?;
+                controller = controller.with_signer_certificate_authority(
+                    signer,
+                    Arc::new(ca.with_cert_ttl(args.cluster_signing_duration)),
+                );
+            }
+        } else if let Some(ca) = signing_authority(&args)? {
             controller = controller.with_certificate_authority(ca);
         }
         Arc::new(controller)

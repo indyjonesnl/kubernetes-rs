@@ -19,10 +19,27 @@ use std::collections::HashSet;
 /// Spawn display name -> upstream controller name
 /// (`cmd/kube-controller-manager/names/controller_names.go`). The three
 /// controllers that are off by default upstream (bootstrap signer, token
-/// cleaner, SELinux warning) keep their own enabling flags and are not
-/// listed; the combined CSR controller is not listed either since it covers
-/// the signing, approving and cleaner controllers at once.
+/// cleaner, SELinux warning) are listed too: `--controllers=name` enables them
+/// and `-name` disables them (see [`ControllerSelector::enable_by_flag`] for
+/// their kubernetes-rs enabling flags). The combined CSR signing+approving
+/// controller is not a single upstream controller; see
+/// [`ControllerSelector::csr_signing_and_approving_enabled`].
 pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
+    ("BootstrapSigner controller", "bootstrap-signer-controller"),
+    ("TokenCleaner controller", "token-cleaner-controller"),
+    ("SELinuxWarning controller", "selinux-warning-controller"),
+    (
+        "PodCertificateRequest cleaner controller",
+        "podcertificaterequest-cleaner-controller",
+    ),
+    (
+        "ValidatingAdmissionPolicy status controller",
+        "validatingadmissionpolicy-status-controller",
+    ),
+    (
+        "LegacyServiceAccountTokenCleaner controller",
+        "legacy-serviceaccount-token-cleaner-controller",
+    ),
     ("Deployment controller", "deployment-controller"),
     (
         "ReplicationController controller",
@@ -107,6 +124,32 @@ pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The spawns with no counterpart in kube-controller-manager's controller
+/// table (kubernetes-rs additions, or controllers upstream runs in another
+/// binary such as the cloud-controller-manager or kube-aggregator). They are
+/// not subject to `--controllers`. The completeness test requires every spawn
+/// site in `main.rs` to be in `UPSTREAM_NAMES` or here.
+pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
+    "Dynamic Provisioner controller",
+    "CSI capacity publisher",
+    "CSI provisioner",
+    "CSI attacher",
+    "Volume Snapshot controller",
+    "Volume Data Source Validator",
+    "StorageClass controller",
+    "Events controller",
+    "VPA controller",
+    "StalePodDisruption controller",
+    "NetworkPolicy controller",
+    "Ingress controller",
+    // The combined signer + approver; gated by
+    // `csr_signing_and_approving_enabled` before it is spawned.
+    "CertificateSigningRequest controller",
+    "Service controller",
+    "PriorityClass controller",
+    "APIService availability controller",
+];
+
 /// The upstream controller a spawn display name implements, if any.
 pub fn upstream_name(display: &str) -> Option<&'static str> {
     UPSTREAM_NAMES
@@ -134,6 +177,35 @@ impl ControllerSelector {
             controllers,
             disabled_by_default: disabled_by_default(),
         }
+    }
+
+    /// kubernetes-rs enabling flags for controllers that are disabled by default
+    /// upstream (`--bootstrap-signer-controller`, ...): a set flag takes the
+    /// controller out of `ControllersDisabledByDefault`, so `*` and the flag
+    /// start it, `--controllers=name` starts it, and `--controllers=-name`
+    /// still prevents it, whatever the flag says.
+    pub fn enable_by_flag(mut self, flags: &[(&'static str, bool)]) -> Self {
+        for (name, on) in flags {
+            if *on {
+                self.disabled_by_default.remove(name);
+            }
+        }
+        self
+    }
+
+    /// `IsControllerEnabled` for an upstream controller name.
+    pub fn is_upstream_enabled(&self, name: &str) -> bool {
+        is_controller_enabled(name, &self.disabled_by_default, &self.controllers)
+    }
+
+    /// The combined CSR controller does both the signing and the approving
+    /// (upstream: `certificatesigningrequest-signing-controller` and
+    /// `certificatesigningrequest-approving-controller`; the cleaner is a
+    /// separate spawn). It cannot run half, so it starts only when both are
+    /// enabled; disabling either prevents it.
+    pub fn csr_signing_and_approving_enabled(&self) -> bool {
+        self.is_upstream_enabled("certificatesigningrequest-signing-controller")
+            && self.is_upstream_enabled("certificatesigningrequest-approving-controller")
     }
 
     /// Whether the controller spawned as `display` should run.

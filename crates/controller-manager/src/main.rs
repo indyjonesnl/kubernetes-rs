@@ -1290,7 +1290,20 @@ async fn main() -> Result<()> {
     let controller_selector =
         kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
             &args.controllers,
-        );
+        )
+        // bootstrap.go:35,59 / core.go:1107: disabled by default; the kubernetes-rs
+        // flags take them out of that set, `--controllers` still wins.
+        .enable_by_flag(&[
+            (
+                "bootstrap-signer-controller",
+                args.bootstrap_signer_controller,
+            ),
+            ("token-cleaner-controller", args.token_cleaner_controller),
+            (
+                "selinux-warning-controller",
+                args.selinux_warning_controller,
+            ),
+        ]);
 
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
@@ -1734,7 +1747,7 @@ async fn main() -> Result<()> {
     }
 
     // BootstrapSigner (`newBootstrapSignerController`, bootstrap.go:30-53), opt-in.
-    if args.bootstrap_signer_controller {
+    {
         let bootstrap_signer =
             Arc::new(controllers::bootstrap_signer::Signer::new(storage.clone()));
         spawn_controller!("BootstrapSigner controller", leader_elector, {
@@ -1748,7 +1761,7 @@ async fn main() -> Result<()> {
     }
 
     // TokenCleaner (`newTokenCleanerController`, bootstrap.go:55-80), opt-in.
-    if args.token_cleaner_controller {
+    {
         let token_cleaner = Arc::new(controllers::bootstrap_token_cleaner::TokenCleaner::new(
             storage.clone(),
         ));
@@ -1763,7 +1776,9 @@ async fn main() -> Result<()> {
     }
 
     // `newSELinuxWarningControllerDescriptor` (core.go:1107), opt-in.
-    if args.selinux_warning_controller && controllers::selinux_warning::feature_gates_enabled() {
+    if controller_selector.is_upstream_enabled("selinux-warning-controller")
+        && controllers::selinux_warning::feature_gates_enabled()
+    {
         let selinux_warning = Arc::new(
             controllers::selinux_warning::SELinuxWarningController::new(storage.clone()),
         );
@@ -1986,14 +2001,25 @@ async fn main() -> Result<()> {
         }
         Arc::new(controller)
     };
-    spawn_controller!("CertificateSigningRequest controller", leader_elector, {
-        let controller = csr_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("CertificateSigningRequest controller error: {}", e);
+    // One controller does both the signing and the approving, so it starts only
+    // when both upstream controllers are enabled (see
+    // `ControllerSelector::csr_signing_and_approving_enabled`).
+    if controller_selector.csr_signing_and_approving_enabled() {
+        spawn_controller!("CertificateSigningRequest controller", leader_elector, {
+            let controller = csr_controller.clone();
+            async move {
+                if let Err(e) = controller.run().await {
+                    tracing::error!("CertificateSigningRequest controller error: {}", e);
+                }
             }
-        }
-    });
+        });
+    } else {
+        info!(
+            "CertificateSigningRequest controller is disabled by --controllers \
+             (certificatesigningrequest-signing-controller and \
+             certificatesigningrequest-approving-controller run as one)"
+        );
+    }
 
     // Start the pod garbage collector (`newPodGarbageCollectorController`,
     // cmd/kube-controller-manager/app/core.go:564-576).

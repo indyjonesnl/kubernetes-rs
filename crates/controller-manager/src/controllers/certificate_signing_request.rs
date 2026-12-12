@@ -269,13 +269,11 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         debug!("Reconciling CSR {}", csr_name);
 
-        // Validate the CSR spec
-        if let Err(e) = self.validate_csr_spec(&csr.spec) {
-            warn!("CSR {} validation failed: {}", csr_name, e);
-            return self
-                .deny_csr(csr, &format!("Validation failed: {}", e))
-                .await;
-        }
+        // Spec validation belongs to the API server
+        // (`ValidateCertificateSigningRequestCreate`); neither upstream controller
+        // denies a CSR for an invalid spec. An unparsable request is an error from
+        // the approver (sarapprove.go:83-85) and the signer (signer.go
+        // `capihelper.ParseCSR`), retried without mutating the object.
 
         // Inspect existing conditions + whether a certificate was already issued.
         let mut approved = false;
@@ -576,46 +574,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Ok(())
     }
 
-    /// Deny a CSR
-    async fn deny_csr(&self, csr: &CertificateSigningRequest, reason: &str) -> Result<()> {
-        let mut updated_csr = csr.clone();
-
-        let now = Utc::now().to_rfc3339();
-        let condition = CertificateSigningRequestCondition {
-            type_: "Denied".to_string(),
-            status: "True".to_string(),
-            reason: Some("Denied".to_string()),
-            message: Some(reason.to_string()),
-            last_update_time: Some(now.clone()),
-            last_transition_time: Some(now),
-        };
-
-        let mut conditions = csr
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.clone())
-            .unwrap_or_default();
-        conditions.push(condition);
-
-        updated_csr.status = Some(CertificateSigningRequestStatus {
-            conditions: Some(conditions),
-            certificate: None,
-        });
-
-        // Status subresource write: CSR conditions and the issued certificate both
-        // live under `.status`, which a full-object PUT strips (#1723).
-        self.storage
-            .update_status(
-                &format!("/registry/certificatesigningrequests/{}", csr.metadata.name),
-                &updated_csr,
-            )
-            .await
-            .context("Failed to save CSR denial")?;
-
-        Ok(())
-    }
-
-    /// Validate CSR spec
+    /// Validate CSR spec (informational; the controller no longer denies on it).
     pub fn validate_csr_spec(
         &self,
         spec: &kubernetes_rs_common::resources::CertificateSigningRequestSpec,

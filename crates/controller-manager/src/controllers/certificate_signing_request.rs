@@ -363,12 +363,15 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             certificate: None, // External signer will add the certificate
         });
 
-        // Save approval
-        // Status subresource write: CSR conditions and the issued certificate both
-        // live under `.status`, which a full-object PUT strips (#1723).
+        // `sarApprover.handle` approves through
+        // `CertificatesV1().CertificateSigningRequests().UpdateApproval`
+        // (sarapprove.go:84-86): a PUT to `/approval`, which carries the
+        // approval-specific authorization and admission. API-backed storage PUTs
+        // the subresource; a direct backend falls back to a plain update.
         self.storage
-            .update_status(
+            .update_subresource(
                 &format!("/registry/certificatesigningrequests/{}", csr.metadata.name),
+                "approval",
                 &updated_csr,
             )
             .await

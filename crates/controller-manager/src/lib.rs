@@ -190,6 +190,14 @@ pub struct ControllerManagerConfig {
     /// Secrets with (cmd/kube-controller-manager/app/service_accounts.go:45-80).
     /// RSA or ECDSA. `None` keeps the kubernetes-rs-only `SA_SIGNING_KEY_PATH` lookup.
     pub service_account_private_key_file: Option<std::path::PathBuf>,
+    /// Creates the SubjectAccessReviews of the CSR approver
+    /// (`sarApprover.authorize`, pkg/controller/certificates/approver/sarapprove.go:118-137).
+    /// `run_with_api` fills it with an `ApiSubjectAccessReviewer` on the
+    /// `certificate-controller` client when `None`. Direct-storage mode has no
+    /// api-server to review against: the controller then approves on the
+    /// recognizers alone (the process already holds unrestricted storage access).
+    pub csr_sar_reviewer:
+        Option<Arc<dyn crate::controllers::csr_sar_approver::SubjectAccessReviewer>>,
 }
 
 /// Run the controller-manager against a storage backend directly (all-in-one
@@ -213,6 +221,16 @@ pub async fn run_with_api(
     config: ControllerManagerConfig,
 ) -> anyhow::Result<()> {
     let base = ApiStorage::new(Arc::clone(&client));
+    let mut config = config;
+    if config.csr_sar_reviewer.is_none() {
+        // `controllerContext.NewClient("certificate-controller")` (certificates.go:70,195).
+        config.csr_sar_reviewer = Some(Arc::new(
+            crate::controllers::csr_sar_approver::ApiSubjectAccessReviewer::new(controller_client(
+                &client,
+                "certificate-controller",
+            )),
+        ));
+    }
     run_controllers(
         move |name| Arc::new(base.with_client(controller_client(&client, name))),
         config,
@@ -599,8 +617,12 @@ where
 
     let s = storage_for("CertificateSigningRequest");
     let csr_ca = controllers::cert_authority::load_cluster_ca_from_env();
+    let csr_sar_reviewer = config.csr_sar_reviewer.clone();
     handles.push(tokio::spawn(async move {
         let mut controller = CertificateSigningRequestController::new(s);
+        if let Some(reviewer) = csr_sar_reviewer {
+            controller = controller.with_sar_reviewer(reviewer);
+        }
         if let Some(ca) = csr_ca {
             controller = controller.with_certificate_authority(ca);
         }

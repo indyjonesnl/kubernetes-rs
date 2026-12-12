@@ -505,4 +505,64 @@ mod sar_approval {
         let csr = run(false).await;
         assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
     }
+
+    /// Production wiring (sarapprove.go `handle` always authorizes through a
+    /// SubjectAccessReview): the reviewer in `ControllerManagerConfig` reaches the
+    /// spawned CSR controller, so a node CSR is reviewed instead of auto-approved.
+    #[tokio::test]
+    async fn spawned_controller_uses_the_configured_sar_reviewer() {
+        use kubernetes_rs_controller_manager::{controllers, spawn_controllers};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counting(Arc<AtomicUsize>);
+        #[async_trait]
+        impl SubjectAccessReviewer for Counting {
+            async fn review(&self, _sar: SubjectAccessReview) -> Result<bool, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(false)
+            }
+        }
+
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &node_csr("n1")).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handles = spawn_controllers(
+            |_| storage.clone(),
+            kubernetes_rs_controller_manager::ControllerManagerConfig {
+                sync_interval: 3600,
+                pv_recycler: Default::default(),
+                metrics_config: None,
+                ca_cert_pem: None,
+                node_ipam: None,
+                legacy_sa_token_clean_up_period:
+                    controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
+                csi_attachers: Vec::new(),
+                attach_detach_controller: false,
+                bootstrap_signer_controller: false,
+                selinux_warning_controller: false,
+                terminated_pod_gc_threshold:
+                    controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
+                token_cleaner_controller: false,
+                service_cluster_ip_range: String::new(),
+                service_account_private_key_file: None,
+                csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
+            },
+        );
+        for _ in 0..100 {
+            if calls.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        for h in &handles {
+            h.abort();
+        }
+        assert!(
+            calls.load(Ordering::SeqCst) > 0,
+            "SAR reviewer never called"
+        );
+        let csr: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
+    }
 }

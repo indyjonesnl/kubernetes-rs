@@ -500,6 +500,20 @@ mod sar_approval {
         );
     }
 
+    /// Direct-storage mode has no reviewer: a recognized kubelet CSR must stay
+    /// pending (sarApprover never approves on recognition alone,
+    /// sarapprove.go:90-114).
+    #[tokio::test]
+    async fn no_reviewer_leaves_recognized_csr_pending() {
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &node_csr("n1")).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone());
+        c.reconcile_all().await.unwrap();
+        let csr: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
+    }
+
     #[tokio::test]
     async fn denied_sar_leaves_csr_unapproved() {
         let csr = run(false).await;

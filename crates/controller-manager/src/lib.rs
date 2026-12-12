@@ -196,8 +196,9 @@ pub struct ControllerManagerConfig {
     /// (`sarApprover.authorize`, pkg/controller/certificates/approver/sarapprove.go:118-137).
     /// `run_with_api` fills it with an `ApiSubjectAccessReviewer` on the
     /// `certificate-controller` client when `None`. Direct-storage mode has no
-    /// api-server to review against: the controller then approves on the
-    /// recognizers alone (the process already holds unrestricted storage access).
+    /// api-server to review against: the controller then approves nothing and
+    /// leaves recognized CSRs pending (`sarApprover` never approves on
+    /// recognition alone).
     pub csr_sar_reviewer:
         Option<Arc<dyn crate::controllers::csr_sar_approver::SubjectAccessReviewer>>,
 }

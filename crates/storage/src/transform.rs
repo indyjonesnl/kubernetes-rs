@@ -229,21 +229,51 @@ impl TransformerHandle {
 
     /// `TransformToStorage` for `key`'s resource, authenticated by the key.
     pub fn to_storage(&self, key: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-        let (Some(set), Some((group, resource))) = (self.get(), group_resource_of_key(key)) else {
+        self.to_storage_for(key, key, data)
+    }
+
+    /// `TransformToStorage` where the resource is chosen by `resource_key`
+    /// (a `/registry/<resource>/...` key) and the authenticated data is the
+    /// physical `aad_key`. Upstream keeps the two apart: the `etcd3` store
+    /// holds its `groupResource` and transformer independently of the key
+    /// (`store.go` `New`), and `authenticatedDataString(preparedKey)` is the
+    /// full key including `--etcd-prefix`. Deriving the resource from the
+    /// physical key would skip encryption under a custom prefix.
+    pub fn to_storage_for(
+        &self,
+        resource_key: &str,
+        aad_key: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let (Some(set), Some((group, resource))) =
+            (self.get(), group_resource_of_key(resource_key))
+        else {
             return Ok(data.to_vec());
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_to_storage(data, &DefaultContext::new(key.as_bytes()))
+            .transform_to_storage(data, &DefaultContext::new(aad_key.as_bytes()))
             .map_err(|e| e.to_string())
     }
 
     /// `TransformFromStorage` for `key`'s resource; the flag is `stale`.
     pub fn from_storage(&self, key: &str, data: &[u8]) -> Result<(Vec<u8>, bool), String> {
-        let (Some(set), Some((group, resource))) = (self.get(), group_resource_of_key(key)) else {
+        self.from_storage_for(key, key, data)
+    }
+
+    /// [`Self::to_storage_for`]'s read side.
+    pub fn from_storage_for(
+        &self,
+        resource_key: &str,
+        aad_key: &str,
+        data: &[u8],
+    ) -> Result<(Vec<u8>, bool), String> {
+        let (Some(set), Some((group, resource))) =
+            (self.get(), group_resource_of_key(resource_key))
+        else {
             return Ok((data.to_vec(), false));
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_from_storage(data, &DefaultContext::new(key.as_bytes()))
+            .transform_from_storage(data, &DefaultContext::new(aad_key.as_bytes()))
             .map_err(|e| e.to_string())
     }
 }

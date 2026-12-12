@@ -14,12 +14,12 @@ use super::cert_authority::CertificateAuthority;
 use super::csr_approver_recognizers::{
     is_node_client_cert, is_self_node_client_cert, parse_csr as parse_approver_csr,
 };
+use super::csr_sar_approver::{evaluate, SarDecision, SubjectAccessReviewer};
 use super::csr_signer_verify::{
     csr_verification_func_for_signer_name, parse_csr, KUBELET_SERVING_SIGNER_NAME,
     KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
     LEGACY_UNKNOWN_SIGNER_NAME,
 };
-use super::csr_sar_approver::{evaluate, SarDecision, SubjectAccessReviewer};
 
 /// The four signers `newCertificateSigningRequestSigningController` builds
 /// (certificates.go:67-125).

@@ -621,6 +621,10 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     configure_cloud_routes: Option<bool>,
 
+    /// Per-signer `--cluster-signing-*-{cert,key}-file` flags.
+    #[command(flatten)]
+    csr_signing_flags: kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags,
+
     /// Upstream `--root-ca-file` (`serviceaccountcontroller.go:38`). Accepted, ignored.
     #[arg(long)]
     root_ca_file: Option<String>,
@@ -1140,6 +1144,16 @@ async fn main() -> Result<()> {
     let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
     if !concurrent_syncs_flags_errs.is_empty() {
         anyhow::bail!("invalid flags: {}", concurrent_syncs_flags_errs.join("; "));
+    }
+    {
+        // options.go `Validate()` (csrsigningcontroller.go:78-120).
+        let errs = args.csr_signing_flags.validate(
+            args.cluster_signing_cert_file.as_deref(),
+            args.cluster_signing_key_file.as_deref(),
+        );
+        if !errs.is_empty() {
+            anyhow::bail!("invalid flags: {}", errs.join("; "));
+        }
     }
     let le = args
         .leader_election_settings()
@@ -1963,7 +1977,21 @@ async fn main() -> Result<()> {
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
         let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if let Some(ca) = signing_authority(&args)? {
+        if args.csr_signing_flags.any_specific_files_set() {
+            // getKubelet{Serving,Client}/KubeAPIServerClient/LegacyUnknownSignerFiles
+            // (certificates.go:155-185): the shared CA is used for no signer and a
+            // signer without its own files is skipped.
+            for (signer, cert, key) in args.csr_signing_flags.signer_files() {
+                let ca = controllers::cert_authority::CertificateAuthority::from_files(&cert, &key)
+                    .map_err(|e| {
+                        anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
+                    })?;
+                controller = controller.with_signer_certificate_authority(
+                    signer,
+                    Arc::new(ca.with_cert_ttl(args.cluster_signing_duration)),
+                );
+            }
+        } else if let Some(ca) = signing_authority(&args)? {
             controller = controller.with_certificate_authority(ca);
         }
         Arc::new(controller)

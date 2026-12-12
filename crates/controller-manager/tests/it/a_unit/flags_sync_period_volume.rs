@@ -29,7 +29,7 @@ fn overrides_parse_and_are_reported() {
         "--enable-hostpath-provisioner",
         "--enable-dynamic-provisioning=false",
     ]);
-    assert_eq!(f.namespace_sync_period, std::time::Duration::from_secs(60));
+    assert_eq!(f.namespace_sync_period, 60_000_000_000);
     assert_eq!(
         f.given(),
         vec![
@@ -37,5 +37,22 @@ fn overrides_parse_and_are_reported() {
             "--enable-hostpath-provisioner",
             "--enable-dynamic-provisioning"
         ]
+    );
+}
+
+/// pflag DurationVar uses time.ParseDuration, which accepts negative values;
+/// upstream Validate() (namespacecontroller.go:53) does not reject them.
+#[test]
+fn negative_durations_are_accepted_like_go() {
+    let f = parse(&[
+        "--namespace-sync-period=-5s",
+        "--pvclaimbinder-sync-period",
+        "-1m",
+    ]);
+    assert_eq!(f.namespace_sync_period, -5_000_000_000);
+    assert_eq!(f.pvclaimbinder_sync_period, -60_000_000_000);
+    assert_eq!(
+        f.given(),
+        vec!["--namespace-sync-period", "--pvclaimbinder-sync-period"]
     );
 }

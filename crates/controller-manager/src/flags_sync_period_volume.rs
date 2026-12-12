@@ -7,26 +7,29 @@
 
 use clap::Args;
 
-fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
-    let nanos = kubernetes_rs_common::go_duration::parse_go_duration(s)?;
-    u64::try_from(nanos)
-        .map(std::time::Duration::from_nanos)
-        .map_err(|_| format!("negative duration {s:?}"))
+/// Parse a Go duration (`time.ParseDuration`, as pflag `DurationVar`) into signed
+/// nanoseconds. Go accepts negative durations and the upstream `Validate()`
+/// methods (namespacecontroller.go:53, resourcequotacontroller.go:53,
+/// persistentvolumebindercontroller.go:61) return no errors, so the sign is kept.
+fn parse_duration(s: &str) -> Result<i64, String> {
+    kubernetes_rs_common::go_duration::parse_go_duration(s)
 }
+
+const SECOND_NANOS: i64 = 1_000_000_000;
 
 #[derive(Args, Debug, Clone, PartialEq)]
 pub struct SyncPeriodVolumeFlags {
     /// `--namespace-sync-period` (options/namespacecontroller.go:36). Default 5m.
-    #[arg(long = "namespace-sync-period", value_parser = parse_duration, default_value = "5m")]
-    pub namespace_sync_period: std::time::Duration,
+    #[arg(long = "namespace-sync-period", value_parser = parse_duration, allow_hyphen_values = true, default_value = "5m")]
+    pub namespace_sync_period: i64,
 
     /// `--resource-quota-sync-period` (options/resourcequotacontroller.go:36). Default 5m.
-    #[arg(long = "resource-quota-sync-period", value_parser = parse_duration, default_value = "5m")]
-    pub resource_quota_sync_period: std::time::Duration,
+    #[arg(long = "resource-quota-sync-period", value_parser = parse_duration, allow_hyphen_values = true, default_value = "5m")]
+    pub resource_quota_sync_period: i64,
 
     /// `--pvclaimbinder-sync-period` (options/persistentvolumebindercontroller.go:36). Default 15s.
-    #[arg(long = "pvclaimbinder-sync-period", value_parser = parse_duration, default_value = "15s")]
-    pub pvclaimbinder_sync_period: std::time::Duration,
+    #[arg(long = "pvclaimbinder-sync-period", value_parser = parse_duration, allow_hyphen_values = true, default_value = "15s")]
+    pub pvclaimbinder_sync_period: i64,
 
     /// `--enable-hostpath-provisioner` (options/persistentvolumebindercontroller.go:43). Default false.
     #[arg(long = "enable-hostpath-provisioner", num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
@@ -47,9 +50,9 @@ pub struct SyncPeriodVolumeFlags {
 impl Default for SyncPeriodVolumeFlags {
     fn default() -> Self {
         Self {
-            namespace_sync_period: std::time::Duration::from_secs(300),
-            resource_quota_sync_period: std::time::Duration::from_secs(300),
-            pvclaimbinder_sync_period: std::time::Duration::from_secs(15),
+            namespace_sync_period: 300 * SECOND_NANOS,
+            resource_quota_sync_period: 300 * SECOND_NANOS,
+            pvclaimbinder_sync_period: 15 * SECOND_NANOS,
             enable_hostpath_provisioner: false,
             enable_dynamic_provisioning: true,
             flex_volume_plugin_dir: "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/"

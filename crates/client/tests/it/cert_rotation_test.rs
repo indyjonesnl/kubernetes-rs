@@ -67,31 +67,12 @@ fn reencoded_pem_is_not_a_rotation() {
     assert!(!r.load_client_cert().unwrap().1);
 }
 
-/// `certsEqual` compares the parsed private key (reflect.DeepEqual), so the
-/// same EC key serialised as PKCS#8 and as SEC1 (`EC PRIVATE KEY`) is not a
-/// rotation. The SEC1 form is produced by `openssl ec` (SEC1 output).
-#[test]
-fn same_key_in_sec1_and_pkcs8_is_not_a_rotation() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let a = material("a");
-    let mut child = Command::new("openssl")
-        .arg("ec")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("openssl is required for this test");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(a.1.as_bytes())
-        .unwrap();
-    let sec1 = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
-    assert!(sec1.contains("BEGIN EC PRIVATE KEY"), "{sec1}");
-    assert_ne!(sec1, a.1);
-    let a2 = (a.0.clone(), sec1);
+/// `certsEqual` compares the decoded private key (reflect.DeepEqual), so one key
+/// in a different encoding is not a rotation, and a different key is. The
+/// alternate encodings are built in-process from the PKCS#8 DER.
+fn check_reencoding(a: (String, String), other_key_pem: String) {
+    assert_ne!(other_key_pem, a.1);
+    let a2 = (a.0.clone(), other_key_pem);
     assert_eq!(pair(&a), pair(&a2));
     let m = Arc::new(Mutex::new(a.clone()));
     let m2 = m.clone();
@@ -99,7 +80,81 @@ fn same_key_in_sec1_and_pkcs8_is_not_a_rotation() {
     r.load_client_cert().unwrap();
     *m.lock().unwrap() = a2;
     assert!(!r.load_client_cert().unwrap().1);
-    assert_ne!(pair(&a), pair(&material("b")));
+}
+
+fn pem_of(label: &str, der: Vec<u8>) -> String {
+    pem::encode(&pem::Pem::new(label, der))
+}
+
+#[test]
+fn same_ec_key_in_sec1_and_pkcs8_is_not_a_rotation() {
+    use pkcs8::PrivateKeyInfo;
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["a".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let a = (cert.pem(), key.serialize_pem());
+    let der = key.serialize_der();
+    let info = PrivateKeyInfo::try_from(der.as_slice()).unwrap();
+    let inner = sec1::EcPrivateKey::try_from(info.private_key).unwrap();
+    // SEC1 with the named-curve parameters spelled out, as `openssl ec` writes it.
+    let mut enc = vec![0x30];
+    let oid = info.algorithm.parameters_oid().unwrap();
+    let oid_der = der::Encode::to_der(&oid).unwrap();
+    let scalar = inner.private_key;
+    let mut body = vec![0x02, 0x01, 0x01, 0x04, scalar.len() as u8];
+    body.extend_from_slice(scalar);
+    body.push(0xa0);
+    body.push(oid_der.len() as u8);
+    body.extend_from_slice(&oid_der);
+    enc.push(body.len() as u8);
+    enc.extend(body);
+    check_reencoding(a, pem_of("EC PRIVATE KEY", enc));
+    assert_ne!(pair(&material("a")), pair(&material("b")));
+}
+
+const RSA_TEST_KEY_PKCS8: &str = "-----BEGIN PRIVATE KEY-----\n\
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDT3UUg68EpbHNX\n\
+jTsf8LXyKpPN7HvToA/H9XWfNtZtIe1cp1V2u5DnDOu6nq+QqXLktT8q3Y5UnOvA\n\
+SKL2YzzxitrE2WDuBdmxs2KMgG0fe14li0u11TiMU/RZTfTcFauHI4WaUo6cB6ee\n\
+jYNn+o0EaRziq5DYPLy8GCf3Heq/9Q8yHvreUZFLV2d8b1RLf9/ckjjij59lAO7H\n\
+sAS8LFfIvvQG5Pm0fGut0xQtF0jEeZxpLAJMYsKWMMCCyq2DFer0+OCDhCnTXULr\n\
++5t9Ltjc5Bl/gV+5yqHAg8bkqxLjTtg81VOrD9MytZYn5gOWHNYPIgi4LU/IH+q+\n\
+r0oVD6iBAgMBAAECggEAAM7lRpzfncLWJc1aHmMSrpvO+IggaMxBgyfCjRrucngg\n\
+qavRvaQ1h0wbUhjs3oZm88xlM0qpElWO6KreREZYoys+bmXN4tqO3AitJZAP2oDj\n\
++Qyw+z6W+qIPWo/bkUNb5iYSimYqORomX4p2p9zi0NN90reI0+pXZfhJnr20eYr5\n\
+/b6h7VtUkv0PPYTw/yjKOEC6xoCy7ybiMnavKQo+iyBxakhKXhjQ/x/5Wl1Ui4kS\n\
+OHgFoLy+w90+syQht3N+QaWECdgZTrIrWd/9HgHQ5+AwWeemDhosG+RPUR0afgzL\n\
+oERt6B8CBiA59AppbqkHA/8dZkq/vwZuisyCK+zYCQKBgQD63BRZy6TkojulRCFn\n\
+uIxnjO351Gg49frU6AkMrmdA6uZbKprUgI4Z+OsUa9RIV/GO8eRHsRPuLTUmSakM\n\
+TafDY1jJLmxlCd+hSVq84BHkAXAtCJi9ewDGNJNghndOZ8Kt68k6E7WI8ZsaAbZc\n\
+AnLByZkCZuIryqVm36Fjq2ofowKBgQDYNKKEaXNms7k4aUU0JqAjRno7vtH18khN\n\
+vftScrtGnVkQ8x54xiyv+YtZhSuKzS4wwMKCiH5xe2eRosajrxJLRAjcmIlHC5AD\n\
+5NcmTEkT5JJpS+agc828ws5k6Qkps5KkG74ZBw5dksRjTLlpCfpIeJoG7MoT1mJh\n\
+19WcPZlJiwKBgE2ZoM36OeLj8JF6Ft9P7lbl+IOs2iSsqtALiykaFiS1xVZ0Qnrz\n\
+3YFZR9cEWCGc2sN+PkCTHXgzEdrrNFjy+K9vXvq02qESwdPRrjj5E2+1pi64Fw+e\n\
+Kiol/2T/k450eHt2kcPebuyS2Ijd+LxToY4iv6tHijVDtZCyIumDEAwDAoGAe+nG\n\
+zy8E1fLhkCQ9ZoNQuob1HXLjMRu4Nt5QwVNCZFlgJ6e/aibii8TxCdCaQQYRmB2S\n\
+HXAPUAkTNdPeFwgK6xpGHfBKlW5aDvFEIg4MwBr7kt/OgV19p9bapdktyDnELMw9\n\
+qmhx4k1wwxzBEyOFz61XUeq6cp4nar5iDhb72LsCgYATnNZbuxp7BxkgeVNwhNAJ\n\
+L4I1bi8OtX1gAnTK5ZL/kucbfHQ0+gD5o1T4cvwZv3dz7uudt4JVoH1m9ksCokJC\n\
+ZrvULkvoIs7Th2buOtcq9i8Yk4nYFRATXYebj/zrK2pyXRZJ2wXYzv+ny0Yj716c\n\
+sOfblm4FrzXHb6yWuOahtg==\n\
+-----END PRIVATE KEY-----";
+
+#[test]
+fn same_rsa_key_in_pkcs1_and_pkcs8_is_not_a_rotation() {
+    // rcgen cannot generate RSA keys; this is a throwaway test-only key.
+    let key = rcgen::KeyPair::from_pem(RSA_TEST_KEY_PKCS8).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["a".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let a = (cert.pem(), key.serialize_pem());
+    let der = key.serialize_der();
+    let info = pkcs8::PrivateKeyInfo::try_from(der.as_slice()).unwrap();
+    check_reencoding(a, pem_of("RSA PRIVATE KEY", info.private_key.to_vec()));
 }
 
 /// `tls.X509KeyPair`: garbage, empty and mismatched input is rejected.

@@ -25,17 +25,91 @@ pub const CERT_CALLBACK_REFRESH_DURATION: Duration = Duration::from_secs(5 * 60)
 /// key are compared, never the PEM text, so re-encoded identical material is not
 /// a rotation. (`SignedCertificateTimestamps` and `OCSPStaple` are always empty
 /// for a pair read from files, as with `tls.LoadX509KeyPair`.) Go's
-/// `reflect.DeepEqual` of the parsed `PrivateKey` is encoding-independent (the
-/// same key as PKCS#1, SEC1 or PKCS#8 is equal), so the key is compared by its
-/// canonical identity: the SubjectPublicKeyInfo of the parsed key, which is
-/// determined by the key and not by how it was serialised.
+/// `reflect.DeepEqual` of the parsed `PrivateKey` compares the full private key
+/// (RSA primes and exponents, the EC scalar) and is independent of the encoding
+/// (PKCS#1, SEC1 and PKCS#8 of one key are equal), so the key is decoded to
+/// [`SecretKeyMaterial`] and that is compared.
 #[derive(Clone)]
 pub struct CertKeyPair {
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
     chain_der: Vec<Vec<u8>>,
-    /// Canonical identity of the parsed private key (its SPKI DER).
-    key_id: Vec<u8>,
+    key: SecretKeyMaterial,
+}
+
+/// The decoded private key, independent of its PKCS#1 / SEC1 / PKCS#8 wrapper:
+/// the algorithm (and curve) OID plus the secret integers (RSA: n, e, d, p, q,
+/// dp, dq, qinv; EC: the scalar). Never printed.
+#[derive(Clone, PartialEq, Eq)]
+struct SecretKeyMaterial {
+    algorithm: String,
+    fields: Vec<Vec<u8>>,
+}
+
+const RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
+const ID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+
+fn rsa_material(der: &[u8]) -> Result<SecretKeyMaterial, String> {
+    let k = pkcs1::RsaPrivateKey::try_from(der).map_err(|e| e.to_string())?;
+    Ok(SecretKeyMaterial {
+        algorithm: RSA_ENCRYPTION.into(),
+        fields: [
+            k.modulus,
+            k.public_exponent,
+            k.private_exponent,
+            k.prime1,
+            k.prime2,
+            k.exponent1,
+            k.exponent2,
+            k.coefficient,
+        ]
+        .iter()
+        .map(|u| u.as_bytes().to_vec())
+        .collect(),
+    })
+}
+
+/// `curve`: the named-curve OID from the PKCS#8 AlgorithmIdentifier, if any.
+fn ec_material(der: &[u8], curve: Option<String>) -> Result<SecretKeyMaterial, String> {
+    let k = sec1::EcPrivateKey::try_from(der).map_err(|e| e.to_string())?;
+    let embedded = k
+        .parameters
+        .map(|sec1::EcParameters::NamedCurve(oid)| oid.to_string());
+    let curve = curve
+        .or(embedded)
+        .ok_or_else(|| "unknown elliptic curve".to_string())?;
+    Ok(SecretKeyMaterial {
+        algorithm: format!("{ID_EC_PUBLIC_KEY}/{curve}"),
+        fields: vec![k.private_key.to_vec()],
+    })
+}
+
+impl SecretKeyMaterial {
+    fn parse(key: &rustls::pki_types::PrivateKeyDer<'_>) -> Result<Self, String> {
+        use rustls::pki_types::PrivateKeyDer;
+        match key {
+            PrivateKeyDer::Pkcs1(d) => rsa_material(d.secret_pkcs1_der()),
+            PrivateKeyDer::Sec1(d) => ec_material(d.secret_sec1_der(), None),
+            PrivateKeyDer::Pkcs8(d) => {
+                let info = pkcs8::PrivateKeyInfo::try_from(d.secret_pkcs8_der())
+                    .map_err(|e| e.to_string())?;
+                let oid = info.algorithm.oid.to_string();
+                match oid.as_str() {
+                    RSA_ENCRYPTION => rsa_material(info.private_key),
+                    ID_EC_PUBLIC_KEY => ec_material(
+                        info.private_key,
+                        info.algorithm.parameters_oid().ok().map(|o| o.to_string()),
+                    ),
+                    // Ed25519 and others: the algorithm plus the inner key bytes.
+                    _ => Ok(Self {
+                        algorithm: oid,
+                        fields: vec![info.private_key.to_vec()],
+                    }),
+                }
+            }
+            _ => Err("unsupported private key encoding".into()),
+        }
+    }
 }
 
 impl CertKeyPair {
@@ -54,17 +128,15 @@ impl CertKeyPair {
             .ok_or_else(|| "tls: failed to find any PEM data in key input".to_string())?;
         let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)
             .map_err(|e| format!("tls: failed to parse private key: {e}"))?;
-        let key_id = signer
-            .public_key()
-            .map(|spki| spki.as_ref().to_vec())
-            .unwrap_or_else(|| key.secret_der().to_vec());
+        let key_material = SecretKeyMaterial::parse(&key)
+            .map_err(|e| format!("tls: failed to parse private key: {e}"))?;
         // X509KeyPair also rejects a key that does not match the certificate.
         rustls::sign::CertifiedKey::new(certs.clone(), signer)
             .keys_match()
             .map_err(|_| "tls: private key does not match public key".to_string())?;
         Ok(Self {
             chain_der: certs.iter().map(|c| c.as_ref().to_vec()).collect(),
-            key_id,
+            key: key_material,
             cert_pem,
             key_pem,
         })
@@ -82,7 +154,7 @@ impl CertKeyPair {
 /// `certsEqual`.
 impl PartialEq for CertKeyPair {
     fn eq(&self, other: &Self) -> bool {
-        self.chain_der == other.chain_der && self.key_id == other.key_id
+        self.chain_der == other.chain_der && self.key == other.key
     }
 }
 

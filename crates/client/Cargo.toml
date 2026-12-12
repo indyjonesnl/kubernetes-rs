@@ -22,6 +22,11 @@ rustls = { workspace = true }
 rustls-pemfile = "2.1"
 webpki-roots = "0.26"
 x509-parser.workspace = true
+# Decode PKCS#1 / SEC1 / PKCS#8 private keys to compare the key material itself
+# (Go's reflect.DeepEqual on the parsed tls.Certificate.PrivateKey). Already in the tree via rustls/rcgen.
+pkcs1 = "0.7"
+pkcs8 = "0.10"
+sec1 = { version = "0.7", default-features = false, features = ["der"] }
 # rustls only — this crate must never pull in openssl.
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
@@ -51,4 +56,8 @@ tokio = { workspace = true, features = [
 # Real-TLS test server for insecure-HTTPS node-registration coverage (M2b):
 # self-signed cert served over tokio-rustls, driven by the reqwest client.
 rcgen = { workspace = true }
+pem = { workspace = true }
+pkcs8 = "0.10"
+sec1 = { version = "0.7", default-features = false, features = ["der"] }
+der = "0.7"
 tokio-rustls = { workspace = true }

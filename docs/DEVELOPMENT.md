@@ -41,9 +41,10 @@ cargo build --release          # Release build
 
 # Test
 cargo nextest run                    # All workspace tests (mirrors CI)
-cargo nextest run -p kubernetes_rs_api_server  # Single crate (use underscores in package name)
+cargo nextest run -p kubernetes-rs-api-server  # Single crate (package name, with hyphens)
 cargo nextest run test_name           # Single test by name
 cargo nextest run test_name -- --nocapture  # With stdout
+cargo test --doc --workspace       # Doctests (nextest does not run them; `make test-doc`)
 
 # Lint and format
 cargo fmt --all                # Format all code

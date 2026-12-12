@@ -255,6 +255,7 @@ cargo nextest run                    # All workspace tests (mirrors CI)
 cargo nextest run -p kubernetes-rs-api-server  # Single crate
 cargo nextest run test_name           # Single test by name
 cargo nextest run test_name -- --nocapture  # With stdout
+cargo test --doc --workspace       # Doctests (nextest does not run them)
 
 # Lint & Format
 cargo fmt --all                # Format (REQUIRED before every commit — see below)

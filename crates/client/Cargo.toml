@@ -17,6 +17,8 @@ futures.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "net"] }
 tracing = "0.1"
+# EventCorrelator (client-go tools/record/events_cache.go) for the event recorder
+kubernetes-rs-common = { path = "../common" }
 # exec credential plugin: tls.X509KeyPair + x509.ParseCertificate equivalents (exec.go:508-525)
 rustls = { workspace = true }
 rustls-pemfile = "2.1"

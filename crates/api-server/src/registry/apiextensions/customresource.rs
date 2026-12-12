@@ -1147,7 +1147,7 @@ impl CustomResourceRest {
     async fn serve(&self, ctx: &RequestContext, mut cr: CustomResource) -> Result<CustomResource> {
         self.repair.repair(ctx, &mut cr);
         apply_schema_defaults(self.crd(), &self.strategy.version, &mut cr);
-        crate::conversion::convert_custom_resource(
+        crate::registry::conversion::convert_custom_resource(
             self.crd(),
             cr,
             &self.strategy.version,
@@ -1295,7 +1295,7 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             self.repair.repair(ctx, item);
             apply_schema_defaults(self.crd(), &self.strategy.version, item);
         }
-        let mut items = crate::conversion::convert_custom_resources(
+        let mut items = crate::registry::conversion::convert_custom_resources(
             self.crd(),
             items,
             &self.strategy.version,

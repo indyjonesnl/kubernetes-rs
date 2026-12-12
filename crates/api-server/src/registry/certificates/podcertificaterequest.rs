@@ -6,7 +6,7 @@
 //! `spec.signerName` (strategy.go:153-167). A [`RestUpdateStrategy`] is
 //! synchronous and the authorizer is async, so the check lives in the
 //! validating-admission step, next to the CSR `signing` plugin
-//! ([`crate::admission::certificates::validate_pod_certificate_request_sign`]).
+//! (`admission::certificates::validate_pod_certificate_request_sign`).
 
 use std::sync::Arc;
 

@@ -1007,6 +1007,7 @@ fn api_mode_config(
     insecure: bool,
 ) -> Result<kubernetes_rs_controller_manager::ControllerManagerConfig> {
     Ok(kubernetes_rs_controller_manager::ControllerManagerConfig {
+        csr_sar_reviewer: None,
         sync_interval: args.sync_interval,
         pv_recycler: recycler_config!(args, kubernetes_rs_controller_manager::controllers::pv_recycler)?,
         // The standalone binary spawns these itself (with leader election).

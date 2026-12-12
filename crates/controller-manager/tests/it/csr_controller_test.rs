@@ -438,3 +438,131 @@ async fn test_csr_controller_no_csrs() {
         .unwrap();
     assert_eq!(all_csrs.len(), 0);
 }
+
+// Approval through SubjectAccessReviews (sarapprove.go `handle`).
+mod sar_approval {
+    use super::*;
+    use async_trait::async_trait;
+    use base64::{engine::general_purpose, Engine as _};
+    use kubernetes_rs_common::resources::authorization::SubjectAccessReview;
+    use kubernetes_rs_controller_manager::controllers::csr_sar_approver::SubjectAccessReviewer;
+    use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
+
+    struct Fixed(bool);
+
+    #[async_trait]
+    impl SubjectAccessReviewer for Fixed {
+        async fn review(&self, _sar: SubjectAccessReview) -> Result<bool, String> {
+            Ok(self.0)
+        }
+    }
+
+    fn node_csr(name: &str) -> CertificateSigningRequest {
+        let mut params = CertificateParams::default();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "system:node:foo");
+        dn.push(DnType::OrganizationName, "system:nodes");
+        params.distinguished_name = dn;
+        let pem = params
+            .serialize_request(&KeyPair::generate().unwrap())
+            .unwrap()
+            .pem()
+            .unwrap();
+        let mut csr = create_test_csr(
+            name,
+            "kubernetes.io/kube-apiserver-client-kubelet",
+            vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth],
+        );
+        csr.spec.request = general_purpose::STANDARD.encode(pem);
+        csr.spec.username = Some("system:serviceaccount:kube-system:bootstrapper".into());
+        csr
+    }
+
+    async fn run(allow: bool) -> CertificateSigningRequest {
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &node_csr("n1")).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(allow)));
+        c.reconcile_all().await.unwrap();
+        storage.get(&key).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn allowed_sar_approves_with_recognizer_message() {
+        let csr = run(true).await;
+        let cond = &csr.status.unwrap().conditions.unwrap()[0];
+        assert_eq!(cond.type_, "Approved");
+        assert_eq!(cond.reason.as_deref(), Some("AutoApproved"));
+        assert_eq!(
+            cond.message.as_deref(),
+            Some("Auto approving kubelet client certificate after SubjectAccessReview.")
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_sar_leaves_csr_unapproved() {
+        let csr = run(false).await;
+        assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
+    }
+
+    /// Production wiring (sarapprove.go `handle` always authorizes through a
+    /// SubjectAccessReview): the reviewer in `ControllerManagerConfig` reaches the
+    /// spawned CSR controller, so a node CSR is reviewed instead of auto-approved.
+    #[tokio::test]
+    async fn spawned_controller_uses_the_configured_sar_reviewer() {
+        use kubernetes_rs_controller_manager::{controllers, spawn_controllers};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counting(Arc<AtomicUsize>);
+        #[async_trait]
+        impl SubjectAccessReviewer for Counting {
+            async fn review(&self, _sar: SubjectAccessReview) -> Result<bool, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(false)
+            }
+        }
+
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &node_csr("n1")).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handles = spawn_controllers(
+            |_| storage.clone(),
+            kubernetes_rs_controller_manager::ControllerManagerConfig {
+                sync_interval: 3600,
+                pv_recycler: Default::default(),
+                metrics_config: None,
+                ca_cert_pem: None,
+                node_ipam: None,
+                legacy_sa_token_clean_up_period:
+                    controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
+                csi_attachers: Vec::new(),
+                attach_detach_controller: false,
+                bootstrap_signer_controller: false,
+                selinux_warning_controller: false,
+                terminated_pod_gc_threshold:
+                    controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
+                token_cleaner_controller: false,
+                service_cluster_ip_range: String::new(),
+                service_account_private_key_file: None,
+                csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
+            },
+        );
+        for _ in 0..100 {
+            if calls.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        for h in &handles {
+            h.abort();
+        }
+        assert!(
+            calls.load(Ordering::SeqCst) > 0,
+            "SAR reviewer never called"
+        );
+        let csr: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
+    }
+}

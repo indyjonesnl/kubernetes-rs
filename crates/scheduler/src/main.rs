@@ -320,29 +320,80 @@ fn load_component_config(
 }
 
 /// The configuration the scheduler actually runs with: `cc.ComponentConfig` after
-/// the command-line flags are applied. Upstream binds the `--leader-elect*` flags
-/// straight onto `ComponentConfig.LeaderElection`
-/// (`cmd/kube-scheduler/app/options/options.go` `Flags`, `leaderelectionconfig.BindFlags`),
-/// so `/configz` (server.go:179-185) reports the flag values. Our flags resolve
-/// through `leader_election_settings()`, which is also what the elector uses, so
-/// overlay exactly that here and nothing is reconstructed separately.
+/// the leader-election flags are applied on top of the `--config` file.
+///
+/// Ported from `Options.ApplyLeaderElectionTo`
+/// (`cmd/kube-scheduler/app/options/options.go:162-191`): each flag overrides
+/// the corresponding field only when it was explicitly set
+/// (`leaderelection.Changed(...)`); unset flags leave the file's value alone.
+/// `/configz` (server.go:179-185, `cz.Set(cc.ComponentConfig)`) and the elector
+/// (`makeLeaderElectionConfig`, options.go:347) both consume this one config.
+///
+/// Deviation, pre-existing: without `--config` the native flag defaults apply
+/// (leader election off unless `--enable-leader-election`/`--leader-elect`)
+/// instead of upstream's `LeaderElect=true` default.
 fn effective_component_config(
     args: &Args,
+    matches: &clap::ArgMatches,
     le: &LeaderElectionSettings,
 ) -> Result<kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration> {
+    use clap::parser::ValueSource;
     use kubernetes_rs_common::go_duration::format_go_duration;
     let mut cfg = load_component_config(args)?;
+    let no_file = args.config.is_none();
+    let set = |id: &str| {
+        no_file
+            || matches!(
+                matches.value_source(id),
+                Some(ValueSource::CommandLine | ValueSource::EnvVariable)
+            )
+    };
     let l = &mut cfg.leader_election;
-    l.leader_elect = Some(le.enabled);
-    l.lease_duration = format_go_duration(le.lease_duration.as_nanos() as i64);
-    l.renew_deadline = format_go_duration(le.renew_deadline.as_nanos() as i64);
-    l.retry_period = format_go_duration(le.retry_period.as_nanos() as i64);
-    l.resource_name = args.leader_election_resource_name.clone();
-    l.resource_namespace = args.leader_election_resource_namespace.clone();
+    if args.leader_elect.is_some() || set("enable_leader_election") {
+        l.leader_elect = Some(le.enabled);
+    }
+    if args.leader_elect_lease_duration.is_some() || set("leader_election_lease_duration") {
+        l.lease_duration = format_go_duration(le.lease_duration.as_nanos() as i64);
+    }
+    if args.leader_elect_renew_deadline.is_some() || set("leader_election_renew_deadline") {
+        l.renew_deadline = format_go_duration(le.renew_deadline.as_nanos() as i64);
+    }
+    if args.leader_elect_retry_period.is_some() || set("leader_election_retry_period") {
+        l.retry_period = format_go_duration(le.retry_period.as_nanos() as i64);
+    }
+    if set("leader_election_resource_name") {
+        l.resource_name = args.leader_election_resource_name.clone();
+    }
+    if set("leader_election_resource_namespace") {
+        l.resource_namespace = args.leader_election_resource_namespace.clone();
+    }
     if let Some(lock) = &args.leader_elect_resource_lock {
         l.resource_lock = lock.clone();
     }
     Ok(cfg)
+}
+
+/// The elector's settings, read from the same effective config `/configz`
+/// reports (`makeLeaderElectionConfig`, options.go:347-375).
+fn leader_election_from_config(
+    cfg: &kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration,
+) -> Result<(LeaderElectionSettings, String, String)> {
+    let l = &cfg.leader_election;
+    let dur = |name: &str, s: &str| -> Result<std::time::Duration> {
+        let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)
+            .map_err(|e| anyhow::anyhow!("invalid leaderElection.{name} {s:?}: {e}"))?;
+        Ok(std::time::Duration::from_nanos(ns.max(0) as u64))
+    };
+    Ok((
+        LeaderElectionSettings {
+            enabled: l.leader_elect.unwrap_or(false),
+            lease_duration: dur("leaseDuration", &l.lease_duration)?,
+            renew_deadline: dur("renewDeadline", &l.renew_deadline)?,
+            retry_period: dur("retryPeriod", &l.retry_period)?,
+        },
+        l.resource_namespace.clone(),
+        l.resource_name.clone(),
+    ))
 }
 
 /// Serve `/metrics`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
@@ -418,11 +469,12 @@ async fn main() -> Result<()> {
     if args.profiling == Some(true) || args.contention_profiling == Some(true) {
         warn!("--profiling/--contention-profiling are accepted and ignored: no pprof handlers are served");
     }
-    let le = args
+    let flag_le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;
 
-    let component_config = effective_component_config(&args, &le)?;
+    let component_config = effective_component_config(&args, &matches, &flag_le)?;
+    let (le, le_namespace, le_name) = leader_election_from_config(&component_config)?;
     if let Some(out) = args.write_config_to.as_deref() {
         use kubernetes_rs_scheduler::component_config::write_config;
         write_config(out, &component_config).map_err(|e| anyhow::anyhow!(e))?;
@@ -546,8 +598,8 @@ async fn main() -> Result<()> {
                 lock: Arc::new(
                     kubernetes_rs_storage::lease_lock::LeaseLock::new(
                         storage.clone(),
-                        args.leader_election_resource_namespace.clone(),
-                        args.leader_election_resource_name.clone(),
+                        le_namespace.clone(),
+                        le_name.clone(),
                         identity.clone(),
                     )
                     // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
@@ -880,21 +932,28 @@ mod tests {
         assert!(a.leader_election_settings().is_err());
     }
 
+    fn parse_with_matches(argv: &[&str]) -> (Args, clap::ArgMatches) {
+        let mut v = vec!["kube-scheduler"];
+        v.extend_from_slice(argv);
+        let m = <Args as clap::CommandFactory>::command().get_matches_from(v);
+        let a = <Args as clap::FromArgMatches>::from_arg_matches(&m).unwrap();
+        (a, m)
+    }
+
     // server.go:179-185: /configz reports the effective config, i.e. the flag
     // overrides that the elector actually uses.
     #[test]
     fn effective_config_reflects_leader_election_flags() {
-        let a = parse(&[
+        let (a, m) = parse_with_matches(&[
             "--leader-elect=false",
             "--leader-elect-lease-duration=20s",
             "--leader-elect-renew-deadline=12s",
             "--leader-elect-retry-period=3s",
             "--leader-election-resource-name=my-sched",
             "--leader-election-resource-namespace=my-ns",
-        ])
-        .unwrap();
+        ]);
         let le = a.leader_election_settings().unwrap();
-        let cfg = effective_component_config(&a, &le).unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
         let l = &cfg.leader_election;
         assert_eq!(l.leader_elect, Some(false));
         assert_eq!(l.lease_duration, "20s");
@@ -902,6 +961,55 @@ mod tests {
         assert_eq!(l.retry_period, "3s");
         assert_eq!(l.resource_name, "my-sched");
         assert_eq!(l.resource_namespace, "my-ns");
+        let (e, ns, name) = leader_election_from_config(&cfg).unwrap();
+        assert!(!e.enabled);
+        assert_eq!(e.lease_duration, Duration::from_secs(20));
+        assert_eq!((ns.as_str(), name.as_str()), ("my-ns", "my-sched"));
+    }
+
+    // options.go ApplyLeaderElectionTo: with --config, only flags that were
+    // explicitly set override the file; the rest of the file stands.
+    #[test]
+    fn config_file_leader_election_values_stand_unless_flag_set() {
+        let dir = std::env::temp_dir().join(format!("sched-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cfg.yaml");
+        std::fs::write(
+            &path,
+            "apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+leaderElection:
+  leaderElect: true
+  leaseDuration: 40s
+  renewDeadline: 30s
+  retryPeriod: 7s
+  resourceName: from-file
+  resourceNamespace: file-ns
+",
+        )
+        .unwrap();
+        let p = path.to_str().unwrap();
+        let cfg_flag = format!("--config={p}");
+        // No leader-election flags: the file stands.
+        let (a, m) = parse_with_matches(&[&cfg_flag]);
+        let le = a.leader_election_settings().unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
+        let (e, ns, name) = leader_election_from_config(&cfg).unwrap();
+        assert!(e.enabled);
+        assert_eq!(e.lease_duration, Duration::from_secs(40));
+        assert_eq!(e.renew_deadline, Duration::from_secs(30));
+        assert_eq!(e.retry_period, Duration::from_secs(7));
+        assert_eq!((ns.as_str(), name.as_str()), ("file-ns", "from-file"));
+        // One explicit flag overrides only its own field.
+        let (a, m) = parse_with_matches(&[&cfg_flag, "--leader-elect-lease-duration=20s"]);
+        let le = a.leader_election_settings().unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
+        let l = &cfg.leader_election;
+        assert_eq!(l.lease_duration, "20s");
+        assert_eq!(l.renew_deadline, "30s");
+        assert_eq!(l.resource_name, "from-file");
+        assert_eq!(l.leader_elect, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // cmd/kube-scheduler/app/options: DebuggingOptions flags.

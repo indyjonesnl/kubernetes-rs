@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::resources::binding::Binding;
 use kubernetes_rs_common::resources::{Pod, PodCondition, PodStatus};
+use kubernetes_rs_common::strategic_diff::diff_maps;
 
 use crate::queue::nominator::{NominatingInfo, NominatingMode};
 
@@ -168,35 +169,31 @@ fn condition_needs_update(status: &PodStatus, condition: &PodCondition) -> bool 
         && condition.last_probe_time == old.last_probe_time)
 }
 
+/// Merge-strategy lists of `v1.Pod.status` (`patchStrategy:"merge"`):
+/// `conditions` (key `type`) and `podIPs` (key `ip`); every other list is
+/// replaced whole.
+fn pod_merge_list_key(path: &str) -> Option<Option<&'static str>> {
+    match path {
+        "status.conditions" => Some(Some("type")),
+        "status.podIPs" => Some(Some("ip")),
+        _ => None,
+    }
+}
+
 /// `util.PatchPodStatus` (pkg/scheduler/util/utils.go:105-134): the two-way
-/// strategic-merge delta from `old` to `new` (conditions merge by `type`,
-/// `nominatedNodeName` is cleared with `null`); `None` when nothing changed
-/// (`"{}"`).
+/// strategic-merge patch from `v1.Pod{Status: old}` to `v1.Pod{Status: new}`
+/// (`strategicpatch.CreateTwoWayMergePatch`, including `null` for cleared
+/// fields and `$setElementOrder/conditions`); `None` when it is `"{}"`.
 fn status_patch(old: &PodStatus, new: &PodStatus) -> Option<serde_json::Value> {
-    let mut status = serde_json::Map::new();
-    let changed_conditions: Vec<&PodCondition> = new
-        .conditions
-        .iter()
-        .flatten()
-        .filter(|n| {
-            old.conditions
-                .iter()
-                .flatten()
-                .find(|o| o.condition_type == n.condition_type)
-                .map(|o| serde_json::to_value(o).ok() != serde_json::to_value(n).ok())
-                .unwrap_or(true)
-        })
-        .collect();
-    if !changed_conditions.is_empty() {
-        status.insert("conditions".into(), serde_json::json!(changed_conditions));
-    }
-    if old.nominated_node_name != new.nominated_node_name {
-        status.insert(
-            "nominatedNodeName".into(),
-            serde_json::json!(new.nominated_node_name),
-        );
-    }
-    (!status.is_empty()).then(|| serde_json::json!({ "status": status }))
+    let wrap = |s: &PodStatus| match serde_json::to_value(s) {
+        Ok(serde_json::Value::Object(m)) => Some(m),
+        _ => None,
+    };
+    let (mut o, mut n) = (serde_json::Map::new(), serde_json::Map::new());
+    o.insert("status".into(), serde_json::Value::Object(wrap(old)?));
+    n.insert("status".into(), serde_json::Value::Object(wrap(new)?));
+    let patch = diff_maps(&o, &n, "", pod_merge_list_key).ok()?;
+    (!patch.is_empty()).then_some(serde_json::Value::Object(patch))
 }
 
 /// `util.Retriable` (utils.go:97-101): internal error, service unavailable or
@@ -263,7 +260,7 @@ impl ApiCall for PodStatusPatchCall {
     }
 
     /// `Execute` (pod_status_patch.go:84-116).
-    fn execute(&self, _cancel: CancelSignal, client: Arc<ApiClient>) -> ExecuteFuture {
+    fn execute(&self, cancel: CancelSignal, client: Arc<ApiClient>) -> ExecuteFuture {
         // "Executed flag is set not to race with podStatus write in Sync."
         let (old_status, condition, nominating_info) = {
             let mut st = self.lock_state();
@@ -291,28 +288,32 @@ impl ApiCall for PodStatusPatchCall {
             };
             // retry.OnError(retry.DefaultBackoff, Retriable, patchFn):
             // Steps 4, Duration 10ms, Factor 5.0.
-            let mut delay = std::time::Duration::from_millis(10);
-            for attempt in 0..4 {
-                let r: anyhow::Result<serde_json::Value> = client
-                    .patch(
-                        &format!("/api/v1/namespaces/{ns}/pods/{name}/status"),
-                        &patch,
-                        "application/strategic-merge-patch+json",
-                    )
-                    .await;
-                match r {
-                    Ok(_) => return Ok(()),
-                    Err(e) if attempt < 3 && retriable(&e) => {
-                        tokio::time::sleep(delay).await;
-                        delay *= 5;
-                    }
-                    Err(e) => {
-                        tracing::error!(pod = %name, error = %e, "Failed to patch pod status");
-                        return Err(format!("{e:#}"));
+            // ctx cancellation aborts the request and the backoff wait.
+            with_cancel(cancel, async {
+                let mut delay = std::time::Duration::from_millis(10);
+                for attempt in 0..4 {
+                    let r: anyhow::Result<serde_json::Value> = client
+                        .patch(
+                            &format!("/api/v1/namespaces/{ns}/pods/{name}/status"),
+                            &patch,
+                            "application/strategic-merge-patch+json",
+                        )
+                        .await;
+                    match r {
+                        Ok(_) => return Ok(()),
+                        Err(e) if attempt < 3 && retriable(&e) => {
+                            tokio::time::sleep(delay).await;
+                            delay *= 5;
+                        }
+                        Err(e) => {
+                            tracing::error!(pod = %name, error = %e, "Failed to patch pod status");
+                            return Err(format!("{e:#}"));
+                        }
                     }
                 }
-            }
-            Ok(())
+                Ok(())
+            })
+            .await
         })
     }
 
@@ -596,6 +597,34 @@ mod tests {
             .as_object()
             .unwrap()
             .contains_key("nominatedNodeName"));
+    }
+
+    /// CreateTwoWayMergePatch emits `null` for condition fields that were set
+    /// before and are empty now, so the server drops them.
+    #[test]
+    fn status_patch_nulls_cleared_condition_fields() {
+        let old = PodStatus {
+            conditions: Some(vec![PodCondition {
+                reason: Some("Unschedulable".into()),
+                message: Some("Insufficient resources".into()),
+                ..cond("False")
+            }]),
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        let c = &mut new.conditions.as_mut().unwrap()[0];
+        c.reason = None;
+        c.message = None;
+        let p = status_patch(&old, &new).unwrap();
+        let c = &p["status"]["conditions"][0];
+        assert_eq!(c["type"], "PodScheduled");
+        assert!(c["reason"].is_null() && c.as_object().unwrap().contains_key("reason"));
+        assert!(c["message"].is_null() && c.as_object().unwrap().contains_key("message"));
+        assert!(c.get("status").is_none());
+        assert_eq!(
+            p["status"]["$setElementOrder/conditions"][0]["type"],
+            "PodScheduled"
+        );
     }
 
     /// `TestPodStatusPatchCall_Execute`: patches `pods/{name}/status` with a

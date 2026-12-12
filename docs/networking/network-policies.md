@@ -1,7 +1,6 @@
 # Network Policies in kubernetes-rs
 
 
-> **Tip:** You can manage related resources through the [web console](../CONSOLE_USER_GUIDE.md).
 ## Overview
 
 kubernetes-rs implements Kubernetes NetworkPolicy resources following the standard Kubernetes networking model. Network policies are enforced by **CNI (Container Network Interface) plugins** that support the NetworkPolicy API.

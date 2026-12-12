@@ -90,8 +90,6 @@ services:
       - "--requestheader-extra-headers-prefix"
       - "X-Remote-Extra-"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
       - "--log-level"
       - "info"
 

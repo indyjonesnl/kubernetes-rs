@@ -33,14 +33,6 @@
 #   middleware, protobuf, kubernetes-rs, scheduler, storage,
 #   test_support
 
-# Stage 1: Build the console SPA
-FROM node:24-slim AS console-builder
-WORKDIR /console
-COPY kubernetes-rs/console/package.json kubernetes-rs/console/package-lock.json* ./
-RUN npm ci --ignore-scripts
-COPY kubernetes-rs/console/ ./
-RUN npm run build
-
 # Stage 2: Build the Rust binary.
 #
 # Pin the toolchain — keep in lock-step with `services.Dockerfile` so
@@ -271,9 +263,8 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 COPY --from=builder /out/kubernetes-rs /app/kubernetes-rs
-COPY --from=console-builder /console/dist /app/console
 
 EXPOSE 6443 10250
 
 ENTRYPOINT ["/app/kubernetes-rs"]
-CMD ["--storage-backend", "sqlite", "--tls", "--console-dir", "/app/console"]
+CMD ["--storage-backend", "sqlite", "--tls"]

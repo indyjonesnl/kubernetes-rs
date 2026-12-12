@@ -1,7 +1,6 @@
 # MetalLB Integration with kubernetes-rs
 
 
-> **Tip:** You can manage related resources through the [web console](CONSOLE_USER_GUIDE.md).
 This guide explains how to use MetalLB with kubernetes-rs to provide LoadBalancer services without requiring a cloud provider. MetalLB is a production-ready, battle-tested load balancer implementation for bare-metal and on-premises Kubernetes clusters.
 
 ## Overview

@@ -1,12 +1,12 @@
 # TLS/HTTPS Configuration Guide
 
-The kubernetes-rs API server supports HTTPS with TLS 1.3, self-signed or custom certificates, and mutual TLS (mTLS) for client certificate authentication.
+> **Tip:** For authentication beyond TLS, see [AUTHENTICATION.md](AUTHENTICATION.md).
 
-> **Tip:** The [web console](CONSOLE_USER_GUIDE.md) is also served over TLS at `https://localhost:6443/console/`. For authentication beyond TLS, see [AUTHENTICATION.md](AUTHENTICATION.md).
+The kubernetes-rs API server supports HTTPS with TLS 1.3, self-signed or custom certificates, and mutual TLS (mTLS) for client certificate authentication.
 
 ## Overview
 
-The API server runs with HTTPS enabled using TLS 1.3 encryption, providing secure communication between clients (kubectl, console, controllers) and the API server.
+The API server runs with HTTPS enabled using TLS 1.3 encryption, providing secure communication between clients (kubectl, controllers) and the API server.
 
 ## Current Configuration
 

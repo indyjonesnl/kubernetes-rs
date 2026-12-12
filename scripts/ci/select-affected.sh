@@ -77,7 +77,7 @@ while IFS= read -r f; do
     # Inert for Rust: docs, markdown, container/compose files, scripts that
     # are not read by tests, other workflows (own linters), local tooling.
     *.md|docs/*|LICENSE|NOTICE|Makefile|Dockerfile|*.Dockerfile|compose*.yml|docker-compose*.yml|\
-    haproxy.cfg|kubeconfig.example.yaml|cni-config/*|examples/*|console/*|tools/*|\
+    haproxy.cfg|kubeconfig.example.yaml|cni-config/*|examples/*|tools/*|\
     .github/*|scripts/*|indy/*|.gitignore|.dockerignore)
       continue ;;
     crates/*)

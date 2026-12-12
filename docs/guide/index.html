@@ -107,51 +107,6 @@
         31 controllers. 3,100+ tests. 91% conformance pass rate.
       </p>
 
-      <h2>Web Console</h2>
-      <p>
-        kubernetes-rs includes a built-in web console for real-time cluster management, topology visualization,
-        and resource monitoring. Served directly from the API server &mdash; deploys automatically with the cluster.
-        <a href="console.html" style="color: var(--rust);">Full documentation &rarr;</a>
-      </p>
-      <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 16px 0 32px;">
-        <a href="../screenshots/console-overview.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-overview.png" alt="Overview" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Overview</div>
-          </div>
-        </a>
-        <a href="../screenshots/console-topology.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-topology.png" alt="Topology" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Topology</div>
-          </div>
-        </a>
-        <a href="../screenshots/console-topology-logs.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-topology-logs.png" alt="Live Logs" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Live Logs</div>
-          </div>
-        </a>
-        <a href="../screenshots/console-workloads.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-workloads.png" alt="Workloads" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Workloads</div>
-          </div>
-        </a>
-        <a href="../screenshots/console-networking.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-networking.png" alt="Networking" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Networking</div>
-          </div>
-        </a>
-        <a href="../screenshots/console-nodes.png" target="_blank" style="text-decoration: none;">
-          <div style="border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg-card); transition: border-color 0.2s;" onmouseover="this.style.borderColor='var(--rust)'" onmouseout="this.style.borderColor='var(--border)'">
-            <img src="../screenshots/thumbs/console-nodes.png" alt="Nodes" style="width: 100%; display: block;">
-            <div style="padding: 6px 10px; font-size: 14px; color: var(--text-dim); font-family: 'VT323', monospace;">Nodes</div>
-          </div>
-        </a>
-      </div>
-
       <h2>Get Started</h2>
       <div class="features-grid" style="margin-bottom: 32px;">
         <a href="quickstart.html" class="feature-card" style="text-decoration:none;">
@@ -215,10 +170,6 @@
           <tr>
             <td>Configure each component</td>
             <td><a href="api-server-config.html">Configuration</a></td>
-          </tr>
-          <tr>
-            <td>Use the web console</td>
-            <td><a href="console.html">Web Console</a></td>
           </tr>
           <tr>
             <td>Secure the cluster with authentication</td>

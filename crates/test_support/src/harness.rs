@@ -51,7 +51,7 @@ impl TestApiServer {
     }
 
     fn from_parts(mem: Arc<MemoryStorage>, state: ApiServerState, seed_namespaces: bool) -> Self {
-        let router = build_router(Arc::new(state), None);
+        let router = build_router(Arc::new(state));
         Self {
             storage: mem,
             router,

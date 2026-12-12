@@ -131,7 +131,7 @@ async fn start(allowed_names: &[&str]) -> Harness {
         Arc::new(MetricsRegistry::new()),
         false,
     ));
-    let app = build_router(state, None);
+    let app = build_router(state);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {

@@ -366,6 +366,31 @@ pub fn replace_references(walk_ref: &mut dyn FnMut(&str) -> Option<String>, sp: 
     w.walk_root(sp);
 }
 
+/// `handler.PruneDefaults` (`pkg/handler/default_pruning.go`): removes the
+/// `default` of every schema in `definitions`, recursively. Unlike the Go
+/// code (copy-on-write) this mutates `definitions`.
+pub fn prune_defaults(definitions: &mut Value) {
+    let Some(defs) = definitions.as_object_mut() else {
+        return;
+    };
+    for schema in defs.values_mut() {
+        // `PruneDefaultsSchema` visits the schema, `definitions`, `properties`,
+        // `patternProperties`, `allOf`, `anyOf`, `oneOf`, `not`,
+        // `additionalProperties`, `additionalItems` and `items`: the positions
+        // `Walker::walk_schema` visits.
+        let mut remove = |s: &mut Value| {
+            if let Some(o) = s.as_object_mut() {
+                o.remove("default");
+            }
+        };
+        let mut w = Walker {
+            schema_callback: Some(&mut remove),
+            ref_callback: None,
+        };
+        w.walk_schema(schema);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // aggregator.go
 // ---------------------------------------------------------------------------

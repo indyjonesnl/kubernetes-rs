@@ -34,6 +34,7 @@ pub mod apiserver_identity;
 pub mod apiservice_registration;
 pub mod autoregister;
 pub mod bootstrap;
+pub mod crd_openapi;
 pub mod crdregistration;
 pub mod kube_openapi;
 pub mod legacy_token_tracking;

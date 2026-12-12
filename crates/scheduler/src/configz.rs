@@ -8,7 +8,7 @@
 use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::any,
     Router,
 };
 use std::{collections::BTreeMap, sync::Arc, sync::RwLock};
@@ -83,11 +83,12 @@ pub async fn handle(registry: Arc<ConfigRegistry>) -> Response {
 }
 
 /// `InstallHandler`: a router serving [`DEFAULT_CONFIGZ_PATH`], to be merged
-/// into the secure-port mux.
+/// into the secure-port mux. Like `m.Handle(path, http.HandlerFunc(handle))` on
+/// Go's mux, every HTTP method reaches the handler (`any`, not `get`).
 pub fn install_handler(registry: Arc<ConfigRegistry>) -> Router {
     Router::new().route(
         DEFAULT_CONFIGZ_PATH,
-        get(move || handle(Arc::clone(&registry))),
+        any(move || handle(Arc::clone(&registry))),
     )
 }
 
@@ -157,6 +158,23 @@ mod tests {
         assert_eq!(r.1, r#"{"c":null}"#);
         let r = tower_oneshot(install_handler(Arc::default()), "/other").await;
         assert_eq!(r.0, StatusCode::NOT_FOUND);
+        // Go's `Handle(path, HandlerFunc)` is not method-restricted: POST (and
+        // every other method) reaches the handler.
+        let reg = Arc::new(ConfigRegistry::default());
+        reg.new_config("c").unwrap();
+        for method in ["POST", "PUT", "DELETE", "HEAD"] {
+            let resp = tower::ServiceExt::oneshot(
+                install_handler(Arc::clone(&reg)),
+                Request::builder()
+                    .method(method)
+                    .uri("/configz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{method}");
+        }
 
         async fn tower_oneshot(app: Router, path: &str) -> (StatusCode, String) {
             use tower::ServiceExt;

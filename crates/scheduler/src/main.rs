@@ -302,6 +302,23 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
+/// The scheduler's `ComponentConfig` (`--config` or the defaults), defaulted:
+/// what `cc.ComponentConfig` holds in `Run`.
+fn load_component_config(
+    args: &Args,
+) -> Result<kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration> {
+    use kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration;
+    let mut cfg = match &args.config {
+        Some(path) => KubeSchedulerConfiguration::from_yaml(
+            &std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+        )
+        .map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+        None => KubeSchedulerConfiguration::default(),
+    };
+    cfg.set_defaults();
+    Ok(cfg)
+}
+
 /// Serve `/metrics`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
 /// over the secure port behind the authentication and authorization filters, as
 /// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
@@ -319,9 +336,24 @@ async fn serve_secure(
     if !errs.is_empty() {
         anyhow::bail!("{}", aggregate_errors(&errs));
     }
+    // Configz registration (cmd/kube-scheduler/app/server.go:179-185).
+    let configz = Arc::new(kubernetes_rs_scheduler::configz::ConfigRegistry::default());
+    configz
+        .new_config("componentconfig")
+        .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
+    configz
+        .set(
+            "componentconfig",
+            serde_json::to_value(load_component_config(args)?)?,
+        )
+        .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
     let mut listed_paths = vec!["/metrics".to_string()];
+    listed_paths.push(kubernetes_rs_scheduler::configz::DEFAULT_CONFIGZ_PATH.to_string());
     listed_paths.extend(healthz_paths());
-    let app = Router::new().route("/metrics", get(move || async move { gather() }));
+    // `installMetricHandler` (server.go:356-357): `configz.InstallHandler(mux)`.
+    let app = Router::new()
+        .route("/metrics", get(move || async move { gather() }))
+        .merge(kubernetes_rs_scheduler::configz::install_handler(configz));
     let app = install_handler(app, healthz.checks);
     let app = install_livez_handler(app, vec![]);
     let app = install_readyz_handler(app, healthz.readyz_checks);
@@ -367,19 +399,8 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
 
     if let Some(out) = args.write_config_to.as_deref() {
-        use kubernetes_rs_scheduler::component_config::{write_config, KubeSchedulerConfiguration};
-        let mut cfg = match &args.config {
-            Some(path) => KubeSchedulerConfiguration::from_yaml(
-                &std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?,
-            )
-            .map_err(|e| anyhow::anyhow!("--config: {e}"))?,
-            None => {
-                let mut c = KubeSchedulerConfiguration::default();
-                c.set_defaults();
-                c
-            }
-        };
-        cfg.set_defaults();
+        use kubernetes_rs_scheduler::component_config::write_config;
+        let cfg = load_component_config(&args)?;
         write_config(out, &cfg).map_err(|e| anyhow::anyhow!(e))?;
         info!(file = out, "Wrote configuration");
         std::process::exit(0);

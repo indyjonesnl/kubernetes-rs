@@ -200,6 +200,73 @@ mod tests {
         assert!(after.status.is_none_or(|s| s.conditions.is_none()));
     }
 
+    /// An invalid CSR spec is the API server's to reject
+    /// (`ValidateCertificateSigningRequestCreate`); neither upstream controller
+    /// writes to the object for it (sarapprove.go:83-85 and signer.go
+    /// `capihelper.ParseCSR` return an error). Under every role combination the
+    /// stored CSR must be identical afterwards, except for the signer's own
+    /// verification failure (see below).
+    #[tokio::test]
+    async fn invalid_spec_leaves_csr_untouched_under_every_role() {
+        for (approving, signing) in [(true, true), (true, false), (false, true)] {
+            for (case, approved) in [("pending", false), ("approved", true)] {
+                for (variant, mutate) in [
+                    ("empty-request", 0),
+                    ("garbage-request", 1),
+                    ("empty-signer", 2),
+                    ("no-usages", 3),
+                ] {
+                    let (ca, request_b64) = ca_and_request("system:node:n1");
+                    let storage = Arc::new(MemoryStorage::new());
+                    let controller = CertificateSigningRequestController::new(storage.clone())
+                        .with_certificate_authority(ca)
+                        .with_approving(approving)
+                        .with_signing(signing);
+                    let mut csr = approved_csr("invalid", request_b64);
+                    if !approved {
+                        csr.status = None;
+                    }
+                    match mutate {
+                        0 => csr.spec.request = String::new(),
+                        1 => csr.spec.request = "bm90IGEgY3Ny".to_string(),
+                        2 => csr.spec.signer_name = String::new(),
+                        _ => csr.spec.usages = Vec::new(),
+                    }
+                    let key = "/registry/certificatesigningrequests/invalid";
+                    storage.create(key, &csr).await.unwrap();
+                    let before: CertificateSigningRequest = storage.get(key).await.unwrap();
+
+                    // The result is an error or Ok; either way nothing is written.
+                    let _ = controller.reconcile_csr(&csr).await;
+
+                    let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+                    let ctx = format!("{case}/{variant} approving={approving} signing={signing}");
+                    // A parsable request with a bad signerName/usages is the one
+                    // case where the *signer* legitimately writes: a failing
+                    // `isRequestForSignerFn` marks the CSR Failed (signer.go
+                    // :174-190). It never denies, and the approving role alone
+                    // never writes.
+                    if signing && mutate >= 2 {
+                        let conds: Vec<String> = after
+                            .status
+                            .and_then(|s| s.conditions)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| c.type_)
+                            .collect();
+                        assert!(!conds.contains(&"Denied".to_string()), "{ctx}");
+                        continue;
+                    }
+                    assert_eq!(
+                        serde_json::to_value(&before).unwrap(),
+                        serde_json::to_value(&after).unwrap(),
+                        "{ctx}"
+                    );
+                }
+            }
+        }
+    }
+
     /// signer.go `handle`: a CSR for a signerName without a built-in signing
     /// controller (custom or unknown kubernetes.io name) is never signed or
     /// failed by us.

@@ -131,3 +131,24 @@ async fn run_calls_on_rotation_after_the_file_changes() {
     }
     assert_eq!(*seen.lock().unwrap(), vec![b.0.into_bytes()]);
 }
+
+/// `delayingType.insert` (workqueue/delaying_queue.go:355-369) keeps the
+/// EARLIER deadline when a key already waits. 10ms poll, 5ms base backoff:
+/// fail at 0 -> retry at 5; fail at 5 -> retry at 15; the poll tick at 10 runs
+/// a (failing) attempt whose own retry (10+20=30) must not displace the one
+/// pending at 15, so an attempt still happens at 15.
+#[tokio::test(start_paused = true)]
+async fn a_pending_retry_survives_a_later_failure() {
+    let start = tokio::time::Instant::now();
+    let attempts = Arc::new(Mutex::new(Vec::<u128>::new()));
+    let a2 = attempts.clone();
+    let r = ClientCertRotator::new(move || {
+        a2.lock().unwrap().push(start.elapsed().as_millis());
+        Err(anyhow::anyhow!("boom"))
+    });
+    tokio::select! {
+        _ = r.run(Duration::from_millis(10), |_| {}) => {}
+        _ = tokio::time::sleep(Duration::from_millis(16)) => {}
+    }
+    assert_eq!(*attempts.lock().unwrap(), vec![0, 5, 10, 15]);
+}

@@ -182,10 +182,15 @@ impl<R: Fn() -> Result<CertKeyPair>> ClientCertRotator<R> {
     /// A failed load is logged and re-queued with the per-item exponential
     /// backoff of `AddRateLimited` (`processNextWorkItem`); a success resets it
     /// (`Forget`). A poll tick while a retry is pending loads at once (the queue
-    /// dedups the key). Runs until the future is dropped.
+    /// dedups the key) and leaves that retry scheduled; a later failure never
+    /// pushes a pending retry out (`delayingType.insert`). Runs until the future is dropped.
     pub async fn run(&self, refresh: Duration, mut on_rotation: impl FnMut(&CertKeyPair)) {
         let mut backoff = ItemBackoff { failures: 0 };
         let mut next_tick = tokio::time::Instant::now();
+        // The delaying queue's waiting entry for the work item: a pending
+        // `AddRateLimited`. It survives a poll-triggered attempt and is only
+        // consumed when its own deadline passes (`waitingLoop` pops it and
+        // re-adds the key, delaying_queue.go:298-307).
         let mut retry_at: Option<tokio::time::Instant> = None;
         loop {
             let due = retry_at.map_or(next_tick, |r| r.min(next_tick));
@@ -194,7 +199,9 @@ impl<R: Fn() -> Result<CertKeyPair>> ClientCertRotator<R> {
             if now >= next_tick {
                 next_tick += refresh;
             }
-            retry_at = None;
+            if retry_at.is_some_and(|r| r <= now) {
+                retry_at = None;
+            }
             match self.load_client_cert() {
                 Ok((cert, rotated)) => {
                     backoff.forget();
@@ -207,7 +214,10 @@ impl<R: Fn() -> Result<CertKeyPair>> ClientCertRotator<R> {
                 }
                 Err(e) => {
                     tracing::error!("Loading client cert failed: {e:#}");
-                    retry_at = Some(now + backoff.when());
+                    // `AddRateLimited` -> `AddAfter` -> `insert`: an entry already
+                    // waiting keeps the EARLIER deadline (delaying_queue.go:355-369).
+                    let new = now + backoff.when();
+                    retry_at = Some(retry_at.map_or(new, |old| old.min(new)));
                 }
             }
         }

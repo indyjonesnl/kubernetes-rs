@@ -4,6 +4,7 @@ pub mod controllers;
 pub mod flags_concurrent_syncs;
 pub mod flags_endpoint;
 pub mod flags_node_lifecycle;
+pub mod flags_sync_period_volume;
 pub mod healthz;
 pub use controllers::*;
 

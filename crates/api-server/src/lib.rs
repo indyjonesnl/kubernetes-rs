@@ -74,7 +74,7 @@ pub mod patch;
 pub mod peer_cert_acceptor;
 pub mod post_start_hooks;
 pub mod prometheus_client;
-pub mod registry;
+pub use kubernetes_rs_apiserver_registry as registry;
 pub use registry::{conversion, fieldmanager, ssa};
 pub mod request_header_authentication;
 pub use kubernetes_rs_admission_webhook::service_resolver;

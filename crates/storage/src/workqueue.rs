@@ -275,12 +275,26 @@ impl WorkQueue {
         let deadline = Instant::now() + delay;
         // delaying_queue.go `insert`: "if the entry already exists, update
         // the time only if it would cause the item to be queued sooner".
-        let entry = inner.delayed.entry(key.clone()).or_insert(deadline);
-        if deadline < *entry {
-            *entry = deadline;
+        // A heap entry is pushed only for a new key or an earlier deadline;
+        // otherwise nothing changes (upstream returns without touching the
+        // heap), so repeated AddAfter calls cannot grow `delayed_heap`.
+        let push = match inner.delayed.entry(key.clone()) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(deadline);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if deadline < *e.get() {
+                    e.insert(deadline);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if push {
+            inner.delayed_heap.push(Reverse((deadline, key)));
         }
-        let effective = *entry;
-        inner.delayed_heap.push(Reverse((effective, key)));
         drop(inner);
         // Wake up get() so it can recalculate its sleep deadline
         self.notify.notify_one();
@@ -601,4 +615,24 @@ pub fn backoff_duration(failures: u32, base: Duration, max: Duration) -> Duratio
     let delay_ms = (base.as_millis() as u64).saturating_mul(multiplier);
     let delay = Duration::from_millis(delay_ms.min(max.as_millis() as u64));
     delay.min(max)
+}
+
+#[cfg(test)]
+mod delay_heap_tests {
+    use super::*;
+
+    /// delaying_queue.go `insert`: an existing key with an earlier-or-equal
+    /// deadline leaves the heap untouched; an earlier deadline adds one entry.
+    #[tokio::test]
+    async fn repeated_add_after_does_not_grow_heap() {
+        let q = WorkQueue::new();
+        for _ in 0..50 {
+            q.add_after("k".to_string(), Duration::from_secs(60)).await;
+        }
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 1);
+        q.add_after("k".to_string(), Duration::from_secs(30)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+        q.add_after("k".to_string(), Duration::from_secs(90)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+    }
 }

@@ -287,10 +287,11 @@ impl ApiCall for PodStatusPatchCall {
                 return Ok(());
             };
             // retry.OnError(retry.DefaultBackoff, Retriable, patchFn):
-            // Steps 4, Duration 10ms, Factor 5.0.
+            // Steps 4, Duration 10ms, Factor 5.0, Jitter 0.1 (wait.Backoff.Step
+            // adds up to 10% jitter to each sleep).
             // ctx cancellation aborts the request and the backoff wait.
             with_cancel(cancel, async {
-                let mut delay = std::time::Duration::from_millis(10);
+                let mut backoff = kubernetes_rs_common::wait::Backoff::default_backoff();
                 for attempt in 0..4 {
                     let r: anyhow::Result<serde_json::Value> = client
                         .patch(
@@ -302,8 +303,7 @@ impl ApiCall for PodStatusPatchCall {
                     match r {
                         Ok(_) => return Ok(()),
                         Err(e) if attempt < 3 && retriable(&e) => {
-                            tokio::time::sleep(delay).await;
-                            delay *= 5;
+                            tokio::time::sleep(backoff.step()).await;
                         }
                         Err(e) => {
                             tracing::error!(pod = %name, error = %e, "Failed to patch pod status");

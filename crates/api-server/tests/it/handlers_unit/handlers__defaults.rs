@@ -465,4 +465,31 @@ mod tests {
         apply_job_defaults(&mut job3);
         assert_eq!(job3.spec.pod_replacement_policy.as_deref(), Some("Failed"));
     }
+
+    /// TestSetDefaultJob "Pod failure policy with some field values
+    /// unspecified" (pkg/apis/batch/v1/defaults_test.go:58): an unset or empty
+    /// onPodConditions status defaults to "True"; explicit values are kept.
+    #[test]
+    fn test_job_pod_failure_policy_on_pod_conditions_status_default() {
+        use kubernetes_rs_common::resources::Job;
+        let mut job: Job = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "j"},
+            "spec": {
+                "template": {"spec": {"containers": [{"name": "c", "image": "i"}]}},
+                "podFailurePolicy": {"rules": [{
+                    "action": "FailJob",
+                    "onPodConditions": [
+                        {"type": "DiskLimitExceeded"},
+                        {"type": "MemoryLimitExceeded", "status": "False"},
+                        {"type": "Other", "status": ""}
+                    ]
+                }]}
+            }
+        }))
+        .unwrap();
+        apply_job_defaults(&mut job);
+        let pats = &job.spec.pod_failure_policy.unwrap().rules[0].on_pod_conditions;
+        let got: Vec<_> = pats.iter().map(|p| p.status.as_deref()).collect();
+        assert_eq!(got, [Some("True"), Some("False"), Some("True")]);
+    }
 }

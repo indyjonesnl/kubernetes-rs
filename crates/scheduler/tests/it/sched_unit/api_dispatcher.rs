@@ -10,6 +10,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const LOW: &str = "dispatcher_test_low";
+/// `close_cancels_in_flight_calls` uses its own call type: its cancelled call
+/// finishes with an error and would otherwise bump the process-wide
+/// `async_api_calls_total{LOW,error}` series that
+/// `failed_execute_is_reported_and_counted` asserts on.
+const CANCEL: &str = "dispatcher_test_cancel";
 
 struct Mock {
     uid: String,
@@ -39,7 +44,11 @@ impl ApiCall for Mock {
         })
     }
     fn call_type(&self) -> &'static str {
-        LOW
+        if self.wait_cancel {
+            CANCEL
+        } else {
+            LOW
+        }
     }
     fn uid(&self) -> String {
         self.uid.clone()
@@ -60,7 +69,7 @@ impl ApiCall for Mock {
 
 fn dispatcher() -> ApiDispatcher {
     let client = Arc::new(ApiClient::new("http://127.0.0.1:1", true, None).unwrap());
-    ApiDispatcher::new(client, [(LOW, 1)].into_iter().collect())
+    ApiDispatcher::new(client, [(LOW, 1), (CANCEL, 1)].into_iter().collect())
 }
 
 /// `TestAPIDispatcherLifecycle`: call1 is overwritten by call2 (same

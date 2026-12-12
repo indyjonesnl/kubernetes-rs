@@ -465,4 +465,55 @@ mod tests {
         apply_job_defaults(&mut job3);
         assert_eq!(job3.spec.pod_replacement_policy.as_deref(), Some("Failed"));
     }
+
+    /// TestSetDefaultJob "Pod failure policy with some field values
+    /// unspecified -> set default values" (pkg/apis/batch/v1/defaults_test.go:58):
+    /// an unset onPodConditions status defaults to "True" in every rule, also
+    /// after an onExitCodes rule; explicit values are kept. The empty-string
+    /// status case is an addition: the upstream defaulter checks `== ""`.
+    #[test]
+    fn test_job_pod_failure_policy_on_pod_conditions_status_default() {
+        use kubernetes_rs_common::resources::Job;
+        let mut job: Job = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "j"},
+            "spec": {
+                "template": {"spec": {"containers": [{"name": "c", "image": "i"}]}},
+                "podFailurePolicy": {"rules": [
+                    {
+                        "action": "FailJob",
+                        "onPodConditions": [
+                            {"type": "DisruptionTarget", "status": "True"},
+                            {"type": "MemoryLimitExceeded", "status": "False"},
+                            {"type": "DiskLimitExceeded"},
+                            {"type": "Empty", "status": ""}
+                        ]
+                    },
+                    {
+                        "action": "FailJob",
+                        "onExitCodes": {"operator": "In", "values": [1]}
+                    },
+                    {
+                        "action": "FailJob",
+                        "onPodConditions": [{"type": "DisruptionTarget"}]
+                    }
+                ]}
+            }
+        }))
+        .unwrap();
+        apply_job_defaults(&mut job);
+        let rules = &job.spec.pod_failure_policy.unwrap().rules;
+        let statuses = |i: usize| -> Vec<Option<&str>> {
+            rules[i]
+                .on_pod_conditions
+                .iter()
+                .map(|p| p.status.as_deref())
+                .collect()
+        };
+        assert_eq!(
+            statuses(0),
+            [Some("True"), Some("False"), Some("True"), Some("True")]
+        );
+        assert!(rules[1].on_pod_conditions.is_empty());
+        assert_eq!(statuses(2), [Some("True")]);
+    }
 }

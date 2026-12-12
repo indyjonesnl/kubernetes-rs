@@ -20,7 +20,7 @@ use crate::registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::{apply_legacy, ApplyError, ApplyOptions, ApplyOutcome};
+use crate::registry::ssa::{apply_legacy, ApplyError, ApplyOptions, ApplyOutcome};
 
 /// The shape a decoded Event body takes before the Store sees it. The stored
 /// object is the core one whichever API it arrived on, so an

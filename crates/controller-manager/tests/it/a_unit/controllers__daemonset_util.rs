@@ -240,3 +240,67 @@ fn add_toleration_to_nil_list_appends() {
     ));
     assert_eq!(spec.tolerations, Some(vec![tol("k", "NoSchedule")]));
 }
+
+// Toleration.MatchToleration / Semantic.DeepEqual compare Go strings, where an
+// unset field and "" are the same value.
+#[test]
+fn unset_and_empty_string_fields_are_equivalent() {
+    let base =
+        |key: Option<&str>, op: Option<&str>, val: Option<&str>, eff: Option<&str>| Toleration {
+            key: key.map(Into::into),
+            operator: op.map(Into::into),
+            value: val.map(Into::into),
+            effect: eff.map(Into::into),
+            toleration_seconds: None,
+        };
+    // One field at a time: None in the pod, Some("") in the incoming one, and
+    // the reverse. Identical in Go terms, so nothing changes and no duplicate
+    // is appended.
+    for field in 0..4 {
+        for existing_unset in [true, false] {
+            let mut ex = [Some("k"), Some("Exists"), Some("v"), Some("NoSchedule")];
+            let mut inc = ex;
+            if existing_unset {
+                ex[field] = None;
+                inc[field] = Some("");
+            } else {
+                ex[field] = Some("");
+                inc[field] = None;
+            }
+            // Only the fields set to None/"" matter; make the others equal.
+            let existing = base(ex[0], ex[1], ex[2], ex[3]);
+            let incoming = base(inc[0], inc[1], inc[2], inc[3]);
+            let mut spec = PodSpec {
+                tolerations: Some(vec![existing.clone(), tol("after", "NoSchedule")]),
+                ..Default::default()
+            };
+            assert!(
+                !add_or_update_toleration_in_pod_spec(&mut spec, &incoming),
+                "field {field} unset={existing_unset}"
+            );
+            assert_eq!(spec.tolerations.as_ref().unwrap().len(), 2);
+            assert_eq!(spec.tolerations.as_ref().unwrap()[0], existing);
+        }
+    }
+    // A match whose tolerationSeconds differs is an update (replaced in place,
+    // not appended), also across None / "".
+    let mut spec = PodSpec {
+        tolerations: Some(vec![Toleration {
+            key: Some("k".into()),
+            operator: None,
+            value: None,
+            effect: Some("NoSchedule".into()),
+            toleration_seconds: Some(5),
+        }]),
+        ..Default::default()
+    };
+    let incoming = Toleration {
+        key: Some("k".into()),
+        operator: Some("".into()),
+        value: Some("".into()),
+        effect: Some("NoSchedule".into()),
+        toleration_seconds: None,
+    };
+    assert!(add_or_update_toleration_in_pod_spec(&mut spec, &incoming));
+    assert_eq!(spec.tolerations, Some(vec![incoming]));
+}

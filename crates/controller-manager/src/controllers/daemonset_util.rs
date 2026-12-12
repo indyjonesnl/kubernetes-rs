@@ -25,7 +25,19 @@ const OBJECT_NAME_FIELD: &str = "metadata.name";
 /// `Toleration.MatchToleration`: key, operator, value and effect (not
 /// `tolerationSeconds`).
 fn match_toleration(a: &Toleration, b: &Toleration) -> bool {
-    a.key == b.key && a.operator == b.operator && a.value == b.value && a.effect == b.effect
+    // Go compares plain strings: unset and "" are the same zero value.
+    let s = |v: &Option<String>| v.clone().unwrap_or_default();
+    s(&a.key) == s(&b.key)
+        && s(&a.effect) == s(&b.effect)
+        && s(&a.operator) == s(&b.operator)
+        && s(&a.value) == s(&b.value)
+}
+
+/// `helper.Semantic.DeepEqual(toleration, podTolerations[i])`: the four string
+/// fields compare by Go zero value; `tolerationSeconds` is a pointer, so nil
+/// and a set value differ.
+fn same_toleration(a: &Toleration, b: &Toleration) -> bool {
+    match_toleration(a, b) && a.toleration_seconds == b.toleration_seconds
 }
 
 /// `AddOrUpdateTolerationInPodSpec`: returns whether the spec changed.
@@ -37,7 +49,7 @@ pub fn add_or_update_toleration_in_pod_spec(spec: &mut PodSpec, toleration: &Tol
     let mut updated = false;
     for t in current {
         if match_toleration(toleration, t) {
-            if toleration == t {
+            if same_toleration(toleration, t) {
                 return false;
             }
             out.push(toleration.clone());

@@ -6,12 +6,42 @@
 //! and the event recorder are traits so the control can be driven by a fake;
 //! `GetPodFromTemplate` is [`super::controller_utils::get_pod_from_template`].
 //!
-//! Not ported: `PatchPod` (adoption/release patches) and the
-//! `controllerObject` accessor error (the parent's name is passed directly).
+//! Not ported: `PatchPod` (adoption/release patches).
+//!
+//! `runtime.Object` (the controller whose events are recorded and whose
+//! `meta.Accessor` is checked) is [`ControllerObject`].
 
 use super::controller_utils::get_pod_from_template;
 use kubernetes_rs_common::resources::{Pod, PodTemplateSpec};
-use kubernetes_rs_common::types::OwnerReference;
+use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
+use tracing::error;
+
+/// The `runtime.Object` a pod control acts for (the ReplicaSet, Job, ...):
+/// the `involvedObject` of the events it records. `metadata: None` is an
+/// object for which `meta.Accessor` fails ("does not have ObjectMeta").
+#[derive(Debug, Clone)]
+pub struct ControllerObject {
+    pub api_version: String,
+    pub kind: String,
+    pub metadata: Option<ObjectMeta>,
+}
+
+impl ControllerObject {
+    pub fn new(api_version: &str, kind: &str, metadata: ObjectMeta) -> Self {
+        Self {
+            api_version: api_version.to_string(),
+            kind: kind.to_string(),
+            metadata: Some(metadata),
+        }
+    }
+
+    /// `meta.Accessor(object)`.
+    fn accessor(&self) -> Result<&ObjectMeta, String> {
+        self.metadata
+            .as_ref()
+            .ok_or_else(|| "no ObjectMeta accessor".to_string())
+    }
+}
 
 pub const FAILED_CREATE_POD_REASON: &str = "FailedCreate";
 pub const SUCCESSFUL_CREATE_POD_REASON: &str = "SuccessfulCreate";
@@ -46,7 +76,7 @@ pub trait PodApi: Send + Sync {
 
 /// `record.EventRecorder.Eventf(object, type, reason, ...)` on the controller.
 pub trait EventRecorder: Send + Sync {
-    fn event(&self, warning: bool, reason: &str, message: String);
+    fn event(&self, object: &ControllerObject, warning: bool, reason: &str, message: String);
 }
 
 /// `validateControllerRef`: error strings match upstream.
@@ -84,11 +114,17 @@ impl<A: PodApi, E: EventRecorder> RealPodControl<A, E> {
         &self,
         namespace: &str,
         template: &PodTemplateSpec,
-        parent_name: &str,
+        controller_object: &ControllerObject,
         controller_ref: Option<&OwnerReference>,
     ) -> Result<(), String> {
-        self.create_pods_with_generate_name(namespace, template, parent_name, controller_ref, "")
-            .await
+        self.create_pods_with_generate_name(
+            namespace,
+            template,
+            controller_object,
+            controller_ref,
+            "",
+        )
+        .await
     }
 
     /// `CreatePodsWithGenerateName`.
@@ -96,27 +132,42 @@ impl<A: PodApi, E: EventRecorder> RealPodControl<A, E> {
         &self,
         namespace: &str,
         template: &PodTemplateSpec,
-        parent_name: &str,
+        controller_object: &ControllerObject,
         controller_ref: Option<&OwnerReference>,
         generate_name: &str,
     ) -> Result<(), String> {
         validate_controller_ref(controller_ref)?;
-        let mut pod = get_pod_from_template(template, parent_name, controller_ref);
+        // GetPodFromTemplate: `meta.Accessor(parentObject)` (controller_utils.go:571-574).
+        let parent = controller_object
+            .accessor()
+            .map_err(|e| format!("parentObject does not have ObjectMeta, {e}"))?;
+        let mut pod = get_pod_from_template(template, &parent.name, controller_ref);
         if !generate_name.is_empty() {
             pod.metadata.generate_name = Some(generate_name.to_string());
         }
-        self.create_pod(namespace, &pod).await
+        self.create_pod(namespace, &pod, controller_object).await
     }
 
     /// `createPods`: no labels is an error; the failure event is skipped when
     /// the namespace is terminating.
-    async fn create_pod(&self, namespace: &str, pod: &Pod) -> Result<(), String> {
+    async fn create_pod(
+        &self,
+        namespace: &str,
+        pod: &Pod,
+        object: &ControllerObject,
+    ) -> Result<(), String> {
         if pod.metadata.labels.as_ref().is_none_or(|l| l.is_empty()) {
             return Err("unable to create pods, no labels".into());
         }
         match self.client.create(namespace, pod).await {
             Ok(new_pod) => {
+                // `meta.Accessor(object)` failing is logged and swallowed, with no event.
+                if let Err(e) = object.accessor() {
+                    error!("parentObject does not have ObjectMeta, {e}");
+                    return Ok(());
+                }
                 self.recorder.event(
+                    object,
                     false,
                     SUCCESSFUL_CREATE_POD_REASON,
                     format!("Created pod: {}", new_pod.metadata.name),
@@ -126,6 +177,7 @@ impl<A: PodApi, E: EventRecorder> RealPodControl<A, E> {
             Err(e) => {
                 if !matches!(e, PodApiError::NamespaceTerminating(_)) {
                     self.recorder.event(
+                        object,
                         true,
                         FAILED_CREATE_POD_REASON,
                         format!("Error creating: {e}"),
@@ -138,10 +190,20 @@ impl<A: PodApi, E: EventRecorder> RealPodControl<A, E> {
 
     /// `DeletePod`: NotFound is returned without an event; other failures
     /// record `FailedDelete` and are wrapped as "unable to delete pods".
-    pub async fn delete_pod(&self, namespace: &str, pod_id: &str) -> Result<(), String> {
+    pub async fn delete_pod(
+        &self,
+        namespace: &str,
+        pod_id: &str,
+        object: &ControllerObject,
+    ) -> Result<(), String> {
+        // `meta.Accessor(object)` before any API call (controller_utils.go:612-615).
+        object
+            .accessor()
+            .map_err(|e| format!("object does not have ObjectMeta, {e}"))?;
         match self.client.delete(namespace, pod_id).await {
             Ok(()) => {
                 self.recorder.event(
+                    object,
                     false,
                     SUCCESSFUL_DELETE_POD_REASON,
                     format!("Deleted pod: {pod_id}"),
@@ -151,6 +213,7 @@ impl<A: PodApi, E: EventRecorder> RealPodControl<A, E> {
             Err(PodApiError::NotFound) => Err(PodApiError::NotFound.to_string()),
             Err(e) => {
                 self.recorder.event(
+                    object,
                     true,
                     FAILED_DELETE_POD_REASON,
                     format!("Error deleting: {e}"),

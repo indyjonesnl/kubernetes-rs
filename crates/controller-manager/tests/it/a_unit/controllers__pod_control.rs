@@ -35,9 +35,14 @@ impl PodApi for &Fake {
 }
 
 #[derive(Default)]
-struct Rec(Mutex<Vec<(bool, String, String)>>);
+struct Rec(Mutex<Vec<(bool, String, String)>>, Mutex<Vec<String>>);
 impl EventRecorder for &Rec {
-    fn event(&self, warning: bool, reason: &str, message: String) {
+    fn event(&self, object: &ControllerObject, warning: bool, reason: &str, message: String) {
+        let m = object.metadata.as_ref().unwrap();
+        self.1
+            .lock()
+            .unwrap()
+            .push(format!("{}/{}", object.kind, m.name));
         self.0
             .lock()
             .unwrap()
@@ -57,6 +62,10 @@ fn template(labels: &[(&str, &str)]) -> PodTemplateSpec {
         metadata: Some(meta),
         ..Default::default()
     }
+}
+
+fn obj() -> ControllerObject {
+    ControllerObject::new("apps/v1", "ReplicaSet", ObjectMeta::new("rs"))
 }
 
 fn cref() -> OwnerReference {
@@ -100,7 +109,7 @@ fn controller_ref_validation_messages() {
 async fn create_pods_records_success_event_and_owner() {
     let (f, rec) = (Fake::default(), Rec::default());
     let pc = RealPodControl::new(&f, &rec);
-    pc.create_pods("ns", &template(&[("a", "b")]), "rs", Some(&cref()))
+    pc.create_pods("ns", &template(&[("a", "b")]), &obj(), Some(&cref()))
         .await
         .unwrap();
     let pod = f.created.lock().unwrap()[0].clone();
@@ -124,7 +133,7 @@ async fn create_pods_with_generate_name_overrides_prefix() {
     pc.create_pods_with_generate_name(
         "ns",
         &template(&[("a", "b")]),
-        "rs",
+        &obj(),
         Some(&cref()),
         "custom-",
     )
@@ -144,12 +153,12 @@ async fn create_pods_rejects_missing_labels_and_bad_ref() {
     let (f, rec) = (Fake::default(), Rec::default());
     let pc = RealPodControl::new(&f, &rec);
     let e = pc
-        .create_pods("ns", &template(&[]), "rs", Some(&cref()))
+        .create_pods("ns", &template(&[]), &obj(), Some(&cref()))
         .await
         .unwrap_err();
     assert_eq!(e, "unable to create pods, no labels");
     assert!(pc
-        .create_pods("ns", &template(&[("a", "b")]), "rs", None)
+        .create_pods("ns", &template(&[("a", "b")]), &obj(), None)
         .await
         .is_err());
     assert!(rec.0.lock().unwrap().is_empty());
@@ -161,7 +170,7 @@ async fn failed_create_emits_warning_except_when_namespace_terminating() {
     let pc = RealPodControl::new(&f, &rec);
     *f.fail_create.lock().unwrap() = Some(PodApiError::Other("boom".into()));
     assert!(pc
-        .create_pods("ns", &template(&[("a", "b")]), "rs", Some(&cref()))
+        .create_pods("ns", &template(&[("a", "b")]), &obj(), Some(&cref()))
         .await
         .is_err());
     assert_eq!(
@@ -170,7 +179,7 @@ async fn failed_create_emits_warning_except_when_namespace_terminating() {
     );
     *f.fail_create.lock().unwrap() = Some(PodApiError::NamespaceTerminating("gone".into()));
     assert!(pc
-        .create_pods("ns", &template(&[("a", "b")]), "rs", Some(&cref()))
+        .create_pods("ns", &template(&[("a", "b")]), &obj(), Some(&cref()))
         .await
         .is_err());
     assert_eq!(rec.0.lock().unwrap().len(), 1);
@@ -180,19 +189,53 @@ async fn failed_create_emits_warning_except_when_namespace_terminating() {
 async fn delete_pod_events() {
     let (f, rec) = (Fake::default(), Rec::default());
     let pc = RealPodControl::new(&f, &rec);
-    pc.delete_pod("ns", "p").await.unwrap();
+    pc.delete_pod("ns", "p", &obj()).await.unwrap();
     assert_eq!(
         rec.0.lock().unwrap()[0],
         (false, "SuccessfulDelete".into(), "Deleted pod: p".into())
     );
     // NotFound: error, no event.
     *f.fail_delete.lock().unwrap() = Some(PodApiError::NotFound);
-    assert!(pc.delete_pod("ns", "p").await.is_err());
+    assert!(pc.delete_pod("ns", "p", &obj()).await.is_err());
     assert_eq!(rec.0.lock().unwrap().len(), 1);
     *f.fail_delete.lock().unwrap() = Some(PodApiError::Other("x".into()));
     assert_eq!(
-        pc.delete_pod("ns", "p").await.unwrap_err(),
+        pc.delete_pod("ns", "p", &obj()).await.unwrap_err(),
         "unable to delete pods: x"
     );
     assert_eq!(rec.0.lock().unwrap()[1].1, "FailedDelete");
+}
+
+/// `Eventf(object, ...)`: every event is recorded against the controller object.
+#[tokio::test]
+async fn events_are_associated_with_the_controller_object() {
+    let (f, rec) = (Fake::default(), Rec::default());
+    let pc = RealPodControl::new(&f, &rec);
+    pc.create_pods("ns", &template(&[("a", "b")]), &obj(), Some(&cref()))
+        .await
+        .unwrap();
+    pc.delete_pod("ns", "p", &obj()).await.unwrap();
+    *f.fail_create.lock().unwrap() = Some(PodApiError::Other("boom".into()));
+    let _ = pc
+        .create_pods("ns", &template(&[("a", "b")]), &obj(), Some(&cref()))
+        .await;
+    assert_eq!(rec.1.lock().unwrap().as_slice(), ["ReplicaSet/rs"; 3]);
+}
+
+/// `DeletePod`: `meta.Accessor(object)` fails before any API deletion.
+#[tokio::test]
+async fn delete_pod_requires_object_meta_before_deleting() {
+    let (f, rec) = (Fake::default(), Rec::default());
+    let pc = RealPodControl::new(&f, &rec);
+    let bad = ControllerObject {
+        api_version: "v1".into(),
+        kind: "Thing".into(),
+        metadata: None,
+    };
+    *f.fail_delete.lock().unwrap() = Some(PodApiError::Other("must not be called".into()));
+    let e = pc.delete_pod("ns", "p", &bad).await.unwrap_err();
+    assert!(e.starts_with("object does not have ObjectMeta, "), "{e}");
+    // The pending delete failure was never consumed: no API call was made.
+    assert!(f.fail_delete.lock().unwrap().is_some());
+    assert!(rec.0.lock().unwrap().is_empty());
 }

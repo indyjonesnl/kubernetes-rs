@@ -29,13 +29,18 @@ use kubernetes_rs_common::validation::crd::is_crd_condition_true;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{CustomResource, CustomResourceDefinition, Scale},
-    schema_validation::SchemaValidator,
     List, Result,
 };
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
+
+pub use crate::registry::apiextensions::crd_schema::{
+    apply_schema_defaults, has_cel_rules, serving_structural_schema, validate_custom_resource,
+    validate_custom_resource_phase, validate_custom_resource_with_old,
+    validate_field_selector_paths, CrPhase,
+};
 
 /// The CRD serving `plural.group` at `version`, or `NotFound`: upstream's
 /// `crdHandler.ServeHTTP` answers a request for a CRD that is missing, whose
@@ -403,7 +408,7 @@ pub async fn list_custom_resources(
     // x-kubernetes-selectable-fields) and label selector. The shared helper
     // serialises each CR exactly once. Runs AFTER conversion so the selector
     // sees the requested-version field layout.
-    crate::handlers::filtering::apply_selectors(&mut crs, &params)?;
+    crate::handlers::filtering::apply_custom_resource_selectors(&mut crs, &params)?;
 
     // The list envelope MUST carry the typed list kind + the CRD's
     // group/version (e.g. CertificateList / cert-manager.io/v1), not the
@@ -547,7 +552,7 @@ pub async fn watch_custom_resources(
 
     match namespace {
         Some(ns) => {
-            crate::handlers::watch::watch_namespaced_converted::<CustomResource>(
+            crate::handlers::watch::watch_namespaced_custom::<CustomResource>(
                 state,
                 auth_ctx,
                 ns,
@@ -560,7 +565,7 @@ pub async fn watch_custom_resources(
             .await
         }
         None => {
-            crate::handlers::watch::watch_cluster_scoped_converted::<CustomResource>(
+            crate::handlers::watch::watch_cluster_scoped_custom::<CustomResource>(
                 state,
                 auth_ctx,
                 &resource_type,
@@ -572,51 +577,6 @@ pub async fn watch_custom_resources(
             .await
         }
     }
-}
-
-/// Reject `fieldSelector=<path>=<val>` when `<path>` is neither
-/// `metadata.name` / `metadata.namespace` nor declared in the CRD version's
-/// `x-kubernetes-selectable-fields`. Mirrors the upstream apiextensions
-/// validator that gates which CR paths the apiserver indexes.
-pub fn validate_field_selector_paths(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    field_selector: &str,
-) -> Result<()> {
-    // Built-in fields always selectable on any resource.
-    const BUILTIN: &[&str] = &["metadata.name", "metadata.namespace"];
-
-    // Selectable JSONPaths declared by this CRD version. Strip the leading
-    // `.` so `.spec.color` lines up with the dot-notation the FieldSelector
-    // parser uses internally.
-    let selectable: Vec<&str> = crd
-        .spec
-        .versions
-        .iter()
-        .find(|v| v.name == version)
-        .and_then(|v| v.selectable_fields.as_ref())
-        .map(|sf| {
-            sf.iter()
-                .map(|f| f.json_path.trim_start_matches('.'))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let parsed = kubernetes_rs_common::field_selector::FieldSelector::parse(field_selector)
-        .map_err(|e| {
-            kubernetes_rs_common::Error::InvalidResource(format!("Invalid field selector: {e}"))
-        })?;
-
-    for requirement in parsed.requirements() {
-        let path = requirement.field();
-        if BUILTIN.contains(&path) || selectable.contains(&path) {
-            continue;
-        }
-        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "field label not supported: {path}"
-        )));
-    }
-    Ok(())
 }
 
 /// Update a custom resource instance
@@ -768,424 +728,6 @@ async fn get_crd_for_resource(
 ) -> Result<CustomResourceDefinition> {
     let key = build_key("customresourcedefinitions", None, crd_name);
     state.storage.get(&key).await
-}
-
-/// `structuralSchemas[v.Name]` (customresource_handler.go:665-681): the
-/// version's structural schema with its defaults pruned against the schema
-/// (`structuraldefaulting.PruneDefaults`), the latter skipped when the CRD has
-/// `preserveUnknownFields`. `None` when the version has no schema or it is not
-/// structural.
-pub fn serving_structural_schema(
-    crd: &CustomResourceDefinition,
-    version: &str,
-) -> Option<kubernetes_rs_common::validation::structural::Structural> {
-    let schema = crd
-        .spec
-        .versions
-        .iter()
-        .find(|v| v.name == version)?
-        .schema
-        .as_ref()?
-        .open_apiv3_schema
-        .as_ref()?;
-    let mut structural =
-        kubernetes_rs_common::validation::structural::new_structural(schema).ok()?;
-    if crd.spec.preserve_unknown_fields != Some(true) {
-        // "This should never happen" upstream: validation has rejected a CRD
-        // whose defaults cannot be pruned.
-        kubernetes_rs_common::validation::structural::defaulting::prune_defaults(&mut structural)
-            .ok()?;
-    }
-    Some(structural)
-}
-
-/// `unstructuredDefaulter.Default` (customresource_handler.go:1240-1249):
-/// `structuraldefaulting.Default(u.UnstructuredContent(),
-/// structuralSchemas[version])` over the whole object.
-pub fn apply_schema_defaults(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &mut CustomResource,
-) {
-    let Some(structural) = serving_structural_schema(crd, version) else {
-        return;
-    };
-    let Ok(mut value) = serde_json::to_value(&*cr) else {
-        return;
-    };
-    kubernetes_rs_common::validation::structural::defaulting::default(
-        &mut value,
-        Some(&structural),
-    );
-    if let Ok(defaulted) = serde_json::from_value(value) {
-        *cr = defaulted;
-    }
-}
-
-/// Validate a custom resource against its CRD schema.
-///
-/// On UPDATE/PATCH callers should use [`validate_custom_resource_with_old`]
-/// so transition rules (`oldSelf`) are evaluated against the prior version.
-pub fn validate_custom_resource(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &CustomResource,
-) -> Result<()> {
-    validate_custom_resource_with_old(crd, version, cr, None)
-}
-
-/// Like [`validate_custom_resource`] but also evaluates `x-kubernetes-validations`
-/// transition rules using `old_cr` as the prior version for `oldSelf` bindings.
-///
-/// When `old_cr` is `Some` (UPDATE/PATCH), validation runs in *ratcheting*
-/// mode (KEP-4008): schema and non-transition CEL rule failures whose path
-/// resolves to a sub-tree that is unchanged from the prior object — and
-/// every parent of which correlates between old and new — are dropped.
-/// Transition rules (those that reference `oldSelf`) are never ratcheted.
-///
-/// Upstream: `apiextensions-apiserver/pkg/apiserver/validation/ratcheting.go`.
-pub fn validate_custom_resource_with_old(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &CustomResource,
-    old_cr: Option<&CustomResource>,
-) -> Result<()> {
-    validate_custom_resource_phase(crd, version, cr, old_cr, CrPhase::Schema)?;
-    validate_custom_resource_phase(crd, version, cr, old_cr, CrPhase::Cel)
-}
-
-/// Which half of custom resource validation to run. Upstream's strategies run
-/// the OpenAPI validator first and the CEL validator last, only when
-/// `hasBlockingErr` finds no blocking error among everything before it
-/// (`registry/customresource/strategy.go:216-224`), so the two halves must be
-/// callable apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CrPhase {
-    /// The OpenAPI v3 schema checks (`validator.Validate`).
-    Schema,
-    /// The `x-kubernetes-validations` rules (`celValidator.Validate`).
-    Cel,
-}
-
-/// [`validate_custom_resource_with_old`] restricted to one [`CrPhase`].
-pub fn validate_custom_resource_phase(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &CustomResource,
-    old_cr: Option<&CustomResource>,
-    phase: CrPhase,
-) -> Result<()> {
-    match old_cr {
-        None => match phase {
-            CrPhase::Schema => validate_custom_resource_schema(crd, version, cr),
-            CrPhase::Cel => {
-                crate::handlers::cel_validation::validate_cr_against_crd(crd, version, cr, None)
-            }
-        },
-        Some(old) => validate_custom_resource_with_ratcheting(crd, version, cr, old, phase),
-    }
-}
-
-/// Whether the version's schema carries any `x-kubernetes-validations` rule,
-/// i.e. upstream's `celValidator != nil` (`cel.NewValidator` returns nil when
-/// the schema has no rules).
-pub fn has_cel_rules(crd: &CustomResourceDefinition, version: &str) -> bool {
-    crd.spec
-        .versions
-        .iter()
-        .find(|v| v.name == version)
-        .and_then(|v| v.schema.as_ref())
-        .and_then(|s| s.open_apiv3_schema.as_ref())
-        .is_some_and(crate::handlers::cel_validation::schema_has_rules)
-}
-
-/// Ratcheting-aware validation used on UPDATE/PATCH. Walks each top-level
-/// property schema (spec/status/extra) twice:
-///
-///   1. Schema-issue pass — collects every JSONSchema failure with its
-///      structural path, then drops issues whose old/new sub-tree
-///      correlates AND is equal.
-///   2. CEL-rule pass — evaluates every `x-kubernetes-validations` rule at
-///      every reachable schema/data instance, ratcheting the non-transition
-///      failures with the same predicate.
-///
-/// If any unratcheted issue remains, returns the first one as an error so
-/// the response carries the offending path & message.
-fn validate_custom_resource_with_ratcheting(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &CustomResource,
-    old_cr: &CustomResource,
-    phase: CrPhase,
-) -> Result<()> {
-    use crate::handlers::cel_validation::evaluate_cr_rules_with_paths;
-    use crate::handlers::ratcheting::is_ratcheted;
-    use kubernetes_rs_common::schema_validation::ValidationIssue;
-
-    let Some(crd_version) = crd.spec.versions.iter().find(|v| v.name == version) else {
-        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "Version {} not found in CRD",
-            version
-        )));
-    };
-    if !crd_version.served {
-        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "Version {} is not served",
-            version
-        )));
-    }
-    let Some(root_schema) = crd_version
-        .schema
-        .as_ref()
-        .and_then(|s| s.open_apiv3_schema.as_ref())
-    else {
-        return Ok(());
-    };
-    let crd_preserves = crd.spec.preserve_unknown_fields == Some(true);
-    let schema_preserves = root_schema.x_kubernetes_preserve_unknown_fields == Some(true);
-    if crd_preserves || schema_preserves {
-        // K8s skips structural validation when preserve-unknown-fields is set.
-        return Ok(());
-    }
-
-    let Some(ref properties) = root_schema.properties else {
-        return Ok(());
-    };
-
-    // For each top-level property, collect schema + CEL failures, ratchet
-    // those that resolve to an unchanged correlatable sub-tree.
-    let new_extra_specs: HashMap<&str, &serde_json::Value> =
-        cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    let old_extra_specs: HashMap<&str, &serde_json::Value> =
-        old_cr.extra.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    // One `celconfig.RuntimeCELCostBudget` for the whole custom resource
-    // (strategy.go:309), spent across every top-level property below.
-    let mut remaining_budget = kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
-
-    let mut unratcheted_cel: Vec<String> = Vec::new();
-    for (key, prop_schema) in properties {
-        let (new_val, old_val) = match key.as_str() {
-            "spec" => (cr.spec.as_ref(), old_cr.spec.as_ref()),
-            "status" => (cr.status.as_ref(), old_cr.status.as_ref()),
-            "metadata" | "apiVersion" | "kind" => continue,
-            k => (
-                new_extra_specs.get(k).copied(),
-                old_extra_specs.get(k).copied(),
-            ),
-        };
-        let Some(new_val) = new_val else { continue };
-        let old_val = old_val.cloned();
-        let old_val_ref = old_val.as_ref();
-
-        // 1) Schema issues.
-        let issues: Vec<ValidationIssue> = if phase == CrPhase::Schema {
-            SchemaValidator::collect_issues(prop_schema, new_val)
-        } else {
-            Vec::new()
-        };
-        for issue in issues {
-            let ratcheted = match old_val_ref {
-                Some(old) => is_ratcheted(prop_schema, old, new_val, &issue.path),
-                None => false,
-            };
-            if !ratcheted {
-                return Err(kubernetes_rs_common::Error::InvalidResource(
-                    render_issue_message(&issue.path, &issue.message),
-                ));
-            }
-        }
-
-        // 2) CEL rule failures.
-        if phase != CrPhase::Cel {
-            continue;
-        }
-        let failures =
-            evaluate_cr_rules_with_paths(prop_schema, new_val, old_val_ref, &mut remaining_budget)?;
-        for f in failures {
-            let ratcheted = if f.is_transition {
-                false
-            } else if let Some(old) = old_val_ref {
-                is_ratcheted(prop_schema, old, new_val, &f.path)
-            } else {
-                false
-            };
-            if !ratcheted {
-                let path_str = render_path_with_map_keys(&f.path, &f.map_key_positions);
-                let msg = if path_str.is_empty() {
-                    f.message.clone()
-                } else {
-                    format!("{}: {}", path_str, f.message)
-                };
-                unratcheted_cel.push(msg);
-            }
-        }
-    }
-
-    // Upstream's validator accumulates every rule error into one aggregate
-    // (field.ErrorList), so a request that fails several rules reports all of
-    // them, e.g. the six paths asserted by
-    // test/e2e/apimachinery/crd_validation_ratcheting.go:807-816.
-    match unratcheted_cel.len() {
-        0 => Ok(()),
-        1 => Err(kubernetes_rs_common::Error::InvalidResource(
-            unratcheted_cel.remove(0),
-        )),
-        _ => Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "[{}]",
-            unratcheted_cel.join(", ")
-        ))),
-    }
-}
-
-/// Render the K8s-style path for a sub-tree issue. Object segments under a
-/// `additionalProperties` parent would appear as `[key]` in upstream's
-/// messages; we render every key with dot notation since paths are
-/// structural and the K8s test only matches substrings (`field`,
-/// `list[0].field`, etc.).
-fn render_full_path(path: &[kubernetes_rs_common::schema_validation::PathSeg]) -> String {
-    let mut out = String::new();
-    for seg in path {
-        match seg {
-            kubernetes_rs_common::schema_validation::PathSeg::Key(k) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(k);
-            }
-            kubernetes_rs_common::schema_validation::PathSeg::Index(i) => {
-                out.push_str(&format!("[{}]", i));
-            }
-        }
-    }
-    out
-}
-
-/// Like [`render_full_path`] but renders `additionalProperties` keys as
-/// `map[key]` (k8s.io/apimachinery field.Path.Key), as the ratcheting e2e
-/// asserts `map[foo].field` (crd_validation_ratcheting.go:807-816).
-fn render_path_with_map_keys(
-    path: &[kubernetes_rs_common::schema_validation::PathSeg],
-    map_key_positions: &[usize],
-) -> String {
-    use kubernetes_rs_common::schema_validation::PathSeg;
-    let mut out = String::new();
-    for (i, seg) in path.iter().enumerate() {
-        match seg {
-            PathSeg::Key(k) if map_key_positions.contains(&i) => {
-                out.push_str(&format!("[{}]", k));
-            }
-            PathSeg::Key(k) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                out.push_str(k);
-            }
-            PathSeg::Index(n) => out.push_str(&format!("[{}]", n)),
-        }
-    }
-    out
-}
-
-fn render_issue_message(
-    path: &[kubernetes_rs_common::schema_validation::PathSeg],
-    msg: &str,
-) -> String {
-    let p = render_full_path(path);
-    if p.is_empty() || msg.starts_with(&p) {
-        msg.to_string()
-    } else {
-        format!("{}: {}", p, msg)
-    }
-}
-
-/// Schema-only portion of CR validation, kept as a separate helper so the
-/// CEL pass can run after structural validation is known to succeed.
-fn validate_custom_resource_schema(
-    crd: &CustomResourceDefinition,
-    version: &str,
-    cr: &CustomResource,
-) -> Result<()> {
-    // Find the version in the CRD
-    let crd_version = crd
-        .spec
-        .versions
-        .iter()
-        .find(|v| v.name == version)
-        .ok_or_else(|| {
-            kubernetes_rs_common::Error::InvalidResource(format!(
-                "Version {} not found in CRD",
-                version
-            ))
-        })?;
-
-    // Check if version is served
-    if !crd_version.served {
-        warn!("Version {} is not served", version);
-        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-            "Version {} is not served",
-            version
-        )));
-    }
-
-    // Validate against schema if present.
-    // K8s skips structural pruning/validation when CRD has preserveUnknownFields: true
-    // (line 1432 in customresource_handler.go). Only metadata coercion runs.
-    // Also skip if the schema root has x-kubernetes-preserve-unknown-fields: true.
-    let crd_preserves = crd.spec.preserve_unknown_fields == Some(true);
-    if let Some(root_schema) = crd_version
-        .schema
-        .as_ref()
-        .and_then(|s| s.open_apiv3_schema.as_ref())
-    {
-        let schema_preserves = root_schema.x_kubernetes_preserve_unknown_fields == Some(true);
-
-        if !crd_preserves && !schema_preserves {
-            // Validate ALL top-level properties against the schema, not just spec.
-            // K8s validates the entire CR object. Some CRDs define enum fields
-            // at the top level (e.g., cronies), not under spec.
-            if let Some(ref properties) = root_schema.properties {
-                // Validate spec if present. Root the error path at "spec" so a
-                // missing nested required field reports the upstream-format path
-                // (e.g. `spec.bars[0].name: Required value`).
-                if let Some(ref spec) = cr.spec {
-                    if let Some(spec_schema) = properties.get("spec") {
-                        SchemaValidator::validate_no_unknown_check_with_root(
-                            spec_schema,
-                            spec,
-                            "spec",
-                        )?;
-                    }
-                }
-                // Validate status if present
-                if let Some(ref status) = cr.status {
-                    if let Some(status_schema) = properties.get("status") {
-                        SchemaValidator::validate_no_unknown_check_with_root(
-                            status_schema,
-                            status,
-                            "status",
-                        )?;
-                    }
-                }
-                // Validate extra top-level fields (e.g., cronies, hostPort)
-                for (key, value) in &cr.extra {
-                    if key == "metadata" || key == "apiVersion" || key == "kind" {
-                        continue;
-                    }
-                    if let Some(field_schema) = properties.get(key) {
-                        SchemaValidator::validate_no_unknown_check_with_root(
-                            field_schema,
-                            value,
-                            key,
-                        )?;
-                    }
-                }
-            }
-        }
-        // When preserveUnknownFields is true, skip structural validation.
-        // K8s only runs metadata coercion (CoerceWithOptions) in this case.
-    }
-
-    Ok(())
 }
 
 /// Get the status subresource of a custom resource: `StatusREST.Get` is the

@@ -18,8 +18,11 @@ pub struct ApplyOptions {
     pub dry_run: Option<String>,
     /// Use server-side apply.
     pub server_side: bool,
-    /// Force apply (resolve conflicts).
+    /// `--force`: client-side delete and recreate on failed updates.
     pub force: bool,
+    /// `--force-conflicts`: take ownership of conflicting fields on a
+    /// server-side apply (`PatchOptions.Force`, apply.go:583).
+    pub force_conflicts: bool,
     /// Recurse into directories.
     pub recursive: bool,
     /// Field manager name for server-side apply.
@@ -38,6 +41,7 @@ impl Default for ApplyOptions {
             dry_run: None,
             server_side: false,
             force: false,
+            force_conflicts: false,
             recursive: false,
             field_manager: "kubectl-client-side-apply".to_string(),
             output: None,
@@ -46,8 +50,38 @@ impl Default for ApplyOptions {
     }
 }
 
+/// `cmdutil.GetDryRunStrategy` (helpers.go:712): "client" and any
+/// `strconv.ParseBool` true spelling (deprecated boolean form) mean client.
+fn dry_run_is_client(v: Option<&str>) -> bool {
+    matches!(
+        v,
+        Some("client" | "1" | "t" | "T" | "TRUE" | "true" | "True")
+    )
+}
+
+/// `ApplyOptions.Validate` flag conflicts (apply.go:391-424).
+pub fn validate_options(o: &ApplyOptions) -> Result<(), String> {
+    if o.force_conflicts && !o.server_side {
+        return Err("--force-conflicts only works with --server-side".into());
+    }
+    if o.server_side && dry_run_is_client(o.dry_run.as_deref()) {
+        return Err(
+            "--dry-run=client doesn't work with --server-side (did you mean --dry-run=server instead?)"
+                .into(),
+        );
+    }
+    if o.server_side && o.force {
+        return Err("--force cannot be used with --server-side".into());
+    }
+    if o.dry_run.as_deref() == Some("server") && o.force {
+        return Err("--dry-run=server cannot be used with --force".into());
+    }
+    Ok(())
+}
+
 /// Main entry point that honours all ApplyOptions.
 pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) -> Result<()> {
+    validate_options(options).map_err(anyhow::Error::msg)?;
     // Build the list of file paths to process.
     let file_paths = collect_files(&options.files, options.recursive)?;
 
@@ -153,7 +187,7 @@ pub fn build_query_string(options: &ApplyOptions) -> String {
 
     if options.server_side {
         params.push(format!("fieldManager={}", options.field_manager));
-        if options.force {
+        if options.force_conflicts {
             params.push("force=true".to_string());
         }
     }
@@ -281,6 +315,327 @@ pub fn strip_last_applied(value: &Value) -> Value {
         }
     }
     clean
+}
+
+/// Outcome of `SetLastAppliedOptions.Validate` for one object.
+#[derive(Debug, PartialEq)]
+pub enum SetLastAppliedPlan {
+    NoChange,
+    /// JSON merge patch (`PatchBuffer.Patch`, type `types.MergePatchType`).
+    Patch(Value),
+}
+
+/// `jsonpatch.CreateMergePatch` (RFC 7386 diff), used by `editor.GetApplyPatch`.
+pub fn create_merge_patch(before: &Value, after: &Value) -> Value {
+    match (before, after) {
+        (Value::Object(b), Value::Object(a)) => {
+            let mut patch = serde_json::Map::new();
+            for (k, av) in a {
+                match b.get(k) {
+                    Some(bv) if bv == av => {}
+                    Some(bv) => {
+                        patch.insert(k.clone(), create_merge_patch(bv, av));
+                    }
+                    None => {
+                        patch.insert(k.clone(), av.clone());
+                    }
+                }
+            }
+            for k in b.keys() {
+                if !a.contains_key(k) {
+                    patch.insert(k.clone(), Value::Null);
+                }
+            }
+            Value::Object(patch)
+        }
+        _ => after.clone(),
+    }
+}
+
+/// `editor.GetApplyPatch` (cmd/util/editor/editoptions.go:584-606): returns the
+/// merge patch that sets the last-applied annotation to the JSON of `obj`
+/// exactly as read (no stripping), plus that JSON (`diffBuf`).
+pub fn get_apply_patch(obj: &Value) -> Result<(Value, String)> {
+    let before_json = serde_json::to_string(obj)?;
+    let mut copy = obj.clone();
+    let root = copy
+        .as_object_mut()
+        .context("object is not a JSON object")?;
+    let metadata = root.entry("metadata").or_insert_with(|| json!({}));
+    let annotations = metadata
+        .as_object_mut()
+        .context("metadata is not an object")?
+        .entry("annotations")
+        .or_insert_with(|| json!({}));
+    annotations
+        .as_object_mut()
+        .context("annotations is not an object")?
+        .insert(
+            LAST_APPLIED_ANNOTATION.to_string(),
+            Value::String(before_json.clone()),
+        );
+    Ok((create_merge_patch(obj, &copy), before_json))
+}
+
+/// `cmdutil.StripComments` (cmd/util/helpers.go:849-874): YAML to JSON, falling
+/// back to `ManualStrip` when the text does not parse.
+pub fn strip_comments(file: &str) -> String {
+    match serde_yaml::from_str::<Value>(file) {
+        Ok(v) => serde_json::to_string(&v).unwrap_or_else(|_| manual_strip(file)),
+        Err(_) => manual_strip(file),
+    }
+}
+
+/// `cmdutil.ManualStrip` (cmd/util/helpers.go:858-874).
+fn manual_strip(file: &str) -> String {
+    let lines: Vec<&str> = file.split('\n').collect();
+    let mut stripped = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with('#') && !t.starts_with("#!") {
+            continue;
+        }
+        stripped.push_str(line);
+        if i < lines.len() - 1 {
+            stripped.push('\n');
+        }
+    }
+    stripped
+}
+
+/// Per-object body of `SetLastAppliedOptions.Validate`
+/// (apply_set_last_applied.go:148-188) after the live object was fetched:
+/// no annotation on the live object needs `--create-annotation`; otherwise the
+/// patch is only planned when `StripComments(original) != StripComments(diffBuf)`.
+pub fn plan_set_last_applied(
+    live: &Value,
+    file_obj: &Value,
+    create_annotation: bool,
+    name: &str,
+) -> Result<SetLastAppliedPlan> {
+    let (patch, diff_buf) = get_apply_patch(file_obj)?;
+    // util.GetOriginalConfiguration (pkg/util/apply.go:29-44).
+    let original = live
+        .pointer("/metadata/annotations")
+        .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
+        .and_then(|v| v.as_str());
+    if original.is_none() && !create_annotation {
+        anyhow::bail!(
+            "no last-applied-configuration annotation found on resource: {name}, to create the annotation, run the command with --create-annotation"
+        );
+    }
+    if strip_comments(original.unwrap_or("")) == strip_comments(&diff_buf) {
+        return Ok(SetLastAppliedPlan::NoChange);
+    }
+    Ok(SetLastAppliedPlan::Patch(patch))
+}
+
+/// `resource.RequireNamespace` / `SetNamespace` helpers chained by the builder
+/// for `NamespaceParam(ns).DefaultNamespace().FilenameParam(enforce, ..)`
+/// (cli-runtime resource/builder.go:1184-1188, visitor.go:640-680): an empty
+/// namespace is defaulted (and written back into the object); with
+/// `enforce`, a different one is rejected. Returns the effective namespace.
+pub fn default_and_require_namespace(
+    obj: &mut Value,
+    namespaced: bool,
+    namespace: &str,
+    enforce: bool,
+) -> Result<Option<String>> {
+    if !namespaced {
+        return Ok(None);
+    }
+    let current = obj
+        .pointer("/metadata/namespace")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if current.is_empty() {
+        let root = obj.as_object_mut().context("object is not a JSON object")?;
+        let meta = root.entry("metadata").or_insert_with(|| json!({}));
+        if let Some(m) = meta.as_object_mut() {
+            m.insert("namespace".into(), Value::String(namespace.to_string()));
+        }
+        return Ok(Some(namespace.to_string()));
+    }
+    if enforce && current != namespace {
+        anyhow::bail!(
+            "the namespace from the provided object {current:?} does not match the namespace {namespace:?}. You must pass '--namespace={current}' to perform this operation."
+        );
+    }
+    Ok(Some(current))
+}
+
+/// `Flatten()` (FlattenListVisitor): expand `*List` objects into their items.
+pub fn flatten_lists(docs: Vec<Value>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for d in docs {
+        let is_list = d
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.ends_with("List"));
+        match (is_list, d.get("items").and_then(Value::as_array)) {
+            (true, Some(items)) => out.extend(items.iter().cloned()),
+            _ => out.push(d),
+        }
+    }
+    out
+}
+
+/// `FilenameParam` sources: stdin, http(s) URLs (builder.go:262-284), files
+/// and directories (`-R` recurses). Returns every document, unflattened.
+async fn read_filename_documents(filenames: &[String], recursive: bool) -> Result<Vec<Value>> {
+    let mut docs = Vec::new();
+    for f in filenames {
+        if f.starts_with("http://") || f.starts_with("https://") {
+            let url = reqwest::Url::parse(f).map_err(|e| {
+                anyhow::anyhow!("the URL passed to filename {f:?} is not valid: {e}")
+            })?;
+            let body = reqwest::get(url)
+                .await
+                .and_then(|r| r.error_for_status())
+                .with_context(|| format!("unable to read URL {f:?}"))?
+                .text()
+                .await?;
+            for de in serde_yaml::Deserializer::from_str(&body) {
+                let v = <serde_yaml::Value as serde::Deserialize>::deserialize(de)?;
+                if !v.is_null() {
+                    docs.push(serde_json::to_value(&v)?);
+                }
+            }
+            continue;
+        }
+        for path in collect_files(std::slice::from_ref(f), recursive)? {
+            for v in crate::manifest::read_documents(&path)? {
+                docs.push(serde_json::to_value(&v)?);
+            }
+        }
+    }
+    Ok(docs)
+}
+
+/// An object that passed `Validate` and awaits `RunSetLastApplied`.
+struct PendingSetLastApplied {
+    /// `PatchBuffer.Patch` (merge patch).
+    patch: Value,
+    path: String,
+    /// `info.Object` after `info.Get()`: the live object.
+    live: Value,
+}
+
+/// `SetLastAppliedOptions.Validate` then `RunSetLastApplied`
+/// (apply_set_last_applied.go:130-215). Every document is validated and
+/// planned first; patches are only sent afterwards, so a later bad document
+/// leaves earlier ones untouched.
+#[allow(clippy::too_many_arguments)]
+async fn run_set_last_applied(
+    client: &ApiClient,
+    filenames: &[String],
+    recursive: bool,
+    output: &str,
+    create_annotation: bool,
+    dry_run: &str,
+    namespace: &str,
+    enforce_namespace: bool,
+) -> Result<()> {
+    use crate::commands::create_common::{get_dry_run_strategy, DryRunStrategy};
+    // Complete
+    let dry_run = get_dry_run_strategy(dry_run)?;
+    let operation = match dry_run {
+        DryRunStrategy::Client => "configured (dry run)",
+        DryRunStrategy::Server => "configured (server dry run)",
+        DryRunStrategy::None => "configured",
+    };
+    // Validate
+    let mapper = RestMapper::from_server(client).await?;
+    let docs = flatten_lists(read_filename_documents(filenames, recursive).await?);
+    let mut pending: Vec<PendingSetLastApplied> = Vec::new();
+    for mut file_obj in docs {
+        let kind = file_obj
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .context("Missing 'kind' field")?
+            .to_string();
+        let name = file_obj
+            .pointer("/metadata/name")
+            .and_then(|n| n.as_str())
+            .context("Missing 'metadata.name' field")?
+            .to_string();
+        let api_version = file_obj
+            .get("apiVersion")
+            .and_then(|k| k.as_str())
+            .unwrap_or("")
+            .to_string();
+        // mapper.go:66-73: RESTMapping(gk, version); NoKindMatchError is
+        // wrapped with a CRD hint.
+        let mapping = mapper.resolve_gvk(&api_version, &kind).ok_or_else(|| {
+            anyhow::anyhow!(
+                "resource mapping not found for name: {name:?} namespace: {:?}: no matches for kind {kind:?} in version {api_version:?}\nensure CRDs are installed first",
+                file_obj.pointer("/metadata/namespace").and_then(|n| n.as_str()).unwrap_or("")
+            )
+        })?;
+        let obj_ns = default_and_require_namespace(
+            &mut file_obj,
+            mapping.namespaced,
+            namespace,
+            enforce_namespace,
+        )?;
+        let path = crate::ops::build_path(&mapping, obj_ns.as_deref(), Some(&name));
+        // "Verify the object exists in the cluster before trying to patch it".
+        let mut live: Value = match client.get(&path).await {
+            Ok(v) => v,
+            // errors.IsNotFound is returned as is.
+            Err(e @ kubernetes_rs_client::http::GetError::NotFound(_)) => {
+                return Err(crate::ops::map_get_error(e));
+            }
+            Err(e) => {
+                return Err(crate::ops::map_get_error(e).context(format!(
+                    "retrieving current configuration of {kind}/{name} from server"
+                )));
+            }
+        };
+        match plan_set_last_applied(&live, &file_obj, create_annotation, &name)? {
+            SetLastAppliedPlan::NoChange => {
+                println!("set-last-applied {name}: no changes required.");
+            }
+            SetLastAppliedPlan::Patch(patch) => {
+                if let Some(m) = live.as_object_mut() {
+                    for k in ["apiVersion", "kind"] {
+                        if !m.contains_key(k) {
+                            if let Some(v) = file_obj.get(k) {
+                                m.insert(k.to_string(), v.clone());
+                            }
+                        }
+                    }
+                }
+                pending.push(PendingSetLastApplied { patch, path, live });
+            }
+        }
+    }
+    // RunSetLastApplied
+    for p in pending {
+        let mut final_obj = p.live;
+        if dry_run != DryRunStrategy::Client {
+            let q = if dry_run == DryRunStrategy::Server {
+                "?dryRun=All"
+            } else {
+                ""
+            };
+            final_obj = client
+                .patch::<Value, Value>(
+                    &format!("{}{q}", p.path),
+                    &p.patch,
+                    "application/merge-patch+json",
+                )
+                .await?;
+        }
+        print!(
+            "{}",
+            crate::commands::create_common::print_obj_with_operation(
+                &final_obj, output, operation
+            )?
+        );
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +768,7 @@ pub async fn execute_subcommand(
     client: &ApiClient,
     command: ApplyCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
 ) -> Result<()> {
     match command {
         ApplyCommands::ViewLastApplied {
@@ -465,62 +821,27 @@ pub async fn execute_subcommand(
         }
         ApplyCommands::SetLastApplied {
             filename,
+            recursive,
+            output,
             create_annotation,
+            dry_run,
             namespace,
         } => {
+            // `Complete`: `f.ToRawKubeConfigLoader().Namespace()` yields the
+            // namespace and whether it was set explicitly (enforced).
+            let enforce = enforce_namespace || namespace.is_some();
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-
-            // Read the file
-            let contents = fs::read_to_string(&filename).context("Failed to read file")?;
-
-            // Parse to get kind/name
-            let value: serde_yaml::Value = serde_yaml::from_str(&contents)?;
-            let kind = value
-                .get("kind")
-                .and_then(|k| k.as_str())
-                .context("Missing 'kind' field")?;
-            let name = value
-                .get("metadata")
-                .and_then(|m| m.get("name"))
-                .and_then(|n| n.as_str())
-                .context("Missing 'metadata.name' field")?;
-
-            let resource_type = kind.to_lowercase();
-            let path = resolve_api_path(&resource_type, name, ns)?;
-
-            // Convert the YAML to JSON for the annotation value
-            let json_value: Value = serde_yaml::from_str(&contents)?;
-            let annotation_value = serde_json::to_string(&json_value)?;
-
-            // Check if resource exists
-            let exists: Result<Value, _> = client.get(&path).await;
-            match exists {
-                Ok(_) => {
-                    // Patch the annotation
-                    let patch = json!({
-                        "metadata": {
-                            "annotations": {
-                                LAST_APPLIED_ANNOTATION: annotation_value,
-                            }
-                        }
-                    });
-                    let _: Value = client
-                        .patch(&path, &patch, "application/strategic-merge-patch+json")
-                        .await
-                        .context("Failed to set last-applied-configuration")?;
-                    println!("{}/{} last-applied-configuration set", resource_type, name);
-                }
-                Err(_) if create_annotation => {
-                    anyhow::bail!(
-                        "resource {}/{} not found; --create-annotation requires the resource to exist",
-                        resource_type,
-                        name
-                    );
-                }
-                Err(e) => {
-                    return Err(anyhow::anyhow!("{}", e)).context("Failed to get resource");
-                }
-            }
+            run_set_last_applied(
+                client,
+                &filename,
+                recursive,
+                output.as_deref().unwrap_or(""),
+                create_annotation,
+                dry_run.as_deref().unwrap_or("none"),
+                ns,
+                enforce,
+            )
+            .await?;
         }
         ApplyCommands::EditLastApplied {
             resource_type,

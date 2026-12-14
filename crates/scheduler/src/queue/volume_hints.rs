@@ -49,7 +49,7 @@ pub mod volume_restrictions {
     use serde_json::Value;
 
     /// `needsRestrictionsCheck` (`volume_restrictions.go:169-171`).
-    fn needs_restrictions_check(v: &Volume) -> bool {
+    pub(crate) fn needs_restrictions_check(v: &Volume) -> bool {
         v.legacy_sources.gce_persistent_disk.is_some()
             || v.legacy_sources.aws_elastic_block_store.is_some()
             || v.legacy_sources.rbd.is_some()
@@ -81,7 +81,7 @@ pub mod volume_restrictions {
     }
 
     /// `isVolumeConflict` (`volume_restrictions.go:111-151`).
-    fn is_volume_conflict(volume: &Volume, pod: &Pod) -> bool {
+    pub(crate) fn is_volume_conflict(volume: &Volume, pod: &Pod) -> bool {
         for existing in pod_volumes(pod) {
             // Same GCE disk mounted by multiple pods conflicts unless all pods mount it read-only.
             if let (Some(disk), Some(edisk)) = (

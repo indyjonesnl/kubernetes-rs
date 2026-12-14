@@ -975,4 +975,26 @@ mod tests {
         let result = format_value(&val).unwrap();
         assert_eq!(result, "1 2 3");
     }
+
+    // customcolumn_flags.go: `-o custom-columns[-file]` is a real output format.
+    #[test]
+    fn output_format_accepts_custom_columns() {
+        match OutputFormat::from_str("custom-columns=NAME:.metadata.name,UID:.metadata.uid")
+            .unwrap()
+        {
+            OutputFormat::CustomColumns(spec) => {
+                assert_eq!(spec, "NAME:.metadata.name,UID:.metadata.uid")
+            }
+            o => panic!("{o:?}"),
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("cols.txt");
+        std::fs::write(&f, "NAME UID\n.metadata.name .metadata.uid\n").unwrap();
+        match OutputFormat::from_str(&format!("custom-columns-file={}", f.display())).unwrap() {
+            OutputFormat::CustomColumnsFile(t) => assert!(t.starts_with("NAME UID")),
+            o => panic!("{o:?}"),
+        }
+        assert!(OutputFormat::from_str("custom-columns-file=/nonexistent/x").is_err());
+        assert!(OutputFormat::from_str("bogus").is_err());
+    }
 }

@@ -15,7 +15,13 @@
 //! from storage here therefore returns the same picture `sync_pod` is
 //! about to act on.
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use axum::{
+    extract::{Request, State},
+    http::{header, Method, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::{List, Phase};
 use kubernetes_rs_common::Result;
@@ -110,11 +116,272 @@ pub fn healthz_router(kubelet: Option<Arc<Kubelet>>) -> Router {
     )
 }
 
-/// Minimal cAdvisor-shape JSON for `GET /stats/summary`. Upstream
-/// `[NodeConformance]` specs assert shape (`node.nodeName`, `pods[]`),
-/// not values, so we emit zero CPU/memory counters until the eviction
-/// manager's per-pod stats integration lands.
-async fn handle_stats_summary(State(state): State<ServerState>) -> impl IntoResponse {
+/// `url.ParseQuery` (`net/url/url.go:970`) as `Request.ParseForm` uses it:
+/// `&`-separated pairs, a `;` in a pair is an error, `+` and `%XX` are decoded
+/// and a malformed escape is an error. Returns the first error with the pairs
+/// that did parse, like Go's `Values`/`err` pair.
+fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
+    fn unescape(s: &str) -> std::result::Result<String, String> {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'%' => {
+                    let hex = s
+                        .get(i + 1..i + 3)
+                        .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+                    match hex {
+                        Some(h) => out.push(u8::from_str_radix(h, 16).expect("validated hex")),
+                        None => {
+                            let end = (i + 3).min(s.len());
+                            return Err(format!(
+                                "invalid URL escape \"{}\"",
+                                s.get(i..end).unwrap_or("%")
+                            ));
+                        }
+                    }
+                    i += 3;
+                }
+                b'+' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    let mut values = Vec::new();
+    let mut err = None;
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if pair.contains(';') {
+            err.get_or_insert_with(|| "invalid semicolon separator in query".to_string());
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match (unescape(k), unescape(v)) {
+            (Ok(k), Ok(v)) => values.push((k, v)),
+            (Err(e), _) | (_, Err(e)) => {
+                err.get_or_insert(e);
+            }
+        }
+    }
+    (values, err)
+}
+
+/// `mime.ParseMediaType` (`mime/mediatype.go`) as `parsePostForm`
+/// (`net/http/request.go:1263-1297`) uses it: returns the lower-cased,
+/// trimmed media type and the first error. Go's error paths are kept (an
+/// invalid media type, an invalid or duplicate parameter, all of which make
+/// `ParseForm` fail); the RFC 2231 value stitching is not needed because only
+/// the media type is consumed. Works on raw header bytes, as Go does, so
+/// parameter values are compared byte for byte.
+fn parse_media_type(v: &[u8]) -> (String, Option<String>) {
+    fn is_tspecial(c: u8) -> bool {
+        b"()<>@,;:\\\"/[]?=".contains(&c)
+    }
+    fn is_token_char(c: u8) -> bool {
+        c > b' ' && c < 0x7f && !is_tspecial(c)
+    }
+    fn consume_token(v: &[u8]) -> (&[u8], &[u8]) {
+        let end = v.iter().position(|&c| !is_token_char(c)).unwrap_or(v.len());
+        v.split_at(end)
+    }
+    // `unicode.IsSpace` over the UTF-8 rune at the start of `v`: byte length of
+    // the leading space rune, 0 if none (an invalid byte is RuneError, not space).
+    fn space_len(v: &[u8]) -> usize {
+        let head = &v[..v.len().min(4)];
+        let valid = match std::str::from_utf8(head) {
+            Ok(s) => s,
+            Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        };
+        match valid.chars().next() {
+            Some(c) if c.is_whitespace() => c.len_utf8(),
+            _ => 0,
+        }
+    }
+    fn ltrim(mut v: &[u8]) -> &[u8] {
+        loop {
+            let n = space_len(v);
+            if n == 0 {
+                return v;
+            }
+            v = &v[n..];
+        }
+    }
+    // `strings.TrimSpace(rest) == ";"`: only equality with ";" matters, so a lossy
+    // decode is exact (an invalid byte is never space nor equal to ";").
+    fn is_lone_semicolon(v: &[u8]) -> bool {
+        String::from_utf8_lossy(v).trim() == ";"
+    }
+    // `consumeValue`: a token or a quoted-string.
+    fn consume_value(v: &[u8]) -> (Vec<u8>, &[u8]) {
+        if v.is_empty() {
+            return (Vec::new(), v);
+        }
+        if v[0] != b'"' {
+            let (t, r) = consume_token(v);
+            return (t.to_vec(), r);
+        }
+        let mut out = Vec::new();
+        let mut i = 1;
+        while i < v.len() {
+            let r = v[i];
+            if r == b'"' {
+                return (out, &v[i + 1..]);
+            }
+            if r == b'\\' && i + 1 < v.len() && is_tspecial(v[i + 1]) {
+                out.push(v[i + 1]);
+                i += 2;
+                continue;
+            }
+            if r == b'\r' || r == b'\n' {
+                return (Vec::new(), v);
+            }
+            out.push(r);
+            i += 1;
+        }
+        (Vec::new(), v)
+    }
+    // `consumeMediaParam`.
+    fn consume_param(v: &[u8]) -> (Vec<u8>, Vec<u8>, &[u8]) {
+        let none = (Vec::new(), Vec::new(), v);
+        let Some(rest) = ltrim(v).strip_prefix(b";") else {
+            return none;
+        };
+        let (param, rest) = consume_token(ltrim(rest));
+        if param.is_empty() {
+            return none;
+        }
+        let Some(rest) = ltrim(rest).strip_prefix(b"=") else {
+            return none;
+        };
+        let rest = ltrim(rest);
+        let (value, rest2) = consume_value(rest);
+        if value.is_empty() && rest2 == rest {
+            return none;
+        }
+        (param.to_ascii_lowercase(), value, rest2)
+    }
+
+    let cut = v.iter().position(|&c| c == b';').unwrap_or(v.len());
+    let base = &v[..cut];
+    let media_type = String::from_utf8_lossy(base)
+        .to_lowercase()
+        .trim()
+        .to_string();
+
+    // `checkMediaTypeDisposition`.
+    let (typ, rest) = consume_token(media_type.as_bytes());
+    let check = if typ.is_empty() {
+        Some("mime: no media type")
+    } else if rest.is_empty() {
+        None
+    } else if rest[0] != b'/' {
+        Some("mime: expected slash after first token")
+    } else {
+        let (sub, rest) = consume_token(&rest[1..]);
+        if sub.is_empty() {
+            Some("mime: expected token after slash")
+        } else if !rest.is_empty() {
+            Some("mime: unexpected content after media subtype")
+        } else {
+            None
+        }
+    };
+    if let Some(e) = check {
+        return (String::new(), Some(e.to_string()));
+    }
+
+    let mut params: std::collections::HashMap<Vec<u8>, Vec<u8>> = Default::default();
+    let mut v = &v[cut..];
+    while !v.is_empty() {
+        v = ltrim(v);
+        if v.is_empty() {
+            break;
+        }
+        let (key, value, rest) = consume_param(v);
+        if key.is_empty() {
+            if is_lone_semicolon(rest) {
+                break;
+            }
+            return (media_type, Some("mime: invalid media parameter".into()));
+        }
+        // Parameters with a '*' live in a per-base map upstream; the key
+        // already identifies that map, so one map has the same duplicate check.
+        if params.get(&key).is_some_and(|old| *old != value) {
+            return (String::new(), Some("mime: duplicate parameter name".into()));
+        }
+        params.insert(key, value);
+        v = rest;
+    }
+    (media_type, None)
+}
+
+/// The `only_cpu_and_memory` check of `(*handler).handleSummary`
+/// (`pkg/kubelet/server/stats/handler.go:148-151`): true only when the form
+/// carries the key exactly once and its value is `true`.
+pub fn only_cpu_and_memory(form: &[(String, String)]) -> bool {
+    let mut it = form.iter().filter(|(k, _)| k == "only_cpu_and_memory");
+    matches!((it.next(), it.next()), (Some((_, v)), None) if v == "true")
+}
+
+/// `GET|POST /stats/summary` (`(*handler).handleSummary`,
+/// `handler.go:140-166`; the `/summary` route is registered for both methods,
+/// `handler.go:123-130`). `Request.ParseForm` reads the body of a POST with
+/// `application/x-www-form-urlencoded` before the URL query, and a parse
+/// failure answers 500 `Internal Error: parse form failed: ...` (`handleError`,
+/// `handler.go:176-185`).
+///
+/// With `only_cpu_and_memory=true` upstream calls
+/// `GetCPUAndMemoryStats` (CPU and memory only: no volume stats,
+/// `summary.go:129-159`), otherwise `Get`.
+async fn handle_stats_summary(State(state): State<ServerState>, req: Request) -> impl IntoResponse {
+    let is_post = req.method() == Method::POST;
+    // `parsePostForm`: an empty Content-Type is `application/octet-stream`;
+    // a `mime.ParseMediaType` error is kept as the ParseForm error.
+    let ct = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.as_bytes())
+        .unwrap_or_default();
+    let (media_type, media_err) = parse_media_type(if ct.is_empty() {
+        b"application/octet-stream"
+    } else {
+        ct
+    });
+    let is_form_body = media_type == "application/x-www-form-urlencoded";
+    let query = req.uri().query().unwrap_or("").to_string();
+    let mut form = Vec::new();
+    let mut parse_err = if is_post { media_err } else { None };
+    if is_post && is_form_body {
+        match axum::body::to_bytes(req.into_body(), 10 << 20).await {
+            Ok(b) => {
+                let (v, e) = parse_form_values(&String::from_utf8_lossy(&b));
+                form = v;
+                parse_err = parse_err.or(e);
+            }
+            Err(e) => parse_err = parse_err.or(Some(e.to_string())),
+        }
+    }
+    let (qv, qe) = parse_form_values(&query);
+    form.extend(qv);
+    parse_err = parse_err.or(qe);
+    if let Some(e) = parse_err {
+        tracing::error!(error = %e, "HTTP InternalServerError serving /stats/summary");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Internal Error: parse form failed: {e}"),
+        )
+            .into_response();
+    }
+    let only_cpu_and_memory = only_cpu_and_memory(&form);
+
     let pods = match pods_for_node(&state.storage, &state.node_name).await {
         Ok(list) => list.items,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -126,12 +393,16 @@ async fn handle_stats_summary(State(state): State<ServerState>) -> impl IntoResp
             // `makePodStorageStats` (`pkg/kubelet/stats/helper.go:494-499`):
             // `VolumeStats = append(ephemeral, persistent...)` when the
             // resource analyzer has stats for the pod.
-            let volume = state
-                .kubelet
-                .as_ref()
-                .and_then(|k| k.resource_analyzer.get())
-                .and_then(|a| a.get_pod_volume_stats(&p.metadata.uid))
-                .map(|v| v.all());
+            let volume = if only_cpu_and_memory {
+                None
+            } else {
+                state
+                    .kubelet
+                    .as_ref()
+                    .and_then(|k| k.resource_analyzer.get())
+                    .and_then(|a| a.get_pod_volume_stats(&p.metadata.uid))
+                    .map(|v| v.all())
+            };
             let mut summary = json!({
                 "podRef": {
                     "name": p.metadata.name,
@@ -178,7 +449,10 @@ pub fn read_only_router(state: ServerState) -> Router {
 pub fn auth_not_required_router(state: ServerState) -> Router {
     Router::new()
         .route("/pods", get(handle_list_pods))
-        .route("/stats/summary", get(handle_stats_summary))
+        .route(
+            "/stats/summary",
+            get(handle_stats_summary).post(handle_stats_summary),
+        )
         .with_state(state.clone())
         .merge(healthz_router(state.kubelet.clone()))
 }
@@ -886,4 +1160,43 @@ pub fn build_server_router(
         flagz_installed(),
     );
     install_statusz(app, registered)
+}
+
+#[cfg(test)]
+mod media_type_tests {
+    use super::parse_media_type;
+
+    #[test]
+    fn matches_go_parse_media_type() {
+        let ok = |v: &str| parse_media_type(v.as_bytes());
+        assert_eq!(
+            ok("Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
+            ("application/x-www-form-urlencoded".into(), None)
+        );
+        assert_eq!(ok("text/plain; a=b;").1, None); // trailing semicolon
+        assert_eq!(ok("text/plain; a=\"b c\"").1, None);
+        assert!(ok("application/x-www-form-urlencoded; charset").1.is_some());
+        assert!(ok("text/plain; a=b; a=c").1.is_some());
+        assert!(ok("text/plain; a=b; a=b").1.is_none());
+        assert!(ok("text").1.is_none());
+        assert!(ok("text/").1.is_some());
+        assert!(ok("/x").1.is_some());
+        // Distinct invalid bytes stay distinct (Go compares raw bytes).
+        assert!(parse_media_type(b"text/plain; x=\"\x80\"; x=\"\x81\"")
+            .1
+            .is_some());
+        assert!(parse_media_type(b"text/plain; x=\"\x80\"; x=\"\x80\"")
+            .1
+            .is_none());
+        // Invalid byte 0x80 vs the valid UTF-8 encoding of U+F780 (EF 9E 80).
+        assert!(
+            parse_media_type(b"text/plain; x=\"\x80\"; x=\"\xEF\x9E\x80\"")
+                .1
+                .is_some()
+        );
+        assert_ne!(
+            ok("application/x-www-form-urlencoded-evil").0,
+            "application/x-www-form-urlencoded"
+        );
+    }
 }

@@ -9,7 +9,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::validation::go_regexp::*;
 
-    /// `regexp.Compile(pattern)` outcomes recorded under Go 1.25.9
+    /// `regexp.Compile(pattern)` outcomes recorded under Go 1.25.9 (parse.go and unicode tables identical in go1.26.8, the 1.35 toolchain)
     /// (`None` = accepted, else `err.Error()`).
     const GO_OUTCOMES: &[(&str, Option<&str>)] = &[
         (
@@ -396,7 +396,7 @@ mod tests {
         }
     }
 
-    /// `checkSize`/`checkHeight` (parse.go) outcomes recorded under Go 1.25.9.
+    /// `checkSize`/`checkHeight` (parse.go) outcomes recorded under Go 1.25.9 (parse.go and unicode tables identical in go1.26.8, the 1.35 toolchain).
     #[test]
     fn size_and_height_limits_match_go() {
         let nest = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));

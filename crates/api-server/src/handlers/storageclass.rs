@@ -188,7 +188,15 @@ pub async fn list_storageclasses(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut scs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut scs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "storage.k8s.io",
+            "v1",
+            "StorageClass",
+        ),
+    )?;
 
     let mut list = List::new("StorageClassList", "storage.k8s.io/v1", scs);
     list.metadata.resource_version = Some(

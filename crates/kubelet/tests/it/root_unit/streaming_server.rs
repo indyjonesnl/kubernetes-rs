@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn exec_params_parse_command_and_tty() {
-        let q = "command=ls&command=-la&tty=true&stdin=false&stdout=true&stderr=true";
+        let q = "command=ls&command=-la&tty=1&stdin=0&stdout=1&stderr=1";
         let p = ExecParams::from_query(q);
         assert_eq!(p.command, vec!["ls", "-la"]);
         assert!(p.tty);
@@ -265,7 +265,7 @@ mod tests {
     fn exec_params_tty_suppresses_stderr() {
         // When tty=true, the caller sets stdin+stdout; stderr is irrelevant
         // (CRI forbids tty && stderr) but we parse what we get.
-        let p = ExecParams::from_query("command=bash&tty=true&stdin=true&stdout=true&stderr=false");
+        let p = ExecParams::from_query("command=bash&tty=1&stdin=1&stdout=1&stderr=0");
         assert!(p.tty);
         assert!(p.stdin);
         assert!(p.stdout);

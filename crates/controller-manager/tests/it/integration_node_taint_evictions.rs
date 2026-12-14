@@ -58,6 +58,7 @@ fn make_ready_node(name: &str) -> Node {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: Some(NodeStatus {
             conditions: Some(vec![NodeCondition {
@@ -80,6 +81,7 @@ fn make_ready_node(name: &str) -> Node {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     }
 }
@@ -245,6 +247,7 @@ async fn test_eviction_for_no_execute_taint_added_by_user() {
         provider_id: None,
         unschedulable: None,
         taints: None,
+        ..Default::default()
     });
     spec.taints = Some(vec![Taint {
         key: "CustomTaintByUser".to_string(),

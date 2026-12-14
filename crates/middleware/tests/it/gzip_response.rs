@@ -204,6 +204,41 @@ mod layer {
         assert_eq!(out, body);
     }
 
+    /// A large, high-entropy body (base64 of random bytes, like a Secret or a
+    /// helm release record) must round-trip byte for byte. `GzEncoder::write`
+    /// may consume only part of the buffer; the writer has to loop
+    /// (`write_all`), as Go's `gzip.Writer.Write` does. Before the fix a ~1.3 MB
+    /// response came back as exactly 61,440 inflated bytes, with a valid gzip
+    /// trailer, so Go clients (kubectl, helm) failed with
+    /// `unexpected end of JSON input`.
+    #[tokio::test]
+    async fn gzip_response_large_high_entropy_body_round_trips() {
+        // xorshift keeps the test deterministic and dependency-free.
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut raw = Vec::with_capacity(1_000_000);
+        while raw.len() < 1_000_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            raw.extend_from_slice(&x.to_le_bytes());
+        }
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut body = br#"{"data":{"x":""#.to_vec();
+        body.extend(raw.iter().map(|b| ALPHABET[(*b & 63) as usize]));
+        body.extend_from_slice(br#""}}"#);
+
+        let resp = call(app(body.clone(), "application/json"), Some("gzip")).await;
+        assert_eq!(resp.headers()[header::CONTENT_ENCODING], "gzip");
+        let gz = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        GzDecoder::new(&gz[..]).read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), body.len(), "inflated body is truncated");
+        assert!(out == body, "inflated body differs from the original");
+    }
+
     #[tokio::test]
     async fn gzip_response_small_body_is_not_compressed() {
         let body = json_body(1000);

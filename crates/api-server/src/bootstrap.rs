@@ -1145,11 +1145,8 @@ fn spawn_apiservice_availability_loop(storage: Arc<StorageBackend>) -> tokio::ta
             Arc::new(move |apiservice| {
                 let storage = probe_storage.clone();
                 Box::pin(async move {
-                    crate::handlers::aggregator::availability_discovery_attempt(
-                        storage.as_ref(),
-                        &apiservice,
-                    )
-                    .await
+                    crate::aggregator::availability_discovery_attempt(storage.as_ref(), &apiservice)
+                        .await
                 })
             });
         let controller = Arc::new(APIServiceAvailabilityController::with_discovery_probe(
@@ -1557,7 +1554,7 @@ pub async fn repair_service_cluster_ips_once(
 fn ip_address_loopback(
     state: &Arc<crate::state::ApiServerState>,
 ) -> Arc<dyn crate::registry::core::service::ipallocator::IpAddressClient> {
-    Arc::new(crate::registry::networking::ipaddress::Loopback::new(state))
+    Arc::new(crate::endpoints::ipaddress_loopback::Loopback::new(state))
 }
 
 /// Run `pass` now and every `REPAIR_INTERVAL` after, signalling the first
@@ -2062,10 +2059,9 @@ pub const APISERVICE_REMOTE_AVAILABLE_HOOK: &str = "apiservice-status-remote-ava
 pub const CLUSTER_AUTHENTICATION_INFO_HOOK: &str = "start-cluster-authentication-info-controller";
 /// `pkg/registry/rbac/rest/storage_rbac.go:59` (`PostStartHookName`).
 pub const RBAC_BOOTSTRAP_ROLES_HOOK: &str = "rbac/bootstrap-roles";
-/// `apiextensions-apiserver/pkg/apiserver/apiserver.go:228`.
-pub const APIEXTENSIONS_CONTROLLERS_HOOK: &str = "start-apiextensions-controllers";
-/// `apiextensions-apiserver/pkg/apiserver/apiserver.go:263`.
-pub const CRD_INFORMER_SYNCED_HOOK: &str = "crd-informer-synced";
+pub use crate::registry::post_start_hooks::{
+    APIEXTENSIONS_CONTROLLERS_HOOK, CRD_INFORMER_SYNCED_HOOK,
+};
 
 /// `PostStartHookName` (storage_scheduling.go:41).
 pub const SYSTEM_PRIORITY_CLASSES_HOOK: &str = "scheduling/bootstrap-system-priority-classes";

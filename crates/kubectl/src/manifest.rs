@@ -36,3 +36,56 @@ pub fn read_documents(source: &str) -> Result<Vec<serde_yaml::Value>> {
     }
     Ok(docs)
 }
+
+/// Parse manifest text into its objects, `resource.Builder.Flatten()` applied:
+/// every `List`-kind object (`kind: List`, `kind: PodList`, ... with an
+/// `items` array) is replaced by its items (staging/src/k8s.io/cli-runtime/pkg/
+/// resource/visitor.go `FlattenListVisitor`). Items without their own
+/// `kind`/`apiVersion` inherit them from a typed list (`PodList` -> `Pod`),
+/// as the unstructured list decoder does.
+pub fn parse_objects(contents: &str) -> Result<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    for de in serde_yaml::Deserializer::from_str(contents) {
+        let value = serde_yaml::Value::deserialize(de)?;
+        if value.is_null() {
+            continue;
+        }
+        flatten_into(serde_json::to_value(&value)?, &mut out);
+    }
+    Ok(out)
+}
+
+fn flatten_into(obj: serde_json::Value, out: &mut Vec<serde_json::Value>) {
+    let kind = obj
+        .get("kind")
+        .and_then(|k| k.as_str())
+        .unwrap_or("")
+        .to_string();
+    if kind.ends_with("List") && obj.get("items").is_some_and(|i| i.is_array()) {
+        let item_kind = kind.strip_suffix("List").filter(|k| !k.is_empty());
+        let api_version = obj.get("apiVersion").cloned();
+        let items = match obj {
+            serde_json::Value::Object(mut m) => m.remove("items"),
+            _ => None,
+        };
+        for mut item in items
+            .and_then(|i| match i {
+                serde_json::Value::Array(a) => Some(a),
+                _ => None,
+            })
+            .unwrap_or_default()
+        {
+            if let (Some(m), Some(k)) = (item.as_object_mut(), item_kind) {
+                if !m.contains_key("kind") {
+                    m.insert("kind".into(), k.into());
+                    if let Some(av) = &api_version {
+                        m.entry("apiVersion").or_insert(av.clone());
+                    }
+                }
+            }
+            flatten_into(item, out);
+        }
+    } else {
+        out.push(obj);
+    }
+}

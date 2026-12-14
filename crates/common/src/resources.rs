@@ -89,7 +89,7 @@ pub use clustertrustbundle::{ClusterTrustBundle, ClusterTrustBundleSpec};
 pub use componentstatus::{ComponentCondition, ComponentStatus};
 pub use config_and_secret::{ConfigMap, Secret};
 pub use controllerrevision::ControllerRevision;
-pub use coordination::{Lease, LeaseSpec};
+pub use coordination::{Lease, LeaseCandidate, LeaseCandidateSpec, LeaseSpec};
 pub use crd::{
     // Structural-schema pruning helpers (used by admission-webhook and api-server handlers)
     prune_custom_resource,

@@ -6,19 +6,23 @@
 //! - `pkg/serviceaccount/jwt.go` (`keyIDFromPublicKey`, `StaticPublicKeysGetter`,
 //!   `signerFromRSAPrivateKey`, `signerFromECDSAPrivateKey`)
 //!
-//! Supported key types are RSA and ECDSA P-256 / P-384 (ES512 / P-521 is not
-//! supported by the JWT backend and such keys are skipped like any other
-//! unsupported PEM block).
+//! Supported key types are RSA and ECDSA P-256 / P-384 / P-521. The JWT backend
+//! (`jsonwebtoken`) has no ES512, so a P-521 key carries its own
+//! [`p521::ecdsa::VerifyingKey`] (`VerificationKey::es512`) and the token
+//! manager verifies ES512 signatures itself (go-jose `ES512`: ECDSA over the
+//! SHA-512 of the signing input, `r || s` with 66-byte halves).
+//! Signing with a P-521 private key is not supported.
 
 use crate::error::{Error, Result};
 use base64::Engine;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 const OID_RSA: &str = "1.2.840.113549.1.1.1";
 const OID_EC: &str = "1.2.840.10045.2.1";
 const OID_P256: &str = "1.2.840.10045.3.1.7";
 const OID_P384: &str = "1.3.132.0.34";
+const OID_P521: &str = "1.3.132.0.35";
 
 /// One public key a service-account token may be verified with
 /// (`pkg/serviceaccount/jwt.go` `PublicKey`).
@@ -29,6 +33,9 @@ pub struct VerificationKey {
     /// Signature algorithms a token verified with this key may carry.
     pub algorithms: Vec<Algorithm>,
     pub decoding_key: DecodingKey,
+    /// Set for an ECDSA P-521 key (ES512), which `jsonwebtoken` cannot
+    /// verify; `algorithms` is empty for such a key.
+    pub es512: Option<p521::ecdsa::VerifyingKey>,
     /// The public JWK served at `/openid/v1/jwks` (`jwkFromPublicKey`,
     /// `pkg/serviceaccount/openidmetadata.go:291-309`).
     pub jwk: serde_json::Value,
@@ -74,6 +81,7 @@ fn verification_key_from_spki(spki_der: &[u8]) -> Option<VerificationKey> {
     let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
     let key_id = key_id_from_spki_der(spki_der);
     let mut jwk = serde_json::json!({ "use": "sig", "kid": key_id });
+    let mut es512 = None;
     let (algorithms, decoding_key) = match oid.as_str() {
         OID_RSA => {
             use x509_parser::public_key::PublicKey;
@@ -101,8 +109,9 @@ fn verification_key_from_spki(spki_der: &[u8]) -> Option<VerificationKey> {
                 .and_then(|p| p.as_oid().ok())
                 .map(|o| o.to_id_string())?;
             let (alg, alg_name, crv, coord) = match curve.as_str() {
-                OID_P256 => (Algorithm::ES256, "ES256", "P-256", 32),
-                OID_P384 => (Algorithm::ES384, "ES384", "P-384", 48),
+                OID_P256 => (Some(Algorithm::ES256), "ES256", "P-256", 32),
+                OID_P384 => (Some(Algorithm::ES384), "ES384", "P-384", 48),
+                OID_P521 => (None, "ES512", "P-521", 66),
                 _ => return None,
             };
             let point = spki.subject_public_key.data.as_ref();
@@ -114,7 +123,13 @@ fn verification_key_from_spki(spki_der: &[u8]) -> Option<VerificationKey> {
             jwk["crv"] = crv.into();
             jwk["x"] = b64(&point[1..1 + coord]).into();
             jwk["y"] = b64(&point[1 + coord..]).into();
-            (vec![alg], DecodingKey::from_ec_pem(pem.as_bytes()).ok()?)
+            match alg {
+                Some(alg) => (vec![alg], DecodingKey::from_ec_pem(pem.as_bytes()).ok()?),
+                None => {
+                    es512 = Some(p521::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()?);
+                    (Vec::new(), DecodingKey::from_secret(b""))
+                }
+            }
         }
         _ => return None,
     };
@@ -122,6 +137,7 @@ fn verification_key_from_spki(spki_der: &[u8]) -> Option<VerificationKey> {
         key_id,
         algorithms,
         decoding_key,
+        es512,
         jwk,
     })
 }
@@ -252,4 +268,24 @@ pub fn signing_key_from_pem(data: &[u8]) -> Result<SigningKey> {
     Err(Error::InvalidResource(
         "data does not contain a valid RSA or ECDSA private key".to_string(),
     ))
+}
+
+/// go-jose `ES512` verification of a compact JWS: ECDSA P-521 over the SHA-512
+/// of `header.payload`, the signature being `r || s` with 66-byte halves
+/// (`go-jose/v4/asymmetric.go` `ecEncrypterVerifier.verifyPayload`).
+pub fn verify_es512(key: &p521::ecdsa::VerifyingKey, signing_input: &[u8], sig: &[u8]) -> bool {
+    use p521::ecdsa::signature::hazmat::PrehashVerifier;
+    if sig.len() != 132 {
+        return false;
+    }
+    let Ok(sig) = p521::ecdsa::Signature::from_slice(sig) else {
+        return false;
+    };
+    // verify_prehash wants the digest at least half the field size; a SHA-512
+    // digest (64 bytes) is left-padded to the 66-byte field size, the same
+    // integer Go reads (`hashToNat`).
+    let digest = Sha512::digest(signing_input);
+    let mut padded = vec![0u8; 66 - digest.len()];
+    padded.extend_from_slice(&digest);
+    key.verify_prehash(&padded, &sig).is_ok()
 }

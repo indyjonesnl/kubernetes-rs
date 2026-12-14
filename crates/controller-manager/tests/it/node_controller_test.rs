@@ -79,6 +79,7 @@ async fn test_node_ready_with_recent_heartbeat() {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
 
@@ -154,6 +155,7 @@ async fn test_node_not_ready_with_old_heartbeat() {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
 
@@ -226,6 +228,7 @@ async fn test_node_without_ready_condition() {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
 
@@ -297,6 +300,7 @@ fn make_node(name: &str, conditions: Option<Vec<NodeCondition>>) -> Node {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     }
 }
@@ -393,6 +397,7 @@ async fn test_node_shutdown_taint_removed_on_recovery() {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         })
         .taints = Some(vec![kubernetes_rs_common::resources::node::Taint {
         key: "node.kubernetes.io/shutdown".to_string(),
@@ -902,6 +907,7 @@ async fn test_node_spec_taint_round_trip_in_storage() {
             effect: "NoSchedule".to_string(),
             time_added: Some(now),
         }]),
+        ..Default::default()
     });
 
     let key = build_key("nodes", None, "test-node-taint-rt");

@@ -146,8 +146,13 @@ fn scheduler_metrics_names_labels_and_buckets() {
     m.pod_scheduled("p", 0.001);
     m.pending_pods.with_label_values(&["gated"]).inc();
     m.preemption_victims.observe(3.0);
+    m.volume_binder_cache_requests
+        .with_label_values(&["x"])
+        .inc();
     let fams = r.gather();
     let by: HashMap<_, _> = fams.iter().map(|f| (f.name().to_string(), f)).collect();
+    // volumebinding/metrics/metrics.go:30-37 (registered, never incremented upstream).
+    assert!(by.contains_key("scheduler_volume_binder_cache_requests_total"));
 
     let f = by["scheduler_schedule_attempts_total"];
     let labels: Vec<_> = f.get_metric()[0]

@@ -48,7 +48,6 @@ pub fn listed_paths(flagz_installed: bool) -> Vec<String> {
         "/openapi/v3",
         "/openid/v1/jwks",
         "/readyz",
-        "/swagger.json",
         "/version",
     ]
     .iter()

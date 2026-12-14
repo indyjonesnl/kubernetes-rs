@@ -137,3 +137,65 @@ mod tests {
         );
     }
 }
+
+/// `cmdutil.GetDryRunStrategy` values and the `--list` / `--resource-version`
+/// plumbing of `RunLabel` (label.go:262-380).
+mod label_flags {
+    use kubernetes_rs_kubectl::commands::label::{
+        label_func, parse_labels, patch_url, validate_dry_run,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn dry_run_values_are_validated() {
+        // GetDryRunStrategy: strategies, deprecated booleans, bare flag.
+        for (v, want) in [
+            ("none", "none"),
+            ("client", "client"),
+            ("server", "server"),
+            ("true", "client"),
+            ("false", "none"),
+            ("unchanged", "client"),
+        ] {
+            assert_eq!(validate_dry_run(v).unwrap(), want, "{v}");
+        }
+        for bad in ["", "bogus"] {
+            assert_eq!(
+                validate_dry_run(bad).unwrap_err(),
+                format!(
+                    "Invalid dry-run value ({bad}). Must be \"none\", \"server\", or \"client\"."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn resource_version_is_sent_in_the_edited_object() {
+        let mut obj = json!({"metadata": {"name": "p", "resourceVersion": ""}});
+        let (set, remove) = parse_labels(&["a=b".to_string()]).unwrap();
+        label_func(&mut obj, false, "42", &set, &remove).unwrap();
+        assert_eq!(obj["metadata"]["resourceVersion"], "42");
+        assert_eq!(obj["metadata"]["labels"]["a"], "b");
+    }
+
+    #[test]
+    fn field_manager_is_url_encoded() {
+        assert_eq!(
+            patch_url("/api/v1/pods/p", true, "team&owner=platform x"),
+            "/api/v1/pods/p?dryRun=All&fieldManager=team%26owner%3Dplatform+x"
+        );
+        assert_eq!(
+            patch_url("/api/v1/pods/p", false, "kubectl-label"),
+            "/api/v1/pods/p?fieldManager=kubectl-label"
+        );
+    }
+
+    #[test]
+    fn empty_field_manager_omits_parameter() {
+        assert_eq!(patch_url("/api/v1/pods/p", false, ""), "/api/v1/pods/p");
+        assert_eq!(
+            patch_url("/api/v1/pods/p", true, ""),
+            "/api/v1/pods/p?dryRun=All"
+        );
+    }
+}

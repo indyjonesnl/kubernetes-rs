@@ -155,7 +155,7 @@ mod param_kind_authz_ordering_tests {
         };
         let ctx = RequestContext::new(None).with_user(&user);
         let mut plain = policy(false);
-        plain.metadata.finalizers = Some(vec!["a".to_string()]);
+        plain.metadata.finalizers = Some(vec!["example.com/a".to_string()]);
         store
             .create(&ctx, plain, None, &CreateOptions::default())
             .await
@@ -167,7 +167,10 @@ mod param_kind_authz_ordering_tests {
         let stored = storage.update(&key, &stored).await.unwrap();
 
         let mut next = policy(true);
-        next.metadata.finalizers = Some(vec!["a".to_string(), "b".to_string()]);
+        next.metadata.finalizers = Some(vec![
+            "example.com/a".to_string(),
+            "example.com/b".to_string(),
+        ]);
         next.metadata.resource_version = stored.metadata.resource_version.clone();
         let info = DefaultUpdatedObjectInfo::new(Some(next), Vec::new());
         let err = store

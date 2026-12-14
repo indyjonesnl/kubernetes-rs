@@ -166,7 +166,15 @@ pub async fn list_resourceclaims(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut claims, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut claims,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "resource.k8s.io",
+            "v1",
+            "ResourceClaim",
+        ),
+    )?;
 
     let mut list = List::new("ResourceClaimList", "resource.k8s.io/v1", claims);
     list.metadata.resource_version = Some(
@@ -235,7 +243,15 @@ pub async fn list_all_resourceclaims(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut claims, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut claims,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "resource.k8s.io",
+            "v1",
+            "ResourceClaim",
+        ),
+    )?;
 
     let mut list = List::new("ResourceClaimList", "resource.k8s.io/v1", claims);
     list.metadata.resource_version = Some(

@@ -1427,4 +1427,86 @@ mod tests {
         );
         assert_eq!(usage_of(&p)["requests.cpu"].canonical_string(), "100m");
     }
+    fn pod_level_pod(
+        spec_cpu: &str,
+        actuated_cpu: &str,
+        allocated_cpu: &str,
+        infeasible: bool,
+    ) -> Pod {
+        let mut status = serde_json::json!({
+            "resources": {"requests": {"cpu": actuated_cpu}, "limits": {"cpu": actuated_cpu}},
+            "allocatedResources": {"cpu": allocated_cpu},
+        });
+        if infeasible {
+            status["conditions"] = serde_json::json!([{
+                "type": "PodResizePending", "status": "True", "reason": "Infeasible"
+            }]);
+        }
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {
+                "containers": [{"name": "c"}],
+                "resources": {"requests": {"cpu": spec_cpu}, "limits": {"cpu": spec_cpu}}
+            },
+            "status": status
+        }))
+        .unwrap()
+    }
+
+    /// `PodRequests` with `InPlacePodLevelResourcesVerticalScalingEnabled`
+    /// and `UseStatusResources` (`helpers.go:158-176`): the pod-level request
+    /// is `max(spec, actuated, allocated)`.
+    #[test]
+    #[serial_test::serial]
+    fn pod_level_requests_follow_status_when_resizing() {
+        use kubernetes_rs_common::feature_gates::{with_feature, Feature};
+        let _a = with_feature(Feature::PodLevelResources, true);
+        let _b = with_feature(Feature::InPlacePodLevelResourcesVerticalScaling, true);
+        let p = pod_level_pod("1", "2", "3", false);
+        let r = kubernetes_rs_common::quota::pod_requests_opts(&p, None, true);
+        assert_eq!(r["cpu"].canonical_string(), "3");
+        // Without UseStatusResources only the spec counts.
+        let r = kubernetes_rs_common::quota::pod_requests_opts(&p, None, false);
+        assert_eq!(r["cpu"].canonical_string(), "1");
+    }
+
+    /// Infeasible resize: `max(actuated, allocated)`, the spec is ignored.
+    #[test]
+    #[serial_test::serial]
+    fn pod_level_requests_infeasible_resize_ignores_spec() {
+        use kubernetes_rs_common::feature_gates::{with_feature, Feature};
+        let _a = with_feature(Feature::PodLevelResources, true);
+        let _b = with_feature(Feature::InPlacePodLevelResourcesVerticalScaling, true);
+        let p = pod_level_pod("8", "2", "1", true);
+        let r = kubernetes_rs_common::quota::pod_requests_opts(&p, None, true);
+        assert_eq!(r["cpu"].canonical_string(), "2");
+    }
+
+    /// Gate off: the spec request is used even with status resources.
+    #[test]
+    #[serial_test::serial]
+    fn pod_level_requests_ignore_status_when_pod_level_resize_gate_off() {
+        use kubernetes_rs_common::feature_gates::{with_feature, Feature};
+        let _a = with_feature(Feature::PodLevelResources, true);
+        let _b = with_feature(Feature::InPlacePodLevelResourcesVerticalScaling, false);
+        let p = pod_level_pod("1", "2", "3", false);
+        let r = kubernetes_rs_common::quota::pod_requests_opts(&p, None, true);
+        assert_eq!(r["cpu"].canonical_string(), "1");
+    }
+
+    /// `PodLimits` pod-level: `max(spec, actuated)`, actuated alone when infeasible
+    /// (`helpers.go:347-358`, `determineEffectiveLimits`).
+    #[test]
+    #[serial_test::serial]
+    fn pod_level_limits_follow_status_when_resizing() {
+        use kubernetes_rs_common::feature_gates::{with_feature, Feature};
+        let _a = with_feature(Feature::PodLevelResources, true);
+        let _b = with_feature(Feature::InPlacePodLevelResourcesVerticalScaling, true);
+        let p = pod_level_pod("1", "2", "3", false);
+        let l = kubernetes_rs_common::quota::pod_limits_opts(&p, true);
+        assert_eq!(l["cpu"].canonical_string(), "2");
+        let p = pod_level_pod("8", "2", "3", true);
+        let l = kubernetes_rs_common::quota::pod_limits_opts(&p, true);
+        assert_eq!(l["cpu"].canonical_string(), "2");
+    }
 }

@@ -9,6 +9,28 @@ use axum::{
 };
 use std::sync::Arc;
 
+/// `validateHSTSDirectives` (`pkg/server/options/server_run_options.go:260`).
+pub fn validate_hsts_directives(directives: &[String]) -> Result<(), String> {
+    let mut errs: Vec<&str> = Vec::new();
+    for d in directives {
+        if d.trim().is_empty() {
+            errs.push("empty value in strict-transport-security-directives");
+            continue;
+        }
+        if d != "includeSubDomains" && d != "preload" {
+            let parts: Vec<&str> = d.split('=').collect();
+            if parts.len() != 2 || parts[0] != "max-age" {
+                errs.push("--strict-transport-security-directives invalid, allowed values: max-age=expireTime, includeSubDomains, preload. see https://tools.ietf.org/html/rfc6797#section-6.1 for more information");
+            }
+        }
+    }
+    match errs.len() {
+        0 => Ok(()),
+        1 => Err(errs[0].to_string()),
+        _ => Err(format!("[{}]", errs.join(", "))),
+    }
+}
+
 /// hsts.go:27-32: with no directives no HSTS support is installed (`None`);
 /// otherwise the directives are joined with `"; "` (hsts.go:31).
 pub fn hsts_header_value(directives: &[String]) -> Option<HeaderValue> {

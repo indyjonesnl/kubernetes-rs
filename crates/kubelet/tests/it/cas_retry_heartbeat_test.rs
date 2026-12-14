@@ -157,6 +157,7 @@ async fn test_f94882a_heartbeat_cas_retry_persists_heartbeat() {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: Some(NodeStatus {
             conditions: Some(vec![NodeCondition {
@@ -179,6 +180,7 @@ async fn test_f94882a_heartbeat_cas_retry_persists_heartbeat() {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
     let stored_node = inner.create(&key, &node).await.expect("create node");

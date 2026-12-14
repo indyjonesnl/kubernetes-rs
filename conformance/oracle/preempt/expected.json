@@ -1,0 +1,1164 @@
+[
+ {
+  "eligible": true,
+  "id": "fits-no-victims-needed",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "Error",
+     "reasons": [
+      "expected at least one victim pod on node \"n1\""
+     ]
+    }
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "Error",
+     "reasons": [
+      "expected at least one victim pod on node \"n2\""
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "single-victim",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "no-lower-priority",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "equal-priority-not-victim",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "nil-priority-pods",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "preemptor-nil-priority",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "reprieve-keeps-high",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "reprieve-order",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/c",
+     "default/b",
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "all-needed",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/c",
+     "default/b",
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "still-not-fit",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "Insufficient cpu"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "pod-count-limit",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "node-with-no-pods",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "ports-conflict",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "Error",
+     "reasons": [
+      "expected at least one victim pod on node \"n2\""
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "ports-conflict-high-prio",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "pick-fewest-pdb-violations",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 1,
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-lowest-highest-priority",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n3",
+    "victims": [
+     "default/c"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-lowest-highest-priority-two-victims",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a2",
+     "default/a1"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1",
+     "default/b2"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-smallest-sum",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a1",
+     "default/a2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1",
+     "default/b2"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-sum-negative-priorities",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a1",
+     "default/a2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-fewest-victims",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a1",
+     "default/a2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-latest-start-time",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-latest-start-two-victims",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a1",
+     "default/a2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1",
+     "default/b2"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-start-time-only-highest-priority",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a1",
+     "default/a2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1",
+     "default/b2"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pick-three-nodes-mixed",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b1",
+     "default/b2"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n3",
+    "victims": [
+     "default/c"
+    ]
+   }
+  ],
+  "selected": "n3"
+ },
+ {
+  "eligible": true,
+  "id": "pick-pdb-beats-priority",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 1,
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pick-one-candidate",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pick-no-candidates",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "Insufficient cpu"
+     ]
+    }
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "pdb-allowed-1-two-matching",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 1,
+    "victims": [
+     "default/b",
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-allowed-0-reprieve-violating-first",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-other-namespace",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-empty-selector",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-nil-selector",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-disrupted-pod-not-violating",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-match-expressions",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 1,
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-invalid-selector",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-two-pdbs-one-pod",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 1,
+    "victims": [
+     "default/b",
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-both-violating-order",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "numPDBViolations": 2,
+    "victims": [
+     "default/b",
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "pdb-mixed-sorted-after",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "Insufficient cpu"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "pdb-unlabelled-victims",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "importance-by-start-time",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "importance-same-time-keeps-input-order",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/b"
+    ]
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": false,
+  "eligibleReason": "not eligible due to preemptionPolicy=Never.",
+  "id": "elig-never-policy",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-lower-policy-preempt",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-no-terminating",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": false,
+  "eligibleReason": "not eligible due to a terminating pod on the nominated node.",
+  "id": "elig-nominated-terminating-preempted",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-terminating-unresolvable",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-terminating-not-preemption",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-terminating-higher-priority",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-terminating-other-node",
+  "nodes": [
+   {
+    "candidate": false,
+    "name": "n1",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   },
+   {
+    "candidate": true,
+    "name": "n2",
+    "victims": [
+     "default/a"
+    ]
+   }
+  ],
+  "selected": "n2"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-wrong-reason",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-condition-false",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-first-disruption-condition-only",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": true,
+  "id": "elig-nominated-missing-node",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ },
+ {
+  "eligible": false,
+  "eligibleReason": "not eligible due to preemptionPolicy=Never.",
+  "id": "elig-never-and-nominated",
+  "nodes": [
+   {
+    "candidate": true,
+    "name": "n1",
+    "victims": [
+     "default/a"
+    ]
+   },
+   {
+    "candidate": false,
+    "name": "n2",
+    "status": {
+     "code": "UnschedulableAndUnresolvable",
+     "reasons": [
+      "No preemption victims found for incoming pod"
+     ]
+    }
+   }
+  ],
+  "selected": "n1"
+ }
+]

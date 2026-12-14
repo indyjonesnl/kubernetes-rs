@@ -14,9 +14,9 @@ on:
         required: false
         default: ''
       image-tag:
-        description: "GHCR image tag to test, or 'local' to build this ref from source (use 'local' to prove a PR)."
+        description: "GHCR image tag to test (default: the immutable sha-<this commit> tag), or 'local' to build this ref from source (use 'local' to prove a PR)."
         required: false
-        default: main
+        default: ""
 
 # Per-target, per-ref group so a newer run supersedes an older one for THIS
 # target on THIS ref,
@@ -39,4 +39,4 @@ jobs:
       # shell step. Do NOT try to map it here: a `${{ }}` expression cannot
       # produce an empty string via `A && '' || B` -- '' is falsy, so `||`
       # wins and the sentinel leaks through unmapped (#1760).
-      image-tag: ${{ github.event.inputs.image-tag || 'main' }}
+      image-tag: ${{ github.event.inputs.image-tag || format('sha-{0}', github.sha) }}

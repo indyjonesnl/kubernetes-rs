@@ -180,10 +180,46 @@ mod kubelet_bootstrap {
         assert!(e.to_string().contains("expired"), "{e}");
     }
 
+    /// `loadFile` uses tls.X509KeyPair: a key from another pair is rejected.
+    #[test]
+    fn kubelet_bootstrap_file_store_current_key_rejects_mismatched_pair() {
+        let d = tempfile::tempdir().unwrap();
+        let store = FileStore::new(d.path()).unwrap();
+        let (a, b) = (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+        // an existing valid current pair survives a mismatched update
+        store
+            .update(self_signed(3600, &a).as_bytes(), &a.serialize_pem())
+            .unwrap();
+        let before = std::fs::read_link(store.current_path()).unwrap();
+        // file names carry a one-second timestamp; avoid reusing the first file
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(store
+            .update(self_signed(3600, &a).as_bytes(), &b.serialize_pem())
+            .is_err());
+        assert_eq!(std::fs::read_link(store.current_path()).unwrap(), before);
+        assert!(store.current_key_pem().is_some());
+    }
+
+    /// updateSymlink (certificate_store.go:270-277): a regular `updated` file is
+    /// an error and is preserved.
+    #[test]
+    fn kubelet_bootstrap_file_store_update_keeps_regular_updated_file() {
+        let d = tempfile::tempdir().unwrap();
+        let store = FileStore::new(d.path()).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let updated = d.path().join("kubelet-client-updated.pem");
+        std::fs::write(&updated, "keep me").unwrap();
+        // recover() would already refuse this; build the store first.
+        assert!(store
+            .update(self_signed(3600, &key).as_bytes(), &key.serialize_pem())
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&updated).unwrap(), "keep me");
+    }
+
     #[test]
     fn kubelet_bootstrap_file_store_update_and_current_key() {
         let d = tempfile::tempdir().unwrap();
-        let store = FileStore::new(d.path());
+        let store = FileStore::new(d.path()).unwrap();
         assert!(store.current_key_pem().is_none());
         let key = KeyPair::generate().unwrap();
         let path = store
@@ -220,8 +256,7 @@ mod kubelet_bootstrap {
         std::fs::write(&k, key.serialize_pem()).unwrap();
         std::fs::write(&c, self_signed(3600, &key)).unwrap();
         let boot = kubeconfig(d.path(), &c, &k);
-        let bootstrap =
-            kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file(&boot).unwrap();
+        let bootstrap = load_rest_client_config(&boot).unwrap();
         let out = d.path().join("sub/kubelet.conf");
         write_kubeconfig_from_bootstrapping(
             &bootstrap,

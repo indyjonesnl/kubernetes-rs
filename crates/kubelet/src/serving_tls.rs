@@ -55,6 +55,44 @@ pub fn kubelet_serving_tls_with_options(
     client_ca_file: Option<&str>,
     tls_files: Option<(&str, &str)>,
 ) -> Result<axum_server::tls_rustls::RustlsConfig> {
+    kubelet_serving_tls_with_policy(node_name, client_ca_file, tls_files, None)
+}
+
+/// Parse `tlsCipherSuites` / `tlsMinVersion` the way `InitializeTLS` does
+/// (`cmd/kubelet/app/server.go:1134-1159`): `cliflag.TLSCipherSuites` and
+/// `cliflag.TLSVersion` (`component-base/cli/flag/ciphersuites_flag.go`, shared
+/// with the api-server via `kubernetes_rs_middleware`), then the two warnings.
+pub fn tls_policy(
+    cipher_suite_names: &[String],
+    min_version: &str,
+) -> Result<kubernetes_rs_common::tls::TlsPolicy> {
+    use kubernetes_rs_middleware::secure_serving::serve::{tls_cipher_suites, tls_version};
+    let cipher_suites = tls_cipher_suites(cipher_suite_names).map_err(|e| anyhow!(e))?;
+    let tls13_only = matches!(
+        tls_version(min_version).map_err(|e| anyhow!(e))?,
+        kubernetes_rs_middleware::secure_serving::serve::TlsVersion::Tls13
+    );
+    // Go's insecure-cipher warning cannot fire: rustls implements none of
+    // `tls.InsecureCipherSuites()` and the parser rejects them.
+    if tls13_only && !cipher_suites.is_empty() {
+        tracing::warn!(
+            "Warning: TLS 1.3 cipher suites are not configurable, ignoring --tls-cipher-suites"
+        );
+    }
+    Ok(kubernetes_rs_common::tls::TlsPolicy {
+        tls13_only,
+        cipher_suites,
+    })
+}
+
+/// [`kubelet_serving_tls_with_options`] with
+/// `tlsOptions.Config.{MinVersion,CipherSuites}` from [`tls_policy`].
+pub fn kubelet_serving_tls_with_policy(
+    node_name: &str,
+    client_ca_file: Option<&str>,
+    tls_files: Option<(&str, &str)>,
+    policy: Option<&kubernetes_rs_common::tls::TlsPolicy>,
+) -> Result<axum_server::tls_rustls::RustlsConfig> {
     // SANs are cosmetic while the api-server skips kubelet-cert verification,
     // but populate the obvious ones anyway (node name + loopback).
     let sans = vec![
@@ -70,7 +108,7 @@ pub fn kubelet_serving_tls_with_options(
         None => kubernetes_rs_common::tls::TlsConfig::generate_self_signed(node_name, sans)?,
     };
 
-    let builder = rustls::ServerConfig::builder();
+    let builder = kubernetes_rs_common::tls::server_builder(policy)?;
     let builder = match client_ca_file {
         None => builder.with_no_client_auth(),
         Some(ca) => {

@@ -235,8 +235,8 @@ mod selector_transition_tests {
         }
     }
 
-    fn sel(s: &str) -> Option<String> {
-        Some(s.to_string())
+    fn sel(s: &str) -> Option<WatchFieldSelector> {
+        WatchFieldSelector::resolve_for(Some(s), "example.com", "things", true).unwrap()
     }
 
     #[test]

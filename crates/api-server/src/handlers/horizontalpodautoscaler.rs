@@ -413,7 +413,15 @@ pub async fn list(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut hpas, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut hpas,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "autoscaling",
+            "v2",
+            "HorizontalPodAutoscaler",
+        ),
+    )?;
 
     let mut list = List::new("HorizontalPodAutoscalerList", "autoscaling/v2", hpas);
     list.metadata.resource_version = Some(
@@ -472,7 +480,15 @@ pub async fn list_all(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut hpas, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut hpas,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "autoscaling",
+            "v2",
+            "HorizontalPodAutoscaler",
+        ),
+    )?;
 
     let mut list = List::new("HorizontalPodAutoscalerList", "autoscaling/v2", hpas);
     list.metadata.resource_version = Some(

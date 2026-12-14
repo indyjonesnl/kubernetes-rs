@@ -102,8 +102,12 @@ mod tests {
             "fieldSelector".to_string(),
             "involvedObject.name=pod-a".to_string(),
         );
-        kubernetes_rs_api_server::handlers::filtering::apply_selectors(&mut events, &params)
-            .unwrap();
+        kubernetes_rs_api_server::handlers::filtering::apply_selectors(
+            &mut events,
+            &params,
+            kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
+        )
+        .unwrap();
 
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].metadata.name, "event-1");

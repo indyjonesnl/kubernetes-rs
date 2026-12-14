@@ -79,7 +79,10 @@ mod tests {
 
     fn ok_user(name: &'static str) -> Arc<dyn TokenAuthenticator> {
         Arc::new(TokenFn(move |_t: &str| {
-            Ok(Some(Response { user: user(name) }))
+            Ok(Some(Response {
+                audiences: Vec::new(),
+                user: user(name),
+            }))
         }))
     }
 
@@ -89,7 +92,10 @@ mod tests {
     async fn bearer_token_authenticates() {
         let auth = BearerTokenAuthenticator::new(Arc::new(TokenFn(|t: &str| {
             assert_eq!(t, "token");
-            Ok(Some(Response { user: user("user") }))
+            Ok(Some(Response {
+                audiences: Vec::new(),
+                user: user("user"),
+            }))
         })));
         let mut h = headers(&[("authorization", "Bearer token")]);
         let r = run(&auth, &mut h).await.unwrap();
@@ -104,7 +110,10 @@ mod tests {
         for v in ["Bearer token a", "Bearer token a b c", "Bearer token   a"] {
             let auth = BearerTokenAuthenticator::new(Arc::new(TokenFn(|t: &str| {
                 assert_eq!(t, "token");
-                Ok(Some(Response { user: user("user") }))
+                Ok(Some(Response {
+                    audiences: Vec::new(),
+                    user: user("user"),
+                }))
             })));
             let mut h = headers(&[("authorization", v)]);
             assert!(run(&auth, &mut h).await.unwrap().is_some(), "{v}");
@@ -175,7 +184,10 @@ mod tests {
     async fn websocket_token_protocol_authenticates_and_is_removed() {
         let auth = WebsocketProtocolAuthenticator::new(Arc::new(TokenFn(|t: &str| {
             assert_eq!(t, "token");
-            Ok(Some(Response { user: user("user") }))
+            Ok(Some(Response {
+                audiences: Vec::new(),
+                user: user("user"),
+            }))
         })));
         let mut h = ws("base64url.bearer.authorization.k8s.io.dG9rZW4,dummy");
         assert!(run(&auth, &mut h).await.unwrap().is_some());
@@ -275,7 +287,10 @@ mod tests {
         let u = UnionAuthenticator::new(vec![
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| Ok(None))),
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| {
-                Ok(Some(Response { user: user("b") }))
+                Ok(Some(Response {
+                    audiences: Vec::new(),
+                    user: user("b"),
+                }))
             })),
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| panic!("not reached"))),
         ]);
@@ -296,7 +311,10 @@ mod tests {
         let u = UnionAuthenticator::new(vec![
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| Err("e1".to_string()))),
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| {
-                Ok(Some(Response { user: user("b") }))
+                Ok(Some(Response {
+                    audiences: Vec::new(),
+                    user: user("b"),
+                }))
             })),
         ]);
         assert!(run(&*u, &mut HeaderMap::new()).await.unwrap().is_some());
@@ -308,7 +326,10 @@ mod tests {
         let u = UnionAuthenticator::new_fail_on_error(vec![
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| Err("e1".to_string()))),
             Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| {
-                Ok(Some(Response { user: user("b") }))
+                Ok(Some(Response {
+                    audiences: Vec::new(),
+                    user: user("b"),
+                }))
             })),
         ]);
         assert_eq!(run(&*u, &mut HeaderMap::new()).await.unwrap_err(), "e1");
@@ -331,7 +352,12 @@ mod tests {
         let mut u = user("bob");
         u.groups = vec!["g".into()];
         u.uid = "7".into();
-        let inner = ReqFn(move |_r: &mut AuthRequest<'_>| Ok(Some(Response { user: u.clone() })));
+        let inner = ReqFn(move |_r: &mut AuthRequest<'_>| {
+            Ok(Some(Response {
+                audiences: Vec::new(),
+                user: u.clone(),
+            }))
+        });
         let a = AuthenticatedGroupAdder::new(Arc::new(inner));
         let r = run(&a, &mut HeaderMap::new()).await.unwrap().unwrap();
         assert_eq!(
@@ -350,8 +376,12 @@ mod tests {
         ] {
             let mut u = user(name);
             u.groups = groups.clone();
-            let inner =
-                ReqFn(move |_r: &mut AuthRequest<'_>| Ok(Some(Response { user: u.clone() })));
+            let inner = ReqFn(move |_r: &mut AuthRequest<'_>| {
+                Ok(Some(Response {
+                    audiences: Vec::new(),
+                    user: u.clone(),
+                }))
+            });
             let a = AuthenticatedGroupAdder::new(Arc::new(inner));
             let r = run(&a, &mut HeaderMap::new()).await.unwrap().unwrap();
             assert_eq!(r.user.groups, groups, "{name}");
@@ -581,6 +611,7 @@ mod tests {
         let p = pki("ca");
         let inner: Arc<dyn RequestAuthenticator> = Arc::new(ReqFn(|_r: &mut AuthRequest<'_>| {
             Ok(Some(Response {
+                audiences: Vec::new(),
                 user: user("from-header"),
             }))
         }));
@@ -660,6 +691,7 @@ mod tests {
             }
             if *self.ok.lock().unwrap() {
                 Ok(Some(Response {
+                    audiences: Vec::new(),
                     user: user(&token.replace("token", "")),
                 }))
             } else {
@@ -767,6 +799,7 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 Ok(Some(Response {
+                    audiences: Vec::new(),
                     user: user("chewbacca"),
                 }))
             }
@@ -870,6 +903,145 @@ mod tests {
         let reqs = c.requests.lock().unwrap();
         assert_eq!(reqs[0].0, "/apis/authentication.k8s.io/v1/tokenreviews");
         assert_eq!(reqs[0].1["spec"]["token"], "tok");
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn ok_status(auds: Option<&[&str]>) -> Result<serde_json::Value, ReviewError> {
+        let mut st = serde_json::json!({"authenticated": true, "user": {"username":"somebody"}});
+        if let Some(a) = auds {
+            st["audiences"] = serde_json::json!(a);
+        }
+        status(st)
+    }
+
+    // webhook.go:101-193 audience outline; cases of TestV1WebhookTokenAuthenticator.
+    #[tokio::test]
+    async fn webhook_without_audience_limited_context_sends_no_audiences() {
+        let c = FakeReview::new(vec![ok_status(Some(&["other"]))]);
+        let a = WebhookTokenAuthenticator::new(c.clone(), fast_backoff(), Duration::from_secs(10))
+            .with_implicit_audiences(s(&["api"]));
+        let r = a.authenticate_token("tok").await.unwrap().unwrap();
+        assert!(r.audiences.is_empty());
+        assert!(c.requests.lock().unwrap()[0].1["spec"]
+            .get("audiences")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn webhook_sends_ctx_audiences_and_intersects_status_audiences() {
+        let c = FakeReview::new(vec![ok_status(Some(&["b", "x", "a"]))]);
+        let a = WebhookTokenAuthenticator::new(c.clone(), fast_backoff(), Duration::from_secs(10));
+        let r = a
+            .authenticate_token_with_audiences("tok", &s(&["a", "b"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            c.requests.lock().unwrap()[0].1["spec"]["audiences"],
+            serde_json::json!(["a", "b"])
+        );
+        // `wantAuds.Intersect(gotAuds)` keeps the webhook's order.
+        assert_eq!(r.audiences, s(&["b", "a"]));
+        assert_eq!(r.user.username, "somebody");
+    }
+
+    #[tokio::test]
+    async fn webhook_rejects_when_status_audiences_do_not_intersect() {
+        let c = FakeReview::new(vec![ok_status(Some(&["x"]))]);
+        let a = WebhookTokenAuthenticator::new(c, fast_backoff(), Duration::from_secs(10))
+            .with_implicit_audiences(s(&["a"]));
+        // status audiences win over the implicit ones even if those would match.
+        assert!(a
+            .authenticate_token_with_audiences("tok", &s(&["a"]))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn webhook_falls_back_to_implicit_audiences() {
+        let c = FakeReview::new(vec![ok_status(None), ok_status(None)]);
+        let a = WebhookTokenAuthenticator::new(c, fast_backoff(), Duration::from_secs(10))
+            .with_implicit_audiences(s(&["api", "other"]));
+        let r = a
+            .authenticate_token_with_audiences("tok", &s(&["other"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.audiences, s(&["other"]));
+        // No intersection with the implicit audiences: unauthenticated.
+        assert!(a
+            .authenticate_token_with_audiences("tok", &s(&["nope"]))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn webhook_without_implicit_audiences_rejects_audience_limited_context() {
+        let c = FakeReview::new(vec![ok_status(None)]);
+        let a = WebhookTokenAuthenticator::new(c, fast_backoff(), Duration::from_secs(10));
+        assert!(a
+            .authenticate_token_with_audiences("tok", &s(&["a"]))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    // The audience check runs before the authenticated check (webhook.go:154-163).
+    #[tokio::test]
+    async fn webhook_audience_mismatch_hides_status_error() {
+        let c = FakeReview::new(vec![status(
+            serde_json::json!({"authenticated": false, "error": "bad", "audiences": ["x"]}),
+        )]);
+        let a = WebhookTokenAuthenticator::new(c, fast_backoff(), Duration::from_secs(10));
+        assert!(a
+            .authenticate_token_with_audiences("tok", &s(&["a"]))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    // cached_token_authenticator.go keyFunc: audiences are part of the key, so
+    // a token accepted for one audience is not served from the cache for another.
+    #[tokio::test]
+    async fn cached_webhook_does_not_share_results_between_audiences() {
+        let c = FakeReview::new(vec![ok_status(Some(&["a"])), ok_status(Some(&["b"]))]);
+        let inner = Arc::new(WebhookTokenAuthenticator::new(
+            c.clone(),
+            fast_backoff(),
+            Duration::from_secs(10),
+        ));
+        let cached = CachedTokenAuthenticator::new(
+            inner,
+            false,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let r = cached
+            .authenticate_token_with_audiences("tok", &s(&["a"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.audiences, s(&["a"]));
+        // Same token, other audience: a fresh TokenReview, not the cached one.
+        let r = cached
+            .authenticate_token_with_audiences("tok", &s(&["b"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.audiences, s(&["b"]));
+        assert_eq!(c.requests.lock().unwrap().len(), 2);
+        // Same audience again: served from the cache.
+        cached
+            .authenticate_token_with_audiences("tok", &s(&["a"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.requests.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

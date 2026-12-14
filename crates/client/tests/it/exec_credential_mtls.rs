@@ -1,0 +1,208 @@
+//! An exec plugin's client certificate is presented on the TLS connection
+//! (`UpdateTransportConfig` installs `GetCertHolder`, client-go
+//! plugin/pkg/client/auth/exec/exec.go:176-214), and a rotated certificate is
+//! presented on the next request (`connTracker.CloseAll`, :326-331).
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+
+use kubernetes_rs_client::exec_auth::{Authenticator, ExecConfig};
+use kubernetes_rs_client::http::ApiClient;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const V1: &str = "client.authentication.k8s.io/v1";
+
+struct ClientIdentity {
+    der: CertificateDer<'static>,
+    cert_pem: String,
+    key_pem: String,
+}
+
+fn client_identity() -> ClientIdentity {
+    let kp = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["client".into()])
+        .unwrap()
+        .self_signed(&kp)
+        .unwrap();
+    ClientIdentity {
+        der: cert.der().clone(),
+        cert_pem: cert.pem(),
+        key_pem: kp.serialize_pem(),
+    }
+}
+
+/// A TLS api-server that REQUIRES a client certificate chaining to one of
+/// `trusted`, answers `{}` and records the DER of the certificate presented.
+async fn server(trusted: Vec<CertificateDer<'static>>) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let server_cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der());
+    let mut roots = rustls::RootCertStore::empty();
+    for t in trusted {
+        roots.add(t).unwrap();
+    }
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+        .build()
+        .unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(vec![server_cert.cert.der().clone()], key.into())
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let peer = tls
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|c| c.first().map(|c| c.as_ref().to_vec()));
+                let mut buf = [0u8; 4096];
+                let _ = tls.read(&mut buf).await;
+                if let Some(p) = peer {
+                    seen.lock().unwrap().push(p);
+                }
+                let body = "{}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tls.write_all(resp.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// A plugin that prints the certificate named by the first line of `current`.
+fn plugin(dir: &std::path::Path, ids: &[&ClientIdentity]) -> Arc<Authenticator> {
+    for (i, id) in ids.iter().enumerate() {
+        let status = serde_json::json!({
+            "clientCertificateData": id.cert_pem,
+            "clientKeyData": id.key_pem,
+        });
+        let out =
+            format!("{{\"kind\":\"ExecCredential\",\"apiVersion\":\"{V1}\",\"status\":{status}}}");
+        std::fs::write(dir.join(format!("out{i}.json")), out).unwrap();
+    }
+    let p = dir.join("p");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\ncat {}/out$(cat {}/current).json\n",
+            dir.display(),
+            dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("current"), "0").unwrap();
+    let c = ExecConfig {
+        api_version: V1.into(),
+        command: p.to_string_lossy().into_owned(),
+        interactive_mode: "Never".into(),
+        ..Default::default()
+    };
+    Arc::new(Authenticator::with_terminal(&c, None, Box::new(|| false)).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_plugin_client_certificate_is_presented_on_the_connection() {
+    let d = tempfile::tempdir().unwrap();
+    let id = client_identity();
+    let (port, seen) = server(vec![id.der.clone()]).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_exec_authenticator(plugin(d.path(), &[&id]));
+    c.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+}
+
+/// Without the plugin the same server rejects the handshake, so the success
+/// above is the plugin's certificate and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_exec_certificate_the_server_refuses() {
+    let id = client_identity();
+    let (port, seen) = server(vec![id.der.clone()]).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None).unwrap();
+    assert!(c.get::<serde_json::Value>("/api").await.is_err());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// The streaming client presents it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_plugin_client_certificate_is_presented_on_watch_streams() {
+    let d = tempfile::tempdir().unwrap();
+    let id = client_identity();
+    let (port, seen) = server(vec![id.der.clone()]).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_exec_authenticator(plugin(d.path(), &[&id]));
+    let _ = c.get_stream("/api?watch=true").await;
+    assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+}
+
+/// `UpdateTransportConfig` (exec.go:312-321): a static client certificate
+/// takes precedence, the plugin is never run and the static one is presented.
+#[tokio::test(flavor = "multi_thread")]
+async fn static_client_certificate_takes_precedence_over_exec() {
+    let d = tempfile::tempdir().unwrap();
+    let static_id = client_identity();
+    let exec_id = client_identity();
+    let (port, seen) = server(vec![static_id.der.clone(), exec_id.der.clone()]).await;
+    let auth = plugin(d.path(), &[&exec_id]);
+    // The plugin records that it ran.
+    let marker = d.path().join("ran");
+    let script = std::fs::read_to_string(d.path().join("p")).unwrap();
+    std::fs::write(
+        d.path().join("p"),
+        script.replacen("\n", &format!("\ntouch {}\n", marker.display()), 1),
+    )
+    .unwrap();
+    let c = ApiClient::with_tls(
+        &format!("https://127.0.0.1:{port}"),
+        true,
+        None,
+        Some(static_id.cert_pem.clone().into_bytes()),
+        Some(static_id.key_pem.clone().into_bytes()),
+        None,
+    )
+    .unwrap()
+    .with_exec_authenticator(auth);
+    c.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [static_id.der.as_ref().to_vec()]
+    );
+    assert!(!marker.exists(), "the exec plugin must not run");
+}
+
+/// `roundTripper.RoundTrip` only skips the TOKEN for a request that carries
+/// its own `Authorization`; the plugin's certificate is still presented
+/// (`GetCertHolder` is independent, exec.go:312-345).
+#[tokio::test(flavor = "multi_thread")]
+async fn request_authorization_header_does_not_suppress_the_exec_certificate() {
+    let d = tempfile::tempdir().unwrap();
+    let id = client_identity();
+    let (port, seen) = server(vec![id.der.clone()]).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_extra_headers(vec![("Authorization".into(), "Bearer mine".into())])
+        .with_exec_authenticator(plugin(d.path(), &[&id]));
+    c.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+}

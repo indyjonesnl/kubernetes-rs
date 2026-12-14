@@ -284,7 +284,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut secrets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut secrets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Secret"),
+    )?;
 
     let mut list = List::new("SecretList", "v1", secrets);
     list.metadata.resource_version = Some(
@@ -354,7 +358,11 @@ pub async fn list_all_secrets(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut secrets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut secrets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Secret"),
+    )?;
 
     let mut list = List::new("SecretList", "v1", secrets);
     list.metadata.resource_version = Some(

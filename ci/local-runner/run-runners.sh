@@ -12,6 +12,10 @@ N="${1:-3}"
 # and docs/CI.md). Override with RUNNER_LABELS to change this.
 RUNNER_LABELS="${RUNNER_LABELS:-kubernetes-rs,ci-ram-4gb,ci-ram-16gb}"
 REPO="${GITHUB_REPOSITORY:-indyjonesnl/kubernetes-rs}"
+# sccache disk cap for the shared kubernetes-rs-sccache volume. 20G was full
+# (evicting) with about 480 Rust compile requests per CI run, so the default is
+# 40G; override with SCCACHE_CACHE_SIZE (for example 60G).
+SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
 IMAGE=kubernetes-rs-local-runner:latest
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -26,7 +30,7 @@ slot() {
       || { echo "[slot $i] token mint failed; retry in 30s" >&2; sleep 30; continue; }
     docker run --rm --privileged --name "kubernetes-rs-runner-$i" \
       -e GITHUB_REPOSITORY="$REPO" -e RUNNER_TOKEN="$tok" -e RUNNER_LABELS="$RUNNER_LABELS" \
-      -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE=20G \
+      -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE="$SCCACHE_CACHE_SIZE" \
       -v kubernetes-rs-sccache:/cache/sccache \
       -v "kubernetes-rs-runner-$i-docker:/var/lib/docker" \
       --cpus 8 --memory 16g \

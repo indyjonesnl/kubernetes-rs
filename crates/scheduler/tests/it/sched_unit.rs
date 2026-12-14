@@ -1,12 +1,16 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
 mod advanced;
+mod api_dispatcher;
 mod async_preemption;
 mod batch;
 mod bind_plugins;
 mod cache;
+mod call_queue;
 mod data_plane;
+mod debugger;
 mod default_preemption;
+mod device_taint_rules;
 mod diagnosis;
 mod framework_runtime;
 mod fwk;

@@ -9,9 +9,18 @@ use anyhow::Result;
 use axum::{routing::get, Router};
 use clap::Parser;
 use kubernetes_rs_common::observability::MetricsRegistry;
+use kubernetes_rs_middleware::healthz::{
+    install_handler, install_livez_handler, install_readyz_handler,
+};
+use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+use kubernetes_rs_scheduler::healthz::{
+    build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
+};
+use kubernetes_rs_scheduler::informer_startup::{self, Phase};
 use kubernetes_rs_scheduler::scheduler::Scheduler;
 use kubernetes_rs_scheduler::{data_plane, profile, scheduler_config};
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -64,6 +73,12 @@ struct Args {
     /// profile's `VolumeBinding` args (bindTimeoutSeconds, shape).
     #[arg(long)]
     config: Option<String>,
+
+    /// If set, write the defaulted configuration values to this file and exit
+    /// (cmd/kube-scheduler/app/options/options.go:204, configfile.go
+    /// `LogOrWriteConfig`).
+    #[arg(long)]
+    write_config_to: Option<String>,
 
     /// Scheduling interval in seconds
     #[arg(long, default_value = "2")]
@@ -234,9 +249,13 @@ impl Args {
 /// `statusz.Install` behind the `ComponentStatusz` gate
 /// (cmd/kube-scheduler/app/server.go:394-396). Upstream builds the registry from
 /// `compatibility.DefaultBuildEffectiveVersion()` (not the flag-derived
-/// effective version) and `pathRecorderMux.ListedPaths()`; the only path this
-/// server lists is `/metrics`.
-fn install_statusz(app: Router, flags: kubernetes_rs_common::flagz::NamedFlagSetsReader) -> Router {
+/// effective version) and `pathRecorderMux.ListedPaths()`; the listed paths are
+/// the health/metric paths the server serves, plus `/flagz` when its gate is on.
+fn install_statusz(
+    app: Router,
+    flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    listed_paths: Vec<String>,
+) -> Router {
     // `flagz.Install` behind the `ComponentFlagz` gate, before statusz
     // (cmd/kube-scheduler/app/server.go:388-392; reader from
     // cmd/kube-scheduler/app/options/options.go:270-274).
@@ -246,10 +265,16 @@ fn install_statusz(app: Router, flags: kubernetes_rs_common::flagz::NamedFlagSet
         Some(Box::new(flags)),
     );
     kubernetes_rs_common::statusz::install_if_enabled(app, "kube-scheduler", || {
+        let mut paths = listed_paths.clone();
+        if kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+        ) {
+            paths.push("/flagz".to_string());
+        }
         kubernetes_rs_common::statusz::Registry::new(Some(
             kubernetes_rs_common::compatibility::default_build_effective_version(),
         ))
-        .with_listed_paths(vec!["/metrics".to_string()])
+        .with_listed_paths(paths)
     })
 }
 
@@ -277,25 +302,137 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `/metrics`, `/statusz` and `/flagz` over the secure port behind the
-/// authentication and authorization filters, as
+/// The scheduler's `ComponentConfig` (`--config` or the defaults), defaulted:
+/// what `cc.ComponentConfig` holds in `Run`.
+fn load_component_config(
+    args: &Args,
+) -> Result<kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration> {
+    use kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration;
+    let mut cfg = match &args.config {
+        Some(path) => KubeSchedulerConfiguration::from_yaml(
+            &std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+        )
+        .map_err(|e| anyhow::anyhow!("--config: {e}"))?,
+        None => KubeSchedulerConfiguration::default(),
+    };
+    cfg.set_defaults();
+    Ok(cfg)
+}
+
+/// The configuration the scheduler actually runs with: `cc.ComponentConfig` after
+/// the leader-election flags are applied on top of the `--config` file.
+///
+/// Ported from `Options.ApplyLeaderElectionTo`
+/// (`cmd/kube-scheduler/app/options/options.go:162-191`): each flag overrides
+/// the corresponding field only when it was explicitly set
+/// (`leaderelection.Changed(...)`); unset flags leave the file's value alone.
+/// `/configz` (server.go:179-185, `cz.Set(cc.ComponentConfig)`) and the elector
+/// (`makeLeaderElectionConfig`, options.go:347) both consume this one config.
+///
+/// Deviation, pre-existing: without `--config` the native flag defaults apply
+/// (leader election off unless `--enable-leader-election`/`--leader-elect`)
+/// instead of upstream's `LeaderElect=true` default.
+fn effective_component_config(
+    args: &Args,
+    matches: &clap::ArgMatches,
+    le: &LeaderElectionSettings,
+) -> Result<kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration> {
+    use clap::parser::ValueSource;
+    use kubernetes_rs_common::go_duration::format_go_duration;
+    let mut cfg = load_component_config(args)?;
+    let no_file = args.config.is_none();
+    let set = |id: &str| {
+        no_file
+            || matches!(
+                matches.value_source(id),
+                Some(ValueSource::CommandLine | ValueSource::EnvVariable)
+            )
+    };
+    let l = &mut cfg.leader_election;
+    if args.leader_elect.is_some() || set("enable_leader_election") {
+        l.leader_elect = Some(le.enabled);
+    }
+    if args.leader_elect_lease_duration.is_some() || set("leader_election_lease_duration") {
+        l.lease_duration = format_go_duration(le.lease_duration.as_nanos() as i64);
+    }
+    if args.leader_elect_renew_deadline.is_some() || set("leader_election_renew_deadline") {
+        l.renew_deadline = format_go_duration(le.renew_deadline.as_nanos() as i64);
+    }
+    if args.leader_elect_retry_period.is_some() || set("leader_election_retry_period") {
+        l.retry_period = format_go_duration(le.retry_period.as_nanos() as i64);
+    }
+    if set("leader_election_resource_name") {
+        l.resource_name = args.leader_election_resource_name.clone();
+    }
+    if set("leader_election_resource_namespace") {
+        l.resource_namespace = args.leader_election_resource_namespace.clone();
+    }
+    if let Some(lock) = &args.leader_elect_resource_lock {
+        l.resource_lock = lock.clone();
+    }
+    Ok(cfg)
+}
+
+/// The elector's settings, read from the same effective config `/configz`
+/// reports (`makeLeaderElectionConfig`, options.go:347-375).
+fn leader_election_from_config(
+    cfg: &kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration,
+) -> Result<(LeaderElectionSettings, String, String)> {
+    let l = &cfg.leader_election;
+    let dur = |name: &str, s: &str| -> Result<std::time::Duration> {
+        let ns = kubernetes_rs_common::go_duration::parse_go_duration(s)
+            .map_err(|e| anyhow::anyhow!("invalid leaderElection.{name} {s:?}: {e}"))?;
+        Ok(std::time::Duration::from_nanos(ns.max(0) as u64))
+    };
+    Ok((
+        LeaderElectionSettings {
+            enabled: l.leader_elect.unwrap_or(false),
+            lease_duration: dur("leaseDuration", &l.lease_duration)?,
+            renew_deadline: dur("renewDeadline", &l.renew_deadline)?,
+            retry_period: dur("retryPeriod", &l.retry_period)?,
+        },
+        l.resource_namespace.clone(),
+        l.resource_name.clone(),
+    ))
+}
+
+/// Serve `/metrics`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
+/// over the secure port behind the authentication and authorization filters, as
 /// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
-/// do. There is no insecure port upstream, and a failure to set up secure
+/// do. Health handlers are installed before statusz so `/statusz` lists them.
+/// There is no insecure port upstream, and a failure to set up secure
 /// serving is fatal.
 async fn serve_secure(
     args: &Args,
+    component_config: &kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration,
     gather: impl Fn() -> String + Clone + Send + Sync + 'static,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: kubernetes_rs_scheduler::healthz::HealthzMaterial,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
     if !errs.is_empty() {
         anyhow::bail!("{}", aggregate_errors(&errs));
     }
-    let app = install_statusz(
-        Router::new().route("/metrics", get(move || async move { gather() })),
-        flags,
-    );
+    // Configz registration (cmd/kube-scheduler/app/server.go:179-185).
+    let configz = Arc::new(kubernetes_rs_scheduler::configz::ConfigRegistry::default());
+    configz
+        .new_config("componentconfig")
+        .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
+    configz
+        .set("componentconfig", serde_json::to_value(component_config)?)
+        .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
+    let mut listed_paths = vec!["/metrics".to_string()];
+    listed_paths.push(kubernetes_rs_scheduler::configz::DEFAULT_CONFIGZ_PATH.to_string());
+    listed_paths.extend(healthz_paths());
+    // `installMetricHandler` (server.go:356-357): `configz.InstallHandler(mux)`.
+    let app = Router::new()
+        .route("/metrics", get(move || async move { gather() }))
+        .merge(kubernetes_rs_scheduler::configz::install_handler(configz));
+    let app = install_handler(app, healthz.checks);
+    let app = install_livez_handler(app, vec![]);
+    let app = install_readyz_handler(app, healthz.readyz_checks);
+    let app = install_statusz(app, flags, listed_paths);
     component
         .serve(app)
         .await
@@ -332,9 +469,18 @@ async fn main() -> Result<()> {
     if args.profiling == Some(true) || args.contention_profiling == Some(true) {
         warn!("--profiling/--contention-profiling are accepted and ignored: no pprof handlers are served");
     }
-    let le = args
+    let flag_le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;
+
+    let component_config = effective_component_config(&args, &matches, &flag_le)?;
+    let (le, le_namespace, le_name) = leader_election_from_config(&component_config)?;
+    if let Some(out) = args.write_config_to.as_deref() {
+        use kubernetes_rs_scheduler::component_config::write_config;
+        write_config(out, &component_config).map_err(|e| anyhow::anyhow!(e))?;
+        info!(file = out, "Wrote configuration");
+        std::process::exit(0);
+    }
 
     let profiles = match &args.config {
         Some(path) => {
@@ -363,7 +509,7 @@ async fn main() -> Result<()> {
     // the binding subresource + status + events. Resolve the api-server URL and
     // CA from --kubeconfig (preferred) or the explicit flags.
     if args.api_server_url.is_some() || args.kubeconfig.is_some() {
-        return run_api_mode(args, &profiles, flags).await;
+        return run_api_mode(args, &component_config, &profiles, flags).await;
     }
 
     let storage_config = match args.storage_backend.as_str() {
@@ -395,11 +541,43 @@ async fn main() -> Result<()> {
     let _ = kubernetes_rs_scheduler::metrics::metrics();
     let metrics = Arc::new(MetricsRegistry::new().with_scheduler_metrics()?);
     let metrics_clone = metrics.clone();
-    serve_secure(&args, move || metrics_clone.gather(), flags).await?;
-
     // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler (SIGTERM+SIGINT)
-    // cancels the run context.
+    // cancels the run context. Created before secure serving starts so the
+    // shutdown healthz check can fire even if the port never comes up.
     let ctx = kubernetes_rs_common::signal::setup_signal_context();
+
+    // cmd/kube-scheduler/app/server.go:150-158: the signal-cancellation side
+    // effect is surfaced to /readyz via the shutdown check. Mirrors the
+    // goroutine that closes `shutdownInitiated` on ctx cancel.
+    let shutdown_initiated = LifecycleSignal::new("ShutdownInitiated");
+    let shutdown_task_ctx = ctx.clone();
+    let shutdown_task_signal = shutdown_initiated.clone();
+    tokio::spawn(async move {
+        shutdown_task_ctx.cancelled().await;
+        shutdown_task_signal.signal();
+    });
+
+    // cmd/kube-scheduler/app/server.go:183-204 + options.go:373-374: the
+    // `leaderElection` watchdog watches the elector; `handlers_synced` is set by
+    // `Scheduler::start_informers` once `WaitForHandlersSync` returns
+    // (server.go:284-289).
+    let handlers_synced = Arc::new(AtomicBool::new(false));
+    let watchdog = le
+        .enabled
+        .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
+    let healthz = build_healthz(
+        watchdog.clone(),
+        shutdown_initiated,
+        handlers_synced.clone(),
+    );
+    serve_secure(
+        &args,
+        &component_config,
+        move || metrics_clone.gather(),
+        flags,
+        healthz,
+    )
+    .await?;
 
     // Leader election
     if le.enabled {
@@ -420,8 +598,8 @@ async fn main() -> Result<()> {
                 lock: Arc::new(
                     kubernetes_rs_storage::lease_lock::LeaseLock::new(
                         storage.clone(),
-                        args.leader_election_resource_namespace.clone(),
-                        args.leader_election_resource_name.clone(),
+                        le_namespace.clone(),
+                        le_name.clone(),
                         identity.clone(),
                     )
                     // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
@@ -435,7 +613,8 @@ async fn main() -> Result<()> {
                 retry_period: le.retry_period,
                 // ReleaseOnCancel: true (cmd/kube-scheduler/app/options/options.go:375).
                 release_on_cancel: true,
-                name: args.leader_election_resource_name.clone(),
+                // The fixed constant, not the lease name (options.go:374).
+                name: "kube-scheduler".to_string(),
                 callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
                     on_started_leading: Arc::new(|_| {}),
                     on_stopped_leading: Arc::new(move || {
@@ -448,10 +627,16 @@ async fn main() -> Result<()> {
                     }),
                     on_new_leader: None,
                 },
+                watch_dog: None,
             },
         )?);
         // `leaderElector.Run(ctx)`; on cancel it releases the lock before
         // returning, then OnStoppedLeading exits 0.
+        // Wire the watchdog to the elector once it exists (adapted to the
+        // adaptor being created before the elector; healthzadaptor.go:55-59).
+        if let Some(w) = &watchdog {
+            w.set_elector(elector.clone());
+        }
         let election = {
             let (elector, ctx) = (elector.clone(), ctx.clone());
             tokio::spawn(async move { elector.run(ctx).await })
@@ -459,8 +644,16 @@ async fn main() -> Result<()> {
 
         let scheduler = Arc::new(
             Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone()),
+                .with_extenders(extenders.clone())
+                .with_handlers_synced(handlers_synced.clone()),
         );
+        // server.go:292-294: unless `DelayCacheUntilActive`, the informers
+        // start and sync before leader election.
+        let delay = profiles.delay_cache_until_active;
+        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, true).await {
+            let _ = election.await;
+            return Ok(());
+        }
         loop {
             while !elector.is_leader() {
                 tokio::select! {
@@ -473,6 +666,14 @@ async fn main() -> Result<()> {
                 }
             }
             info!("Scheduler starting (leader acquired)");
+            // OnStartedLeading (server.go:303-307): with `DelayCacheUntilActive`
+            // the informers start only now (idempotent across re-acquisition).
+            if !start_informers_or_cancel(&scheduler, &ctx, Phase::OnStartedLeading, delay, true)
+                .await
+            {
+                let _ = election.await;
+                return Ok(());
+            }
             tokio::select! {
                 r = Arc::clone(&scheduler).run() => {
                     if let Err(e) = r {
@@ -501,8 +702,14 @@ async fn main() -> Result<()> {
         warn!("Leader election disabled - running in single-instance mode");
         let scheduler = Arc::new(
             Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone()),
+                .with_extenders(extenders.clone())
+                .with_handlers_synced(handlers_synced.clone()),
         );
+        // No leader election: start immediately (server.go:292-294).
+        let delay = profiles.delay_cache_until_active;
+        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, false).await {
+            return Ok(());
+        }
         tokio::select! {
             r = scheduler.run() => r?,
             _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
@@ -512,12 +719,35 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// `startInformersAndWaitForSync(ctx)` (server.go:271-290): the informer
+/// start + cache sync + handler sync, abandoned when `ctx` is cancelled
+/// (`WaitForCacheSync(ctx.Done())`). `false` means the context ended first.
+async fn start_informers_or_cancel<S>(
+    scheduler: &Arc<Scheduler<S>>,
+    ctx: &kubernetes_rs_common::signal::ShutdownContext,
+    phase: informer_startup::Phase,
+    delay_cache_until_active: bool,
+    leader_election: bool,
+) -> bool
+where
+    S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
+{
+    tokio::select! {
+        _ = informer_startup::start_if_due(scheduler, phase, delay_cache_until_active, leader_election) => true,
+        _ = ctx.cancelled() => {
+            info!("Requested to terminate, exiting");
+            false
+        }
+    }
+}
+
 /// Run the scheduler as an api-server client (in-cluster static pod). Resolves
 /// the api-server URL + CA from `--kubeconfig` (preferred) or the explicit
 /// `--api-server-url` flag, builds the [`ApiBackend`] (client + informers +
 /// event recorder) and runs the single-instance scheduling loop.
 async fn run_api_mode(
     args: Args,
+    component_config: &kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration,
     profiles: &profile::Map,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
 ) -> Result<()> {
@@ -530,7 +760,31 @@ async fn run_api_mode(
     let _ = kubernetes_rs_scheduler::metrics::metrics();
     let metrics = Arc::new(MetricsRegistry::new().with_scheduler_metrics()?);
     let metrics_clone = metrics.clone();
-    serve_secure(&args, move || metrics_clone.gather(), flags).await?;
+
+    // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler cancels the
+    // run context on SIGTERM/SIGINT. Created before secure serving starts.
+    let ctx = kubernetes_rs_common::signal::setup_signal_context();
+
+    // cmd/kube-scheduler/app/server.go:150-158: surface ctx cancellation to
+    // the /readyz shutdown check.
+    let shutdown_initiated = LifecycleSignal::new("ShutdownInitiated");
+    let shutdown_task_ctx = ctx.clone();
+    let shutdown_task_signal = shutdown_initiated.clone();
+    tokio::spawn(async move {
+        shutdown_task_ctx.cancelled().await;
+        shutdown_task_signal.signal();
+    });
+
+    let handlers_synced = Arc::new(AtomicBool::new(false));
+    let healthz = build_healthz(None, shutdown_initiated, handlers_synced.clone());
+    serve_secure(
+        &args,
+        component_config,
+        move || metrics_clone.gather(),
+        flags,
+        healthz,
+    )
+    .await?;
 
     // Resolve connection params. A kubeconfig wins for both server URL and CA;
     // --api-server-url overrides the server URL when provided.
@@ -589,12 +843,22 @@ async fn run_api_mode(
     let backend = data_plane::ApiBackend::new(client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
-            .with_extenders(extenders),
+            .with_extenders(extenders)
+            .with_handlers_synced(handlers_synced.clone()),
     );
     info!("Scheduler starting (API mode, single instance, no leader election)");
-    // cmd/kube-scheduler/app/server.go:150-156: SetupSignalHandler cancels the
-    // run context on SIGTERM/SIGINT.
-    let ctx = kubernetes_rs_common::signal::setup_signal_context();
+    // API mode has no leader election: start immediately (server.go:292-294).
+    if !start_informers_or_cancel(
+        &scheduler,
+        &ctx,
+        Phase::BeforeElection,
+        profiles.delay_cache_until_active,
+        false,
+    )
+    .await
+    {
+        return Ok(());
+    }
     tokio::select! {
         r = scheduler.run() => r?,
         _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
@@ -666,6 +930,86 @@ mod tests {
         assert!(a.leader_election_settings().is_err());
         let a = parse(&["--leader-elect-resource-lock=configmaps"]).unwrap();
         assert!(a.leader_election_settings().is_err());
+    }
+
+    fn parse_with_matches(argv: &[&str]) -> (Args, clap::ArgMatches) {
+        let mut v = vec!["kube-scheduler"];
+        v.extend_from_slice(argv);
+        let m = <Args as clap::CommandFactory>::command().get_matches_from(v);
+        let a = <Args as clap::FromArgMatches>::from_arg_matches(&m).unwrap();
+        (a, m)
+    }
+
+    // server.go:179-185: /configz reports the effective config, i.e. the flag
+    // overrides that the elector actually uses.
+    #[test]
+    fn effective_config_reflects_leader_election_flags() {
+        let (a, m) = parse_with_matches(&[
+            "--leader-elect=false",
+            "--leader-elect-lease-duration=20s",
+            "--leader-elect-renew-deadline=12s",
+            "--leader-elect-retry-period=3s",
+            "--leader-election-resource-name=my-sched",
+            "--leader-election-resource-namespace=my-ns",
+        ]);
+        let le = a.leader_election_settings().unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
+        let l = &cfg.leader_election;
+        assert_eq!(l.leader_elect, Some(false));
+        assert_eq!(l.lease_duration, "20s");
+        assert_eq!(l.renew_deadline, "12s");
+        assert_eq!(l.retry_period, "3s");
+        assert_eq!(l.resource_name, "my-sched");
+        assert_eq!(l.resource_namespace, "my-ns");
+        let (e, ns, name) = leader_election_from_config(&cfg).unwrap();
+        assert!(!e.enabled);
+        assert_eq!(e.lease_duration, Duration::from_secs(20));
+        assert_eq!((ns.as_str(), name.as_str()), ("my-ns", "my-sched"));
+    }
+
+    // options.go ApplyLeaderElectionTo: with --config, only flags that were
+    // explicitly set override the file; the rest of the file stands.
+    #[test]
+    fn config_file_leader_election_values_stand_unless_flag_set() {
+        let dir = std::env::temp_dir().join(format!("sched-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cfg.yaml");
+        std::fs::write(
+            &path,
+            "apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+leaderElection:
+  leaderElect: true
+  leaseDuration: 40s
+  renewDeadline: 30s
+  retryPeriod: 7s
+  resourceName: from-file
+  resourceNamespace: file-ns
+",
+        )
+        .unwrap();
+        let p = path.to_str().unwrap();
+        let cfg_flag = format!("--config={p}");
+        // No leader-election flags: the file stands.
+        let (a, m) = parse_with_matches(&[&cfg_flag]);
+        let le = a.leader_election_settings().unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
+        let (e, ns, name) = leader_election_from_config(&cfg).unwrap();
+        assert!(e.enabled);
+        assert_eq!(e.lease_duration, Duration::from_secs(40));
+        assert_eq!(e.renew_deadline, Duration::from_secs(30));
+        assert_eq!(e.retry_period, Duration::from_secs(7));
+        assert_eq!((ns.as_str(), name.as_str()), ("file-ns", "from-file"));
+        // One explicit flag overrides only its own field.
+        let (a, m) = parse_with_matches(&[&cfg_flag, "--leader-elect-lease-duration=20s"]);
+        let le = a.leader_election_settings().unwrap();
+        let cfg = effective_component_config(&a, &m, &le).unwrap();
+        let l = &cfg.leader_election;
+        assert_eq!(l.lease_duration, "20s");
+        assert_eq!(l.renew_deadline, "30s");
+        assert_eq!(l.resource_name, "from-file");
+        assert_eq!(l.leader_elect, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // cmd/kube-scheduler/app/options: DebuggingOptions flags.

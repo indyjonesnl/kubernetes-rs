@@ -108,7 +108,7 @@ mod finalizer_drain_put_tests {
             "metadata": {
                 "name": "cm-keep", "namespace": "default", "uid": "cm-keep-uid",
                 "deletionTimestamp": "2026-07-25T00:00:00Z",
-                "finalizers": ["a", "b"],
+                "finalizers": ["example.com/a", "example.com/b"],
             },
             "data": {"k": "v"},
         });
@@ -118,7 +118,7 @@ mod finalizer_drain_put_tests {
             "apiVersion": "v1", "kind": "ConfigMap",
             "metadata": {
                 "name": "cm-keep", "namespace": "default", "uid": "cm-keep-uid",
-                "finalizers": ["b"],
+                "finalizers": ["example.com/b"],
             },
             "data": {"k": "v2"},
         }))
@@ -143,7 +143,7 @@ mod finalizer_drain_put_tests {
             .expect("object with a remaining finalizer must survive");
         assert_eq!(
             after.metadata.finalizers.as_deref(),
-            Some(&["b".to_string()][..])
+            Some(&["example.com/b".to_string()][..])
         );
     }
 }

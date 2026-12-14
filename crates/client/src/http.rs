@@ -48,6 +48,11 @@ fn is_connection_error(e: &crate::with_retry::AttemptError) -> bool {
     .any(|m| text.contains(m))
 }
 
+/// Total timeout `with_tls` gives the CRUD client so a hung request cannot
+/// block a component forever (#1165). Not an upstream default (client-go's
+/// `Timeout` defaults to zero); kubectl overrides it via `--request-timeout`.
+const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct ApiClient {
     base_url: String,
     /// Client for normal CRUD requests. Has a total-request timeout so a
@@ -60,6 +65,14 @@ pub struct ApiClient {
     /// connect-timeout + TCP keepalive so a dead connection is detected.
     stream_client: Client,
     token: Option<String>,
+    /// `Config.WarningHandler` (rest/config.go): receives the `Warning` response
+    /// headers; `None` uses the process default (`SetDefaultWarningHandler`).
+    warning_handler: Option<Arc<dyn crate::warnings::WarningHandler>>,
+    /// `Config.BearerTokenFile`: a bound ServiceAccount token re-read from disk
+    /// every minute (`NewCachedFileTokenSource`, transport/token_source.go:69).
+    /// When set, `token` is only the fallback if a re-read fails
+    /// (`bearerAuthRoundTripper.RoundTrip`, round_trippers.go:326-334).
+    token_source: Option<Arc<crate::token_source::CachingTokenSource>>,
     /// Throttles every request EXCEPT watches (client-go `rest/request.go:763-764`).
     /// Unlimited unless the component opts in via [`Self::with_rate_limit`]. A
     /// limiter belongs to ONE client: [`Self::for_controller`] gives a clone its
@@ -85,6 +98,329 @@ pub struct ApiClient {
     /// Exec credential plugin (`exec.roundTripper`, client-go
     /// plugin/pkg/client/auth/exec/exec.go:346).
     exec_auth: Option<Arc<crate::exec_auth::Authenticator>>,
+    /// The TLS trust settings the clients above were built with, so a client
+    /// presenting an exec plugin's certificate trusts the same servers.
+    base_tls: Arc<BaseTls>,
+    /// A static client certificate/key is configured (`HasCertAuth`): it takes
+    /// precedence over the exec plugin (`UpdateTransportConfig`, exec.go:312-321).
+    static_cert_auth: bool,
+    /// The clients built for the exec plugin's current client certificate
+    /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
+    exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
+    /// Total timeout of the CRUD client (`rest.Config.Timeout`, applied as
+    /// `http.Client.Timeout`, rest/transport.go `HTTPClientFor`). `None` is no
+    /// timeout (`Timeout == 0`). `with_tls` keeps the 60s safety default
+    /// (#1165) for components; kubectl sets it from `--request-timeout`.
+    request_timeout: Option<std::time::Duration>,
+    /// Total timeout of the stream (watch) client. `None` unless
+    /// `with_request_timeout` set one: client-go sends watches through the
+    /// same `http.Client`, so `Config.Timeout` bounds them too
+    /// (rest/request.go `Watch`: `client := r.c.Client`, `client.Do(req)`;
+    /// `Client.Timeout` includes reading the body). Components that never set
+    /// `Config.Timeout` keep unbounded watches, as upstream's default zero.
+    stream_timeout: Option<std::time::Duration>,
+}
+
+/// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA),
+/// plus the static client identity the clients were built with.
+struct BaseTls {
+    insecure_skip_tls_verify: bool,
+    ca_pem: Option<Vec<u8>>,
+    identity: Option<ClientIdentity>,
+    /// `tls-server-name` that is an IP literal (see
+    /// [`ApiClient::with_tls_server_name`]): the URL is unchanged and the
+    /// certificate is verified against this address.
+    ip_override: Option<std::net::IpAddr>,
+    /// `tls-server-name` override: the name the URL host was rewritten to and
+    /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
+    pinned: Option<Arc<OriginalHostResolver>>,
+    /// `rest.Config.DisableCompression`: no `Accept-Encoding: gzip`.
+    disable_compression: bool,
+    /// A non-empty `TLSClientConfig.ServerName` was given.
+    server_name_set: bool,
+}
+
+impl BaseTls {
+    /// The inverse of `TLSConfigFor` returning nil
+    /// (client-go transport/transport.go:78: HasCA, HasCertAuth, Insecure or
+    /// ServerName set). Without one, `tlsTransportCache.get` returns the shared
+    /// `http.DefaultTransport` (transport/cache.go:103-105) before
+    /// `DisableCompression` is applied (cache.go:140), so gzip stays on. No
+    /// proxy-url or dialer is wired into this client.
+    ///
+    /// `identity` is the effective client identity of the client being built:
+    /// the static one, or an exec-plugin certificate (`HasCertCallback`).
+    fn has_custom_tls_config(&self, identity: Option<&ClientIdentity>) -> bool {
+        self.insecure_skip_tls_verify
+            || self.ca_pem.is_some()
+            || identity.is_some()
+            || self.server_name_set
+    }
+}
+
+/// A client certificate and key (PEM, certificate chain first) as reqwest's
+/// identity, plus the PEM itself for the rustls config built for an IP-literal
+/// `tls-server-name`, which `use_preconfigured_tls` requires.
+#[derive(Clone)]
+struct ClientIdentity {
+    id: reqwest::Identity,
+    pem: Vec<u8>,
+}
+
+impl ClientIdentity {
+    fn from_pem(pem: &[u8]) -> reqwest::Result<Self> {
+        Ok(Self {
+            id: reqwest::Identity::from_pem(pem)?,
+            pem: pem.to_vec(),
+        })
+    }
+}
+
+/// Verifies the server certificate against a fixed name instead of the one
+/// the connection was made to: `tls.Config.ServerName` when it is an IP
+/// address. Go sends no SNI for an IP, and neither does rustls, so only the
+/// verification name differs (transport.go `TLSConfigFor`).
+#[derive(Debug)]
+struct FixedNameVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+    name: rustls::pki_types::ServerName<'static>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for FixedNameVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, &self.name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// `insecure-skip-tls-verify` with an IP-literal `tls-server-name`: accepts any
+/// certificate (Go's `InsecureSkipVerify`) while the config still sends no SNI.
+#[derive(Debug)]
+struct AcceptAnyVerifier(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The rustls config for an IP-literal `tls-server-name`: the same trust
+/// (webpki roots, or the kubeconfig CA) and client identity as the reqwest
+/// builder would use, with [`FixedNameVerifier`].
+fn ip_override_tls_config(
+    ip: std::net::IpAddr,
+    insecure: bool,
+    ca_pem: Option<&[u8]>,
+    identity: Option<&ClientIdentity>,
+) -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+        // The CA is not even parsed, as in the non-override path.
+        Arc::new(AcceptAnyVerifier(provider.clone()))
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(ca) = ca_pem {
+            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+                roots
+                    .add(cert.context("parsing kubeconfig CA certificate")?)
+                    .context("adding kubeconfig CA certificate")?;
+            }
+        }
+        Arc::new(FixedNameVerifier {
+            inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                provider.clone(),
+            )
+            .build()
+            .context("building the server certificate verifier")?,
+            name: rustls::pki_types::ServerName::IpAddress(ip.into()),
+        })
+    };
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier);
+    let mut cfg = match identity {
+        Some(id) => {
+            let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&id.pem)
+                .collect::<Result<Vec<_>, _>>()
+                .context("parsing client certificate")?;
+            let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&id.pem)
+                .context("parsing client key")?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .context("building client identity")?
+        }
+        None => builder.with_no_client_auth(),
+    };
+    // Go sends no SNI when `ServerName` is an IP; the URL host (possibly a DNS
+    // name) must not leak into the ClientHello.
+    cfg.enable_sni = false;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(cfg)
+}
+
+/// DNS for the `tls-server-name` override name: it resolves the *configured*
+/// server host on every dial, returning all of its addresses, as Go's dialer
+/// does for the unmodified URL host (net/http Transport dial -> net.Dialer
+/// tries each address). Nothing is pinned at construction, so DNS changes are
+/// picked up and a dead first address falls through to the next.
+struct OriginalHostResolver {
+    /// The override name the URL host was rewritten to.
+    name: String,
+    /// The configured server host to actually resolve and dial.
+    host: String,
+    port: u16,
+}
+
+impl reqwest::dns::Resolve for OriginalHostResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let target = if name.as_str() == self.name {
+            self.host.clone()
+        } else {
+            name.as_str().to_string()
+        };
+        let port = self.port;
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((target.as_str(), port))
+                .await?
+                .collect();
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// CRUD and stream clients presenting one exec-provided client certificate.
+/// Replacing them on rotation drops the old connection pools, which is
+/// `connTracker.CloseAll()` on a rotated certificate (exec.go:326-331).
+struct ExecIdentityClients {
+    /// Certificate chain followed by key, PEM: the identity they present.
+    identity_pem: String,
+    /// The `(request, stream)` timeouts the clients below were built with. The
+    /// slot is shared by `for_controller` clones, whose timeouts may differ, so
+    /// it is rebuilt when they do (otherwise the first populator would decide).
+    timeouts: (Option<std::time::Duration>, Option<std::time::Duration>),
+    client: Client,
+    stream_client: Client,
+}
+
+/// A reqwest client: `with_tls`'s connect timeout and keepalive, the trust
+/// settings, an optional client identity and, for CRUD, a total timeout.
+fn build_reqwest_client(
+    tls: &BaseTls,
+    identity: Option<&ClientIdentity>,
+    total_timeout: Option<std::time::Duration>,
+) -> Result<Client> {
+    let mut builder = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(60));
+    if let Some(ip) = tls.ip_override {
+        builder = builder.use_preconfigured_tls(ip_override_tls_config(
+            ip,
+            tls.insecure_skip_tls_verify,
+            tls.ca_pem.as_deref(),
+            identity,
+        )?);
+    } else if tls.insecure_skip_tls_verify {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else if let Some(ref ca) = tls.ca_pem {
+        let cert = reqwest::Certificate::from_pem(ca)
+            .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
+        builder = builder.add_root_certificate(cert);
+    }
+    // The IP-override rustls config above already carries the identity.
+    if let Some(id) = identity.filter(|_| tls.ip_override.is_none()) {
+        builder = builder.identity(id.id.clone());
+    }
+    if let Some(t) = total_timeout {
+        builder = builder.timeout(t);
+    }
+    // Go's http.Transport requests and transparently decodes gzip unless
+    // `DisableCompression` is set (client-go rest/transport.go
+    // `TransportConfig` -> transport/transport.go `New`:
+    // `DisableCompression: config.DisableCompression`). reqwest's `gzip`
+    // feature does the same by default; `no_gzip` is the opt-out. Only a
+    // dedicated (custom-TLS) transport honours it: see `has_custom_tls_config`.
+    if tls.disable_compression && tls.has_custom_tls_config(identity) {
+        builder = builder.no_gzip();
+    }
+    if let Some(resolver) = &tls.pinned {
+        // The URL host is the override name, so HTTP/2's `:authority` (taken
+        // from the URL, not the `Host` header) would be wrong. HTTP/1.1 only:
+        // no ALPN h2, and the `Host` header keeps the original authority.
+        builder = builder.dns_resolver(resolver.clone()).http1_only();
+    }
+    builder.build().context("Failed to build HTTP client")
 }
 
 #[derive(Debug)]
@@ -502,6 +838,15 @@ fn format_status_error(
     })
 }
 
+/// Per-client transport settings of `rest.Config` that `with_tls` does not cover.
+#[derive(Debug, Clone, Default)]
+pub struct TransportOptions {
+    /// `TLSClientConfig.ServerName`.
+    pub tls_server_name: Option<String>,
+    /// `Config.DisableCompression`.
+    pub disable_compression: bool,
+}
+
 impl ApiClient {
     /// Ergonomic constructor without a CA (system trust store / insecure).
     /// Used widely by tests; production wiring uses [`Self::with_tls`].
@@ -517,7 +862,7 @@ impl ApiClient {
     /// (kubeconfig- or in-cluster-sourced), reusing the [`Self::with_tls`]
     /// CA/token path.
     pub fn from_config(config: &crate::config::ClientConfig) -> Result<Self> {
-        Self::with_tls(
+        let client = Self::with_tls(
             &config.base_url,
             config.insecure_skip_tls_verify,
             config.ca_pem.as_ref().map(|pem| pem.as_bytes().to_vec()),
@@ -530,7 +875,11 @@ impl ApiClient {
                 .as_ref()
                 .map(|pem| pem.as_bytes().to_vec()),
             config.token.clone(),
-        )
+        )?;
+        match &config.bearer_token_file {
+            Some(f) => client.with_bearer_token_file(f),
+            None => Ok(client),
+        }
     }
 
     /// Build a client, optionally trusting a kubeconfig-supplied CA certificate
@@ -557,6 +906,103 @@ impl ApiClient {
         client_key_pem: Option<Vec<u8>>,
         token: Option<String>,
     ) -> Result<Self> {
+        Self::with_tls_server_name(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            None,
+        )
+    }
+
+    /// [`Self::with_tls`] with a `tls-server-name` override
+    /// (`rest.TLSClientConfig.ServerName`, client-go rest/config.go; kubeconfig
+    /// `cluster.tls-server-name`; kubectl `--tls-server-name`). client-go sets
+    /// `tls.Config.ServerName` (transport/transport.go `TLSConfigFor`), which is
+    /// both the SNI and the name the server certificate is verified against,
+    /// while the request URL and `Host` stay the configured server's.
+    ///
+    /// reqwest cannot set that name independently of the URL host, so the URL
+    /// host becomes `server_name`, a custom resolver maps that name back to the
+    /// original host and returns all of its addresses on every dial (like Go's
+    /// dialer; no address is pinned at construction) and the original
+    /// authority is sent as the `Host` header. HTTP/2 takes `:authority` from
+    /// the URL, so these clients speak HTTP/1.1 only (see
+    /// `build_reqwest_client`): the one difference from Go, which negotiates h2.
+    /// An empty `server_name` is "unset", as upstream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_tls_server_name(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        tls_server_name: Option<&str>,
+    ) -> Result<Self> {
+        Self::with_transport_options(
+            base_url,
+            insecure_skip_tls_verify,
+            ca_pem,
+            client_cert_pem,
+            client_key_pem,
+            token,
+            &TransportOptions {
+                tls_server_name: tls_server_name.map(str::to_string),
+                disable_compression: false,
+            },
+        )
+    }
+
+    /// [`Self::with_tls_server_name`] plus `rest.Config.DisableCompression`
+    /// (kubeconfig `cluster.disable-compression`; kubectl
+    /// `--disable-compression`). Without it gzip is negotiated, as Go does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_transport_options(
+        base_url: &str,
+        insecure_skip_tls_verify: bool,
+        ca_pem: Option<Vec<u8>>,
+        client_cert_pem: Option<Vec<u8>>,
+        client_key_pem: Option<Vec<u8>>,
+        token: Option<String>,
+        opts: &TransportOptions,
+    ) -> Result<Self> {
+        let tls_server_name = opts.tls_server_name.as_deref();
+        let mut pinned: Option<Arc<OriginalHostResolver>> = None;
+        let mut ip_override: Option<std::net::IpAddr> = None;
+        let mut host_header: Option<String> = None;
+        let mut base_url = base_url.to_string();
+        if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
+            let mut url = reqwest::Url::parse(&base_url)
+                .with_context(|| format!("parsing server URL {base_url:?}"))?;
+            if let Ok(ip) = name.trim_start_matches('[').trim_end_matches(']').parse() {
+                // An IP is verified against the certificate's IP SANs and sent
+                // as no SNI (Go, `tls.Config.ServerName`); the URL stays on the
+                // configured server (see `ip_override_tls_config`).
+                ip_override = Some(ip);
+            } else if url.host_str() != Some(name) {
+                let host = url.host_str().unwrap_or_default();
+                let port = url.port_or_known_default().unwrap_or(443);
+                host_header = Some(match url.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host.to_string(),
+                });
+                let host_for_dial = host.to_string();
+                url.set_host(Some(name))
+                    .with_context(|| format!("invalid tls-server-name {name:?}"))?;
+                pinned = Some(Arc::new(OriginalHostResolver {
+                    // The URL's canonical (lower-cased) form: what reqwest asks
+                    // the resolver for.
+                    name: url.host_str().unwrap_or(name).to_string(),
+                    host: host_for_dial,
+                    port,
+                }));
+                base_url = url.as_str().trim_end_matches('/').to_string();
+            }
+        }
+        let base_url = base_url.as_str();
         // Resolve the optional client identity up front so a cert/key mismatch
         // fails fast (and only once, not per build_client call). A client cert
         // and its key must be supplied together.
@@ -569,7 +1015,7 @@ impl ApiClient {
                     combined.push(b'\n');
                 }
                 combined.extend_from_slice(key);
-                let id = reqwest::Identity::from_pem(&combined)
+                let id = ClientIdentity::from_pem(&combined)
                     .context("building client identity from client cert + key PEM (mTLS)")?;
                 Some(id)
             }
@@ -587,27 +1033,20 @@ impl ApiClient {
         // for long-lived watches. Both get a connect-timeout and TCP keepalive
         // so a dead connection surfaces as an error instead of hanging forever
         // (#1165).
+        let base_tls = Arc::new(BaseTls {
+            insecure_skip_tls_verify,
+            ca_pem,
+            identity,
+            ip_override,
+            pinned,
+            disable_compression: opts.disable_compression,
+            server_name_set: tls_server_name.is_some_and(|n| !n.is_empty()),
+        });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
-            let mut builder = Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .tcp_keepalive(std::time::Duration::from_secs(60));
-            if insecure_skip_tls_verify {
-                builder = builder.danger_accept_invalid_certs(true);
-            } else if let Some(ref ca) = ca_pem {
-                let cert = reqwest::Certificate::from_pem(ca)
-                    .context("parsing kubeconfig CA certificate (certificate-authority-data)")?;
-                builder = builder.add_root_certificate(cert);
-            }
-            if let Some(ref id) = identity {
-                builder = builder.identity(id.clone());
-            }
-            if let Some(t) = total_timeout {
-                builder = builder.timeout(t);
-            }
-            builder.build().context("Failed to build HTTP client")
+            build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
         };
 
-        let client = build_client(Some(std::time::Duration::from_secs(60)))?;
+        let client = build_client(Some(DEFAULT_REQUEST_TIMEOUT))?;
         let stream_client = build_client(None)?;
 
         Ok(Self {
@@ -620,8 +1059,17 @@ impl ApiClient {
             default_user_agent: None,
             user_agent: None,
             basic_auth: None,
-            extra_headers: Vec::new(),
+            extra_headers: host_header
+                .map(|h| vec![("Host".to_string(), h)])
+                .unwrap_or_default(),
             exec_auth: None,
+            warning_handler: None,
+            token_source: None,
+            static_cert_auth: base_tls.identity.is_some(),
+            base_tls,
+            exec_identity: Arc::new(std::sync::Mutex::new(None)),
+            request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
+            stream_timeout: None,
         })
     }
 
@@ -699,6 +1147,13 @@ impl ApiClient {
             basic_auth: self.basic_auth.clone(),
             extra_headers: self.extra_headers.clone(),
             exec_auth: self.exec_auth.clone(),
+            warning_handler: self.warning_handler.clone(),
+            token_source: self.token_source.clone(),
+            base_tls: self.base_tls.clone(),
+            static_cert_auth: self.static_cert_auth,
+            exec_identity: self.exec_identity.clone(),
+            request_timeout: self.request_timeout,
+            stream_timeout: self.stream_timeout,
         }
     }
 
@@ -731,8 +1186,95 @@ impl ApiClient {
     /// (`Impersonate-User`, `Impersonate-Uid`, `Impersonate-Group`,
     /// `Impersonate-Extra-*`). Repeated names are all sent.
     pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
-        self.extra_headers = headers;
+        // Extend: the `tls-server-name` `Host` header must survive.
+        self.extra_headers.extend(headers);
         self
+    }
+
+    /// `rest.Config.Timeout` (`--request-timeout`, rest/config.go `Timeout`,
+    /// set on `http.Client.Timeout` by rest/transport.go `HTTPClientFor`). Zero
+    /// means no timeout: the clients are rebuilt without a total timeout
+    /// (reqwest cannot unset a client-level timeout per request). A non-zero
+    /// timeout also bounds watches, as upstream: `Request.Watch` uses the same
+    /// `http.Client` (rest/request.go `Watch`), so `Client.Timeout` ends a
+    /// watch too.
+    pub fn with_request_timeout(mut self, t: std::time::Duration) -> Result<Self> {
+        let timeout = (!t.is_zero()).then_some(t);
+        self.client =
+            build_reqwest_client(&self.base_tls, self.base_tls.identity.as_ref(), timeout)?;
+        // Exec-certificate clients were built with the old timeout.
+        *self.exec_identity.lock().unwrap() = None;
+        self.stream_client =
+            build_reqwest_client(&self.base_tls, self.base_tls.identity.as_ref(), timeout)?;
+        self.request_timeout = timeout;
+        self.stream_timeout = timeout;
+        Ok(self)
+    }
+
+    /// The CRUD client's total timeout (`Config.Timeout`); `None` is zero,
+    /// no timeout.
+    pub fn request_timeout(&self) -> Option<std::time::Duration> {
+        self.request_timeout
+    }
+
+    /// `Config.WarningHandler`: where `Warning` response headers go. Without
+    /// one the process-wide default applies (`SetDefaultWarningHandler`; the
+    /// logger until set).
+    pub fn with_warning_handler(mut self, h: Arc<dyn crate::warnings::WarningHandler>) -> Self {
+        self.warning_handler = Some(h);
+        self
+    }
+
+    /// `handleWarnings(resp.Header, r.warningHandler)` (rest/request.go:842).
+    fn handle_response_warnings(&self, r: &reqwest::Response) {
+        let headers: Vec<String> = r
+            .headers()
+            .get_all(reqwest::header::WARNING)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(String::from))
+            .collect();
+        if headers.is_empty() {
+            return;
+        }
+        crate::warnings::handle_warnings(&headers, self.warning_handler.as_deref());
+    }
+
+    /// Re-read the bearer token from `path` (`Config.BearerTokenFile`).
+    /// `NewBearerAuthWithRefreshRoundTripper` (round_trippers.go:295): with no
+    /// bearer token yet the file is read immediately and its content becomes
+    /// the initial token (an error here fails client construction).
+    pub fn with_bearer_token_file(mut self, path: impl Into<std::path::PathBuf>) -> Result<Self> {
+        if self.basic_auth.is_some() {
+            anyhow::bail!("username/password or bearer token may be set, but not both");
+        }
+        let source = crate::token_source::CachingTokenSource::new_cached_file(path);
+        if self.token.as_deref().unwrap_or("").is_empty() {
+            let t = source.token().map_err(anyhow::Error::msg)?;
+            self.token = Some(t.access_token);
+        }
+        self.token_source = Some(Arc::new(source));
+        Ok(self)
+    }
+
+    /// As [`Self::with_bearer_token_file`] with an explicit (cached) source,
+    /// e.g. one with a short period for tests.
+    pub fn with_token_source(
+        mut self,
+        source: Arc<crate::token_source::CachingTokenSource>,
+    ) -> Self {
+        self.token_source = Some(source);
+        self
+    }
+
+    /// The bearer token to send now: the file's current content when a
+    /// token file is configured and readable, else the fixed token.
+    fn current_token(&self) -> Option<String> {
+        if let Some(src) = &self.token_source {
+            if let Ok(t) = src.token() {
+                return Some(t.access_token);
+            }
+        }
+        self.token.clone()
     }
 
     /// Authenticate requests through an exec credential plugin
@@ -749,6 +1291,7 @@ impl ApiClient {
     async fn with_exec_creds(
         &self,
         request: reqwest::RequestBuilder,
+        stream: bool,
     ) -> Result<(
         reqwest::RequestBuilder,
         Option<Arc<crate::exec_auth::Credentials>>,
@@ -756,20 +1299,27 @@ impl ApiClient {
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
+        // `HasTokenAuth() || HasBasicAuth() || HasCertAuth()`: explicitly
+        // configured credentials win and the exec transport is not installed
+        // at all (exec.go:312-321).
+        if self.static_cert_auth || self.token.is_some() || self.basic_auth.is_some() {
+            return Ok((request, None));
+        }
+        // `roundTripper.RoundTrip` (exec.go:346-366) leaves a request that
+        // already carries an `Authorization` header alone, but the TLS
+        // certificate callback is independent of it: the plugin still supplies
+        // the client certificate for the connection.
         let has_auth = request
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.headers().contains_key(reqwest::header::AUTHORIZATION))
             .unwrap_or(false);
-        if has_auth {
-            return Ok((request, None));
-        }
         let a = auth.clone();
         let creds = tokio::task::spawn_blocking(move || a.get_creds())
             .await
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?
             .map_err(|e| anyhow::anyhow!("getting credentials: {e}"))?;
-        let request = if creds.token.is_empty() {
+        let request = if creds.token.is_empty() || has_auth {
             request
         } else {
             request.header(
@@ -777,7 +1327,64 @@ impl ApiClient {
                 format!("Bearer {}", creds.token),
             )
         };
-        Ok((request, Some(creds)))
+        // `UpdateTransportConfig` (exec.go:176-214) presents the plugin's client
+        // certificate on the connection: send the request through a client
+        // whose identity is it.
+        let request = match &creds.cert {
+            Some(cert) => {
+                let client = self.exec_identity_client(cert, stream)?;
+                let built = request
+                    .build()
+                    .context("building request for the exec client certificate")?;
+                reqwest::RequestBuilder::from_parts(client, built)
+            }
+            None => request,
+        };
+        // No 401 refresh for a request that carried its own `Authorization`.
+        Ok((request, (!has_auth).then_some(creds)))
+    }
+
+    /// The client presenting `cert`. A changed certificate replaces the
+    /// clients, closing the old connections (`connTracker.CloseAll`, exec.go:326).
+    fn exec_identity_client(
+        &self,
+        cert: &crate::exec_auth::ClientCert,
+        stream: bool,
+    ) -> Result<Client> {
+        let mut identity_pem = cert.certificate_pem.clone();
+        if !identity_pem.ends_with('\n') {
+            identity_pem.push('\n');
+        }
+        identity_pem.push_str(&cert.key_pem);
+        let timeouts = (self.request_timeout, self.stream_timeout);
+        let mut guard = self.exec_identity.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_none_or(|c| c.identity_pem != identity_pem || c.timeouts != timeouts)
+        {
+            let identity = ClientIdentity::from_pem(identity_pem.as_bytes())
+                .context("building client identity from the exec plugin's certificate")?;
+            *guard = Some(ExecIdentityClients {
+                client: build_reqwest_client(
+                    &self.base_tls,
+                    Some(&identity),
+                    self.request_timeout,
+                )?,
+                stream_client: build_reqwest_client(
+                    &self.base_tls,
+                    Some(&identity),
+                    self.stream_timeout,
+                )?,
+                timeouts,
+                identity_pem,
+            });
+        }
+        let c = guard.as_ref().expect("just set");
+        Ok(if stream {
+            c.stream_client.clone()
+        } else {
+            c.client.clone()
+        })
     }
 
     /// `RoundTrip` (exec.go:376-381), response half: a 401 makes
@@ -802,7 +1409,7 @@ impl ApiClient {
     /// Authentication and impersonation of a request: bearer token, else
     /// basic auth (`HTTPWrappersForConfig`), then the impersonation headers.
     fn with_auth(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if let Some(ref token) = self.token {
+        if let Some(token) = self.current_token() {
             request = request.header("Authorization", format!("Bearer {}", token));
         } else if let Some((user, password)) = &self.basic_auth {
             request = request.basic_auth(user, Some(password));
@@ -836,6 +1443,16 @@ impl ApiClient {
     /// updated after each, `Before`/`After` :195-279). The final error
     /// carries the previous attempt's error (`WrapPreviousError`).
     async fn send_retrying(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        self.send_retrying_on(request, false).await
+    }
+
+    /// [`Self::send_retrying`] for a request built on the stream client when
+    /// `stream` (no total timeout).
+    async fn send_retrying_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
         use crate::with_retry::{AttemptError, RetryResponse, WithRetry, Wrapped};
         use std::error::Error as _;
 
@@ -849,7 +1466,7 @@ impl ApiClient {
             .try_clone()
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
-        let (request, exec_creds) = self.with_exec_creds(request).await?;
+        let (request, exec_creds) = self.with_exec_creds(request, stream).await?;
         let mut retry = WithRetry::new(MAX_RETRIES);
         let mut current = request;
         // `Before` for the first attempt (with_retry.go:206-212): a backoff
@@ -902,7 +1519,10 @@ impl ApiClient {
                 && retry.is_next_retry(false, resp.as_ref(), err.as_ref(), Some(&retryable));
             if !again {
                 return match result {
-                    Ok(r) => Ok(r),
+                    Ok(r) => {
+                        self.handle_response_warnings(&r);
+                        Ok(r)
+                    }
                     Err(e) => {
                         let cur = anyhow::Error::from(e);
                         match retry.wrap_previous_error(Some(cur)) {
@@ -1006,7 +1626,7 @@ impl ApiClient {
         request = self.with_auth(request);
 
         let response = self
-            .send_retrying(request)
+            .send_retrying_on(request, true)
             .await
             .map_err(|e| GetError::Other(anyhow::anyhow!("Failed to send GET request: {}", e)))?;
 
@@ -1116,6 +1736,44 @@ impl ApiClient {
         query_params: &[(String, String)],
         body: Option<&serde_json::Value>,
     ) -> Result<StatusCode> {
+        self.delete_with_options_value(path, query_params, body)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// `delete_with_options` that also returns the decoded response body
+    /// (the deleted object, or a `Status`), as client-go's `Helper.
+    /// DeleteWithOptions` returns it; `kubectl delete --wait` reads the UID.
+    pub async fn delete_with_options_value(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
+        self.delete_inner(path, query_params, body, false).await
+    }
+
+    /// `DELETE` with a JSON body that, like client-go's `Request.Do(ctx).Error()`,
+    /// turns every non-2xx response into a typed `StatusError`, a 404 included
+    /// (`delete_with_options*` return `Ok` for a 404, as kubectl needs). Returns
+    /// the decoded response body (the deleted object, or a `Status`).
+    pub async fn delete_checked(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        self.delete_inner(path, &[], Some(body), true)
+            .await
+            .map(|(_, v)| v)
+    }
+
+    async fn delete_inner(
+        &self,
+        path: &str,
+        query_params: &[(String, String)],
+        body: Option<&serde_json::Value>,
+        not_found_is_error: bool,
+    ) -> Result<(StatusCode, Option<serde_json::Value>)> {
         let mut url = format!("{}{}", self.base_url, path);
 
         if !query_params.is_empty() {
@@ -1144,7 +1802,7 @@ impl ApiClient {
 
         let status = response.status();
 
-        if !status.is_success() && status != StatusCode::NOT_FOUND {
+        if !status.is_success() && (not_found_is_error || status != StatusCode::NOT_FOUND) {
             let retry_after = error_meta(&response);
             let body = error_body(response).await;
             return Err(format_status_error(
@@ -1155,7 +1813,11 @@ impl ApiClient {
             ));
         }
 
-        Ok(status)
+        if !status.is_success() {
+            return Ok((status, None));
+        }
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.
@@ -1181,13 +1843,27 @@ impl ApiClient {
         body: &T,
         content_type: &str,
     ) -> Result<R> {
+        let bytes = serde_json::to_vec(body).context("Failed to serialize PATCH body")?;
+        self.patch_bytes(path, bytes, content_type).await
+    }
+
+    /// `PATCH` with a raw body and the given `Content-Type`, as client-go's
+    /// `Patch(pt).Body(data []byte)` sends it (`dynamic.Interface.Patch`): the
+    /// bytes are not re-encoded, so a YAML or any other patch document goes out
+    /// as is.
+    pub async fn patch_bytes<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self
             .client
             .patch(&url)
             .header("Content-Type", content_type)
-            .json(body);
+            .body(body);
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
@@ -1251,7 +1927,7 @@ impl ApiClient {
         let mut url = format!("{}{}", ws_base, path);
 
         // Add token as query parameter if present (WebSocket doesn't support headers)
-        if let Some(ref token) = self.token {
+        if let Some(token) = self.current_token() {
             let separator = if url.contains('?') { "&" } else { "?" };
             url.push_str(&format!("{}token={}", separator, token));
         }
@@ -1301,9 +1977,170 @@ impl ApiClient {
     }
 }
 
+/// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte
+/// that is not a legal header-key byte, and `%` itself.
+pub fn header_key_escape(key: &str) -> String {
+    let legal = |b: u8| b.is_ascii_alphanumeric() || b"!#$&'*+-.^_`|~".contains(&b);
+    key.bytes()
+        .map(|b| {
+            if legal(b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exec-certificate clients are cached per identity in a slot the
+    /// `for_controller` clones share, so each must still get its own timeout
+    /// whichever populates the slot first (and the stream client likewise).
+    #[tokio::test]
+    async fn exec_identity_clients_honour_each_clones_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .self_signed(&kp)
+            .unwrap();
+        let client_cert = crate::exec_auth::ClientCert {
+            certificate_pem: cert.pem(),
+            key_pem: kp.serialize_pem(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+        };
+        // Answers every request after 600ms.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                        .await;
+                });
+            }
+        });
+        for short_first in [true, false] {
+            let base =
+                ApiClient::with_tls("http://127.0.0.1:1", false, None, None, None, None).unwrap();
+            let short = base
+                .for_controller("short")
+                .with_request_timeout(std::time::Duration::from_millis(100))
+                .unwrap();
+            let none = base
+                .for_controller("none")
+                .with_request_timeout(std::time::Duration::ZERO)
+                .unwrap();
+            let first = if short_first { &short } else { &none };
+            for stream in [false, true] {
+                // Populate the shared slot from `first`, then use both.
+                first.exec_identity_client(&client_cert, stream).unwrap();
+                let s = short.exec_identity_client(&client_cert, stream).unwrap();
+                let n = none.exec_identity_client(&client_cert, stream).unwrap();
+                assert!(
+                    s.get(&url).send().await.is_err(),
+                    "short clone must time out (short_first={short_first} stream={stream})"
+                );
+                assert!(
+                    n.get(&url).send().await.is_ok(),
+                    "zero clone must not time out (short_first={short_first} stream={stream})"
+                );
+            }
+        }
+    }
+
+    /// An exec-plugin client certificate is `HasCertCallback`: `TLSConfigFor`
+    /// is non-nil, so a dedicated transport applies `DisableCompression`
+    /// (transport.go:78, cache.go:140) even with no static TLS config.
+    #[tokio::test]
+    async fn exec_identity_client_honours_disable_compression() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let kp = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["client".into()])
+            .unwrap()
+            .self_signed(&kp)
+            .unwrap();
+        let client_cert = crate::exec_auth::ClientCert {
+            certificate_pem: cert.pem(),
+            key_pem: kp.serialize_pem(),
+            not_before: chrono::Utc::now(),
+            not_after: chrono::Utc::now(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let client = ApiClient::with_transport_options(
+            "http://127.0.0.1:1",
+            false,
+            None,
+            None,
+            None,
+            None,
+            &TransportOptions {
+                tls_server_name: None,
+                disable_compression: true,
+            },
+        )
+        .unwrap();
+        let c = client.exec_identity_client(&client_cert, false).unwrap();
+        c.get(&url).send().await.unwrap();
+        assert!(!server.await.unwrap().contains("accept-encoding: gzip"));
+    }
+
+    /// `with_request_timeout` replaces the built-in timeout: from 100ms to
+    /// zero the slow server (600ms) is answered, on the CRUD and the stream
+    /// client.
+    #[tokio::test]
+    async fn with_request_timeout_zero_removes_a_previous_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        let c = ApiClient::with_tls(&base, false, None, None, None, None)
+            .unwrap()
+            .with_request_timeout(std::time::Duration::from_millis(100))
+            .unwrap();
+        assert!(c.get::<serde_json::Value>("/x").await.is_err());
+        let c = c.with_request_timeout(std::time::Duration::ZERO).unwrap();
+        assert_eq!(c.request_timeout(), None);
+        let v: serde_json::Value = c.get("/x").await.unwrap();
+        assert!(v.is_object());
+    }
 
     /// `mime.ParseMediaType` cases behind `isTextResponse` (rest/request.go:1363).
     #[test]

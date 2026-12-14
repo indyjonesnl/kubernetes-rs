@@ -291,7 +291,7 @@ async fn cri_container_runtime_lifecycle() {
 
     // In-place resource update is accepted by the runtime.
     runtime
-        .update_container_resources(&pod.metadata.uid, &resized_container())
+        .update_container_resources(&pod.metadata.uid, &resized_container(), None)
         .await
         .expect("update_container_resources");
     eprintln!("CriContainerRuntime metrics + resource update OK");

@@ -108,7 +108,7 @@ fn go_ipnet_string(net: std::net::IpAddr, prefix: u8) -> String {
 }
 
 /// Go's `net.IP.String()`: an IPv4-mapped IPv6 address prints as IPv4.
-fn go_ip_string(ip: std::net::IpAddr) -> String {
+pub(crate) fn go_ip_string(ip: std::net::IpAddr) -> String {
     use std::net::IpAddr;
     match ip {
         IpAddr::V6(v6) => v6

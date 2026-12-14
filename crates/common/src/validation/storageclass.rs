@@ -111,9 +111,18 @@ fn validate_topology_selector_term(
 }
 
 /// Validate a `StorageClass` on create. Mirrors upstream `ValidateStorageClass`
-/// minus ObjectMeta.
+/// (`pkg/apis/storage/validation/validation.go:58`).
 pub fn validate_storage_class(sc: &StorageClass) -> ErrorList {
-    let mut errs = validate_provisioner(&sc.provisioner, &Path::new("provisioner"));
+    let mut errs = crate::validation::objectmeta::validate_object_meta(
+        &sc.metadata,
+        false,
+        crate::validation::objectmeta::name_is_dns_subdomain,
+        &Path::new("metadata"),
+    );
+    errs.extend(validate_provisioner(
+        &sc.provisioner,
+        &Path::new("provisioner"),
+    ));
     errs.extend(validate_parameters(
         sc.parameters.as_ref(),
         true,
@@ -203,7 +212,12 @@ pub fn get_warnings_for_storage_class(sc: &StorageClass) -> Vec<String> {
 /// (as the create handler does), so an omitted-but-defaulted field doesn't read
 /// as a forbidden change.
 pub fn validate_storage_class_update(new_sc: &StorageClass, old_sc: &StorageClass) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
+    // `ValidateStorageClassUpdate` (validation.go:70) starts with core ValidateObjectMetaUpdate.
+    let mut errs: ErrorList = crate::validation::objectmeta::validate_object_meta_update(
+        &new_sc.metadata,
+        &old_sc.metadata,
+        &Path::new("metadata"),
+    );
     if new_sc.parameters != old_sc.parameters {
         errs.push(Error::forbidden(
             &Path::new("parameters"),

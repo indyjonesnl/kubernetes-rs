@@ -292,4 +292,181 @@ mod tests {
         assert_eq!(split_port("a:b"), ("a".to_string(), "b".to_string()));
         assert_eq!(split_port("a"), ("a".to_string(), "a".to_string()));
     }
+
+    async fn bind(
+        local: u16,
+        remote: u16,
+        addr: String,
+    ) -> anyhow::Result<tokio::net::TcpListener> {
+        websocket::bind_port_forward_listener(local, remote, &addr).await
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_independent_listeners() {
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(0, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 2);
+        assert_ne!(bound[0].0, bound[1].0);
+        assert!(err.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_remote_only_reports_ephemeral_port() {
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(0, 5001)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_ne!(bound[0].0, 0);
+        assert_eq!(bound[0].1, 5001);
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_occupied_port_does_not_stop_others() {
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(busy_port, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].1, 81);
+        let msg = String::from_utf8(err).unwrap();
+        assert!(
+            msg.starts_with(&format!("Unable to listen on port {busy_port}: ")),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_duplicate_local_port_second_fails() {
+        // Upstream binds each spec in turn: the second bind of the same
+        // non-zero local port fails with a warning, the first keeps serving.
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(port, 80), (port, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].1, 80);
+        assert!(String::from_utf8(err)
+            .unwrap()
+            .contains(&format!("Unable to listen on port {port}")));
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_all_fail_errors() {
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = busy.local_addr().unwrap().port();
+        let mut err = Vec::new();
+        let e = bind_forwards(&[(p, 80)], "127.0.0.1", &mut err, bind)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.to_string(),
+            format!("unable to listen on any of the requested ports: [{{{p} 80}}]")
+        );
+    }
+
+    struct FailingAccept;
+    impl websocket::PortForwardAccept for FailingAccept {
+        async fn accept_conn(&mut self) -> std::io::Result<tokio::net::TcpStream> {
+            Err(std::io::Error::other("boom"))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_accept_failure_ends_only_that_listener() {
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hp = healthy.local_addr().unwrap().port();
+        let url = "ws://127.0.0.1:1/x".to_string();
+        let failing = tokio::spawn(websocket::serve_port_forward_listener(
+            FailingAccept,
+            1,
+            url.clone(),
+            80,
+        ));
+        let ok = tokio::spawn(websocket::serve_port_forward_listener(healthy, hp, url, 81));
+        tokio::time::timeout(std::time::Duration::from_secs(5), failing)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!ok.is_finished(), "healthy listener must keep serving");
+        // and it still accepts connections
+        tokio::net::TcpStream::connect(("127.0.0.1", hp))
+            .await
+            .unwrap();
+        ok.abort();
+    }
+
+    #[test]
+    fn selector_for_object_follows_selectors_for_object() {
+        use serde_json::json;
+        let svc = json!({"spec": {"selector": {"b": "2", "a": "1"}}});
+        assert_eq!(selector_for_object(&svc, "services").unwrap(), "a=1,b=2");
+        let dep = json!({"spec": {"selector": {
+            "matchLabels": {"app": "x"},
+            "matchExpressions": [{"key": "tier", "operator": "In", "values": ["a", "b"]}, {"key": "env", "operator": "DoesNotExist"}]
+        }}});
+        assert_eq!(
+            selector_for_object(&dep, "deployments").unwrap(),
+            "!env,app=x,tier in (a,b)"
+        );
+        assert!(selector_for_object(&json!({"spec": {}}), "services").is_err());
+    }
+
+    #[test]
+    fn pod_choice_follows_reverse_active_pods() {
+        use serde_json::json;
+        let pod = |name: &str, deleted: bool, restarts: i64, created: &str| {
+            let mut p = json!({
+                "metadata": {"name": name, "creationTimestamp": created},
+                "spec": {"nodeName": "n"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"}],
+                    "containerStatuses": [{"name": "c", "restartCount": restarts}]
+                }
+            });
+            if deleted {
+                p["metadata"]["deletionTimestamp"] = json!("2026-01-02T00:00:00Z");
+            }
+            p
+        };
+        let mut pods = vec![
+            pod("deleting", true, 0, "2026-01-01T00:00:00Z"),
+            pod("restarted", false, 5, "2026-01-01T00:00:00Z"),
+            pod("newer", false, 0, "2026-01-03T00:00:00Z"),
+            pod("older", false, 0, "2026-01-01T00:00:00Z"),
+        ];
+        kubernetes_rs_kubectl::commands::exec::sort_active_pods_reverse(&mut pods);
+        let names: Vec<&str> = pods
+            .iter()
+            .map(|p| p["metadata"]["name"].as_str().unwrap())
+            .collect();
+        // Reverse of ActivePods: not deleting first, fewer restarts, older first.
+        assert_eq!(names, ["older", "newer", "restarted", "deleting"]);
+    }
+
+    #[test]
+    fn run_requires_running_pod() {
+        use kubernetes_rs_common::resources::Pod;
+        let pod = |phase: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "p"}, "spec": {"containers": []}, "status": {"phase": phase}
+            }))
+            .unwrap()
+        };
+        assert!(check_pod_running_phase(&pod("Running")).is_ok());
+        let err = check_pod_running_phase(&pod("Pending")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unable to forward port because pod is not running. Current status=Pending"
+        );
+    }
 }

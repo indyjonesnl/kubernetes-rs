@@ -709,3 +709,150 @@ fn api_object_reference(pod: &Pod) -> Option<&'static str> {
 
     None
 }
+
+/// Feature name kubelets advertise in `node.status.declaredFeatures` once they
+/// support the CPU-resize path for Guaranteed-QoS pods (KEP-5328 — KEP-1287
+/// integration). The api-server uses this constant when deciding whether to
+/// admit a `/pods/{name}/resize` request that mutates a Guaranteed pod's CPU.
+pub(crate) const GUARANTEED_QOS_POD_CPU_RESIZE: &str = "GuaranteedQoSPodCPUResize";
+
+/// Returns `true` if `pod` is Guaranteed-QoS.
+///
+/// Delegates to [`kubernetes_rs_common::qos::get_pod_qos`], the port of
+/// `pkg/apis/core/v1/helper/qos/qos.go::GetPodQOS`. Upstream's gate reads the
+/// **published** class off the pod being resized
+/// (`guaranteed_cpu_resize.go:64`, `oldPodInfo.Status.QOSClass !=
+/// v1.PodQOSGuaranteed`), which is what `get_pod_qos` prefers before falling
+/// back to computing.
+///
+/// The partial Guaranteed-only check this used to carry — `spec.containers`
+/// only, quantities compared as strings — is gone: a pod whose init container
+/// declares no limits is `Burstable`, so the CPU-resize gate must not fire for
+/// it.
+fn is_guaranteed_qos(pod: &kubernetes_rs_common::resources::Pod) -> bool {
+    kubernetes_rs_common::qos::get_pod_qos(pod) == kubernetes_rs_common::qos::QoSClass::Guaranteed
+}
+
+/// Returns `true` if the CPU resource request OR limit differs between any
+/// matching container in `desired` vs `current`. The match is by container
+/// name; missing-on-one-side counts as a change.
+fn resize_changes_cpu(
+    current: &kubernetes_rs_common::resources::Pod,
+    desired: &kubernetes_rs_common::resources::Pod,
+) -> bool {
+    let (Some(cur_spec), Some(des_spec)) = (current.spec.as_ref(), desired.spec.as_ref()) else {
+        return false;
+    };
+    for desired_c in &des_spec.containers {
+        let Some(current_c) = cur_spec
+            .containers
+            .iter()
+            .find(|c| c.name == desired_c.name)
+        else {
+            continue;
+        };
+        let cur_cpu_req = current_c
+            .resources
+            .as_ref()
+            .and_then(|r| r.requests.as_ref())
+            .and_then(|m| m.get("cpu"));
+        let des_cpu_req = desired_c
+            .resources
+            .as_ref()
+            .and_then(|r| r.requests.as_ref())
+            .and_then(|m| m.get("cpu"));
+        let cur_cpu_lim = current_c
+            .resources
+            .as_ref()
+            .and_then(|r| r.limits.as_ref())
+            .and_then(|m| m.get("cpu"));
+        let des_cpu_lim = desired_c
+            .resources
+            .as_ref()
+            .and_then(|r| r.limits.as_ref())
+            .and_then(|m| m.get("cpu"));
+        if cur_cpu_req != des_cpu_req || cur_cpu_lim != des_cpu_lim {
+            return true;
+        }
+    }
+    false
+}
+
+/// Node-declared-feature admission for `/pods/{name}/resize` (KEP-5328 +
+/// KEP-1287). When both `NodeDeclaredFeatures` and `InPlacePodVerticalScaling`
+/// are enabled, a CPU resize against a Guaranteed-QoS pod is admitted only if
+/// the target node has advertised `GuaranteedQoSPodCPUResize` in
+/// `status.declaredFeatures`.
+///
+/// Returns:
+///   - `Ok(())` when the gate combination does not apply (either gate off, or
+///     the change does not touch CPU, or the pod is not Guaranteed), when the
+///     pod is not yet bound to a node, when the node does not exist (the
+///     resize is allowed in that case — upstream defers to scheduler), or
+///     when the node *has* declared the feature.
+///   - `Err(Error::Forbidden(_))` when the target node exists, both gates are
+///     on, the pod is Guaranteed, the resize touches CPU, and the node has
+///     not declared `GuaranteedQoSPodCPUResize`.
+///
+/// Upstream: `plugin/pkg/admission/noderestriction/admission.go` consults
+/// `nodeFeatures` when admitting `/pods/{name}/resize`; missing
+/// `GuaranteedQoSPodCPUResize` produces:
+///   "spec.containers[*].resources: Forbidden: node \"<n>\" has not declared
+///    feature \"GuaranteedQoSPodCPUResize\""
+pub(crate) async fn check_node_declared_features_for_resize<S: kubernetes_rs_storage::Storage>(
+    storage: &S,
+    current: &kubernetes_rs_common::resources::Pod,
+    desired: &kubernetes_rs_common::resources::Pod,
+) -> Result<()> {
+    use kubernetes_rs_common::feature_gates::{enabled, Feature};
+
+    // Both gates must be on. Mirrors upstream's
+    // `if utilfeature.DefaultFeatureGate.Enabled(features.NodeDeclaredFeatures)
+    //   && utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScaling)`
+    // in the resize strategy.
+    if !enabled(Feature::NodeDeclaredFeatures) || !enabled(Feature::InPlacePodVerticalScaling) {
+        return Ok(());
+    }
+
+    // The check only fires when the change actually touches CPU on a
+    // Guaranteed pod — label-only resizes (or memory-only) sail through.
+    if !is_guaranteed_qos(current) || !resize_changes_cpu(current, desired) {
+        return Ok(());
+    }
+
+    // Pod must already be bound to a node — there is nothing to consult
+    // otherwise. Upstream returns nil in that case.
+    let Some(node_name) = current
+        .spec
+        .as_ref()
+        .and_then(|s| s.node_name.as_ref())
+        .filter(|n| !n.is_empty())
+    else {
+        return Ok(());
+    };
+
+    let node_key = kubernetes_rs_storage::build_key("nodes", None, node_name);
+    let node: kubernetes_rs_common::resources::Node = match storage.get(&node_key).await {
+        Ok(n) => n,
+        // Missing node: upstream's NodeRestriction admission allows the
+        // request through and lets the scheduler / node controller catch up.
+        Err(Error::NotFound(_)) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+
+    let declares_resize = node
+        .status
+        .as_ref()
+        .and_then(|s| s.declared_features.as_ref())
+        .map(|features| features.iter().any(|f| f == GUARANTEED_QOS_POD_CPU_RESIZE))
+        .unwrap_or(false);
+
+    if declares_resize {
+        Ok(())
+    } else {
+        Err(Error::Forbidden(format!(
+            "spec.containers[*].resources: Forbidden: node \"{}\" has not declared feature \"{}\"",
+            node_name, GUARANTEED_QOS_POD_CPU_RESIZE
+        )))
+    }
+}

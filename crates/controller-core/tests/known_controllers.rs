@@ -64,3 +64,24 @@ fn star_leaves_default_off_controllers_disabled() {
         &named
     ));
 }
+
+#[test]
+fn aliases_are_replaced_keeping_the_disable_prefix() {
+    let got = resolve_controller_aliases(&[
+        "*".to_string(),
+        "-csrsigning".to_string(),
+        "job".to_string(),
+        "ttl-controller".to_string(),
+        "-unknown".to_string(),
+    ]);
+    assert_eq!(
+        got,
+        vec![
+            "*",
+            "-certificatesigningrequest-signing-controller",
+            "job-controller",
+            "ttl-controller",
+            "-unknown"
+        ]
+    );
+}

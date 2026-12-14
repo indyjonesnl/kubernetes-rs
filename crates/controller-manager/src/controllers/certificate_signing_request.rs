@@ -59,6 +59,13 @@ pub struct CertificateSigningRequestController<S: Storage> {
     /// kubelet CSR is approved only if a SubjectAccessReview allows the
     /// requestor. When `None` the controller approves nothing.
     sar_reviewer: Option<Arc<dyn SubjectAccessReviewer>>,
+    /// Upstream runs the approver and the signers as separate controllers
+    /// (`certificatesigningrequest-approving-controller`,
+    /// `certificatesigningrequest-signing-controller`; certificates.go:47,188),
+    /// each selectable through `--controllers`. This one struct plays both
+    /// roles; these flags switch a role off.
+    approving: bool,
+    signing: bool,
 }
 
 impl<S: Storage + 'static> CertificateSigningRequestController<S> {
@@ -68,7 +75,57 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             auto_approve_kubelet_certs: true,
             ca: HashMap::new(),
             sar_reviewer: None,
+            approving: true,
+            signing: true,
         }
+    }
+
+    /// Enable/disable the approving role (`certificatesigningrequest-approving-controller`).
+    pub fn with_approving(mut self, enabled: bool) -> Self {
+        self.approving = enabled;
+        self
+    }
+
+    /// Configure the signing role the way `newCertificateSigningRequestSigningController`
+    /// (certificates.go:47-125) does: the signer CA files are read only when the
+    /// signing controller is enabled (`BuildControllers`,
+    /// controller-manager/app/helper.go, constructs only enabled controllers), so
+    /// a missing or unreadable CA file never fails startup while signing is off.
+    ///
+    /// With any per-signer file set, the shared CA is used for no signer and a
+    /// signer without its own files is skipped (certificates.go:155-185);
+    /// otherwise `shared_ca` supplies the cluster CA for all four signers.
+    pub fn with_signing_configuration(
+        mut self,
+        signing_enabled: bool,
+        flags: &crate::flags_csr_signing::CsrSigningFlags,
+        cert_ttl: std::time::Duration,
+        shared_ca: impl FnOnce() -> Result<Option<Arc<CertificateAuthority>>>,
+    ) -> Result<Self> {
+        self.signing = signing_enabled;
+        if !signing_enabled {
+            return Ok(self);
+        }
+        if flags.any_specific_files_set() {
+            for (signer, cert, key) in flags.signer_files() {
+                let ca = CertificateAuthority::from_files(&cert, &key).map_err(|e| {
+                    anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
+                })?;
+                self = self.with_signer_certificate_authority(
+                    signer,
+                    Arc::new(ca.with_cert_ttl(cert_ttl)),
+                );
+            }
+        } else if let Some(ca) = shared_ca()? {
+            self = self.with_certificate_authority(ca);
+        }
+        Ok(self)
+    }
+
+    /// Enable/disable the signing role (`certificatesigningrequest-signing-controller`).
+    pub fn with_signing(mut self, enabled: bool) -> Self {
+        self.signing = enabled;
+        self
     }
 
     /// Approve through SubjectAccessReviews (`sarApprover.handle`) instead of
@@ -248,13 +305,11 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         debug!("Reconciling CSR {}", csr_name);
 
-        // Validate the CSR spec
-        if let Err(e) = self.validate_csr_spec(&csr.spec) {
-            warn!("CSR {} validation failed: {}", csr_name, e);
-            return self
-                .deny_csr(csr, &format!("Validation failed: {}", e))
-                .await;
-        }
+        // Spec validation belongs to the API server
+        // (`ValidateCertificateSigningRequestCreate`); neither upstream controller
+        // denies a CSR for an invalid spec. An unparsable request is an error from
+        // the approver (sarapprove.go:83-85) and the signer (signer.go
+        // `capihelper.ParseCSR`), retried without mutating the object.
 
         // Inspect existing conditions + whether a certificate was already issued.
         let mut approved = false;
@@ -289,7 +344,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             }
             // Sign it ourselves if a cluster CA is configured; otherwise leave
             // issuance to an external signer (unchanged behaviour).
-            if self.signs(&csr.spec.signer_name) {
+            if self.signing && self.signs(&csr.spec.signer_name) {
                 return self.issue_certificate(csr).await;
             }
             debug!("CSR {} approved, awaiting external signer", csr_name);
@@ -298,11 +353,15 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         // Auto-approve if policy allows, then issue immediately when we are the
         // signer so a freshly auto-approved kubelet CSR gets its cert in one pass.
-        let approval_message = self.approval_message(csr).await?;
+        let approval_message = if self.approving {
+            self.approval_message(csr).await?
+        } else {
+            None
+        };
         if let Some(message) = approval_message {
             info!("Auto-approving CSR {}", csr_name);
             self.approve_csr(csr, &message).await?;
-            if self.signs(&csr.spec.signer_name) {
+            if self.signing && self.signs(&csr.spec.signer_name) {
                 let key = format!("/registry/certificatesigningrequests/{}", csr.metadata.name);
                 if let Ok(approved_csr) = self.storage.get::<CertificateSigningRequest>(&key).await
                 {
@@ -551,46 +610,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Ok(())
     }
 
-    /// Deny a CSR
-    async fn deny_csr(&self, csr: &CertificateSigningRequest, reason: &str) -> Result<()> {
-        let mut updated_csr = csr.clone();
-
-        let now = Utc::now().to_rfc3339();
-        let condition = CertificateSigningRequestCondition {
-            type_: "Denied".to_string(),
-            status: "True".to_string(),
-            reason: Some("Denied".to_string()),
-            message: Some(reason.to_string()),
-            last_update_time: Some(now.clone()),
-            last_transition_time: Some(now),
-        };
-
-        let mut conditions = csr
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.clone())
-            .unwrap_or_default();
-        conditions.push(condition);
-
-        updated_csr.status = Some(CertificateSigningRequestStatus {
-            conditions: Some(conditions),
-            certificate: None,
-        });
-
-        // Status subresource write: CSR conditions and the issued certificate both
-        // live under `.status`, which a full-object PUT strips (#1723).
-        self.storage
-            .update_status(
-                &format!("/registry/certificatesigningrequests/{}", csr.metadata.name),
-                &updated_csr,
-            )
-            .await
-            .context("Failed to save CSR denial")?;
-
-        Ok(())
-    }
-
-    /// Validate CSR spec
+    /// Validate CSR spec (informational; the controller no longer denies on it).
     pub fn validate_csr_spec(
         &self,
         spec: &kubernetes_rs_common::resources::CertificateSigningRequestSpec,

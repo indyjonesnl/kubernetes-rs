@@ -599,8 +599,8 @@ struct Args {
     contention_profiling: Option<bool>,
 
     /// Upstream `--controllers` (`controller-manager/options/generic.go:65`).
-    /// Accepted for argv compatibility; the controller set is not selectable
-    /// yet, so it is ignored with a WARN.
+    /// Selects which controllers run; aliases are resolved and `*`/`-name`
+    /// follow `IsControllerEnabled`. Empty means `*`.
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
@@ -718,7 +718,6 @@ impl Args {
                 self.contention_profiling == Some(true),
                 "--contention-profiling",
             ),
-            (!self.controllers.is_empty(), "--controllers"),
             (
                 self.enable_leader_migration == Some(true),
                 "--enable-leader-migration",
@@ -1124,6 +1123,15 @@ async fn main() -> Result<()> {
 
     kubernetes_rs_common::tracing::init_basic_tracing("controller-manager", &args.log_level)?;
 
+    // `Validate` (options/generic.go:114-122): unknown controller names fail startup.
+    let controllers_errs =
+        kubernetes_rs_controller_core::known_controllers::validate_controllers_flag(
+            &args.controllers,
+        );
+    if !controllers_errs.is_empty() {
+        anyhow::bail!("invalid --controllers: {}", controllers_errs.join("; "));
+    }
+
     for flag in args.ignored_upstream_flags() {
         warn!("{flag} is accepted for upstream argv compatibility and ignored (not implemented)");
     }
@@ -1299,22 +1307,65 @@ async fn main() -> Result<()> {
         None
     };
 
+    // --controllers selection (IsControllerEnabled, controllermanager.go).
+    let controller_selector =
+        kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
+            &args.controllers,
+        )
+        // bootstrap.go:35,59 / core.go:1107: disabled by default; the kubernetes-rs
+        // flags take them out of that set, `--controllers` still wins.
+        .enable_by_flag(&[
+            (
+                "bootstrap-signer-controller",
+                args.bootstrap_signer_controller,
+            ),
+            ("token-cleaner-controller", args.token_cleaner_controller),
+            (
+                "selinux-warning-controller",
+                args.selinux_warning_controller,
+            ),
+        ]);
+
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
-            let elector_clone = $elector.clone();
-            tokio::spawn(async move {
-                // Wait until we're the leader (if leader election is enabled)
-                if let Some(ref elector) = elector_clone {
-                    loop {
-                        while !elector.is_leader() {
-                            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                        }
-                        info!("{} starting (leader acquired)", $name);
+            if !controller_selector.is_enabled($name) {
+                info!("{} is disabled by --controllers", $name);
+            } else {
+                let elector_clone = $elector.clone();
+                tokio::spawn(async move {
+                    // Wait until we're the leader (if leader election is enabled)
+                    if let Some(ref elector) = elector_clone {
+                        loop {
+                            while !elector.is_leader() {
+                                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                            }
+                            info!("{} starting (leader acquired)", $name);
 
-                        // Run controller under crash supervision: a panic inside
-                        // tokio::spawn is otherwise swallowed and the controller
-                        // silently stops reconciling forever (#1775).
+                            // Run controller under crash supervision: a panic inside
+                            // tokio::spawn is otherwise swallowed and the controller
+                            // silently stops reconciling forever (#1775).
+                            kubernetes_rs_controller_manager::supervise_controller(
+                                $name,
+                                None,
+                                std::time::Duration::from_secs(1),
+                                || $fut,
+                            )
+                            .await;
+
+                            // Check if we're still the leader
+                            if !elector.is_leader() {
+                                warn!("{} stopped (lost leadership)", $name);
+                                continue;
+                            }
+                            break;
+                        }
+                    } else {
+                        // No leader election, run directly — still supervised, so a
+                        // panicking controller is logged and restarted rather than
+                        // disappearing (#1775: a futures Unfold panic killed the
+                        // ResourceQuota controller and froze every quota's
+                        // status.used until the process was restarted).
                         kubernetes_rs_controller_manager::supervise_controller(
                             $name,
                             None,
@@ -1322,29 +1373,9 @@ async fn main() -> Result<()> {
                             || $fut,
                         )
                         .await;
-
-                        // Check if we're still the leader
-                        if !elector.is_leader() {
-                            warn!("{} stopped (lost leadership)", $name);
-                            continue;
-                        }
-                        break;
                     }
-                } else {
-                    // No leader election, run directly — still supervised, so a
-                    // panicking controller is logged and restarted rather than
-                    // disappearing (#1775: a futures Unfold panic killed the
-                    // ResourceQuota controller and froze every quota's
-                    // status.used until the process was restarted).
-                    kubernetes_rs_controller_manager::supervise_controller(
-                        $name,
-                        None,
-                        std::time::Duration::from_secs(1),
-                        || $fut,
-                    )
-                    .await;
-                }
-            })
+                });
+            }
         }};
     }
 
@@ -1737,7 +1768,7 @@ async fn main() -> Result<()> {
     }
 
     // BootstrapSigner (`newBootstrapSignerController`, bootstrap.go:30-53), opt-in.
-    if args.bootstrap_signer_controller {
+    {
         let bootstrap_signer =
             Arc::new(controllers::bootstrap_signer::Signer::new(storage.clone()));
         spawn_controller!("BootstrapSigner controller", leader_elector, {
@@ -1751,7 +1782,7 @@ async fn main() -> Result<()> {
     }
 
     // TokenCleaner (`newTokenCleanerController`, bootstrap.go:55-80), opt-in.
-    if args.token_cleaner_controller {
+    {
         let token_cleaner = Arc::new(controllers::bootstrap_token_cleaner::TokenCleaner::new(
             storage.clone(),
         ));
@@ -1766,7 +1797,9 @@ async fn main() -> Result<()> {
     }
 
     // `newSELinuxWarningControllerDescriptor` (core.go:1107), opt-in.
-    if args.selinux_warning_controller && controllers::selinux_warning::feature_gates_enabled() {
+    if controller_selector.is_upstream_enabled("selinux-warning-controller")
+        && controllers::selinux_warning::feature_gates_enabled()
+    {
         let selinux_warning = Arc::new(
             controllers::selinux_warning::SELinuxWarningController::new(storage.clone()),
         );
@@ -1983,34 +2016,35 @@ async fn main() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
-        let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if args.csr_signing_flags.any_specific_files_set() {
-            // getKubelet{Serving,Client}/KubeAPIServerClient/LegacyUnknownSignerFiles
-            // (certificates.go:155-185): the shared CA is used for no signer and a
-            // signer without its own files is skipped.
-            for (signer, cert, key) in args.csr_signing_flags.signer_files() {
-                let ca = controllers::cert_authority::CertificateAuthority::from_files(&cert, &key)
-                    .map_err(|e| {
-                        anyhow::anyhow!("failed to init {signer} certificate controller: {e:#}")
-                    })?;
-                controller = controller.with_signer_certificate_authority(
-                    signer,
-                    Arc::new(ca.with_cert_ttl(args.cluster_signing_duration)),
-                );
-            }
-        } else if let Some(ca) = signing_authority(&args)? {
-            controller = controller.with_certificate_authority(ca);
-        }
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_approving(controller_selector.csr_approving_enabled())
+            .with_signing_configuration(
+                controller_selector.csr_signing_enabled(),
+                &args.csr_signing_flags,
+                args.cluster_signing_duration,
+                || signing_authority(&args),
+            )?;
         Arc::new(controller)
     };
-    spawn_controller!("CertificateSigningRequest controller", leader_elector, {
-        let controller = csr_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("CertificateSigningRequest controller error: {}", e);
+    // One struct plays the signing and the approving roles; each role follows
+    // its own upstream controller selection, and the controller starts when
+    // either is selected.
+    if controller_selector.csr_signing_enabled() || controller_selector.csr_approving_enabled() {
+        spawn_controller!("CertificateSigningRequest controller", leader_elector, {
+            let controller = csr_controller.clone();
+            async move {
+                if let Err(e) = controller.run().await {
+                    tracing::error!("CertificateSigningRequest controller error: {}", e);
+                }
             }
-        }
-    });
+        });
+    } else {
+        info!(
+            "CertificateSigningRequest controller is disabled by --controllers \
+             (certificatesigningrequest-signing-controller and \
+             certificatesigningrequest-approving-controller are both off)"
+        );
+    }
 
     // Start the pod garbage collector (`newPodGarbageCollectorController`,
     // cmd/kube-controller-manager/app/core.go:564-576).
@@ -2818,11 +2852,7 @@ mod upstream_argv_tests {
         // The accepted-but-ignored flags are reported, never silent.
         assert_eq!(
             args.ignored_upstream_flags(),
-            vec![
-                "--controllers",
-                "--use-service-account-credentials",
-                "--root-ca-file",
-            ]
+            vec!["--use-service-account-credentials", "--root-ca-file",]
         );
     }
 

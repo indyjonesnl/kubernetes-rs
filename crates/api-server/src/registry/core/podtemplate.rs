@@ -22,7 +22,7 @@ use crate::registry::rest::{
 /// The v1 defaulting a decoded PodTemplate goes through: the pod template's
 /// `SetDefaults_PodSpec` / `SetDefaults_Container`.
 pub fn convert_to_internal(pt: &mut PodTemplate) {
-    crate::handlers::defaults::apply_pod_template_defaults(&mut pt.template);
+    kubernetes_rs_apiserver_defaults::defaults::apply_pod_template_defaults(&mut pt.template);
 }
 
 /// `podTemplateStrategy` (strategy.go:33-40).

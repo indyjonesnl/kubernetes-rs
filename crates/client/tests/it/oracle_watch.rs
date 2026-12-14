@@ -195,7 +195,7 @@ fn normalise(ev: &mut [Value]) {
 fn convert(e: StoreEvent<Obj>) -> Value {
     match e {
         StoreEvent::Added(o) => hev("add", &o.name, &o.rv),
-        StoreEvent::Modified(o) => hev("update", &o.name, &o.rv),
+        StoreEvent::Modified { new: o, .. } => hev("update", &o.name, &o.rv),
         StoreEvent::Deleted(o) => hev("delete", &o.name, &o.rv),
         StoreEvent::DeletedFinalStateUnknown { key, obj } => {
             let mut v = hev("delete", &key, obj.as_ref().map_or("", |o| o.rv.as_str()));

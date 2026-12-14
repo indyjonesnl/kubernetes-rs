@@ -230,7 +230,7 @@ where
         record_list_snapshot(None);
         return storage.list_at_revision(prefix, rv).await;
     }
-    if let Some(rev) = crate::handlers::list_snapshot_revision(storage).await {
+    if let Some(rev) = crate::list_revision::list_snapshot_revision(storage).await {
         if let Ok(items) = storage.list_at_revision(prefix, rev).await {
             record_list_snapshot(Some(rev));
             return Ok(items);
@@ -243,7 +243,7 @@ where
 /// The list's `metadata.resourceVersion`: the pinned revision for an Exact
 /// list (`UpdateList(listObj, withRev, ...)`, `etcd3/store.go:898`), the
 /// revision [`list_items`] read at when one was recorded for this request,
-/// otherwise [`crate::handlers::list_collection_resource_version`].
+/// otherwise [`crate::list_revision::list_collection_resource_version`].
 pub async fn list_resource_version<T: serde::Serialize>(
     storage: &kubernetes_rs_storage::StorageBackend,
     params: &HashMap<String, String>,
@@ -255,12 +255,12 @@ pub async fn list_resource_version<T: serde::Serialize>(
     if let Some(rev) = recorded_list_snapshot() {
         // Never below an item returned (a backend whose `list_at_revision`
         // is a live read can hand back newer items; see #1824).
-        return crate::handlers::collection_resource_version(
+        return crate::list_revision::collection_resource_version(
             Some(rev),
-            &crate::handlers::list_resource_version(items),
+            &crate::list_revision::list_resource_version(items),
         );
     }
-    crate::handlers::list_collection_resource_version(storage, items).await
+    crate::list_revision::list_collection_resource_version(storage, items).await
 }
 
 #[cfg(test)]

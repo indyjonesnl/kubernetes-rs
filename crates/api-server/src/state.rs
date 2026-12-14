@@ -303,7 +303,7 @@ impl ApiServerState {
     /// client reads the state back; it holds only a `Weak`.
     pub fn install_ip_address_loopback(self: &Arc<Self>) {
         self.cluster_ip_allocators.set_loopback(Arc::new(
-            crate::registry::networking::ipaddress::Loopback::new(self),
+            crate::endpoints::ipaddress_loopback::Loopback::new(self),
         ));
     }
 

@@ -23,14 +23,9 @@ pub fn jitter(duration: Duration, max_factor: f64, rand01: f64) -> Duration {
     duration + duration.mul_f64(rand01 * max_factor)
 }
 
-/// A pseudo-random value in `[0, 1)`. No `rand` dependency: the sub-second
-/// clock is adequate for spreading retries.
+/// A uniform random value in `[0, 1)` (`rand.Float64()` in `wait.Jitter`).
 fn rand01() -> f64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    f64::from(nanos) / 1_000_000_000.0
+    rand::random::<f64>()
 }
 
 /// `exponentialBackoffManagerImpl`.

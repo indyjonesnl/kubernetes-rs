@@ -71,7 +71,7 @@ use kubernetes_rs_common::validation::structural::Structural;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::handlers::custom_resource::{
+use crate::registry::apiextensions::crd_schema::{
     apply_schema_defaults, has_cel_rules, validate_custom_resource_phase,
     validate_field_selector_paths, CrPhase,
 };
@@ -82,7 +82,7 @@ use crate::registry::rest::{
     RestDeleteStrategy, RestStorage, RestUpdateStrategy, UpdatedObjectInfo, ValidateObject,
     ValidateObjectUpdate,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The first segment of a custom resource's storage key
 /// (`/registry/{this}/{ns}/{name}`): the group with `.` as `_`, then the
@@ -494,7 +494,10 @@ impl Strategy {
 
     /// The served version's structural schema (`structuralSchemas[gv.Version]`).
     fn structural_schema(&self) -> Option<Structural> {
-        crate::handlers::custom_resource::serving_structural_schema(&self.crd, &self.version)
+        crate::registry::apiextensions::crd_schema::serving_structural_schema(
+            &self.crd,
+            &self.version,
+        )
     }
 
     /// `schemaobjectmeta.CoerceWithOptions(nil, u.Object,
@@ -1144,7 +1147,7 @@ impl CustomResourceRest {
     async fn serve(&self, ctx: &RequestContext, mut cr: CustomResource) -> Result<CustomResource> {
         self.repair.repair(ctx, &mut cr);
         apply_schema_defaults(self.crd(), &self.strategy.version, &mut cr);
-        crate::conversion::convert_custom_resource(
+        crate::registry::conversion::convert_custom_resource(
             self.crd(),
             cr,
             &self.strategy.version,
@@ -1292,14 +1295,17 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             self.repair.repair(ctx, item);
             apply_schema_defaults(self.crd(), &self.strategy.version, item);
         }
-        let mut items = crate::conversion::convert_custom_resources(
+        let mut items = crate::registry::conversion::convert_custom_resources(
             self.crd(),
             items,
             &self.strategy.version,
             &self.store.storage,
         )
         .await?;
-        crate::handlers::filtering::apply_custom_resource_selectors(&mut items, list_options)?;
+        kubernetes_rs_apiserver_defaults::filtering::apply_custom_resource_selectors(
+            &mut items,
+            list_options,
+        )?;
         let page =
             crate::registry::generic::page_for_delete_collection(items, list_options, revision)?;
         let items = self

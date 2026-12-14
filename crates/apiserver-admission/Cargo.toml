@@ -1,0 +1,40 @@
+[package]
+name = "kubernetes-rs-apiserver-admission"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Admission chain and plugins of the kubernetes-rs api-server (built-in plugins, ValidatingAdmissionPolicy, MutatingAdmissionPolicy)"
+
+[lib]
+name = "kubernetes_rs_apiserver_admission"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+x509-parser.workspace = true
+pem.workspace = true
+rand = "0.9"
+async-trait.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-discovery = { path = "../discovery" }
+kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
+kubernetes-rs-storage = { path = "../storage" }
+tokio.workspace = true
+prometheus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+clap.workspace = true
+axum = { workspace = true, features = ["ws"] }
+chrono.workspace = true
+futures.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+base64 = "0.22"
+cel.workspace = true

@@ -26,7 +26,7 @@ use super::policy_mutating::{
     TypeConverters,
 };
 use super::policy_source::Hooks;
-use crate::registry::rest::GroupResource;
+use kubernetes_rs_apiserver_registry::rest::GroupResource;
 use kubernetes_rs_common::feature_gates::Feature;
 
 pub type MutatingHook =

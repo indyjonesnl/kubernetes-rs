@@ -14,8 +14,8 @@ use serde_json::{Map, Value};
 
 use super::policy_json_patch::evaluate_expression_budgeted;
 use super::policy_mutating::{PatchError, PatchRequest, Patcher};
-use crate::fieldmanager::apply::merge_values;
-use crate::fieldmanager::fieldset::{field_kind, FieldKind};
+use kubernetes_rs_apiserver_registry::fieldmanager::apply::merge_values;
+use kubernetes_rs_apiserver_registry::fieldmanager::fieldset::{field_kind, FieldKind};
 
 /// `NewApplyConfigurationPatcher` (smd.go:59-61).
 pub struct ApplyConfigPatcher {

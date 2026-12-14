@@ -10,7 +10,7 @@
 //! the write never happens. Upstream batches the requests of one namespace
 //! on a work queue so they are checked one at a time; here the
 //! per-namespace lock in [`evaluate`]
-//! ([`crate::admission::lock_namespace_quota`]) serialises them, and the
+//! ([`crate::lock_namespace_quota`]) serialises them, and the
 //! optimistic status update is the cross-api-server guard, as upstream's is.
 //!
 //! `LimitedResources` (the admission configuration's `limitedResources`) is
@@ -34,7 +34,7 @@ use serde_json::Value;
 use kubernetes_rs_common::resources::ScopedResourceSelectorRequirement;
 
 use self::evaluator::{status_hard_names, Evaluator};
-use crate::registry::rest::GroupResource;
+use kubernetes_rs_apiserver_registry::rest::GroupResource;
 
 /// The request as the plugin sees it: `admission.Attributes`.
 pub struct Attributes<'a> {
@@ -424,7 +424,7 @@ pub async fn evaluate_with<S: Storage>(
     if a.namespace.is_empty() || !evaluator.handles(a) {
         return Ok(());
     }
-    let _guard = crate::admission::lock_namespace_quota(a.namespace).await;
+    let _guard = crate::lock_namespace_quota(a.namespace).await;
     // `checkAttributes` (controller.go:196-226).
     let quotas = get_quotas(storage, a.namespace)
         .await

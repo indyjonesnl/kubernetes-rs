@@ -5,6 +5,7 @@ members = [
     "crates/apiserver-defaults",
     "crates/apiserver-core",
     "crates/apiserver-plumbing",
+    "crates/apiserver-admission",
     "crates/apiserver-registry",
     "crates/middleware",
     "crates/discovery",

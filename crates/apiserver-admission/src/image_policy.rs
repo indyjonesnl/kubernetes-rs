@@ -37,7 +37,9 @@ use kubernetes_rs_common::Error;
 use serde::{Deserialize, Serialize};
 
 use super::builtin_plugins::{attr_name, new_forbidden};
-use crate::authorization_webhook::{is_connection_reset, WebhookClientConfig};
+use kubernetes_rs_apiserver_core::authorization_webhook::{
+    is_connection_reset, WebhookClientConfig,
+};
 
 /// `PluginName`.
 pub const PLUGIN_NAME: &str = "ImagePolicyWebhook";

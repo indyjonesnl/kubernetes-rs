@@ -128,7 +128,9 @@ pub async fn validate_cluster_trust_bundle_attest(
     // Skip when the semantics are unchanged, to support storage migration
     // and GC workflows (:105-108).
     if old.is_some_and(|old| {
-        crate::registry::rbac::escalation_check::is_only_mutating_gc_fields(new, old)
+        kubernetes_rs_apiserver_registry::rbac::escalation_check::is_only_mutating_gc_fields(
+            new, old,
+        )
     }) {
         return None;
     }

@@ -198,7 +198,7 @@ pub async fn mux_and_discovery_complete_middleware(req: Request, next: Next) -> 
     mux_and_discovery_complete_with(lifecycle(), req, next).await
 }
 
-async fn mux_and_discovery_complete_with(
+pub(crate) async fn mux_and_discovery_complete_with(
     l: &ApiServerLifecycle,
     mut req: Request,
     next: Next,
@@ -853,8 +853,9 @@ mod tests {
             Arc::new(MetricsRegistry::new()),
             true,
         );
-        let router = crate::router::build_router(Arc::new(state), None);
-        let l = lifecycle();
+        // A fresh lifecycle: the process-wide singleton is one-shot and shared.
+        let l = leaked(false, Duration::ZERO);
+        let router = crate::router::build_router_with_lifecycle(Arc::new(state), None, l);
         l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
         for path in [
             "/some-unknown-path",

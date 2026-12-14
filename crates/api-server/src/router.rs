@@ -1079,6 +1079,18 @@ macro_rules! filter_latency_started {
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
 pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> Router {
+    build_router_with_lifecycle(state, console_dir, crate::lifecycle::lifecycle())
+}
+
+/// [`build_router`] with the `WithMuxAndDiscoveryComplete` filter reading `l`
+/// instead of the process-wide singleton (production passes the singleton).
+/// Tests pass a fresh instance, as upstream's tests construct fresh lifecycle
+/// signals per test (mux_discovery_complete_test.go).
+pub fn build_router_with_lifecycle(
+    state: Arc<ApiServerState>,
+    console_dir: Option<&Path>,
+    mux_lifecycle: &'static crate::lifecycle::ApiServerLifecycle,
+) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
     state.install_ip_address_loopback();
@@ -3488,9 +3500,9 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         crate::handlers::list_options::list_snapshot_middleware,
     ))
     // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
-    .layer(axum::middleware::from_fn(
-        crate::lifecycle::mux_and_discovery_complete_middleware,
-    ))
+    .layer(axum::middleware::from_fn(move |r, n| {
+        crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
+    }))
     // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
     // outermost recovery; a panicking handler answers `http.Error(w,
     // "This request caused apiserver to panic. Look in the logs for

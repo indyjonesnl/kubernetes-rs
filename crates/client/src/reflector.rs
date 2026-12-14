@@ -9,14 +9,14 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use serde::de::DeserializeOwned;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
 use crate::http::{ApiClient, GetError, KubernetesList};
@@ -97,6 +97,48 @@ fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
         })
 }
 
+/// A handler registration from [`Reflector::subscribe_tracked`].
+///
+/// The consumer must call [`processed`](Self::processed) once for every item
+/// of [`items`](Self::items) and once for every event received from
+/// [`initial`](Self::initial): those are the `isInInitialList` notifications
+/// that `processorListener.add` counts with `syncTracker.Start()`
+/// (shared_informer.go:1015-1018) and `run` releases with `Finished()` after
+/// `OnAdd` (:1074-1077).
+pub struct TrackedSubscription<T> {
+    /// The store contents at registration time, to be handled as adds
+    /// (`AddEventHandlerWithOptions` replay, shared_informer.go:700-712).
+    pub items: Vec<T>,
+    /// The initial list, delivered as adds, for a registration made before
+    /// the reflector's first list completed. Empty (and closed once the
+    /// reflector is gone) otherwise.
+    pub initial: mpsc::UnboundedReceiver<StoreEvent<T>>,
+    /// Store mutations from registration on.
+    pub rx: broadcast::Receiver<StoreEvent<T>>,
+    tracker: Arc<crate::synctrack::SingleFileTracker>,
+}
+
+/// A tracked registration waiting for the initial list.
+struct InitialListSink<T> {
+    tracker: Weak<crate::synctrack::SingleFileTracker>,
+    tx: mpsc::UnboundedSender<StoreEvent<T>>,
+}
+
+impl<T> TrackedSubscription<T> {
+    /// One initial-list notification has been handled
+    /// (`SingleFileTracker.Finished`).
+    pub fn processed(&self) {
+        self.tracker.finished();
+    }
+
+    /// `ResourceEventHandlerRegistration.HasSynced`: the reflector has listed
+    /// and every initial-list notification was marked
+    /// [`processed`](Self::processed).
+    pub fn has_synced(&self) -> bool {
+        self.tracker.has_synced()
+    }
+}
+
 /// Read view over the reflector's keyed store. `get` clones.
 pub struct Store<T> {
     inner: Arc<IndexedStore<T>>,
@@ -158,6 +200,9 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// default: existing consumers build their state from the store after
     /// `wait_for_cache_sync` and would count those objects twice.
     announce_initial_list: AtomicBool,
+    /// Tracked registrations made before the first list completed; they get
+    /// the initial list regardless of `announce_initial_list`.
+    initial_sinks: Mutex<Vec<InitialListSink<T>>>,
 }
 
 /// `cache.TransformFunc`: rewrites an object before it is stored.
@@ -205,6 +250,7 @@ where
             transform: None,
             backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
             announce_initial_list: AtomicBool::new(false),
+            initial_sinks: Mutex::new(Vec::new()),
         }
     }
 
@@ -331,6 +377,57 @@ where
             .items_locked(|items| (items, self.tx.subscribe()))
     }
 
+    /// [`Reflector::subscribe_with_replay`] plus per-handler `HasSynced`
+    /// tracking (`sharedIndexInformer.AddEventHandlerWithOptions` returning a
+    /// `ResourceEventHandlerRegistration`, shared_informer.go:645-724, whose
+    /// `HasSynced` is a `synctrack.SingleFileTracker`).
+    ///
+    /// Every initial-list notification is `start`ed on the tracker as it is
+    /// queued for this registration, and the consumer calls
+    /// [`TrackedSubscription::processed`] once per notification it has
+    /// handled, so the registration reports synced only after the initial
+    /// state was *processed*, not merely listed:
+    /// - registered after the first list: the store snapshot is the replay
+    ///   (`items`), one `start` each (shared_informer.go:700-712);
+    /// - registered before it: the first list's adds arrive on `initial`
+    ///   (`distribute(addNotification{isInInitialList: true})`, :733-737),
+    ///   `start`ed in `replace`, before the reflector reports synced.
+    ///
+    /// An add queued between the snapshot and the first list's fan-out can
+    /// appear in both `items` and `initial`; both are counted, and handlers
+    /// must be idempotent as for [`Reflector::subscribe_with_replay`].
+    pub fn subscribe_tracked(self: &Arc<Self>) -> TrackedSubscription<T>
+    where
+        K: Send + Sync + 'static,
+    {
+        let upstream = Arc::clone(self);
+        let tracker = Arc::new(crate::synctrack::SingleFileTracker::new(move || {
+            upstream.has_synced()
+        }));
+        let (tx, initial) = mpsc::unbounded_channel();
+        // Under the store read lock, like `subscribe_with_replay`: either the
+        // list's store write is visible in the snapshot, or the registration
+        // precedes it and is fanned out to by `replace`.
+        let (items, rx) = self.store.items_locked(|items| {
+            if !self.has_synced() {
+                self.initial_sinks.lock().unwrap().push(InitialListSink {
+                    tracker: Arc::downgrade(&tracker),
+                    tx,
+                });
+            }
+            (items, self.tx.subscribe())
+        });
+        for _ in &items {
+            tracker.start();
+        }
+        TrackedSubscription {
+            items,
+            initial,
+            rx,
+            tracker,
+        }
+    }
+
     /// `Reflector.list` (reflector.go:587-): list at `relistResourceVersion`
     /// with the selected page size; an Expired / too-large-rv failure marks
     /// the last sync rv unavailable and retries at rv="".
@@ -369,6 +466,8 @@ where
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);
+            // Registrations from here on replay from the store.
+            self.initial_sinks.lock().unwrap().clear();
         }
 
         // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
@@ -471,9 +570,22 @@ where
                 obj: Some(obj),
             });
         }
-        if !self.synced.load(Ordering::SeqCst) && !self.announce_initial_list.load(Ordering::SeqCst)
-        {
-            return Ok(());
+        if !self.synced.load(Ordering::SeqCst) {
+            // The initial list: `isInInitialList` adds go to tracked
+            // registrations (`processorListener.add` starts the tracker).
+            let mut sinks = self.initial_sinks.lock().unwrap();
+            for sink in sinks.drain(..) {
+                let Some(tracker) = sink.tracker.upgrade() else {
+                    continue;
+                };
+                for e in &events {
+                    tracker.start();
+                    let _ = sink.tx.send(e.clone());
+                }
+            }
+            if !self.announce_initial_list.load(Ordering::SeqCst) {
+                return Ok(());
+            }
         }
         for e in events {
             let _ = self.tx.send(e);

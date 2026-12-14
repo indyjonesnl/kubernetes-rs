@@ -144,9 +144,25 @@ pub struct Store<T> {
     inner: Arc<IndexedStore<T>>,
 }
 
-impl<T: Clone> Store<T> {
-    pub fn get(&self, key: &str) -> Option<T> {
-        self.inner.get(key)
+impl<T> Store<T> {
+    /// `GetByKey` without cloning the object (the store holds `Arc<T>`).
+    pub fn get_arc(&self, key: &str) -> Option<Arc<T>> {
+        self.inner.get_arc(key)
+    }
+
+    /// `List` without cloning the objects.
+    pub fn items_arc(&self) -> Vec<Arc<T>> {
+        self.inner.items_arc()
+    }
+
+    /// `ByIndex` without cloning the objects.
+    pub fn by_index_arc(&self, index_name: &str, value: &str) -> Result<Vec<Arc<T>>, String> {
+        self.inner.by_index_arc(index_name, value)
+    }
+
+    /// `Index` without cloning the objects.
+    pub fn index_arc(&self, index_name: &str, obj: &T) -> Result<Vec<Arc<T>>, String> {
+        self.inner.index_arc(index_name, obj)
     }
 
     pub fn len(&self) -> usize {
@@ -157,6 +173,17 @@ impl<T: Clone> Store<T> {
         self.inner.is_empty()
     }
 
+    /// `IndexKeys`.
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        self.inner.index_keys(index_name, value)
+    }
+}
+
+impl<T: Clone> Store<T> {
+    pub fn get(&self, key: &str) -> Option<T> {
+        self.inner.get(key)
+    }
+
     /// Snapshot of all items.
     pub fn items(&self) -> Vec<T> {
         self.inner.items()
@@ -165,11 +192,6 @@ impl<T: Clone> Store<T> {
     /// `ByIndex`: the objects whose `index_name` indexer yields `value`.
     pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
         self.inner.by_index(index_name, value)
-    }
-
-    /// `IndexKeys`.
-    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
-        self.inner.index_keys(index_name, value)
     }
 }
 

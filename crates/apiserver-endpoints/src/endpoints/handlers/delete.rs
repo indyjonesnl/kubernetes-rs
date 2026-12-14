@@ -12,10 +12,10 @@ use kubernetes_rs_common::{Error, List, Result, Status};
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
-use crate::list_options::validate_list_options;
-use crate::registry::generic::Deleted;
-use crate::registry::rest::{zero_delete_options, Object, RequestContext};
 use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_core::list_options::validate_list_options;
+use kubernetes_rs_apiserver_registry::generic::Deleted;
+use kubernetes_rs_apiserver_registry::rest::{zero_delete_options, Object, RequestContext};
 
 /// `DeleteOptions` from the request (delete.go:86-126): a non-empty body is
 /// decoded as `DeleteOptions` and the query string ignored; an empty body
@@ -72,7 +72,7 @@ fn log_delete_options<T: Object>(scope: &RequestScope<T>, options: &DeleteOption
             m.entry("kind").or_insert_with(|| "DeleteOptions".into());
             m.entry("apiVersion").or_insert_with(|| "v1".into());
         }
-        crate::audit::log_request_object(
+        kubernetes_rs_apiserver_core::audit::log_request_object(
             &v,
             (
                 &scope.resource.group,

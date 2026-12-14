@@ -25,15 +25,15 @@ use super::rest::{
     check_name, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, ApplyFn, RequestScope,
 };
-use crate::fieldmanager::manager_or_user_agent;
-use crate::patch::{apply_patch_with_body, PatchSchema, PatchType};
-use crate::registry::generic;
-use crate::registry::rest::{
+use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_core::patch::{apply_patch_with_body, PatchSchema, PatchType};
+use kubernetes_rs_apiserver_registry::fieldmanager::manager_or_user_agent;
+use kubernetes_rs_apiserver_registry::generic;
+use kubernetes_rs_apiserver_registry::rest::{
     conflict, ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
     not_found, DefaultUpdatedObjectInfo, Object, RequestContext, TransformFunc,
 };
-use crate::ssa::{decode_apply_body, ApplyOptions, ApplyOutcome};
-use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::ssa::{decode_apply_body, ApplyOptions, ApplyOutcome};
 
 const JSON_PATCH_TYPE: &str = "application/json-patch+json";
 const MERGE_PATCH_TYPE: &str = "application/merge-patch+json";
@@ -77,7 +77,7 @@ pub async fn patch_resource<T: Object>(
     let options = checked_patch_options(params, content_type)?;
     let dry_run = is_dry_run(options.dry_run.as_deref());
     // patch.go:133: `audit.LogRequestPatch`, after the options are validated.
-    crate::audit::log_request_patch(body);
+    kubernetes_rs_apiserver_core::audit::log_request_patch(body);
 
     // patchResource (patch.go:653-691): pick the mechanism. Apply may create.
     let mechanism = match content_type {
@@ -377,7 +377,9 @@ impl<T: Object> Patcher<'_, T> {
                 // parseYAMLWarnings).
                 let directive = self.params.get("fieldValidation").map(String::as_str);
                 if matches!(directive, Some("Strict") | Some("Warn")) {
-                    if let Err(msg) = crate::ssa::strict_decode_apply_body(self.body) {
+                    if let Err(msg) =
+                        kubernetes_rs_apiserver_registry::ssa::strict_decode_apply_body(self.body)
+                    {
                         if directive == Some("Strict") {
                             return Err(Error::BadRequest(format!(
                                 "error strict decoding YAML: {msg}"
@@ -502,8 +504,11 @@ pub fn patch_invalid(patched_js: String, msg: String) -> Error {
 /// http.StatusUnprocessableEntity, "", schema.GroupResource{}, "",
 /// err.Error(), 0, false)` — 422 / `Invalid` with the canned message and no
 /// `causes`, NOT a `field.NotFound`.
-pub fn patch_error(e: crate::patch::PatchError, patch_type: &PatchType) -> Error {
-    use crate::patch::PatchError;
+pub fn patch_error(
+    e: kubernetes_rs_apiserver_core::patch::PatchError,
+    patch_type: &PatchType,
+) -> Error {
+    use kubernetes_rs_apiserver_core::patch::PatchError;
     match (patch_type, e) {
         (PatchType::JsonPatch, PatchError::DecodeFailed(msg)) => Error::BadRequest(msg),
         // patch.go:405-411, :408 `NewRequestEntityTooLargeError`.

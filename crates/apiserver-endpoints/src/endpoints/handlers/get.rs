@@ -8,9 +8,9 @@ use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::{Error, Result};
 
 use super::rest::{respond_object, RequestScope};
-use crate::registry::generic::GetOptions;
-use crate::registry::rest::{Object, RequestContext};
 use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::generic::GetOptions;
+use kubernetes_rs_apiserver_registry::rest::{Object, RequestContext};
 
 /// The `metav1.GetOptions` a GET's query carries, as `GetResource` decodes
 /// them (get.go:90-110): `export` is refused (:93-104), and

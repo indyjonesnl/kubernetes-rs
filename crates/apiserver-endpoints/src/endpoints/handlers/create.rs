@@ -14,13 +14,13 @@ use super::rest::{
     decode, dedup_owner_references_and_add_warning, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, RequestScope,
 };
-use crate::fieldmanager::manager_or_user_agent;
-use crate::registry::generic;
-use crate::registry::rest::{
+use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::fieldmanager::manager_or_user_agent;
+use kubernetes_rs_apiserver_registry::generic;
+use kubernetes_rs_apiserver_registry::rest::{
     ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
     wipe_object_meta_system_fields, Object, RequestContext,
 };
-use crate::state::ApiServerState;
 
 /// create.go:100-113: `metainternalversionscheme.ParameterCodec.DecodeParameters`
 /// then `ValidateCreateOptions`.
@@ -53,7 +53,7 @@ pub async fn create_resource<T: Object>(
 
     let (mut obj, decode_warnings) = decode(scope, params, body)?;
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &obj,
         (
             &scope.resource.group,

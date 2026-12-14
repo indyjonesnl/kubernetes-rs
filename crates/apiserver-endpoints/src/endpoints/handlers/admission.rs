@@ -11,10 +11,10 @@
 //!
 //! Of those plugins kubernetes-rs implements the two webhook plugins,
 //! ValidatingAdmissionPolicy and ResourceQuota
-//! ([`crate::admission::resourcequota`]). MutatingAdmissionPolicy is wired
+//! ([`kubernetes_rs_apiserver_admission::resourcequota`]). MutatingAdmissionPolicy is wired
 //! ahead of the mutating webhooks behind `Feature::MutatingAdmissionPolicy`
-//! ([`crate::admission::policy_plugin`]); the server installs it at startup
-//! when the gate is on ([`crate::admission::policy_install::new_mutating_policy_plugin`]),
+//! ([`kubernetes_rs_apiserver_admission::policy_plugin`]); the server installs it at startup
+//! when the gate is on ([`kubernetes_rs_apiserver_admission::policy_install::new_mutating_policy_plugin`]),
 //! and it does nothing otherwise.
 //!
 //! The in-tree plugins ahead of them run first, in `AllOrderedPlugins` order
@@ -38,15 +38,17 @@ use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::Storage;
 
 use super::rest::{authorize, RequestScope};
-use crate::admission::caching_authorizer::new_caching_authorizer;
-use crate::admission::plugins::enabled as plugin_enabled;
-use crate::admission::{builtin_plugins, resourcequota, storage_object_in_use_protection};
-use crate::registry::metadata::HasMetadata;
-use crate::registry::rest::{
-    GroupResource, Object, RequestContext, TransformFunc, ValidateObject, ValidateObjectUpdate,
-};
 use crate::state::ApiServerState;
 use kubernetes_rs_admission_webhook::cel_evaluators::VapAuthorizer;
+use kubernetes_rs_apiserver_admission::caching_authorizer::new_caching_authorizer;
+use kubernetes_rs_apiserver_admission::plugins::enabled as plugin_enabled;
+use kubernetes_rs_apiserver_admission::{
+    builtin_plugins, resourcequota, storage_object_in_use_protection,
+};
+use kubernetes_rs_apiserver_registry::metadata::HasMetadata;
+use kubernetes_rs_apiserver_registry::rest::{
+    GroupResource, Object, RequestContext, TransformFunc, ValidateObject, ValidateObjectUpdate,
+};
 use std::sync::Arc;
 
 /// One request's view of the admission chain: upstream's `admission.Interface`
@@ -290,7 +292,7 @@ impl Admission<'_> {
             Ok(rc) => Ok(Some(rc)),
             Err(Error::NotFound(_)) => Err(self.forbidden(
                 &pod.metadata.name,
-                crate::admission::runtime_class::not_found(name),
+                kubernetes_rs_apiserver_admission::runtime_class::not_found(name),
             )),
             Err(e) => Err(e),
         }
@@ -302,7 +304,7 @@ impl Admission<'_> {
     /// operation and step (`chain.go:33-35`, `:49-51`); otherwise `work` is
     /// decorated by `WithControllerMetrics` (metrics.go:63-66, :89-113), so the
     /// plugin is observed whatever the resource, `rejected` being `err != nil`.
-    /// See [`crate::admission::plugin_metrics`].
+    /// See [`kubernetes_rs_apiserver_admission::plugin_metrics`].
     async fn plugin(
         &self,
         name: &'static str,
@@ -310,7 +312,8 @@ impl Admission<'_> {
         step_type: &str,
         work: impl std::future::Future<Output = Result<()>>,
     ) -> Result<()> {
-        if !plugin_enabled(name) || !crate::admission::plugin_metrics::observed(name, op, step_type)
+        if !plugin_enabled(name)
+            || !kubernetes_rs_apiserver_admission::plugin_metrics::observed(name, op, step_type)
         {
             return Ok(());
         }
@@ -357,7 +360,7 @@ impl Admission<'_> {
         // second in `AllOrderedPlugins`, ahead of every other in-tree plugin;
         // `NewProvision` handles Create only.
         self.plugin("NamespaceAutoProvision", op, ADMIT, async {
-            crate::admission::namespace_plugins::auto_provision_admit(
+            kubernetes_rs_apiserver_admission::namespace_plugins::auto_provision_admit(
                 &self.state.storage,
                 self.kind,
                 &GroupResource::new(&self.resource.group, &self.resource.resource),
@@ -375,7 +378,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", op, ADMIT, async {
             if let Some(pod) = pod.as_ref() {
                 if create && namespace.is_some() {
-                    crate::node_restriction::admit_pod_create(
+                    kubernetes_rs_apiserver_core::node_restriction::admit_pod_create(
                         &**storage,
                         &kubernetes_rs_middleware::AuthContext {
                             user: self.user.clone(),
@@ -389,7 +392,7 @@ impl Admission<'_> {
             {
                 let pcr: kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest =
                     recast_obj(&*obj)?;
-                crate::node_restriction::admit_pod_certificate_request(
+                kubernetes_rs_apiserver_core::node_restriction::admit_pod_certificate_request(
                     &**storage,
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
@@ -433,7 +436,8 @@ impl Admission<'_> {
                     ))
                     .await
                     .unwrap_or_default();
-                match crate::admission::apply_limit_range_with(pod, &limit_ranges) {
+                match kubernetes_rs_apiserver_admission::apply_limit_range_with(pod, &limit_ranges)
+                {
                     Ok(true) => {}
                     Ok(false) => {
                         return Err(self.forbidden(&name, "Pod violates LimitRange constraints"));
@@ -452,9 +456,11 @@ impl Admission<'_> {
         self.plugin("ServiceAccount", op, ADMIT, async {
             if let (Some(pod), Some(namespace), true) = (pod.as_mut(), namespace, create) {
                 let name = pod.metadata.name.clone();
-                crate::admission::inject_service_account_token(storage, namespace, pod)
-                    .await
-                    .map_err(|e| self.forbidden(&name, e))?;
+                kubernetes_rs_apiserver_admission::inject_service_account_token(
+                    storage, namespace, pod,
+                )
+                .await
+                .map_err(|e| self.forbidden(&name, e))?;
             }
             Ok(())
         })
@@ -464,8 +470,10 @@ impl Admission<'_> {
         // precedes Priority in `AllOrderedPlugins`.
         self.plugin("PodNodeSelector", op, ADMIT, async {
             if let (Some(pod), Some(namespace), true) = (pod.as_mut(), namespace, create) {
-                crate::admission::pod_plugins::pod_node_selector_admit(storage, namespace, pod)
-                    .await?;
+                kubernetes_rs_apiserver_admission::pod_plugins::pod_node_selector_admit(
+                    storage, namespace, pod,
+                )
+                .await?;
             }
             Ok(())
         })
@@ -502,7 +510,7 @@ impl Admission<'_> {
         self.plugin("PodTolerationRestriction", op, ADMIT, async {
             if let (Some(pod), Some(namespace)) = (pod.as_mut(), namespace) {
                 if create || self.subresource.is_none() {
-                    crate::admission::pod_plugins::toleration_restriction_admit(
+                    kubernetes_rs_apiserver_admission::pod_plugins::toleration_restriction_admit(
                         storage, namespace, create, pod,
                     )
                     .await?;
@@ -519,7 +527,7 @@ impl Admission<'_> {
         self.plugin("ExtendedResourceToleration", op, ADMIT, async {
             if let Some(pod) = pod.as_mut() {
                 if create || self.subresource.is_none() {
-                    crate::admission::pod_plugins::extended_resource_toleration_admit(pod);
+                    kubernetes_rs_apiserver_admission::pod_plugins::extended_resource_toleration_admit(pod);
                 }
             }
             Ok(())
@@ -535,8 +543,13 @@ impl Admission<'_> {
             };
             let rc = self.runtime_class_for(pod).await?;
             let name = pod.metadata.name.clone();
-            crate::admission::runtime_class::set_overhead(pod, rc.as_ref())
-                .and_then(|()| crate::admission::runtime_class::set_scheduling(pod, rc.as_ref()))
+            kubernetes_rs_apiserver_admission::runtime_class::set_overhead(pod, rc.as_ref())
+                .and_then(|()| {
+                    kubernetes_rs_apiserver_admission::runtime_class::set_scheduling(
+                        pod,
+                        rc.as_ref(),
+                    )
+                })
                 .map_err(|e| self.forbidden(&name, e))
         })
         .await?;
@@ -544,7 +557,7 @@ impl Admission<'_> {
         self.plugin("DefaultStorageClass", op, ADMIT, async {
             if self.is_core("persistentvolumeclaims") {
                 let mut pvc: PersistentVolumeClaim = recast_obj(&*obj)?;
-                crate::admission::set_default_storage_class(storage, &mut pvc)
+                kubernetes_rs_apiserver_admission::set_default_storage_class(storage, &mut pvc)
                     .await
                     .map_err(|e| self.forbidden(&pvc.metadata.name, e))?;
                 assign(&mut *obj, &pvc)?;
@@ -656,7 +669,7 @@ impl Admission<'_> {
         // `AllOrderedPlugins` (plugins.go:69-72), ahead of the other
         // validating plugins.
         self.plugin("NamespaceExists", op, VALIDATE, async {
-            crate::admission::namespace_plugins::exists_validate(
+            kubernetes_rs_apiserver_admission::namespace_plugins::exists_validate(
                 &self.state.storage,
                 self.kind,
                 self.namespace,
@@ -687,7 +700,7 @@ impl Admission<'_> {
             };
             let pod: Pod = recast_obj(obj)?;
             let rc = self.runtime_class_for(&pod).await?;
-            crate::admission::runtime_class::validate_overhead(&pod, rc.as_ref())
+            kubernetes_rs_apiserver_admission::runtime_class::validate_overhead(&pod, rc.as_ref())
                 .map_err(|e| self.forbidden(&pod.metadata.name, e))
         })
         .await?;
@@ -762,7 +775,7 @@ impl Admission<'_> {
                 if let (Some(pod), Some(old), Some(_)) =
                     (pod.as_ref(), old.as_ref(), self.namespace)
                 {
-                    crate::node_restriction::check_node_declared_features_for_resize(
+                    kubernetes_rs_apiserver_core::node_restriction::check_node_declared_features_for_resize(
                         self.state.storage.as_ref(),
                         old,
                         pod,
@@ -778,7 +791,7 @@ impl Admission<'_> {
         self.plugin("PodNodeSelector", op, VALIDATE, async {
             if let (Some(obj), true) = (obj, self.is_core("pods") && self.subresource.is_none()) {
                 let pod: Pod = recast_obj(obj)?;
-                crate::admission::pod_plugins::pod_node_selector_validate(
+                kubernetes_rs_apiserver_admission::pod_plugins::pod_node_selector_validate(
                     &self.state.storage,
                     self.namespace.unwrap_or(""),
                     &pod,
@@ -791,7 +804,7 @@ impl Admission<'_> {
         self.plugin("PodTolerationRestriction", op, VALIDATE, async {
             if let (Some(obj), true) = (obj, self.is_core("pods") && self.subresource.is_none()) {
                 let pod: Pod = recast_obj(obj)?;
-                crate::admission::pod_plugins::toleration_restriction_validate(
+                kubernetes_rs_apiserver_admission::pod_plugins::toleration_restriction_validate(
                     &self.state.storage,
                     self.namespace.unwrap_or(""),
                     &pod,
@@ -817,8 +830,12 @@ impl Admission<'_> {
                 return Ok(());
             }
             let pvc: PersistentVolumeClaim = recast_obj(obj)?;
-            match crate::admission::limit_ranger_validate_pvc(&self.state.storage, namespace, &pvc)
-                .await
+            match kubernetes_rs_apiserver_admission::limit_ranger_validate_pvc(
+                &self.state.storage,
+                namespace,
+                &pvc,
+            )
+            .await
             {
                 Ok(None) => Ok(()),
                 Ok(Some(err)) => Err(self.forbidden(&pvc.metadata.name, err)),
@@ -843,7 +860,7 @@ impl Admission<'_> {
         op: &Operation,
         obj: Option<&dyn AdmissionObject>,
     ) -> Result<()> {
-        use crate::admission::service_account::{self, ValidateError};
+        use kubernetes_rs_apiserver_admission::service_account::{self, ValidateError};
         let Some(obj) = obj else {
             return Ok(());
         };
@@ -871,7 +888,7 @@ impl Admission<'_> {
     }
 
     /// The validating half of the small in-tree plugins of
-    /// [`crate::admission::builtin_plugins`], in `AllOrderedPlugins` order
+    /// [`kubernetes_rs_apiserver_admission::builtin_plugins`], in `AllOrderedPlugins` order
     /// (plugins.go:69-111): LimitPodHardAntiAffinityTopology,
     /// AlwaysPullImages, PersistentVolumeClaimResize,
     /// DenyServiceExternalIPs. Each registers for Create and Update (the
@@ -936,7 +953,7 @@ impl Admission<'_> {
         _op: &Operation,
         obj: Option<&dyn AdmissionObject>,
     ) -> Result<()> {
-        use crate::admission::event_rate_limit as erl;
+        use kubernetes_rs_apiserver_admission::event_rate_limit as erl;
         let Some(plugin) = erl::installed() else {
             return Ok(());
         };
@@ -956,14 +973,14 @@ impl Admission<'_> {
     }
 
     /// `OwnerReferencesPermissionEnforcement.Validate`
-    /// ([`crate::admission::owner_references_permission_enforcement`]).
+    /// ([`kubernetes_rs_apiserver_admission::owner_references_permission_enforcement`]).
     async fn validate_owner_references(
         &self,
         op: &Operation,
         obj: &dyn AdmissionObject,
         old: Option<&dyn AdmissionObject>,
     ) -> Result<()> {
-        use crate::admission::owner_references_permission_enforcement::{
+        use kubernetes_rs_apiserver_admission::owner_references_permission_enforcement::{
             Attributes, OwnerReferencesPermissionEnforcement,
         };
         let plugin = OwnerReferencesPermissionEnforcement::new(
@@ -988,7 +1005,7 @@ impl Admission<'_> {
 
     /// The `certificates/approval` and `certificates/signing` plugins, for an
     /// UPDATE of a CertificateSigningRequest's `approval` or `status`
-    /// ([`crate::admission::certificates`]).
+    /// ([`kubernetes_rs_apiserver_admission::certificates`]).
     async fn validate_csr_signer(
         &self,
         obj: &dyn AdmissionObject,
@@ -1001,7 +1018,7 @@ impl Admission<'_> {
         }
         let new: CertificateSigningRequest = recast_obj(obj)?;
         let old: CertificateSigningRequest = recast_obj(old)?;
-        match crate::admission::certificates::validate_update(
+        match kubernetes_rs_apiserver_admission::certificates::validate_update(
             self.state.authorizer.as_ref(),
             self.user,
             self.subresource,
@@ -1017,7 +1034,7 @@ impl Admission<'_> {
 
     /// The `certificates/ctbattest` plugin (`ClusterTrustBundleAttest`), for
     /// CREATE and UPDATE of a ClusterTrustBundle
-    /// ([`crate::admission::certificates::validate_cluster_trust_bundle_attest`]).
+    /// ([`kubernetes_rs_apiserver_admission::certificates::validate_cluster_trust_bundle_attest`]).
     async fn validate_ctb_attest(
         &self,
         obj: &dyn AdmissionObject,
@@ -1031,7 +1048,7 @@ impl Admission<'_> {
         }
         let new: ClusterTrustBundle = recast_obj(obj)?;
         let old: Option<ClusterTrustBundle> = old.map(recast_obj).transpose()?;
-        match crate::admission::certificates::validate_cluster_trust_bundle_attest(
+        match kubernetes_rs_apiserver_admission::certificates::validate_cluster_trust_bundle_attest(
             self.state.authorizer.as_ref(),
             self.user,
             &new,
@@ -1045,7 +1062,7 @@ impl Admission<'_> {
     }
 
     /// The `"sign"` authorization of a PodCertificateRequest `/status` update
-    /// ([`crate::admission::certificates::validate_pod_certificate_request_sign`]).
+    /// ([`kubernetes_rs_apiserver_admission::certificates::validate_pod_certificate_request_sign`]).
     async fn validate_pcr_signer(
         &self,
         obj: &dyn AdmissionObject,
@@ -1059,7 +1076,7 @@ impl Admission<'_> {
         }
         let new: PodCertificateRequest = recast_obj(obj)?;
         let old: PodCertificateRequest = recast_obj(old)?;
-        match crate::admission::certificates::validate_pod_certificate_request_sign(
+        match kubernetes_rs_apiserver_admission::certificates::validate_pod_certificate_request_sign(
             self.state.authorizer.as_ref(),
             self.user,
             &new,
@@ -1082,7 +1099,7 @@ impl Admission<'_> {
             return Ok(());
         }
         let csr: CertificateSigningRequest = recast_obj(obj)?;
-        match crate::admission::certificates::subject_restriction_error(&csr) {
+        match kubernetes_rs_apiserver_admission::certificates::subject_restriction_error(&csr) {
             Some(err) => Err(self.forbidden(&csr.metadata.name, err)),
             None => Ok(()),
         }
@@ -1110,7 +1127,9 @@ impl Admission<'_> {
         if pc.global_default != Some(true) {
             return Ok(());
         }
-        let Some(dpc) = crate::admission::get_default_priority_class(&self.state.storage).await?
+        let Some(dpc) =
+            kubernetes_rs_apiserver_admission::get_default_priority_class(&self.state.storage)
+                .await?
         else {
             return Ok(());
         };
@@ -1162,7 +1181,9 @@ impl Admission<'_> {
                 // No priorityClassName: the globalDefault class, if any.
                 // getDefaultPriorityClass (admission.go:268-285): the lowest
                 // value wins if a race left several defaults.
-                if let Some(pc) = crate::admission::get_default_priority_class(storage).await? {
+                if let Some(pc) =
+                    kubernetes_rs_apiserver_admission::get_default_priority_class(storage).await?
+                {
                     priority = pc.value;
                     preemption_policy = pc.preemption_policy;
                     spec.priority_class_name = Some(pc.metadata.name);
@@ -1191,12 +1212,12 @@ impl Admission<'_> {
     /// audit annotations are recorded on the request's audit event whether or
     /// not it is denied.
     async fn validate_image_policy(&self, pod: &Pod, namespace: &str) -> Result<()> {
-        let Some(plugin) = crate::admission::image_policy::installed() else {
+        let Some(plugin) = kubernetes_rs_apiserver_admission::image_policy::installed() else {
             return Ok(());
         };
         let decision = plugin.validate(pod, namespace, self.subresource).await;
         if !decision.audit_annotations.is_empty() {
-            crate::audit::add_audit_annotations(&decision.audit_annotations);
+            kubernetes_rs_apiserver_core::audit::add_audit_annotations(&decision.audit_annotations);
         }
         decision.into_result()
     }
@@ -1225,7 +1246,7 @@ impl Admission<'_> {
                 } else {
                     None
                 };
-            for w in crate::admission::PodSecurityAdmission::new()
+            for w in kubernetes_rs_apiserver_admission::PodSecurityAdmission::new()
                 .validate_namespace(&self.state.storage, &ns, old_ns.as_ref())
                 .await?
             {
@@ -1240,12 +1261,15 @@ impl Admission<'_> {
         {
             let r = &self.resource;
             if !(r.group.is_empty() && r.resource == "pods")
-                && crate::admission::pod_security_controller::has_pod_spec(&r.group, &r.resource)
+                && kubernetes_rs_apiserver_admission::pod_security_controller::has_pod_spec(
+                    &r.group,
+                    &r.resource,
+                )
             {
                 let value = obj
                     .to_json()
                     .map_err(|e| Error::Internal(format!("failed to encode object: {e}")))?;
-                for w in crate::admission::PodSecurityAdmission::new()
+                for w in kubernetes_rs_apiserver_admission::PodSecurityAdmission::new()
                     .validate_pod_controller(
                         &self.state.storage,
                         namespace,
@@ -1275,17 +1299,17 @@ impl Admission<'_> {
                 _ => None,
             };
             if let Some((pod, old, namespace)) = target {
-                if crate::admission::PodSecurityAdmission::should_evaluate(
+                if kubernetes_rs_apiserver_admission::PodSecurityAdmission::should_evaluate(
                     self.subresource,
                     old,
                     pod,
                 ) {
                     // Warn mode: the request is admitted with warnings
                     // (AdmissionResponse.Warnings -> warning.AddWarning).
-                    let outcome = crate::admission::PodSecurityAdmission::new()
+                    let outcome = kubernetes_rs_apiserver_admission::PodSecurityAdmission::new()
                         .admit_outcome(storage, namespace, pod, &self.user.username)
                         .await?;
-                    crate::admission::record_pod_security_audit(&outcome);
+                    kubernetes_rs_apiserver_admission::record_pod_security_audit(&outcome);
                     for w in outcome.warnings {
                         ctx.add_warning(w);
                     }
@@ -1307,9 +1331,11 @@ impl Admission<'_> {
         op: &Operation,
         obj: &mut dyn AdmissionObject,
         old: Option<&dyn AdmissionObject>,
-        reinvocation: &std::sync::Arc<crate::admission::policy_mutating::ReinvocationContext>,
+        reinvocation: &std::sync::Arc<
+            kubernetes_rs_apiserver_admission::policy_mutating::ReinvocationContext,
+        >,
     ) -> Result<()> {
-        use crate::admission::policy_plugin::MutatingPolicyPlugin;
+        use kubernetes_rs_apiserver_admission::policy_plugin::MutatingPolicyPlugin;
 
         if !plugin_enabled("MutatingAdmissionPolicy")
             || !MutatingPolicyPlugin::handles(op)
@@ -1321,7 +1347,7 @@ impl Admission<'_> {
             return Ok(());
         };
         let before = to_value(&*obj)?;
-        let mut attr = crate::admission::policy_matching::Attributes {
+        let mut attr = kubernetes_rs_apiserver_admission::policy_matching::Attributes {
             kind: self.kind.clone(),
             resource: self.resource.clone(),
             subresource: self.subresource.unwrap_or("").to_string(),
@@ -1423,7 +1449,7 @@ impl Admission<'_> {
         if self.forbid_create && op == Operation::Create {
             return Err(self.forbid_create_error(&obj.meta().name));
         }
-        use crate::admission::policy_mutating::ReinvocationContext;
+        use kubernetes_rs_apiserver_admission::policy_mutating::ReinvocationContext;
         let reinvocation = std::sync::Arc::new(ReinvocationContext::new(false));
         self.admit_chain(&op, &mut *obj, old, &reinvocation).await?;
         // AlwaysDeny is last in `AllOrderedPlugins` (plugins.go:69-111),
@@ -1444,7 +1470,9 @@ impl Admission<'_> {
         op: &Operation,
         obj: &mut dyn AdmissionObject,
         old: Option<&dyn AdmissionObject>,
-        reinvocation: &std::sync::Arc<crate::admission::policy_mutating::ReinvocationContext>,
+        reinvocation: &std::sync::Arc<
+            kubernetes_rs_apiserver_admission::policy_mutating::ReinvocationContext,
+        >,
     ) -> Result<()> {
         // MutatingAdmissionPolicy is first (plugins.go:106-110), ahead of
         // the webhooks; the in-tree plugins in `AllOrderedPlugins` precede
@@ -1542,7 +1570,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", &op, ADMIT, async {
             if self.is_core("pods") {
                 let pod: Pod = recast_obj(old)?;
-                crate::node_restriction::admit_pod_delete(
+                kubernetes_rs_apiserver_core::node_restriction::admit_pod_delete(
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
                     },
@@ -1880,10 +1908,12 @@ fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effect
         kubernetes_rs_middleware::warning::add_warning_to_current_request("", w);
     }
     if !fx.audit_annotations.is_empty() {
-        crate::audit::add_audit_annotations(&fx.audit_annotations);
+        kubernetes_rs_apiserver_core::audit::add_audit_annotations(&fx.audit_annotations);
     }
     if !fx.request_level_annotations.is_empty() {
-        crate::audit::add_audit_annotations_at_request_level(&fx.request_level_annotations);
+        kubernetes_rs_apiserver_core::audit::add_audit_annotations_at_request_level(
+            &fx.request_level_annotations,
+        );
     }
 }
 
@@ -1891,7 +1921,7 @@ fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effect
 /// (plugin/pkg/admission/podtopologylabels/admission.go:150-169): the node's
 /// labels the plugin is configured to copy. A node that is not there is
 /// ignored, "to avoid risking breaking compatibility/behaviour".
-pub(crate) async fn topology_labels_for_node_name<S: Storage + ?Sized>(
+pub async fn topology_labels_for_node_name<S: Storage + ?Sized>(
     storage: &S,
     node_name: &str,
 ) -> Result<std::collections::HashMap<String, String>> {

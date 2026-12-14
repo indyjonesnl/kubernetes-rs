@@ -1,13 +1,13 @@
-use crate::admission::policy_plugin::MutatingPolicyPlugin;
-use crate::admission_webhook::AdmissionWebhookManager;
-use crate::prometheus_client::PrometheusClient;
-use crate::registry::core::service::alloc::ClusterIpAllocators;
-use crate::registry::core::service::allocator::{storage::Etcd, AllocationBitmap};
-use crate::registry::core::service::ipranges::ServiceIpRanges;
-use crate::registry::core::service::portallocator::{
+use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
+use kubernetes_rs_apiserver_admission::policy_plugin::MutatingPolicyPlugin;
+use kubernetes_rs_apiserver_core::prometheus_client::PrometheusClient;
+use kubernetes_rs_apiserver_core::watch_cache::WatchCache;
+use kubernetes_rs_apiserver_registry::core::service::alloc::ClusterIpAllocators;
+use kubernetes_rs_apiserver_registry::core::service::allocator::{storage::Etcd, AllocationBitmap};
+use kubernetes_rs_apiserver_registry::core::service::ipranges::ServiceIpRanges;
+use kubernetes_rs_apiserver_registry::core::service::portallocator::{
     PortAllocator, PortRange, DEFAULT_SERVICE_NODE_PORT_RANGE,
 };
-use crate::watch_cache::WatchCache;
 use kubernetes_rs_common::auth::{BootstrapTokenManager, TokenManager};
 use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_common::observability::MetricsRegistry;
@@ -38,7 +38,7 @@ pub struct ApiServerState {
     /// The API Priority and Fairness controller behind
     /// `/debug/api_priority_and_fairness/*` (`cfgCtlr.Install`); `None` when
     /// flow control is off.
-    pub apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
+    pub apf_debug: Option<Arc<dyn kubernetes_rs_apiserver_core::flow_control_debug::ApfDebug>>,
     /// `--anonymous-auth` (authentication.go:359, :600): when false,
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
@@ -78,10 +78,12 @@ pub struct ApiServerState {
     pub mutating_admission_policy: Option<Arc<MutatingPolicyPlugin>>,
     /// The CRD naming/establishing/condition controllers' workqueue: a CRD
     /// write queues its name, a worker (started on first use) drains it.
-    pub crd_controllers: Arc<crate::registry::apiextensions::controller_queue::CrdControllers>,
+    pub crd_controllers:
+        Arc<kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers>,
     /// The custom.metrics provider's RESTMapper: one per process, with the
     /// periodic `Reset` of the kube-controller-manager's mapper (#3595).
-    pub custom_metrics_mapper: Arc<crate::served_rest_mapper::ServedRestMapper>,
+    pub custom_metrics_mapper:
+        Arc<kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper>,
 }
 
 /// `newServiceIPAllocators`' NodePort half (storage_core.go:484-495): one
@@ -91,7 +93,8 @@ fn new_node_port_allocator(
     storage: &Arc<StorageBackend>,
     pr: PortRange,
 ) -> (Arc<Etcd<StorageBackend>>, Arc<PortAllocator>) {
-    let offset = crate::registry::core::service::portallocator::calculate_range_offset(pr);
+    let offset =
+        kubernetes_rs_apiserver_registry::core::service::portallocator::calculate_range_offset(pr);
     let registry = Arc::new(Etcd::new(
         AllocationBitmap::with_offset(pr.size, pr.to_string(), offset),
         storage.clone(),
@@ -138,8 +141,12 @@ impl ApiServerState {
         kubernetes_rs_middleware::authentication_metrics::register_metrics();
 
         let custom_metrics_mapper =
-            crate::served_rest_mapper::new_served_rest_mapper(storage.clone());
-        crate::served_rest_mapper::spawn_periodic_reset(&custom_metrics_mapper);
+            kubernetes_rs_apiserver_core::served_rest_mapper::new_served_rest_mapper(
+                storage.clone(),
+            );
+        kubernetes_rs_apiserver_core::served_rest_mapper::spawn_periodic_reset(
+            &custom_metrics_mapper,
+        );
 
         Self {
             storage,
@@ -156,9 +163,11 @@ impl ApiServerState {
             // The `WithAuthorization` filter records the metrics, once per
             // request (authorization_filter.rs); the per-handler checks that
             // remain must not count again.
-            authorizer: Arc::new(crate::request_scope::RequestInfoAuthorizer::new(
-                authorizer.clone(),
-            )),
+            authorizer: Arc::new(
+                kubernetes_rs_apiserver_core::request_scope::RequestInfoAuthorizer::new(
+                    authorizer.clone(),
+                ),
+            ),
             unfiltered_authorizer: authorizer,
             metrics,
             skip_auth,
@@ -175,7 +184,7 @@ impl ApiServerState {
             watch_cache,
             ca_cert_pem: None,
             prometheus_client: None,
-            event_ttl: crate::registry::core::event::DEFAULT_EVENT_TTL_SECONDS,
+            event_ttl: kubernetes_rs_apiserver_registry::core::event::DEFAULT_EVENT_TTL_SECONDS,
             mutating_admission_policy: None,
             crd_controllers: Default::default(),
             custom_metrics_mapper,
@@ -189,7 +198,7 @@ impl ApiServerState {
     /// Serve the APF debug dumps from `apf_debug` (flow control on).
     pub fn with_apf_debug(
         mut self,
-        apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>>,
+        apf_debug: Option<Arc<dyn kubernetes_rs_apiserver_core::flow_control_debug::ApfDebug>>,
     ) -> Self {
         self.apf_debug = apf_debug;
         self
@@ -218,7 +227,9 @@ impl ApiServerState {
     /// one set of controllers).
     pub fn with_crd_controllers(
         mut self,
-        controllers: Arc<crate::registry::apiextensions::controller_queue::CrdControllers>,
+        controllers: Arc<
+            kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers,
+        >,
     ) -> Self {
         self.crd_controllers = controllers;
         self

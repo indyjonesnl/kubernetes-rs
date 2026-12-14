@@ -31,8 +31,8 @@ pub mod aggregator_mux;
 pub mod apiservice_registration;
 pub mod bootstrap;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
+pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_middleware::cbor;
-pub mod endpoints;
 pub mod handlers;
 pub use kubernetes_rs_middleware as middleware;
 pub mod openapi_aggregator;
@@ -45,7 +45,6 @@ pub use kubernetes_rs_protobuf as protobuf;
 pub mod router;
 pub mod server_debug;
 pub mod startup;
-pub mod state;
 pub mod zpages;
 
 use axum_server::tls_rustls::RustlsConfig;

@@ -24,12 +24,6 @@ use crate::index::{IndexFunc, IndexedStore};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
 
-/// `wait.NewExponentialBackoffManager(800*time.Millisecond, 30*time.Second,
-/// 2*time.Minute, 2.0, 1.0, ...)` (reflector.go:282).
-const WATCH_BACKOFF_INITIAL: Duration = Duration::from_millis(800);
-const WATCH_BACKOFF_MAX: Duration = Duration::from_secs(30);
-const WATCH_BACKOFF_RESET: Duration = Duration::from_secs(120);
-
 /// One watch event paired with the resourceVersion observed on its object
 /// (`None` for an event whose object carries no `metadata.resourceVersion`).
 pub type WatchItem<T> = Result<(WatchEvent<T>, Option<String>)>;
@@ -144,9 +138,25 @@ pub struct Store<T> {
     inner: Arc<IndexedStore<T>>,
 }
 
-impl<T: Clone> Store<T> {
-    pub fn get(&self, key: &str) -> Option<T> {
-        self.inner.get(key)
+impl<T> Store<T> {
+    /// `GetByKey` without cloning the object (the store holds `Arc<T>`).
+    pub fn get_arc(&self, key: &str) -> Option<Arc<T>> {
+        self.inner.get_arc(key)
+    }
+
+    /// `List` without cloning the objects.
+    pub fn items_arc(&self) -> Vec<Arc<T>> {
+        self.inner.items_arc()
+    }
+
+    /// `ByIndex` without cloning the objects.
+    pub fn by_index_arc(&self, index_name: &str, value: &str) -> Result<Vec<Arc<T>>, String> {
+        self.inner.by_index_arc(index_name, value)
+    }
+
+    /// `Index` without cloning the objects.
+    pub fn index_arc(&self, index_name: &str, obj: &T) -> Result<Vec<Arc<T>>, String> {
+        self.inner.index_arc(index_name, obj)
     }
 
     pub fn len(&self) -> usize {
@@ -157,6 +167,17 @@ impl<T: Clone> Store<T> {
         self.inner.is_empty()
     }
 
+    /// `IndexKeys`.
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        self.inner.index_keys(index_name, value)
+    }
+}
+
+impl<T: Clone> Store<T> {
+    pub fn get(&self, key: &str) -> Option<T> {
+        self.inner.get(key)
+    }
+
     /// Snapshot of all items.
     pub fn items(&self) -> Vec<T> {
         self.inner.items()
@@ -165,11 +186,6 @@ impl<T: Clone> Store<T> {
     /// `ByIndex`: the objects whose `index_name` indexer yields `value`.
     pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
         self.inner.by_index(index_name, value)
-    }
-
-    /// `IndexKeys`.
-    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
-        self.inner.index_keys(index_name, value)
     }
 }
 
@@ -192,10 +208,10 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// `SetTransform` (shared_informer.go:513): applied to every listed and
     /// watched object before it reaches the store and subscribers.
     transform: Option<Transform<T>>,
-    /// `backoffManager` state for 429 / connection-refused watches: the next
-    /// delay and `lastBackoffStart` (`exponentialBackoffManagerImpl`,
-    /// wait/backoff.go:390).
-    backoff: RwLock<(Duration, tokio::time::Instant)>,
+    /// `r.backoffManager` (reflector.go:282): ONE jittered manager shared by
+    /// `run` (`BackoffUntil`, :368-372), the watch-establish / 429 paths of
+    /// `watch` (:544, :571) and `watchList` (:725).
+    backoff: std::sync::Mutex<crate::backoff::ExponentialBackoffManager>,
     /// Emit the first list as `Added` events (an informer's `OnAdd`s). Off by
     /// default: existing consumers build their state from the store after
     /// `wait_for_cache_sync` and would count those objects twice.
@@ -248,7 +264,9 @@ where
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
             transform: None,
-            backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
+            backoff: std::sync::Mutex::new(
+                crate::backoff::ExponentialBackoffManager::for_reflector(),
+            ),
             announce_initial_list: AtomicBool::new(false),
             initial_sinks: Mutex::new(Vec::new()),
         }
@@ -519,22 +537,10 @@ where
         }
     }
 
-    /// `wait.NewExponentialBackoffManager(800ms, 30s, 2m, 2.0, 1.0)`
-    /// (reflector.go:282), without jitter. `getNextBackoff`
-    /// (wait/backoff.go:390-397): a `Backoff()` more than the 2m reset
-    /// duration after the previous one starts again from the initial 800ms.
+    /// `<-r.backoffManager.Backoff().C()`: sleep for the next delay of the
+    /// shared jittered manager (see the `backoff` field).
     async fn watch_backoff(&self) {
-        let d = {
-            let mut b = self.backoff.write().unwrap();
-            let now = tokio::time::Instant::now();
-            if now.duration_since(b.1) > WATCH_BACKOFF_RESET {
-                b.0 = WATCH_BACKOFF_INITIAL;
-            }
-            b.1 = now;
-            let cur = b.0;
-            b.0 = (cur * 2).min(WATCH_BACKOFF_MAX);
-            cur
-        };
+        let d = self.backoff.lock().unwrap().next_backoff();
         tokio::time::sleep(d).await;
     }
 
@@ -634,8 +640,8 @@ where
         *self.last_rv.write().unwrap() = None;
     }
 
-    /// Run forever: list+watch with exponential backoff (1s → 30s, reset on
-    /// success). ANY error clears the held rv so the next cycle RE-LISTS, which
+    /// Run forever: list+watch with jittered exponential backoff (800ms → 30s,
+    /// `wait.NewExponentialBackoffManager`). ANY error clears the held rv so the next cycle RE-LISTS, which
     /// mirrors upstream client-go (`ListAndWatch` always begins with a fresh
     /// list after it returns). A graceful watch close returns `Ok` and keeps
     /// the rv, so the efficient resume-from-rv path still applies to the normal
@@ -650,12 +656,9 @@ where
     /// scheduler, which schedules off the reflector store — then never observed
     /// objects created after that point.
     pub async fn run(&self) {
-        let mut backoff = Duration::from_secs(1);
         loop {
             match self.sync_once().await {
-                Ok(()) => {
-                    backoff = Duration::from_secs(1);
-                }
+                Ok(()) => {}
                 Err(e) => {
                     let text = format!("{e:#}");
                     // `isExpiredError` / `isTooLargeResourceVersionError`
@@ -670,8 +673,7 @@ where
                     // the store, rather than resuming a watch that may never
                     // deliver the objects created since the last good list.
                     self.reset_for_relist();
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    self.watch_backoff().await;
                 }
             }
         }

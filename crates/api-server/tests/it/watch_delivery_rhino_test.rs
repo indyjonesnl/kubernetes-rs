@@ -203,7 +203,7 @@ fn types_for_obj(events: &[Value]) -> Vec<String> {
 /// backend; return the list of problems (empty == full lifecycle delivered).
 async fn run_case(case: &Case) -> Vec<String> {
     let (state, db_path) = make_sqlite_state().await;
-    let router = build_router(state.clone(), None);
+    let router = build_router(state.clone());
     let mut problems = Vec::new();
 
     // Seed the namespace so namespaced creates aren't rejected for a missing ns.
@@ -399,7 +399,7 @@ async fn rhino_sqlite_watch_delivers_added_modified_deleted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rhino_sqlite_list_then_watch_never_loses_concurrent_default_sa() {
     let (state, db_path) = make_sqlite_state().await;
-    let router = build_router(state.clone(), None);
+    let router = build_router(state.clone());
     let sel = "fieldSelector=metadata.name%3Ddefault";
     let mut lost = Vec::new();
 
@@ -487,7 +487,7 @@ async fn rhino_sqlite_list_then_watch_never_loses_concurrent_default_sa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rhino_sqlite_watchlist_never_loses_concurrent_default_sa() {
     let (state, db_path) = make_sqlite_state().await;
-    let router = build_router(state.clone(), None);
+    let router = build_router(state.clone());
     let mut lost = Vec::new();
     for round in 0..200 {
         let ns = format!("wl-{round}");
@@ -536,7 +536,7 @@ async fn rhino_sqlite_watchlist_never_loses_concurrent_default_sa() {
 #[tokio::test]
 async fn pod_status_patch_container_statuses_visible_on_rhino_reads() {
     let (state, db_path) = make_sqlite_state().await;
-    let router = build_router(state.clone(), None);
+    let router = build_router(state.clone());
     let (s, b) = send(
         &router,
         Method::POST,

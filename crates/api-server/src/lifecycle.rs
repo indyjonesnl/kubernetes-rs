@@ -859,7 +859,7 @@ mod tests {
         );
         // A fresh lifecycle: the process-wide singleton is one-shot and shared.
         let l = leaked(false, Duration::ZERO);
-        let router = crate::router::build_router_with_lifecycle(Arc::new(state), None, l);
+        let router = crate::router::build_router_with_lifecycle(Arc::new(state), l);
         l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
         for path in [
             "/some-unknown-path",

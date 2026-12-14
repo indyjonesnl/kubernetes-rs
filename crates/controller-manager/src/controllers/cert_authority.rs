@@ -11,12 +11,14 @@
 //!
 //! [`CertificateSigningRequest`]: kubernetes_rs_common::resources::CertificateSigningRequest
 
+use super::ca_file_loader::CaFileLoader;
 use anyhow::{anyhow, Context, Result};
 use kubernetes_rs_common::resources::KeyUsage;
 use rcgen::{
     Certificate, CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose,
 };
+use std::sync::{Arc, RwLock};
 
 /// Default issued-certificate lifetime when a CSR does not request one, matching
 /// upstream's 1-year default (`pkg/controller/certificates/signer`).
@@ -83,11 +85,13 @@ pub fn unix_to_dt(secs: i64) -> Result<time::OffsetDateTime> {
     time::OffsetDateTime::from_unix_timestamp(secs).map_err(|e| anyhow!("invalid timestamp: {e}"))
 }
 
-/// A cluster certificate authority capable of signing approved CSRs.
-///
-/// Built once from the cluster CA cert + key PEM. Cheap to share behind an
-/// `Arc`; signing is a pure CPU operation with no shared mutable state.
-pub struct CertificateAuthority {
+/// The parsed CA, one immutable snapshot of the files' content. Port of
+/// `authority.CertificateAuthority` as `caProvider.setCA` builds it
+/// (ca_provider.go:49-70): the raw PEM is kept so `current_ca` can tell when
+/// the loader's content moved on.
+struct CaMaterial {
+    raw_cert: Vec<u8>,
+    raw_key: Vec<u8>,
     /// Issuer reconstructed from the CA cert params + key. Only its
     /// distinguished name, key-identifier method and signing key feed into
     /// `signed_by`, so leaves carry the real CA's issuer DN and are signed by
@@ -96,6 +100,195 @@ pub struct CertificateAuthority {
     ca_key: KeyPair,
     /// The CA certificate's NotAfter; issued certs are truncated to it.
     ca_not_after: time::OffsetDateTime,
+}
+
+/// DER length prefix.
+fn der_len(n: usize) -> Vec<u8> {
+    if n < 0x80 {
+        vec![n as u8]
+    } else {
+        let bytes: Vec<u8> = n
+            .to_be_bytes()
+            .into_iter()
+            .skip_while(|b| *b == 0)
+            .collect();
+        let mut out = vec![0x80 | bytes.len() as u8];
+        out.extend(bytes);
+        out
+    }
+}
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend(der_len(content.len()));
+    out.extend_from_slice(content);
+    out
+}
+
+/// Read one TLV at the start of `data`, returning (tag, content, rest).
+fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = data.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (usize::from(first), rest)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        let len = rest[..n]
+            .iter()
+            .fold(0usize, |l, b| (l << 8) | usize::from(*b));
+        (len, &rest[n..])
+    };
+    (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
+}
+
+/// `keyutil.ParsePrivateKeyPEM` (client-go/util/keyutil/key.go): accepts PKCS#1
+/// (`RSA PRIVATE KEY`), SEC1 (`EC PRIVATE KEY`) and PKCS#8 (`PRIVATE KEY`).
+/// rcgen only reads PKCS#8, so the first two are wrapped into a PKCS#8
+/// `PrivateKeyInfo` (RFC 5958) carrying the same key.
+fn parse_private_key_pem(key_pem: &str) -> Result<KeyPair> {
+    let Some(block) = pem::parse_many(key_pem)
+        .map_err(|e| anyhow!("{e}"))?
+        .into_iter()
+        .find(|p| {
+            matches!(
+                p.tag(),
+                "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
+            )
+        })
+    else {
+        return Err(anyhow!(
+            "data does not contain a valid RSA or ECDSA private key"
+        ));
+    };
+    let alg_id = match block.tag() {
+        "PRIVATE KEY" => return KeyPair::from_pem(key_pem).map_err(|e| anyhow!("{e}")),
+        // rsaEncryption (1.2.840.113549.1.1.1), NULL parameters
+        "RSA PRIVATE KEY" => der_tlv(
+            0x30,
+            &[
+                &[
+                    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+                ][..],
+                &[0x05, 0x00],
+            ]
+            .concat(),
+        ),
+        _ => {
+            // ECPrivateKey: SEQUENCE { version, privateKey, [0] curve OID, [1] publicKey }
+            let (_, seq, _) =
+                read_tlv(block.contents()).ok_or_else(|| anyhow!("malformed EC private key"))?;
+            let mut rest = seq;
+            let mut curve = None;
+            while let Some((tag, content, next)) = read_tlv(rest) {
+                if tag == 0xa0 {
+                    curve = read_tlv(content)
+                        .filter(|(t, _, _)| *t == 0x06)
+                        .map(|_| content);
+                }
+                rest = next;
+            }
+            let curve = curve.ok_or_else(|| anyhow!("EC private key without curve parameters"))?;
+            // id-ecPublicKey (1.2.840.10045.2.1) + the curve OID
+            der_tlv(
+                0x30,
+                &[
+                    &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01][..],
+                    curve,
+                ]
+                .concat(),
+            )
+        }
+    };
+    let pkcs8 = der_tlv(
+        0x30,
+        &[
+            &[0x02, 0x01, 0x00][..],
+            &alg_id,
+            &der_tlv(0x04, block.contents()),
+        ]
+        .concat(),
+    );
+    KeyPair::try_from(pkcs8.as_slice()).map_err(|e| anyhow!("{e}"))
+}
+
+/// `setCA`'s parsing (ca_provider.go:44-70): exactly one certificate, and a
+/// private key.
+fn parse_material(name: &str, ca_cert_pem: &[u8], ca_key_pem: &[u8]) -> Result<CaMaterial> {
+    let certs = pem::parse_many(ca_cert_pem)
+        .map_err(|e| anyhow!("error reading CA cert file {name:?}: {e}"))?
+        .into_iter()
+        .filter(|p| p.tag() == "CERTIFICATE")
+        .count();
+    // `cert.ParseCertsPEM` fails when no certificate is found; then the
+    // count check (ca_provider.go:54-56).
+    if certs == 0 {
+        return Err(anyhow!(
+            "error reading CA cert file {name:?}: data does not contain any valid RSA or ECDSA certificates"
+        ));
+    }
+    if certs != 1 {
+        return Err(anyhow!(
+            "error reading CA cert file {name:?}: expected 1 certificate, found {certs}"
+        ));
+    }
+    let cert_str = std::str::from_utf8(ca_cert_pem)
+        .map_err(|e| anyhow!("error reading CA cert file {name:?}: {e}"))?;
+    let key_str = std::str::from_utf8(ca_key_pem)
+        .map_err(|e| anyhow!("error reading CA key file {name:?}: {e}"))?;
+    let ca_key = parse_private_key_pem(key_str)
+        .map_err(|e| anyhow!("error reading CA key file {name:?}: {e}"))?;
+    let params = CertificateParams::from_ca_cert_pem(cert_str)
+        .map_err(|e| anyhow!("error reading CA cert file {name:?}: {e}"))?;
+    let ca_not_after = params.not_after;
+    let issuer = params
+        .self_signed(&ca_key)
+        .context("reconstructing CA issuer certificate")?;
+    Ok(CaMaterial {
+        raw_cert: ca_cert_pem.to_vec(),
+        raw_key: ca_key_pem.to_vec(),
+        issuer,
+        ca_key,
+        ca_not_after,
+    })
+}
+
+/// `tls.X509KeyPair` as `loadCertKeyPair` uses it (dynamic_serving_content.go:
+/// 96-100): the first certificate must be a valid X.509 certificate and the
+/// private key must be its key.
+pub(crate) fn validate_x509_key_pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
+    let first = pem::parse_many(cert_pem)
+        .map_err(|e| anyhow!("tls: failed to find any PEM data in certificate input: {e}"))?
+        .into_iter()
+        .find(|p| p.tag() == "CERTIFICATE")
+        .ok_or_else(|| anyhow!("tls: failed to find certificate PEM data in certificate input"))?;
+    let (_, x509) = x509_parser::parse_x509_certificate(first.contents())
+        .map_err(|e| anyhow!("tls: failed to parse certificate: {e}"))?;
+    let key_str = std::str::from_utf8(key_pem)
+        .map_err(|e| anyhow!("tls: failed to parse private key: {e}"))?;
+    let key = parse_private_key_pem(key_str)
+        .map_err(|e| anyhow!("tls: failed to parse private key: {e}"))?;
+    if key.public_key_raw() != x509.public_key().subject_public_key.data.as_ref() {
+        return Err(anyhow!("tls: private key does not match public key"));
+    }
+    Ok(())
+}
+
+/// A cluster certificate authority capable of signing approved CSRs.
+///
+/// Built from the cluster CA cert + key PEM. When built from files
+/// ([`CertificateAuthority::from_files`]) it behaves as upstream's `caProvider`
+/// (ca_provider.go:37-85): [`CertificateAuthority::run_reloader`] keeps the
+/// file content current and every signature re-checks it
+/// (`currentCA`), so a rotated CA is used without a restart. Cheap to share
+/// behind an `Arc`.
+pub struct CertificateAuthority {
+    /// `caValue`: the CA currently signing.
+    material: RwLock<Arc<CaMaterial>>,
+    /// `caLoader`; `None` for a CA built from PEM strings.
+    loader: Option<Arc<CaFileLoader>>,
     /// `--cluster-signing-duration`: the longest lifetime given to a signed
     /// certificate (signer.go `duration`'s `max`); CSRs may ask for shorter.
     cert_ttl_secs: i64,
@@ -103,18 +296,12 @@ pub struct CertificateAuthority {
 
 impl CertificateAuthority {
     /// Build a CA from the cluster CA certificate and private key, both PEM.
+    /// Static: there are no files to reload.
     pub fn from_pem(ca_cert_pem: &str, ca_key_pem: &str) -> Result<Self> {
-        let ca_key = KeyPair::from_pem(ca_key_pem).context("parsing CA private key PEM")?;
-        let params = CertificateParams::from_ca_cert_pem(ca_cert_pem)
-            .context("parsing CA certificate PEM")?;
-        let ca_not_after = params.not_after;
-        let issuer = params
-            .self_signed(&ca_key)
-            .context("reconstructing CA issuer certificate")?;
+        let material = parse_material("", ca_cert_pem.as_bytes(), ca_key_pem.as_bytes())?;
         Ok(Self {
-            issuer,
-            ca_key,
-            ca_not_after,
+            material: RwLock::new(Arc::new(material)),
+            loader: None,
             cert_ttl_secs: DEFAULT_DURATION_SECS,
         })
     }
@@ -123,6 +310,42 @@ impl CertificateAuthority {
     pub fn with_cert_ttl(mut self, ttl: std::time::Duration) -> Self {
         self.cert_ttl_secs = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
         self
+    }
+
+    /// `currentCA` (ca_provider.go:72-85): the CA for the loader's current
+    /// content, re-parsed when it differs from the one in use. A failed parse
+    /// is returned (and retried on the next call) while the previous CA is kept.
+    fn current_ca(&self) -> Result<Arc<CaMaterial>> {
+        let current = self.material.read().unwrap().clone();
+        let Some(loader) = &self.loader else {
+            return Ok(current);
+        };
+        let (cert, key) = loader.current_cert_key_content();
+        if current.raw_cert == cert && current.raw_key == key {
+            return Ok(current);
+        }
+        // the bytes weren't equal, so we have to set and then load
+        let next = Arc::new(parse_material(loader.name(), &cert, &key)?);
+        *self.material.write().unwrap() = next.clone();
+        tracing::info!(name = %loader.name(), "CSR signing CA reloaded");
+        Ok(next)
+    }
+
+    /// `DynamicCertKeyPairContent.RunOnce`: reload the files now. A no-op for a
+    /// CA without files.
+    pub fn reload_from_files(&self) -> Result<()> {
+        match &self.loader {
+            Some(loader) => loader.load_cert_key_pair(),
+            None => Ok(()),
+        }
+    }
+
+    /// `dynamicCertReloader.Run` (signer.go:104-109): the task that watches the
+    /// CA files. `None` for a CA that has no files.
+    pub fn run_reloader(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.loader
+            .as_ref()
+            .map(|loader| tokio::spawn(Arc::clone(loader).run()))
     }
 
     /// Sign an approved CSR, returning the issued leaf certificate as PEM.
@@ -137,6 +360,8 @@ impl CertificateAuthority {
         usages: &[KeyUsage],
         expiration_seconds: Option<i32>,
     ) -> Result<String> {
+        let ca = self.current_ca()?;
+
         // Parse + verify the PKCS#10 request. `from_pem` also checks the CSR's
         // self-signature, so a tampered request is rejected here.
         let mut csr = CertificateSigningRequestParams::from_pem(request_pem)
@@ -149,6 +374,10 @@ impl CertificateAuthority {
         csr.params.key_usages = key_usages;
         csr.params.extended_key_usages = extended_key_usages;
 
+        // `x509.CreateCertificate` sets the leaf's AuthorityKeyId to the parent's
+        // SubjectKeyId.
+        csr.params.use_authority_key_identifier_extension = true;
+
         // A signed leaf is never itself a CA.
         csr.params.is_ca = IsCa::ExplicitNoCa;
 
@@ -158,24 +387,29 @@ impl CertificateAuthority {
         let (nb, na) = signing_policy_window(
             chrono::Utc::now().timestamp(),
             ttl,
-            self.ca_not_after.unix_timestamp(),
+            ca.ca_not_after.unix_timestamp(),
         )?;
         csr.params.not_before = unix_to_dt(nb)?;
         csr.params.not_after = unix_to_dt(na)?;
 
         let cert = csr
-            .signed_by(&self.issuer, &self.ca_key)
+            .signed_by(&ca.issuer, &ca.ca_key)
             .map_err(|e| anyhow!("signing certificate: {e}"))?;
         Ok(cert.pem())
     }
 
-    /// Build a CA by reading the cert + key PEM from the given file paths.
+    /// Build a CA by reading the cert + key PEM from the given file paths
+    /// (`newCAProvider`, ca_provider.go:30-47). Both must be non-empty names.
     pub fn from_files(cert_path: &str, key_path: &str) -> Result<Self> {
-        let cert = std::fs::read_to_string(cert_path)
-            .with_context(|| format!("reading CA certificate {cert_path}"))?;
-        let key = std::fs::read_to_string(key_path)
-            .with_context(|| format!("reading CA private key {key_path}"))?;
-        Self::from_pem(&cert, &key)
+        let loader = CaFileLoader::new("csr-controller", cert_path, key_path)
+            .map_err(|e| anyhow!("error reading CA cert file {cert_path:?}: {e:#}"))?;
+        let (cert, key) = loader.current_cert_key_content();
+        let material = parse_material(loader.name(), &cert, &key)?;
+        Ok(Self {
+            material: RwLock::new(Arc::new(material)),
+            loader: Some(loader),
+            cert_ttl_secs: DEFAULT_DURATION_SECS,
+        })
     }
 }
 

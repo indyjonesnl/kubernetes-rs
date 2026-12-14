@@ -2,6 +2,7 @@ pub mod attach_detach;
 pub mod bootstrap_secret_util;
 pub mod bootstrap_signer;
 pub mod bootstrap_token_cleaner;
+pub mod ca_file_loader;
 pub mod cascade_tests;
 pub mod cert_authority;
 pub mod certificate_signing_request;

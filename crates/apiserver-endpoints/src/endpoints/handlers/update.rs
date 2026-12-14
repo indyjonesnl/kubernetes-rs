@@ -16,13 +16,13 @@ use super::rest::{
     check_name, decode, dedup_owner_references_and_add_warning, dry_run_param, is_dry_run,
     respond_object, retry_without_managed_fields_if_too_large, RequestScope,
 };
-use crate::fieldmanager::manager_or_user_agent;
-use crate::registry::generic;
-use crate::registry::rest::{
+use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::fieldmanager::manager_or_user_agent;
+use kubernetes_rs_apiserver_registry::generic;
+use kubernetes_rs_apiserver_registry::rest::{
     ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
     DefaultUpdatedObjectInfo, Object, RequestContext, TransformFunc,
 };
-use crate::state::ApiServerState;
 
 /// update.go:84-96: decode the query into `UpdateOptions`, then
 /// `ValidateUpdateOptions`.
@@ -57,7 +57,7 @@ pub async fn update_resource<T: Object>(
 
     let (mut obj, decode_warnings) = decode(scope, params, body)?;
     // update.go:139: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &obj,
         (
             &scope.resource.group,

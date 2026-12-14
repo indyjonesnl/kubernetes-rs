@@ -333,7 +333,7 @@ fn the_pod_create_and_delete_handlers_apply_the_restriction() {
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
             .unwrap_or_else(|e| panic!("read {rel}: {e}"))
     };
-    let admission = read("src/endpoints/handlers/admission.rs");
+    let admission = read("../apiserver-endpoints/src/endpoints/handlers/admission.rs");
     for (needle, why) in [
         (
             "node_restriction::admit_pod_create",

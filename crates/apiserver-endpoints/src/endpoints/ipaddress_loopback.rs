@@ -7,9 +7,9 @@
 //! [`IpAddressClient`] contract, and needs nothing from `state` or the
 //! admission chain.
 
-use crate::registry::core::service::ipallocator::IpAddressClient;
-use crate::registry::networking::ipaddress::new_store;
-use crate::registry::rest::RequestContext;
+use kubernetes_rs_apiserver_registry::core::service::ipallocator::IpAddressClient;
+use kubernetes_rs_apiserver_registry::networking::ipaddress::new_store;
+use kubernetes_rs_apiserver_registry::rest::RequestContext;
 use kubernetes_rs_common::resources::IPAddress;
 use std::sync::Arc;
 
@@ -100,7 +100,7 @@ impl IpAddressClient for Loopback {
                 &ctx,
                 ip,
                 Some(&validation),
-                &crate::registry::generic::CreateOptions::default(),
+                &kubernetes_rs_apiserver_registry::generic::CreateOptions::default(),
             )
             .await
             .map(|_| ())
@@ -134,7 +134,7 @@ impl IpAddressClient for Loopback {
                 &ctx,
                 name,
                 Some(&validation),
-                crate::registry::rest::zero_delete_options(),
+                kubernetes_rs_apiserver_registry::rest::zero_delete_options(),
             )
             .await
             .map(|_| ())

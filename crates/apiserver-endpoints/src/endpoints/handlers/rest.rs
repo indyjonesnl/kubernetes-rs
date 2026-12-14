@@ -14,9 +14,9 @@ use kubernetes_rs_common::types::OwnerReference;
 use kubernetes_rs_common::{Error, Result};
 use serde::Serialize;
 
-use crate::registry::rest::{Object, RequestContext, RestStorage};
-use crate::ssa::{ApplyError, ApplyOptions, ApplyOutcome};
 use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::rest::{Object, RequestContext, RestStorage};
+use kubernetes_rs_apiserver_registry::ssa::{ApplyError, ApplyOptions, ApplyOutcome};
 
 /// `MaxRequestBodyBytes` default: 3 MiB, "the same as etcd's maximum request
 /// size" (staging/src/k8s.io/apiserver/pkg/server/config.go:253, :466).
@@ -112,7 +112,9 @@ pub struct RequestScope<T: Object> {
     pub forbid_create: bool,
 }
 
-pub use crate::registry::request_version_conversion::{RequestVersionConversion, StrictDecodeFn};
+pub use kubernetes_rs_apiserver_registry::request_version_conversion::{
+    RequestVersionConversion, StrictDecodeFn,
+};
 
 impl<T: Object> RequestScope<T> {
     /// The `apiVersion` a request body must carry, if it carries one.
@@ -145,15 +147,19 @@ impl<T: Object> RequestScope<T> {
 
     /// `scope.FieldManager` (installer.go:697-722 `NewDefaultFieldManager`):
     /// the Update path's field manager for this resource or subresource.
-    pub(super) fn field_manager(&self) -> crate::fieldmanager::FieldManager {
+    pub(super) fn field_manager(
+        &self,
+    ) -> kubernetes_rs_apiserver_registry::fieldmanager::FieldManager {
         let api_version = self.api_version();
         // The kind's `typeConverter`: the storage's own (a custom resource's
         // structural schema), else the vendored OpenAPI definition.
-        let schema = self
-            .store
-            .field_schema()
-            .or_else(|| crate::fieldmanager::schemas::builtin(&api_version, &self.kind.kind));
-        crate::fieldmanager::FieldManager::new(
+        let schema = self.store.field_schema().or_else(|| {
+            kubernetes_rs_apiserver_registry::fieldmanager::schemas::builtin(
+                &api_version,
+                &self.kind.kind,
+            )
+        });
+        kubernetes_rs_apiserver_registry::fieldmanager::FieldManager::new(
             &api_version,
             self.subresource,
             self.store.field_manager_reset_fields(),
@@ -398,7 +404,7 @@ pub fn respond<B: Serialize>(status: StatusCode, body: &B, ctx: &RequestContext)
     // `WriteObjectNegotiated` -> `audit.LogResponseObject`
     // (responsewriters/writers.go:346): the object is recorded where it is
     // serialized, not read back from the body by the audit filter.
-    crate::audit::log_response_object(body);
+    kubernetes_rs_apiserver_core::audit::log_response_object(body);
     // `TrackSerializeResponseObjectLatency` (responsewriters/writers.go:354)
     // times the serializer call.
     let mut response =
@@ -414,7 +420,7 @@ pub fn respond<B: Serialize>(status: StatusCode, body: &B, ctx: &RequestContext)
         // protobuf and a schema is registered for the body's GVK.
         response
             .extensions_mut()
-            .insert(crate::response::NativeProtoOptIn::from_body());
+            .insert(kubernetes_rs_apiserver_core::response::NativeProtoOptIn::from_body());
     }
     response
 }
@@ -459,7 +465,7 @@ pub(crate) fn respond_object<T: Object>(
 /// envelope instead of JSON. Only successful responses are re-encoded; an
 /// error Status stays JSON, as every kubernetes-rs error does today.
 pub async fn negotiate(headers: &HeaderMap, response: Response) -> Response {
-    use crate::response::{negotiate_content_type, ContentType};
+    use kubernetes_rs_apiserver_core::response::{negotiate_content_type, ContentType};
 
     if negotiate_content_type(headers) != ContentType::Protobuf {
         return response;
@@ -470,7 +476,7 @@ pub async fn negotiate(headers: &HeaderMap, response: Response) -> Response {
 /// The protobuf half of [`negotiate`]: the caller has already decided the
 /// client is served protobuf. Only successful responses are re-encoded.
 pub async fn encode_protobuf(response: Response) -> Response {
-    use crate::response::{encode_native, ContentType};
+    use kubernetes_rs_apiserver_core::response::{encode_native, ContentType};
 
     if !response.status().is_success() {
         return response;

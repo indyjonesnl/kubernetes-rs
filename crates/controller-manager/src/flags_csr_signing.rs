@@ -168,3 +168,96 @@ impl CsrSigningFlags {
         out
     }
 }
+
+/// The complete CSR signing/approving configuration
+/// (`ComponentConfig.CSRSigningController` plus the `--controllers` role
+/// selection, cmd/kube-controller-manager/app/certificates.go:40-125,155-192).
+///
+/// ONE construction path serves the storage-direct binary and API mode
+/// (`run_with_api`): both build the controller with [`Self::build_controller`].
+#[derive(Clone, Debug)]
+pub struct CsrSigningConfig {
+    /// `certificatesigningrequest-signing-controller` selected (certificates.go:188-192).
+    pub signing_enabled: bool,
+    /// `certificatesigningrequest-approving-controller` selected (certificates.go:40-45).
+    pub approving_enabled: bool,
+    /// Per-signer `--cluster-signing-*-{cert,key}-file` flags.
+    pub flags: CsrSigningFlags,
+    /// `--cluster-signing-cert-file` (csrsigningcontroller.go:38).
+    pub cluster_cert_file: Option<String>,
+    /// `--cluster-signing-key-file` (csrsigningcontroller.go:39).
+    pub cluster_key_file: Option<String>,
+    /// `--cluster-signing-duration` (csrsigningcontroller.go:48, default 365 days).
+    pub duration: std::time::Duration,
+}
+
+impl Default for CsrSigningConfig {
+    fn default() -> Self {
+        Self {
+            signing_enabled: true,
+            approving_enabled: true,
+            flags: CsrSigningFlags::default(),
+            cluster_cert_file: None,
+            cluster_key_file: None,
+            duration: std::time::Duration::from_secs(365 * 24 * 60 * 60),
+        }
+    }
+}
+
+impl CsrSigningConfig {
+    /// The CA the in-process CSR signer uses, ported from
+    /// `newCertificateSigningRequestSigningController`
+    /// (certificates.go:54-63, 74-79):
+    ///
+    /// - both `--cluster-signing-cert-file` and `--cluster-signing-key-file`
+    ///   set: load them; a load failure aborts startup (certificates.go:75-78);
+    /// - otherwise the signer is skipped ("Skipping CSR signer controller
+    ///   because no csr cert/key was specified", certificates.go:57-60). Upstream
+    ///   has no environment fallback, so none is read here.
+    ///
+    /// An empty flag value counts as unset (certificates.go:54-55).
+    /// `--cluster-signing-duration` applies to the loaded CA.
+    pub fn signing_authority(
+        &self,
+    ) -> anyhow::Result<
+        Option<std::sync::Arc<crate::controllers::cert_authority::CertificateAuthority>>,
+    > {
+        use crate::controllers::cert_authority::CertificateAuthority;
+        let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+        let (Some(cert), Some(key)) = (set(&self.cluster_cert_file), set(&self.cluster_key_file))
+        else {
+            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
+            return Ok(None);
+        };
+        // The four signers share the files; the first failing one names itself
+        // (certificates.go:74-91), kubelet-serving is built first.
+        let ca = CertificateAuthority::from_files(&cert, &key).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to init {} certificate controller: {e:#}",
+                crate::controllers::csr_signer_verify::KUBELET_SERVING_SIGNER_NAME
+            )
+        })?;
+        Ok(Some(std::sync::Arc::new(ca.with_cert_ttl(self.duration))))
+    }
+
+    /// Build the CSR controller with the signing and approving roles, the
+    /// shared/per-signer CAs and the duration applied
+    /// (certificates.go:40-125, `with_signing_configuration`).
+    pub fn build_controller<S: kubernetes_rs_storage::Storage + 'static>(
+        &self,
+        storage: std::sync::Arc<S>,
+    ) -> anyhow::Result<
+        crate::controllers::certificate_signing_request::CertificateSigningRequestController<S>,
+    > {
+        crate::controllers::certificate_signing_request::CertificateSigningRequestController::new(
+            storage,
+        )
+        .with_approving(self.approving_enabled)
+        .with_signing_configuration(
+            self.signing_enabled,
+            &self.flags,
+            self.duration,
+            || self.signing_authority(),
+        )
+    }
+}

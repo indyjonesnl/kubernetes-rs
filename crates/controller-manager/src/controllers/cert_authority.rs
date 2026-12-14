@@ -413,25 +413,6 @@ impl CertificateAuthority {
     }
 }
 
-/// Load the cluster CA from the `KUBERNETES_RS_CA_CERT_FILE` +
-/// `KUBERNETES_RS_CA_KEY_FILE` environment variables, enabling the in-process CSR
-/// signer. Returns `None` (signer disabled, issuance left to an external signer)
-/// when either var is unset or the material cannot be loaded.
-pub fn load_cluster_ca_from_env() -> Option<std::sync::Arc<CertificateAuthority>> {
-    let cert_path = std::env::var("KUBERNETES_RS_CA_CERT_FILE").ok()?;
-    let key_path = std::env::var("KUBERNETES_RS_CA_KEY_FILE").ok()?;
-    match CertificateAuthority::from_files(&cert_path, &key_path) {
-        Ok(ca) => {
-            tracing::info!("CSR signer enabled (cluster CA loaded from {cert_path})");
-            Some(std::sync::Arc::new(ca))
-        }
-        Err(e) => {
-            tracing::warn!("CSR signer disabled — failed to load cluster CA: {e:#}");
-            None
-        }
-    }
-}
-
 /// Map the Kubernetes `spec.usages` strings to rcgen KeyUsage / ExtendedKeyUsage
 /// purposes. Mirrors upstream `keyUsagesFromStrings`. IPsec and SGC usages have
 /// no rcgen equivalent and are skipped (they are not used by the in-cluster

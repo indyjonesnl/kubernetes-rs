@@ -242,6 +242,163 @@ mod tests {
         assert!(c.is_err());
     }
 
+    /// Write a fresh self-signed CA to `dir` and return `(cert path, key path)`.
+    fn write_ca(dir: &std::path::Path, name: &str) -> (String, String) {
+        let mut p = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        p.distinguished_name
+            .push(rcgen::DnType::CommonName, "kubernetes-rs-ca");
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let k = rcgen::KeyPair::generate().unwrap();
+        let c = p.self_signed(&k).unwrap();
+        let (cp, kp) = (
+            dir.join(format!("{name}.crt")),
+            dir.join(format!("{name}.key")),
+        );
+        std::fs::write(&cp, c.pem()).unwrap();
+        std::fs::write(&kp, k.serialize_pem()).unwrap();
+        (cp.to_str().unwrap().into(), kp.to_str().unwrap().into())
+    }
+
+    /// Reconcile an approved CSR for `signer` and return the issued PEM, if any.
+    async fn sign_with(
+        controller: CertificateSigningRequestController<MemoryStorage>,
+        storage: &Arc<MemoryStorage>,
+        signer: &str,
+    ) -> Option<String> {
+        let (_ca, request_b64) = ca_and_request("system:node:n1");
+        let mut csr = approved_csr("x", request_b64);
+        csr.spec.signer_name = signer.to_string();
+        let key = "/registry/certificatesigningrequests/x";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        after.status.and_then(|s| s.certificate)
+    }
+
+    /// API mode (`run_with_api` -> `spawn_controllers`) builds the controller from
+    /// `ControllerManagerConfig::csr_signing` through
+    /// `CsrSigningConfig::build_controller`, the path the storage-direct binary
+    /// uses (certificates.go:47-125): the shared `--cluster-signing-*-file` CA
+    /// signs and `--cluster-signing-duration` caps the lifetime.
+    #[tokio::test]
+    async fn csr_signing_config_applies_shared_ca_and_duration() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        use x509_parser::prelude::*;
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = write_ca(dir.path(), "cluster");
+        let cfg = CsrSigningConfig {
+            cluster_cert_file: Some(cert),
+            cluster_key_file: Some(key),
+            duration: std::time::Duration::from_secs(3600),
+            ..Default::default()
+        };
+        let storage = Arc::new(MemoryStorage::new());
+        let pem_cert = sign_with(
+            cfg.build_controller(storage.clone()).unwrap(),
+            &storage,
+            "kubernetes.io/kube-apiserver-client",
+        )
+        .await
+        .expect("shared CA from the flags must sign");
+        let (_, der) = x509_parser::pem::parse_x509_pem(pem_cert.as_bytes()).unwrap();
+        let (_, x) = X509Certificate::from_der(&der.contents).unwrap();
+        let span = x.validity().not_after.timestamp() - x.validity().not_before.timestamp();
+        // expirationSeconds 86400 is capped to --cluster-signing-duration (1h,
+        // plus the backdated not_before skew).
+        assert!(span < 3600 + 600, "lifetime {span}s not capped to 1h");
+    }
+
+    /// Per-signer files: only that signer signs, the shared CA is used for none
+    /// (certificates.go:155-185).
+    #[tokio::test]
+    async fn csr_signing_config_applies_per_signer_files() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::{
+            CsrSigningConfig, CsrSigningFlags,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = write_ca(dir.path(), "client");
+        let (shared_cert, shared_key) = write_ca(dir.path(), "shared");
+        let cfg = CsrSigningConfig {
+            flags: CsrSigningFlags {
+                kube_apiserver_client_cert_file: Some(cert),
+                kube_apiserver_client_key_file: Some(key),
+                ..Default::default()
+            },
+            // Validation rejects this mix at startup; build_controller must
+            // still not fall back to the shared CA once a per-signer file is set.
+            cluster_cert_file: Some(shared_cert),
+            cluster_key_file: Some(shared_key),
+            ..Default::default()
+        };
+        for (signer, expect) in [
+            ("kubernetes.io/kube-apiserver-client", true),
+            ("kubernetes.io/kubelet-serving", false),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            let signed = sign_with(
+                cfg.build_controller(storage.clone()).unwrap(),
+                &storage,
+                signer,
+            )
+            .await
+            .is_some();
+            assert_eq!(signed, expect, "{signer}");
+        }
+        // An unreadable per-signer file aborts startup.
+        let bad = CsrSigningConfig {
+            flags: CsrSigningFlags {
+                kubelet_serving_cert_file: Some("/missing/a.crt".into()),
+                kubelet_serving_key_file: Some("/missing/a.key".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(bad
+            .build_controller(Arc::new(MemoryStorage::new()))
+            .is_err());
+    }
+
+    /// The `--controllers` role switches carried by the config
+    /// (certificates.go:40-45,188-192): signing off signs nothing, approving off
+    /// approves nothing.
+    #[tokio::test]
+    async fn csr_signing_config_applies_role_switches() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = write_ca(dir.path(), "cluster");
+        let base = CsrSigningConfig {
+            cluster_cert_file: Some(cert),
+            cluster_key_file: Some(key),
+            ..Default::default()
+        };
+        let storage = Arc::new(MemoryStorage::new());
+        let off = CsrSigningConfig {
+            signing_enabled: false,
+            ..base.clone()
+        };
+        assert!(sign_with(
+            off.build_controller(storage.clone()).unwrap(),
+            &storage,
+            "kubernetes.io/kube-apiserver-client"
+        )
+        .await
+        .is_none());
+
+        let (_ca, request_b64) = ca_and_request("system:node:n1");
+        let no_approve = CsrSigningConfig {
+            approving_enabled: false,
+            ..base
+        };
+        let controller = no_approve.build_controller(storage.clone()).unwrap();
+        let mut csr = approved_csr("pending", request_b64);
+        csr.status = None;
+        let key = "/registry/certificatesigningrequests/pending";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.is_none_or(|s| s.conditions.is_none()));
+    }
+
     /// An invalid CSR spec is the API server's to reject
     /// (`ValidateCertificateSigningRequestCreate`); neither upstream controller
     /// writes to the object for it (sarapprove.go:83-85 and signer.go

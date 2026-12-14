@@ -309,10 +309,6 @@ struct Args {
     #[arg(long, default_value = "0.0.0.0:53")]
     dns_bind: String,
 
-    /// Path to the console SPA build directory (enables web console at /console/)
-    #[arg(long)]
-    console_dir: Option<String>,
-
     /// Kubernetes service host override for pods (e.g. "api-server" in containerized deployments).
     /// Falls back to KUBERNETES_SERVICE_HOST_OVERRIDE env var if not set.
     #[arg(long)]
@@ -574,7 +570,6 @@ async fn async_main() -> Result<()> {
         tls_self_signed: args.tls,
         tls_san: args.tls_san.clone(),
         skip_auth: args.skip_auth,
-        console_dir: args.console_dir.map(std::path::PathBuf::from),
         client_ca_file: args.client_ca_file.clone(),
         service_cluster_ip_range: args.service_cluster_ip_range.clone(),
         enable_aggregator_routing: args.enable_aggregator_routing,

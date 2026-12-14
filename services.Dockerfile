@@ -65,17 +65,6 @@
 #   storage
 
 # ---------------------------------------------------------------------
-# Stage 1: console SPA build (only api-server uses the output, but
-# defining it here keeps the file self-contained).
-# ---------------------------------------------------------------------
-FROM node:26-slim AS console-builder
-WORKDIR /console
-COPY console/package.json console/package-lock.json* ./
-RUN npm ci --ignore-scripts
-COPY console/ ./
-RUN npm run build
-
-# ---------------------------------------------------------------------
 # Stage 2: shared cargo builder — compiles ALL service binaries in a
 # single cargo invocation so dependency compile time is paid once.
 # ---------------------------------------------------------------------
@@ -188,6 +177,7 @@ COPY crates/storage/Cargo.toml            crates/storage/Cargo.toml
 COPY crates/streamproxy/Cargo.toml        crates/streamproxy/Cargo.toml
 COPY crates/cel-checker/Cargo.toml        crates/cel-checker/Cargo.toml
 COPY crates/apiserver-defaults/Cargo.toml crates/apiserver-defaults/Cargo.toml
+COPY crates/apiserver-core/Cargo.toml crates/apiserver-core/Cargo.toml
 COPY crates/apiserver-registry/Cargo.toml crates/apiserver-registry/Cargo.toml
 COPY crates/csi/Cargo.toml        crates/csi/Cargo.toml
 COPY crates/test_support/Cargo.toml       crates/test_support/Cargo.toml
@@ -218,7 +208,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \
@@ -273,6 +263,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-common \
         -p kubernetes-rs-cel-checker \
         -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-core \
         -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-cri \
         -p kubernetes-rs-middleware \
@@ -309,6 +300,7 @@ COPY crates/client/src               crates/client/src
 COPY crates/common/src               crates/common/src
 COPY crates/cel-checker/src               crates/cel-checker/src
 COPY crates/apiserver-defaults/src        crates/apiserver-defaults/src
+COPY crates/apiserver-core/src        crates/apiserver-core/src
 COPY crates/apiserver-registry/src        crates/apiserver-registry/src
 COPY crates/common/tests             crates/common/tests
 COPY crates/controller-core/src      crates/controller-core/src
@@ -427,7 +419,6 @@ COPY --from=binaries /api-server /app/api-server
 # (build/server-image/kube-apiserver/Dockerfile); kubeadm/Talos manifests exec
 # it by that name (#3908).
 RUN ln -s /app/api-server /usr/local/bin/kube-apiserver
-COPY --from=console-builder /console/dist /app/console
 COPY deploy/api-server/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

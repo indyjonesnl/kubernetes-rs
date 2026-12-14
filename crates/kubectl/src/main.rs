@@ -482,6 +482,11 @@ enum Commands {
         /// Address to bind to
         #[arg(long, default_value = "localhost")]
         address: String,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait
+        /// until at least one pod is running
+        #[arg(long, default_value = "1m", value_parser = commands::drain::parse_go_duration)]
+        pod_running_timeout: std::time::Duration,
     },
 
     /// Copy files to/from containers
@@ -1501,6 +1506,12 @@ async fn main() -> Result<()> {
     let resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
     let default_namespace = resolved.namespace.clone();
+    // `Namespace()`'s second return: true when `--namespace` was passed.
+    let enforce_namespace = cli
+        .config_flags
+        .namespace
+        .as_deref()
+        .is_some_and(|n| !n.is_empty());
     let client = build_api_client(&resolved)
         .map_err(anyhow::Error::msg)?
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.
@@ -1671,6 +1682,7 @@ async fn main() -> Result<()> {
                     &client,
                     sub,
                     namespace.as_deref().unwrap_or(&default_namespace),
+                    enforce_namespace,
                 )
                 .await?;
             } else if !file.is_empty() {
@@ -1859,13 +1871,15 @@ async fn main() -> Result<()> {
             ports,
             namespace,
             address,
+            pod_running_timeout,
         } => {
-            commands::port_forward::execute(
+            commands::port_forward::execute_target(
                 &client,
                 &pod_name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &ports,
                 &address,
+                pod_running_timeout,
             )
             .await?;
         }

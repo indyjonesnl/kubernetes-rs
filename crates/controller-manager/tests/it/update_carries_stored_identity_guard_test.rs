@@ -197,12 +197,12 @@ fn other_components_that_build_fresh_and_update_adopt_the_stored_identity() {
     files.extend(rs_files(&crates.join("kube-proxy/src")));
     files.extend(rs_files(&crates.join("dns/src")));
     files.push(crates.join("storage/src/event_recorder.rs"));
-    for f in [
-        "bootstrap.rs",
-        "apiserver_identity.rs",
-        "legacy_token_tracking.rs",
+    for (dir, f) in [
+        ("api-server/src", "bootstrap.rs"),
+        ("apiserver-core/src", "apiserver_identity.rs"),
+        ("api-server/src", "legacy_token_tracking.rs"),
     ] {
-        files.push(crates.join("api-server/src").join(f));
+        files.push(crates.join(dir).join(f));
     }
 
     let mut offenders = Vec::new();

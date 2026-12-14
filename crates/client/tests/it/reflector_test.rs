@@ -851,14 +851,77 @@ async fn watch_backoff_resets_after_the_reset_duration() {
     let calls = lw.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 5, "calls: {calls:?}");
     let gap = |i: usize| calls[i + 1] - calls[i];
-    assert_eq!(gap(0), Duration::from_millis(800));
-    assert_eq!(gap(1), Duration::from_millis(1600));
-    assert_eq!(gap(2), Duration::from_millis(3200));
+    // `wait.Jitter(d, 1.0)` adds [0, d): each delay is in [base, 2*base).
+    let in_range = |g: Duration, base: Duration| g >= base && g < base * 2;
+    assert!(in_range(gap(0), Duration::from_millis(800)), "{:?}", gap(0));
+    assert!(
+        in_range(gap(1), Duration::from_millis(1600)),
+        "{:?}",
+        gap(1)
+    );
+    assert!(
+        in_range(gap(2), Duration::from_millis(3200)),
+        "{:?}",
+        gap(2)
+    );
     // 130s healthy watch, then the backoff starts over at 800ms (it would be
     // 6.4s without the reset).
-    assert_eq!(
-        gap(3),
-        Duration::from_secs(130) + Duration::from_millis(800)
+    let tail = gap(3) - Duration::from_secs(130);
+    assert!(in_range(tail, Duration::from_millis(800)), "{tail:?}");
+}
+
+/// ONE `r.backoffManager` (reflector.go:282) serves the watch-establish 429
+/// path (:571) and `BackoffUntil` (:368-372): a failure that makes `run`
+/// back off right after a 429 backoff continues the doubling instead of
+/// starting over at 800ms.
+struct SharedBackoffLw {
+    calls: Mutex<Vec<tokio::time::Instant>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for SharedBackoffLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        Ok((vec![ob("a", 1)], "5".into()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            c.push(tokio::time::Instant::now());
+            c.len()
+        };
+        match n {
+            // watch-establish 429: backoff #1 (inside sync_once).
+            1 => Err(status(429, "TooManyRequests")),
+            // non-retriable error: sync_once returns Err, `run` backoff #2.
+            2 => Err(anyhow::anyhow!("boom")),
+            _ => Ok(Box::pin(futures::stream::pending())),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_and_watch_paths_share_one_backoff_manager() {
+    use std::time::Duration;
+    let lw = Arc::new(SharedBackoffLw {
+        calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw.clone(), key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    h.abort();
+    let calls = lw.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3, "calls: {calls:?}");
+    let g0 = calls[1] - calls[0];
+    let g1 = calls[2] - calls[1];
+    assert!(g0 >= Duration::from_millis(800) && g0 < Duration::from_millis(1600));
+    // Shared state: the second backoff is the 1.6s step, not a fresh 800ms.
+    assert!(
+        g1 >= Duration::from_millis(1600) && g1 < Duration::from_millis(3200),
+        "{g1:?}"
     );
 }
 

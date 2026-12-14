@@ -2,6 +2,167 @@ use crate::websocket;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 
+/// `kubectl port-forward TYPE/NAME PORTS`: resolve the target to a pod and
+/// rewrite the ports as `Complete` does (portforward.go:
+/// `AttachablePodForObjectFn`, `translateServicePortToTargetPort`,
+/// `convertPodNamedPortToNumber`, `checkUDPPortIn{Service,Pod}`), then forward.
+pub async fn execute_target(
+    client: &ApiClient,
+    target: &str,
+    namespace: &str,
+    ports: &[String],
+    address: &str,
+    pod_running_timeout: std::time::Duration,
+) -> Result<()> {
+    let (pod, ports) =
+        complete_target(client, target, namespace, ports, pod_running_timeout).await?;
+    // RunPortForwardContext (portforward.go:422-430): GET the pod afresh,
+    // then it must be running, before forwarding.
+    let pod: Pod = client
+        .get(&format!(
+            "/api/v1/namespaces/{namespace}/pods/{}",
+            pod_name(&pod)
+        ))
+        .await
+        .map_err(crate::ops::map_get_error)?;
+    check_pod_running_phase(&pod)?;
+    execute(client, pod_name(&pod), namespace, &ports, address).await
+}
+
+/// The `pod.Status.Phase != corev1.PodRunning` check of
+/// `RunPortForwardContext` (portforward.go:428-430).
+pub fn check_pod_running_phase(pod: &Pod) -> Result<()> {
+    let phase = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.phase.as_ref())
+        .map(|p| format!("{p:?}"))
+        .unwrap_or_default();
+    if phase != "Running" {
+        anyhow::bail!("unable to forward port because pod is not running. Current status={phase}");
+    }
+    Ok(())
+}
+
+/// `PortForwardOptions.Complete` target handling.
+pub async fn complete_target(
+    client: &ApiClient,
+    target: &str,
+    namespace: &str,
+    ports: &[String],
+    timeout: std::time::Duration,
+) -> Result<(Pod, Vec<String>)> {
+    use serde_json::Value;
+    let (kind, name) = target.split_once('/').unwrap_or(("pod", target));
+    let (group_path, plural) = match kind.to_lowercase().as_str() {
+        "pod" | "pods" | "po" => ("/api/v1", "pods"),
+        "service" | "services" | "svc" => ("/api/v1", "services"),
+        "replicationcontroller" | "replicationcontrollers" | "rc" => {
+            ("/api/v1", "replicationcontrollers")
+        }
+        "deployment" | "deployments" | "deploy" => ("/apis/apps/v1", "deployments"),
+        "replicaset" | "replicasets" | "rs" => ("/apis/apps/v1", "replicasets"),
+        "statefulset" | "statefulsets" | "sts" => ("/apis/apps/v1", "statefulsets"),
+        "daemonset" | "daemonsets" | "ds" => ("/apis/apps/v1", "daemonsets"),
+        "job" | "jobs" => ("/apis/batch/v1", "jobs"),
+        other => anyhow::bail!("cannot attach to {other}: not supported"),
+    };
+    let obj: Value = client
+        .get(&format!(
+            "{group_path}/namespaces/{namespace}/{plural}/{name}"
+        ))
+        .await
+        .map_err(crate::ops::map_get_error)?;
+    if plural == "pods" {
+        let pod: Pod = serde_json::from_value(obj)?;
+        let converted = convert_pod_named_port_to_number(ports, &pod)?;
+        check_udp_port_in_pod(&converted, &pod)?;
+        return Ok((pod, converted));
+    }
+    let selector = selector_for_object(&obj, plural)?;
+    let pod = first_pod(client, namespace, &selector, timeout).await?;
+    if plural == "services" {
+        let svc: Service = serde_json::from_value(obj)?;
+        check_udp_port_in_service(ports, &svc)?;
+        let translated = translate_service_port_to_target_port(ports, &svc, &pod)?;
+        return Ok((pod, translated));
+    }
+    let converted = convert_pod_named_port_to_number(ports, &pod)?;
+    check_udp_port_in_pod(&converted, &pod)?;
+    Ok((pod, converted))
+}
+
+/// `SelectorsForObject` (polymorphichelpers/helpers.go:113-): a Service or
+/// ReplicationController selector is a plain map, workloads use a
+/// `LabelSelector`; returned in `labels.Selector.String()` form.
+pub fn selector_for_object(obj: &serde_json::Value, plural: &str) -> Result<String> {
+    use serde_json::Value;
+    let spec = obj.get("spec").cloned().unwrap_or(Value::Null);
+    let mut parts: Vec<String> = Vec::new();
+    let map_pairs = |m: &Value, parts: &mut Vec<String>| {
+        if let Some(o) = m.as_object() {
+            for (k, v) in o {
+                parts.push(format!("{k}={}", v.as_str().unwrap_or_default()));
+            }
+        }
+    };
+    if matches!(plural, "services" | "replicationcontrollers") {
+        map_pairs(spec.get("selector").unwrap_or(&Value::Null), &mut parts);
+    } else {
+        let sel = spec.get("selector").cloned().unwrap_or(Value::Null);
+        map_pairs(sel.get("matchLabels").unwrap_or(&Value::Null), &mut parts);
+        for e in sel
+            .get("matchExpressions")
+            .and_then(|e| e.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let key = e.get("key").and_then(|k| k.as_str()).unwrap_or_default();
+            let vals: Vec<&str> = e
+                .get("values")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect();
+            parts.push(
+                match e
+                    .get("operator")
+                    .and_then(|o| o.as_str())
+                    .unwrap_or_default()
+                {
+                    "In" => format!("{key} in ({})", vals.join(",")),
+                    "NotIn" => format!("{key} notin ({})", vals.join(",")),
+                    "Exists" => key.to_string(),
+                    "DoesNotExist" => format!("!{key}"),
+                    op => anyhow::bail!(
+                        "invalid label selector: {op:?} is not a valid selector operator"
+                    ),
+                },
+            );
+        }
+    }
+    if parts.is_empty() {
+        anyhow::bail!("invalid label selector: selector is empty");
+    }
+    parts.sort();
+    Ok(parts.join(","))
+}
+
+/// `GetFirstPod` (polymorphichelpers/helpers.go `GetPodList`/`GetFirstPod`)
+/// sorted by `sort.Reverse(podutils.ActivePods)` (attachablepodforobject.go:51):
+/// one list, then a watch from the list's resourceVersion when empty. Shared
+/// with exec/logs/attach, which port the whole `ActivePods.Less` comparator.
+async fn first_pod(
+    client: &ApiClient,
+    namespace: &str,
+    selector: &str,
+    timeout: std::time::Duration,
+) -> Result<Pod> {
+    let pod = crate::commands::exec::get_first_pod(client, namespace, selector, timeout).await?;
+    Ok(serde_json::from_value(pod)?)
+}
+
 /// Forward one or more local ports to a pod
 pub async fn execute(
     client: &ApiClient,

@@ -151,7 +151,9 @@ async fn gate_on_propagates_rule_fetch_error() {
     assert!(!s.is_success());
 }
 
-/// Claims that need no slices (no allocated claim) must not fetch rules.
+/// Claims that need no slices (allocated without device results, nothing to
+/// allocate) must not fetch rules; an unallocated claim does need the slices
+/// for the allocator (dynamicresources.go PreFilter, `numClaimsToAllocate`).
 #[tokio::test]
 #[serial_test::serial]
 async fn no_allocated_claim_skips_rule_fetch() {
@@ -161,7 +163,7 @@ async fn no_allocated_claim_skips_rule_fetch() {
         claims: vec![serde_json::from_value(json!({
             "metadata": {"name": "c", "namespace": "default"},
             "spec": {"devices": {}},
-            "status": {}
+            "status": {"allocation": {"devices": {"results": []}}}
         }))
         .unwrap()],
         rules_error: Some("boom if fetched".to_string()),

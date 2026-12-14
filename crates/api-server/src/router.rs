@@ -9,11 +9,9 @@ use axum::{
 };
 use kubernetes_rs_common::resources::CustomResourceDefinition;
 use kubernetes_rs_storage::{build_key, Storage};
-use std::path::Path;
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// `/api` and `/apis` answer through `WriteObjectNegotiated`
 /// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
@@ -245,7 +243,36 @@ async fn apis_handler_group_list(resp: Response) -> Response {
 /// Fallback handler for custom resources defined by CRDs
 /// This handler is called for any route not matched by the static routes
 /// It checks if the request matches a CRD and routes to the appropriate handler
+///
+/// `notfoundhandler.New` at the end of the delegation chain
+/// (util/notfoundhandler/not_found_handler.go:47-69): a request nothing
+/// served (`Err(NOT_FOUND)`) that was made before all known HTTP paths were
+/// installed gets a 503, not a 404.
 async fn custom_resource_fallback(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
+    uri: Uri,
+    method: Method,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    // The request is consumed by the inner handler; keep what the not-found
+    // handler needs (the request-time marker, `Accept`, the query).
+    let incomplete = !crate::lifecycle::no_mux_and_discovery_incomplete_key(&req);
+    let headers = req.headers().clone();
+    let query = req.uri().query().map(str::to_owned);
+    match custom_resource_fallback_inner(State(state), Extension(auth_ctx), uri, method, req).await
+    {
+        Err(StatusCode::NOT_FOUND) => crate::lifecycle::not_found_handler_unavailable_for(
+            incomplete,
+            &headers,
+            query.as_deref(),
+        )
+        .ok_or(StatusCode::NOT_FOUND),
+        other => other,
+    }
+}
+
+async fn custom_resource_fallback_inner(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
     uri: Uri,
@@ -1049,10 +1076,21 @@ macro_rules! filter_latency_started {
 /// inside the filter, observing `apiserver_request_filter_duration_seconds`.
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
-pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> Router {
+pub fn build_router(state: Arc<ApiServerState>) -> Router {
+    build_router_with_lifecycle(state, crate::lifecycle::lifecycle())
+}
+
+/// [`build_router`] with the `WithMuxAndDiscoveryComplete` filter reading `l`
+/// instead of the process-wide singleton (production passes the singleton).
+/// Tests pass a fresh instance, as upstream's tests construct fresh lifecycle
+/// signals per test (mux_discovery_complete_test.go).
+pub fn build_router_with_lifecycle(
+    state: Arc<ApiServerState>,
+    mux_lifecycle: &'static crate::lifecycle::ApiServerLifecycle,
+) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
-    state.install_ip_address_loopback();
+    crate::endpoints::ipaddress_loopback::install(&state);
     let skip_auth = state.skip_auth;
 
     // Routes that don't require authentication
@@ -3336,28 +3374,18 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // Combine routes and add shared state.
     // K8s (Go) treats /path and /path/ identically. Axum doesn't, so we
     // normalize URIs by stripping trailing slashes before routing.
-    let mut app = Router::new().merge(public_routes).merge(protected_routes);
-
-    // Serve the console SPA at /console/ when a console directory is configured.
-    if let Some(dir) = console_dir {
-        info!("Console UI enabled, serving from {:?} at /console/", dir);
-        let index_file = dir.join("index.html");
-        let serve_dir = ServeDir::new(dir).fallback(ServeFile::new(&index_file));
-        app = app.nest_service("/console", serve_dir);
-    }
+    let app = Router::new().merge(public_routes).merge(protected_routes);
 
     let app = app
         .layer(axum_middleware::map_request(
             |mut req: axum::extract::Request| async move {
                 let path = req.uri().path();
-                // Strip trailing slash for non-root paths (but not /console/ paths,
-                // which are handled by ServeDir and need trailing slashes intact,
-                // and not /debug/pprof or /debug/flags: the upstream debug routes
+                // Strip trailing slash for non-root paths (but not /debug/pprof or
+                // /debug/flags: the upstream debug routes
                 // distinguish the bare path (302 to the trailing-slash form) from
                 // the trailing-slash form (the index), so the slash carries meaning)
                 if path.len() > 1
                     && path.ends_with('/')
-                    && !path.starts_with("/console")
                     && !path.starts_with("/debug/pprof")
                     && !path.starts_with("/debug/flags")
                 {
@@ -3458,6 +3486,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     .layer(axum::middleware::from_fn(
         crate::handlers::list_options::list_snapshot_middleware,
     ))
+    // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
+    .layer(axum::middleware::from_fn(move |r, n| {
+        crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
+    }))
     // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
     // outermost recovery; a panicking handler answers `http.Error(w,
     // "This request caused apiserver to panic. Look in the logs for

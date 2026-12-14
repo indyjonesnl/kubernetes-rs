@@ -204,6 +204,15 @@ impl Scheme {
             .is_some_and(|g| g.versions.iter().any(|v| v.version == version))
     }
 
+    /// Whether `kind` is registered under `group/version`
+    /// (`Scheme.Recognizes(gvk)`).
+    pub fn recognizes(&self, group: &str, version: &str, kind: &str) -> bool {
+        self.groups
+            .get(group)
+            .and_then(|g| g.versions.iter().find(|v| v.version == version))
+            .is_some_and(|v| v.kinds.iter().any(|(k, _)| k == kind))
+    }
+
     /// `PrioritizedVersionsAllGroups`.
     pub fn prioritized_versions_all_groups(&self) -> Vec<GroupVersion> {
         self.groups

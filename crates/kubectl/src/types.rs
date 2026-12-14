@@ -820,12 +820,23 @@ pub enum ApplyCommands {
     },
     /// Set the last-applied-configuration annotation on a resource to match the contents of a file
     SetLastApplied {
-        /// Path to YAML file
-        #[arg(short = 'f', long)]
-        filename: String,
-        /// Create the annotation if it does not already exist
+        /// Filename, directory, or URL to files that contains the
+        /// last-applied-configuration annotations
+        #[arg(short = 'f', long = "filename", required = true, num_args = 1..)]
+        filename: Vec<String>,
+        /// Process the directory used in -f recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Output format: json, yaml or name
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        /// Will create 'last-applied-configuration' annotations if current
+        /// objects doesn't have one
         #[arg(long)]
         create_annotation: bool,
+        /// Must be "none", "server", or "client".
+        #[arg(long = "dry-run", num_args = 0..=1, default_missing_value = "unchanged", require_equals = true)]
+        dry_run: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,

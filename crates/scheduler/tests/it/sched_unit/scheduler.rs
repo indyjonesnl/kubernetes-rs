@@ -2461,6 +2461,10 @@ mod tests {
         assert_eq!(scheduled(), before + 1.0);
         // Unlabelled histogram shared with concurrent tests: at least ours.
         assert!(m.pod_scheduling_attempts.get_sample_count() > attempts_before);
+        // The binding goroutine ended (its gauge Dec runs before the guard is
+        // released). The `goroutines{binding}` gauge is process-wide, so the
+        // balance is asserted on this scheduler's own in-flight count.
+        assert_eq!(scheduler.bindings.running(), 0);
         assert!(
             m.scheduling_latency
                 .with_label_values(&["scheduled", PROFILE])

@@ -636,11 +636,12 @@ async fn wait_on_permit_scheduler_metrics_permit_wait_duration() {
         // at least our own wait was recorded.
         assert!(count(label) > before, "{label}");
     }
-    // A pod that is not waiting returns without waiting (and records
-    // nothing; not asserted on the shared series, see above).
-    Framework::default()
+    // A pod that is not waiting returns without waiting; that it records
+    // nothing is asserted in `tests/process_metrics.rs` (own process).
+    assert!(Framework::default()
         .wait_on_permit(&pod_named("p", "p"))
-        .await;
+        .await
+        .is_success());
 }
 
 /// `FrameworkExtensionPointDuration{extension_point,status,profile}` is

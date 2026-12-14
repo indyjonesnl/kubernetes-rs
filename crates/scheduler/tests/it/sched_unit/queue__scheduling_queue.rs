@@ -1392,7 +1392,6 @@ mod scheduler_metrics_pending_pods {
         use kubernetes_rs_scheduler::queue::events::EVENT_UNSCHEDULED_POD_ADD;
         use kubernetes_rs_scheduler::queue::scheduling_queue::*;
         let m = metrics();
-        let before = m.active_pods().get();
         let incoming = |q: &str, e: &str| {
             m.scheduler_queue_incoming_pods
                 .with_label_values(&[q, e])
@@ -1413,10 +1412,10 @@ mod scheduler_metrics_pending_pods {
             p.metadata.namespace = Some("default".into());
             q.add(p);
         }
-        // The gauge and the counter are process-wide and the other queue tests
-        // run concurrently, so only monotonic facts are asserted: the counter
-        // grew by at least our three adds.
-        let _ = before;
+        // The counter is process-wide and the other queue tests run
+        // concurrently, so only a monotonic fact is asserted: it grew by at
+        // least our three adds. The exact `ActivePods` gauge +3/-1 assertions
+        // live in `tests/process_metrics.rs` (own process).
         assert!(incoming("active", &add) >= in_before + 3.0);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()

@@ -1,7 +1,9 @@
 //! `kubectl-convert`: the standalone binary of `cmd/kubectl-convert`.
 
 use clap::Parser;
-use kubernetes_rs_kubectl::commands::convert::convert_all;
+use kubernetes_rs_kubectl::commands::apply::collect_files;
+use kubernetes_rs_kubectl::commands::convert::{convert_all, flatten};
+use std::path::Path;
 
 /// Convert config files between different API versions. Both YAML and JSON
 /// formats are accepted.
@@ -17,11 +19,16 @@ struct Args {
     #[arg(long = "output-version", default_value = "")]
     output_version: String,
 
+    /// Process the directory used in -f, --filename recursively.
+    #[arg(short = 'R', long)]
+    recursive: bool,
+
     /// Output format. One of: json|yaml.
     #[arg(short = 'o', long = "output", default_value = "yaml")]
     output: String,
 
     /// If true, convert will NOT try to contact api-server but run locally.
+    /// (`--local=false` validates against the server's schema upstream.)
     #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     local: bool,
 }
@@ -35,14 +42,29 @@ fn main() {
 
 fn run() -> anyhow::Result<()> {
     let args = Args::parse();
+    if !args.local {
+        // RunConvert builds a validator from the cluster (convert.go:121-127);
+        // this binary has no cluster connection.
+        anyhow::bail!("--local=false requires a connection to the api-server for schema validation, which kubectl-convert does not support");
+    }
+    // singleItemImplied (cli-runtime builder.go:1122): one path that is
+    // neither a directory nor stdin.
+    let single_item_implied = args.filename.len() == 1
+        && args.filename[0] != "-"
+        && !Path::new(&args.filename[0]).is_dir();
     let mut objs = Vec::new();
-    for f in &args.filename {
-        for d in kubernetes_rs_kubectl::manifest::read_documents(f)? {
+    for f in collect_files(&args.filename, args.recursive)? {
+        for d in kubernetes_rs_kubectl::manifest::read_documents(&f)? {
             objs.push(serde_json::to_value(d)?);
         }
     }
-    let force_list = args.filename.len() > 1 || objs.len() > 1;
-    let out = convert_all(&objs, &args.output_version, force_list)?;
+    let objs = flatten(objs);
+    let out = convert_all(
+        &objs,
+        &args.output_version,
+        !single_item_implied,
+        &mut std::io::stderr(),
+    )?;
     match args.output.as_str() {
         "json" => println!("{}", serde_json::to_string_pretty(&out)?),
         "yaml" => print!("{}", serde_yaml::to_string(&out)?),

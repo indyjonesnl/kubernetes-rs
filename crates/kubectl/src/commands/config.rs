@@ -320,6 +320,7 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                         certificate_authority,
                         certificate_authority_data,
                         insecure_skip_tls_verify,
+                        tls_server_name: None,
                     },
                 });
             }
@@ -407,6 +408,10 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                         password,
                         auth_provider: None,
                         exec: None,
+                        impersonate: None,
+                        impersonate_uid: None,
+                        impersonate_groups: Vec::new(),
+                        impersonate_user_extra: Default::default(),
                     },
                 });
             }

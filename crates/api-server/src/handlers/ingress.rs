@@ -284,7 +284,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut ingresses, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut ingresses,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("networking.k8s.io", "v1", "Ingress"),
+    )?;
 
     let mut list = List::new("IngressList", "networking.k8s.io/v1", ingresses);
     list.metadata.resource_version = Some(
@@ -354,7 +358,11 @@ pub async fn list_all_ingresses(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut ingresses, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut ingresses,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("networking.k8s.io", "v1", "Ingress"),
+    )?;
 
     let mut list = List::new("IngressList", "networking.k8s.io/v1", ingresses);
     list.metadata.resource_version = Some(

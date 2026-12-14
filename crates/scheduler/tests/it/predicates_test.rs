@@ -38,6 +38,7 @@ fn node_with_taints(name: &str, taints: Vec<Taint>) -> Node {
         provider_id: None,
         unschedulable: Some(false),
         taints: Some(taints),
+        ..Default::default()
     });
     node.status = Some(NodeStatus::default());
     node

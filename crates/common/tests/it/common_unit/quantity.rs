@@ -372,10 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_suffix_without_mantissa() {
-        assert!(Quantity::parse("Ki").is_err());
-        assert!(Quantity::parse("m").is_err());
-        assert!(Quantity::parse("E").is_err());
+    fn suffix_without_mantissa_is_zero() {
+        // `parseQuantityString` (quantity.go:164-262) turns an empty numerator
+        // into "0"; real Go agrees (conformance/oracle/crdcel quantity-parse-*).
+        for s in ["Ki", "m", "E", "M", ".", "-"] {
+            assert!(Quantity::parse(s).unwrap().is_zero(), "{s}");
+        }
     }
 
     #[test]
@@ -474,5 +476,19 @@ mod tests {
         assert_eq!(n.canonical_string(), "-1Gi");
         assert_eq!(n.neg().canonical_string(), "1Gi");
         assert!(q("0").neg().is_zero());
+    }
+}
+
+mod binary_si_plain_digits {
+    use kubernetes_rs_common::quantity::*;
+
+    #[test]
+    fn binary_si_integer_not_divisible_by_1024_keeps_plain_digits() {
+        // Go: resource.NewQuantity(96636764000, BinarySI).String() == "96636764000"
+        // (quantity.go CanonicalizeBytes: exact integer stays BinarySI, exponent 0).
+        let q = Quantity::from_value(96636764000, Format::BinarySI);
+        assert_eq!(q.canonical_string(), "96636764000");
+        let q = Quantity::from_value(1500, Format::BinarySI);
+        assert_eq!(q.canonical_string(), "1500");
     }
 }

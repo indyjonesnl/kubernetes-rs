@@ -137,3 +137,19 @@ fn two_variable_comprehensions_from_1_32() {
     assert!(set(32).two_var_comprehensions(EnvType::NewExpressions));
     assert!(set(31).two_var_comprehensions(EnvType::StoredExpressions));
 }
+
+/// `quantityLibraryDecls` (library/quantity.go:150-190): `isQuantity` takes a
+/// string, `sign` is a global `sign(quantity)`, and `isInteger` is a member
+/// of `quantity` only.
+#[test]
+fn quantity_library_rejects_wrong_argument_types() {
+    let s = set(35);
+    let errs = errors(&s, EnvType::NewExpressions, "isQuantity(1)");
+    assert!(
+        errs.contains(&"found no matching overload for 'isQuantity' applied to '(int)'".into()),
+        "{errs:?}"
+    );
+    assert!(errors(&s, EnvType::NewExpressions, "sign(quantity('1'))==1").is_empty());
+    assert!(!errors(&s, EnvType::NewExpressions, "sign(1)").is_empty());
+    assert!(!errors(&s, EnvType::NewExpressions, "'1'.isInteger()").is_empty());
+}

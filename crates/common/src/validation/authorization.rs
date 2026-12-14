@@ -31,6 +31,20 @@ use crate::validation::metav1::{
     validate_label_selector_requirement, LabelSelectorValidationOptions,
 };
 
+/// The offending value as upstream prints it. The internal
+/// `authorization.NonResourceAttributes` (`pkg/apis/authorization/types.go`)
+/// has no json tags, so `field.Invalid` marshals `{"Path":..,"Verb":..}`, both
+/// always present.
+fn non_resource_bad_value(attrs: Option<&crate::resources::NonResourceAttributes>) -> BadValue {
+    match attrs {
+        None => BadValue::Json(serde_json::Value::Null),
+        Some(a) => BadValue::Json(serde_json::json!({
+            "Path": a.path.clone().unwrap_or_default(),
+            "Verb": a.verb.clone().unwrap_or_default(),
+        })),
+    }
+}
+
 /// `ValidateSubjectAccessReviewSpec` (`validation.go:31-45`).
 ///
 /// ```go
@@ -58,7 +72,7 @@ pub fn validate_subject_access_review_spec(
     if spec.resource_attributes.is_some() && spec.non_resource_attributes.is_some() {
         errs.push(Error::invalid(
             &path.child("nonResourceAttributes"),
-            BadValue::marshal(&spec.non_resource_attributes),
+            non_resource_bad_value(spec.non_resource_attributes.as_ref()),
             "cannot be specified in combination with resourceAttributes",
         ));
     }
@@ -99,7 +113,7 @@ pub fn validate_self_subject_access_review_spec(
     if spec.resource_attributes.is_some() && spec.non_resource_attributes.is_some() {
         errs.push(Error::invalid(
             &path.child("nonResourceAttributes"),
-            BadValue::marshal(&spec.non_resource_attributes),
+            non_resource_bad_value(spec.non_resource_attributes.as_ref()),
             "cannot be specified in combination with resourceAttributes",
         ));
     }
@@ -169,7 +183,7 @@ pub fn validate_local_subject_access_review(
     if spec.non_resource_attributes.is_some() {
         errs.push(Error::invalid(
             &Path::new("spec.nonResourceAttributes"),
-            BadValue::marshal(&spec.non_resource_attributes),
+            non_resource_bad_value(spec.non_resource_attributes.as_ref()),
             "disallowed on this kind of request",
         ));
     }

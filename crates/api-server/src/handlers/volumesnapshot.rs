@@ -284,7 +284,15 @@ pub async fn list_volumesnapshots(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut vss, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut vss,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "snapshot.storage.k8s.io",
+            "v1",
+            "VolumeSnapshot",
+        ),
+    )?;
 
     let mut list = List::new("VolumeSnapshotList", "snapshot.storage.k8s.io/v1", vss);
     list.metadata.resource_version = Some(
@@ -336,7 +344,15 @@ pub async fn list_all_volumesnapshots(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut vss, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut vss,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "snapshot.storage.k8s.io",
+            "v1",
+            "VolumeSnapshot",
+        ),
+    )?;
 
     let mut list = List::new("VolumeSnapshotList", "snapshot.storage.k8s.io/v1", vss);
     list.metadata.resource_version = Some(

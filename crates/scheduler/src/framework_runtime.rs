@@ -25,7 +25,7 @@ use crate::fwk::{
 use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::pod::NodeAffinity;
 use kubernetes_rs_common::resources::{Node, Pod};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -57,11 +57,18 @@ pub mod names {
 /// `config.Plugin` (pkg/scheduler/apis/config/types.go). The internal type has
 /// no json tags, so a marshalled bad value uses the Go field names. The v1
 /// `Weight *int32` converts a nil to 0 (`Convert_Pointer_int32_To_int32`).
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Plugin {
     pub name: String,
-    #[serde(default)]
+    // v1 `Weight *int32 json:"weight,omitempty"`, always set on encode by
+    // `Convert_int32_To_Pointer_int32` (v1/zz_generated.conversion.go:649), so
+    // an unweighted plugin is written as `weight: 0`.
+    #[serde(default, serialize_with = "serialize_weight")]
     pub weight: Option<i32>,
+}
+
+fn serialize_weight<S: serde::Serializer>(w: &Option<i32>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_i32(w.unwrap_or(0))
 }
 
 impl Plugin {
@@ -82,11 +89,11 @@ impl Plugin {
 
 /// `config.PluginSet`. `apiequality.Semantic.DeepEqual` treats nil and empty
 /// slices as equal, which `Vec` equality already does.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 pub struct PluginSet {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled: Vec<Plugin>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<Plugin>,
 }
 
@@ -172,7 +179,7 @@ impl ExtensionPoint {
 }
 
 /// `config.Plugins`: a `PluginSet` per extension point plus `MultiPoint`.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plugins {
     #[serde(default)]
@@ -626,6 +633,9 @@ pub const MAX_PERMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// MultiPoint expansion) and the score weights.
 #[derive(Debug, Clone, Default)]
 pub struct Framework {
+    /// `f.parallelizer` (framework.go `WithParallelism`): the workers Filter
+    /// and Score fan out over; `DefaultParallelism` (16) unless configured.
+    parallelizer: crate::parallelize::Parallelizer,
     /// `f.queueSortPlugins` / `f.preEnqueuePlugins` (framework.go:62-64).
     queue_sort_plugin_objects: QueueSortPluginObjects,
     pre_enqueue_plugin_objects: PreEnqueuePluginObjects,
@@ -825,6 +835,16 @@ impl std::fmt::Debug for PreFilterPluginObjects {
 }
 
 impl Framework {
+    /// `Framework.Parallelizer` (framework.go).
+    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
+        self.parallelizer
+    }
+
+    /// `WithParallelism`: how many workers Filter and Score use.
+    pub fn set_parallelism(&mut self, parallelism: usize) {
+        self.parallelizer = crate::parallelize::Parallelizer::new(parallelism);
+    }
+
     /// `metrics.FrameworkExtensionPointDuration.WithLabelValues(point,
     /// status.Code().String(), f.profileName).Observe(SinceInSeconds(start))`,
     /// the `defer` at the top of each `Run*Plugins` (framework.go:1234, 1416,
@@ -871,6 +891,7 @@ impl Framework {
         all_nodes: &[Node],
         handle: &dyn Handle,
     ) -> Status {
+        state.set_parallelizer(self.parallelizer);
         let mut skip: HashSet<String> = HashSet::new();
         for pl in &self.pre_score_plugin_objects.0 {
             let s = pl
@@ -1330,43 +1351,97 @@ impl Framework {
         all_pods: &[Pod],
         all_nodes: &[Node],
     ) -> Result<Vec<crate::score::PluginScores>, String> {
-        let mut out = Vec::new();
-        for pl in &self.score_plugin_objects.0 {
-            if state.skip_score_plugins().contains(pl.name()) {
-                continue;
-            }
-            let mut scores = Vec::with_capacity(nodes.len());
-            for node in nodes {
-                let info = NodeInfo::new(node, all_pods).with_all_nodes(all_nodes);
-                let (score, status) = pl.score(state, pod, &info);
-                if !status.is_success() {
-                    return Err(format!(
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+        use std::sync::Mutex;
+        let plugins: Vec<_> = self
+            .score_plugin_objects
+            .0
+            .iter()
+            .filter(|pl| !state.skip_score_plugins().contains(pl.name()))
+            .collect();
+        let parallelizer = self.parallelizer;
+        let cancelled = AtomicBool::new(false);
+        let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let fail = |pl: &str, status: &Status| {
+            first_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(|| {
+                    format!(
                         "plugin {:?} failed with: {}",
-                        pl.name(),
+                        pl,
                         status.as_error().unwrap_or_default()
-                    ));
-                }
-                scores.push(NodeScore {
-                    name: node.metadata.name.clone(),
-                    score,
+                    )
                 });
+            cancelled.store(true, Ordering::SeqCst);
+        };
+        // `pluginToNodeScores` (framework.go:1280-1286): one slot per plugin
+        // per node, written by the worker that scores the node.
+        let raw: Vec<Vec<AtomicI64>> = plugins
+            .iter()
+            .map(|_| (0..nodes.len()).map(|_| AtomicI64::new(0)).collect())
+            .collect();
+        // "Run Score method for each node in parallel." (framework.go:1300).
+        if !plugins.is_empty() {
+            parallelizer.until_cancellable(nodes.len(), crate::metrics::SCORE, &cancelled, |i| {
+                let info = NodeInfo::new(nodes[i], all_pods).with_all_nodes(all_nodes);
+                for (p, pl) in plugins.iter().enumerate() {
+                    let (score, status) = pl.score(state, pod, &info);
+                    if !status.is_success() {
+                        fail(pl.name(), &status);
+                        return;
+                    }
+                    raw[p][i].store(score, Ordering::Relaxed);
+                }
+            });
+            if let Some(e) = first_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(e);
             }
-            if let Some(status) = pl.normalize_score(state, pod, &mut scores) {
+        }
+        let lists: Vec<Mutex<Vec<NodeScore>>> = plugins
+            .iter()
+            .enumerate()
+            .map(|(p, _)| {
+                Mutex::new(
+                    nodes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| NodeScore {
+                            name: n.metadata.name.clone(),
+                            score: raw[p][i].load(Ordering::Relaxed),
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        // "Run NormalizeScore method for each ScorePlugin in parallel."
+        // (framework.go:1331).
+        parallelizer.until_cancellable(plugins.len(), crate::metrics::SCORE, &cancelled, |p| {
+            let pl = &plugins[p];
+            let mut list = lists[p].lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(status) = pl.normalize_score(state, pod, &mut list) {
                 if !status.is_success() {
-                    return Err(format!(
-                        "plugin {:?} failed with: {}",
-                        pl.name(),
-                        status.as_error().unwrap_or_default()
-                    ));
+                    fail(pl.name(), &status);
                 }
             }
-            out.push(crate::score::PluginScores {
+        });
+        if let Some(e) = first_error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Err(e);
+        }
+        Ok(plugins
+            .iter()
+            .zip(lists)
+            .map(|(pl, list)| crate::score::PluginScores {
                 name: pl.name(),
                 weight: i64::from(self.score_weight(pl.name())),
-                scores: scores.into_iter().map(|s| s.score).collect(),
-            });
-        }
-        Ok(out)
+                scores: list
+                    .into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .into_iter()
+                    .map(|s| s.score)
+                    .collect(),
+            })
+            .collect())
     }
 
     /// `computeBatchablePlugins` (framework.go:757-803): signatures are only
@@ -1455,7 +1530,31 @@ impl Framework {
         nodes: &[Node],
         all_pods: &[Pod],
     ) -> (Option<String>, Option<PodSignature>) {
-        use crate::batch::{FlushReason, OpportunisticBatch, Precheck};
+        // `defer metrics.GetNodeHintDuration.WithLabelValues(hinted, profile)
+        // .Observe(...)` (batch.go:70-77).
+        let start = std::time::Instant::now();
+        let (hint, signature) = self
+            .get_node_hint_inner(pod, state, cycle_count, nodes, all_pods)
+            .await;
+        crate::metrics::metrics()
+            .get_node_hint_duration
+            .with_label_values(&[
+                if hint.is_some() { "hint" } else { "no_hint" },
+                self.profile_name.as_str(),
+            ])
+            .observe(crate::metrics::since_in_seconds(start));
+        (hint, signature)
+    }
+
+    async fn get_node_hint_inner(
+        &self,
+        pod: &Pod,
+        state: &CycleState,
+        cycle_count: i64,
+        nodes: &[Node],
+        all_pods: &[Pod],
+    ) -> (Option<String>, Option<PodSignature>) {
+        use crate::batch::{FlushReason, Precheck};
         let signature = self.sign_pod(pod);
         let last_chosen = match self.batch.precheck(signature.as_ref(), cycle_count) {
             Precheck::Unusable => return (None, signature),
@@ -1464,13 +1563,17 @@ impl Framework {
         // "We can only reuse the previous state if the new pod will not fit
         // on the node we used for the last pod."
         let Some(node) = nodes.iter().find(|n| n.metadata.name == last_chosen) else {
-            OpportunisticBatch::log_unusable_state(cycle_count, FlushReason::NodeMissing);
+            self.batch
+                .log_unusable_state(cycle_count, FlushReason::NodeMissing);
+            self.batch.record_attempt("no_hint");
             return (None, signature);
         };
         let info = NodeInfo::new(node, all_pods).with_all_nodes(nodes);
         let status = self.run_filter_plugins(state, pod, &info).await;
         if !status.is_rejected() {
-            OpportunisticBatch::log_unusable_state(cycle_count, FlushReason::NodeNotFull);
+            self.batch
+                .log_unusable_state(cycle_count, FlushReason::NodeNotFull);
+            self.batch.record_attempt("no_hint");
             return (None, signature);
         }
         (self.batch.take_hint(cycle_count), signature)
@@ -1832,6 +1935,9 @@ impl Framework {
 pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framework, String> {
     let mut f = Framework {
         profile_name: profile.scheduler_name.to_string(),
+        batch: Arc::new(crate::batch::OpportunisticBatch::new(
+            profile.scheduler_name,
+        )),
         percentage_of_nodes_to_score: profile.percentage_of_nodes_to_score,
         ..Default::default()
     };
@@ -2038,7 +2144,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::Reserve)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_reserve_plugin(name)
+                crate::in_tree::new_reserve_plugin(name, &plugin_args(profile))
                     .or_else(|| ext(name).and_then(|p| p.reserve.clone()))
             })
             .collect(),
@@ -2047,7 +2153,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::PreBind)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_pre_bind_plugin(name)
+                crate::in_tree::new_pre_bind_plugin(name, &plugin_args(profile))
                     .or_else(|| ext(name).and_then(|p| p.pre_bind.clone()))
             })
             .collect(),
@@ -2087,7 +2193,21 @@ fn plugin_args<'a>(profile: &ProfileSpec<'a>) -> crate::in_tree::FilterPluginArg
         pod_topology_spread: profile.pod_topology_spread,
         volume_shape: profile.volume_shape,
         fit_ignored: profile.fit_ignored,
+        dynamic_resources: dynamic_resources_args(profile),
     }
+}
+
+/// `DynamicResourcesArgs` of the profile's pluginConfig, defaulted
+/// (`SetDefaults_DynamicResourcesArgs`, v1/defaults.go:247-257). Args that do
+/// not decode are left to config validation, which already rejected them.
+fn dynamic_resources_args(
+    profile: &ProfileSpec<'_>,
+) -> Option<crate::scheduler_config::DynamicResourcesArgs> {
+    let raw = profile.plugin_args?.get(names::DYNAMIC_RESOURCES)?;
+    let mut a: crate::scheduler_config::DynamicResourcesArgs =
+        serde_json::from_value(raw.clone()).ok()?;
+    a.set_defaults(crate::scheduler_config::DynamicResourcesFeatures::from_gates());
+    Some(a)
 }
 
 /// `getScoreWeights` (framework.go:514-543): between MultiPoint-Score plugin

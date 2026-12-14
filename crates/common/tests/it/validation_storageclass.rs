@@ -10,7 +10,7 @@ use std::collections::HashMap;
 fn valid_sc() -> StorageClass {
     StorageClass {
         type_meta: Default::default(),
-        metadata: Default::default(),
+        metadata: kubernetes_rs_common::types::ObjectMeta::new("sc"),
         provisioner: "kubernetes.io/aws-ebs".to_string(),
         parameters: None,
         reclaim_policy: Some(PersistentVolumeReclaimPolicy::Delete),

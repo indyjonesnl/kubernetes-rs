@@ -144,8 +144,11 @@ async fn test_desired_ttl() {
 async fn test_update_event_enqueues_without_counting() {
     let storage = Arc::new(MemoryStorage::new());
     let ctl = C::new(storage);
-    ctl.on_node_event(&StoreEvent::Modified(node("n", &[])))
-        .await;
+    ctl.on_node_event(&StoreEvent::Modified {
+        old: None,
+        new: node("n", &[]),
+    })
+    .await;
     assert_eq!(ctl.sizing(), (0, 0));
     assert_eq!(ctl.queue().get().await.as_deref(), Some("n"));
 }

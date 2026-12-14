@@ -305,6 +305,24 @@ pub async fn bind_pod_volumes(
     bind_timeout: Duration,
     poll_interval: Duration,
 ) -> Result<(), String> {
+    let r = bind_pod_volumes_inner(env, pod, vols, bind_timeout, poll_interval).await;
+    // binder.go:482-486: a failed `bind` stage.
+    if r.is_err() {
+        crate::metrics::metrics()
+            .volume_scheduling_stage_failed
+            .with_label_values(&["bind"])
+            .inc();
+    }
+    r
+}
+
+async fn bind_pod_volumes_inner(
+    env: &dyn BinderEnv,
+    pod: &Pod,
+    vols: &mut PodVolumes,
+    bind_timeout: Duration,
+    poll_interval: Duration,
+) -> Result<(), String> {
     // convertDynamicProvisionsToPVCs (binder.go:469-476)
     let mut claims_to_provision: Vec<PersistentVolumeClaim> = vols
         .dynamic_provisions

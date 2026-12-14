@@ -18,6 +18,33 @@ mod tests {
     }
 
     #[test]
+    fn resolves_group_qualified_references() {
+        let mk = |g: &str, v: &str, k: &str, p: &str| ResourceMapping {
+            group: g.into(),
+            version: v.into(),
+            kind: k.into(),
+            plural: p.into(),
+            singular: k.to_lowercase(),
+            namespaced: true,
+            verbs: vec![],
+            short_names: vec![],
+        };
+        let mapper = RestMapper::new(vec![mk("example.com", "v1", "Widget", "widgets")]);
+        // schema.ParseResourceArg: resource.group and resource.version.group.
+        assert_eq!(mapper.resolve("widgets").unwrap().kind, "Widget");
+        assert_eq!(
+            mapper.resolve("widgets.example.com").unwrap().kind,
+            "Widget"
+        );
+        assert_eq!(
+            mapper.resolve("widgets.v1.example.com").unwrap().kind,
+            "Widget"
+        );
+        assert!(mapper.resolve("widgets.v2.example.com").is_none());
+        assert!(mapper.resolve("widgets.other.io").is_none());
+    }
+
+    #[test]
     fn parses_core_and_grouped_kinds() {
         let mappings = parse_aggregated_discovery(&fixture()).unwrap();
         let dep = mappings

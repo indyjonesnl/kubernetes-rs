@@ -271,6 +271,16 @@ pub fn field_kind(name: &str) -> FieldKind {
 #[derive(Debug, Default)]
 pub struct Fields {
     pub set: Set,
+    /// The granular-map nodes `set` holds that `ToFieldSet` does not: `Compare`
+    /// reports a map that is added as a whole (its `.` entry), `ToFieldSet`
+    /// lists only its keys (see [`Fields::to_field_set`]).
+    interior: Set,
+    /// The other non-leaf nodes (structs, lists) of the object. `ToFieldSet`
+    /// does not list them but `Compare` does when one exists on one side only
+    /// (`compareWalker.compare`, typed/compare.go:96-104, `Added.Insert(path)` /
+    /// `Removed.Insert(path)` for every node that is not inside a leaf), which
+    /// is the `.` entry an Update records for a struct or list it created.
+    nodes: Set,
     leaves: BTreeMap<Vec<String>, Value>,
 }
 
@@ -433,6 +443,17 @@ impl Comparison {
 }
 
 impl Fields {
+    /// What `typed.TypedValue.ToFieldSet` returns, which is what an applier
+    /// owns (`Updater.Apply`, update.go:209-254): `set` less the nodes of the
+    /// maps that are declared fields. `toFieldSetWalker.visitMapItems`
+    /// (typed/tofieldset.go:137-153) inserts a child's own path only when the
+    /// child is null or an empty map, or when its key is not a declared field
+    /// of the parent (a map element); a declared granular map (`labels`,
+    /// `data`) is not itself a member, only its keys are.
+    pub fn to_field_set(&self) -> Set {
+        self.set.difference(&self.interior)
+    }
+
     /// `ToFieldSet` of a whole object. `null`s are absent (a typed Go object
     /// has no such value).
     pub fn of(obj: &Value) -> Fields {
@@ -460,13 +481,24 @@ impl Fields {
     /// The members of an object: each field with the type the schema gives it.
     fn struct_children(&mut self, path: &mut Vec<String>, map: &Map<String, Value>, ty: &Type) {
         for (k, child) in map {
-            self.typed_field(path, k, child, ty.field(k));
+            let declared = ty.field(k);
+            self.typed_field(path, k, child, declared, declared.is_some());
         }
     }
 
     /// One field: a typed walk where the schema has a type for it, the
     /// name-driven walk where it has none.
-    fn typed_field(&mut self, path: &mut Vec<String>, name: &str, v: &Value, ty: Option<&Type>) {
+    ///
+    /// `declared` is whether `name` is a declared field of its parent (a struct
+    /// member) as opposed to an element of a map.
+    fn typed_field(
+        &mut self,
+        path: &mut Vec<String>,
+        name: &str,
+        v: &Value,
+        ty: Option<&Type>,
+        declared: bool,
+    ) {
         match ty {
             None | Some(Type::Legacy) => self.field(path, name, v),
             Some(t) => {
@@ -474,7 +506,7 @@ impl Fields {
                     return;
                 }
                 path.push(format!("f:{name}"));
-                self.typed(path, v, t);
+                self.typed(path, v, t, declared);
                 path.pop();
             }
         }
@@ -482,7 +514,7 @@ impl Fields {
 
     /// `v`, at `path`, as a value of type `ty` (the `toFieldSetWalker`'s
     /// `doScalar` / `doList` / `doMap`, typed/toset.go).
-    fn typed(&mut self, path: &mut Vec<String>, v: &Value, ty: &Type) {
+    fn typed(&mut self, path: &mut Vec<String>, v: &Value, ty: &Type, declared: bool) {
         if v.is_null() {
             return;
         }
@@ -493,6 +525,7 @@ impl Fields {
                 if s.atomic {
                     self.leaf(path, v);
                 } else {
+                    self.nodes.insert(path);
                     self.struct_children(path, m, ty);
                 }
             }
@@ -501,12 +534,18 @@ impl Fields {
                     self.leaf(path, v);
                 } else {
                     self.set.insert(path);
+                    if declared {
+                        self.interior.insert(path);
+                    }
                     for (k, child) in m {
-                        self.typed_field(path, k, child, Some(elem));
+                        self.typed_field(path, k, child, Some(elem), false);
                     }
                 }
             }
-            (Type::Deduced, Value::Object(m)) => self.struct_children(path, m, ty),
+            (Type::Deduced, Value::Object(m)) => {
+                self.nodes.insert(path);
+                self.struct_children(path, m, ty)
+            }
             (Type::List { elem, kind }, Value::Array(items)) => match kind {
                 ListKind::Map(keys) if !items.is_empty() => {
                     let elements: Option<Vec<String>> = items
@@ -515,6 +554,7 @@ impl Fields {
                         .collect();
                     match elements {
                         Some(elements) => {
+                            self.nodes.insert(path);
                             for (element, item) in elements.into_iter().zip(items) {
                                 path.push(element);
                                 self.set.insert(path);
@@ -528,6 +568,7 @@ impl Fields {
                     }
                 }
                 ListKind::Set if items.iter().all(|i| !i.is_object() && !i.is_array()) => {
+                    self.nodes.insert(path);
                     for item in items {
                         path.push(format!("v:{item}"));
                         self.leaf(path, item);
@@ -557,6 +598,9 @@ impl Fields {
             Value::Object(m) => {
                 if field_kind(name) == FieldKind::Map {
                     self.set.insert(path);
+                    self.interior.insert(path);
+                } else {
+                    self.nodes.insert(path);
                 }
                 for (k, child) in m {
                     self.field(path, k, child);
@@ -575,6 +619,7 @@ impl Fields {
                     items.iter().map(|item| key_element(keys, item)).collect();
                 match elements {
                     Some(elements) if !items.is_empty() => {
+                        self.nodes.insert(path);
                         for (element, item) in elements.into_iter().zip(items) {
                             path.push(element);
                             self.set.insert(path);
@@ -590,6 +635,7 @@ impl Fields {
                 }
             }
             FieldKind::ScalarSet if items.iter().all(|i| !i.is_object() && !i.is_array()) => {
+                self.nodes.insert(path);
                 for item in items {
                     path.push(format!("v:{item}"));
                     self.leaf(path, item);
@@ -610,9 +656,10 @@ impl Fields {
                 }
             }
         }
+        let (old_all, new_all) = (self.set.union(&self.nodes), new.set.union(&new.nodes));
         Comparison {
-            removed: self.set.difference(&new.set),
-            added: new.set.difference(&self.set),
+            removed: old_all.difference(&new_all),
+            added: new_all.difference(&old_all),
             modified,
         }
     }

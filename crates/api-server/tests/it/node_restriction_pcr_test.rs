@@ -236,7 +236,7 @@ async fn deny_pod_on_another_node_and_mirror_pod() {
 fn the_admission_chain_applies_the_restriction() {
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/endpoints/handlers/admission.rs"),
+            .join("../apiserver-endpoints/src/endpoints/handlers/admission.rs"),
     )
     .unwrap();
     assert!(src.contains("node_restriction::admit_pod_certificate_request"));

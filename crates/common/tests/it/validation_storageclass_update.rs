@@ -10,7 +10,13 @@ use std::collections::HashMap;
 fn sc() -> StorageClass {
     StorageClass {
         type_meta: Default::default(),
-        metadata: Default::default(),
+        metadata: {
+            let mut m = kubernetes_rs_common::types::ObjectMeta::new("sc");
+            m.resource_version = Some("1".to_string());
+            m.creation_timestamp = None;
+            m.uid = "uid".to_string();
+            m
+        },
         provisioner: "kubernetes.io/aws-ebs".to_string(),
         parameters: Some(HashMap::from([("type".to_string(), "gp3".to_string())])),
         reclaim_policy: Some(PersistentVolumeReclaimPolicy::Delete),
@@ -28,7 +34,8 @@ fn has(errs: &[kubernetes_rs_common::validation::field::Error], field: &str) -> 
 
 #[test]
 fn identical_update_ok() {
-    assert!(validate_storage_class_update(&sc(), &sc()).is_empty());
+    let e = validate_storage_class_update(&sc(), &sc());
+    assert!(e.is_empty(), "{e:?}");
 }
 
 #[test]

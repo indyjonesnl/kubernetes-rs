@@ -353,3 +353,59 @@ mod annotate_tests {
         assert!(!annotations.contains_key("deprecated"));
     }
 }
+
+// scale_test.go TestValidate / pkg/scale TestScalePreconditions.
+mod scale_options_tests {
+    use kubernetes_rs_kubectl::commands::scale::{check_precondition, validate, ScaleArgs};
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn args() -> ScaleArgs {
+        ScaleArgs {
+            args: vec!["deploy/x".into()],
+            namespace: "default".into(),
+            replicas: 3,
+            current_replicas: -1,
+            resource_version: String::new(),
+            all: false,
+            selector: None,
+            timeout: Duration::ZERO,
+            dry_run: None,
+            filenames: Vec::new(),
+            recursive: false,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn validate_matches_scale_go() {
+        assert!(validate(&args()).is_ok());
+        let mut a = args();
+        a.replicas = -1;
+        assert!(validate(&a)
+            .unwrap_err()
+            .to_string()
+            .contains("--replicas=COUNT flag is required"));
+        let mut a = args();
+        a.current_replicas = -2;
+        assert!(validate(&a)
+            .unwrap_err()
+            .to_string()
+            .contains("--current-replicas must specify an integer of -1 or greater"));
+    }
+
+    #[test]
+    fn preconditions_report_expected_and_actual() {
+        let s = json!({"metadata":{"resourceVersion":"7"},"spec":{"replicas":2}});
+        assert!(check_precondition(-1, "", &s).is_ok());
+        assert!(check_precondition(2, "7", &s).is_ok());
+        assert_eq!(
+            check_precondition(3, "", &s).unwrap_err(),
+            "Expected replicas to be 3, was 2"
+        );
+        assert_eq!(
+            check_precondition(-1, "9", &s).unwrap_err(),
+            "Expected resource version to be 9, was 7"
+        );
+    }
+}

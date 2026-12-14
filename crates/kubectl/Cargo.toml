@@ -50,3 +50,6 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 walkdir = "2.5"
 
+
+[dev-dependencies]
+serial_test = { workspace = true }

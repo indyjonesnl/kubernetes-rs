@@ -4,6 +4,7 @@
 //! the cacher); kine compiles the same suite and points it at itself. We do the
 //! same across MemoryStorage, etcd and kine.
 
+use crate::backend_process::{self, BackendProcess};
 use kubernetes_rs_storage::{etcd::EtcdStorage, MemoryStorage};
 use serde_json::{json, Value};
 use testcontainers::{
@@ -12,11 +13,12 @@ use testcontainers::{
     ContainerAsync, GenericImage, ImageExt, TestcontainersError,
 };
 
-/// A backend under test, plus the container keeping it alive (dropped = torn
-/// down). `MemoryStorage` carries `None`.
+/// A backend under test, plus the container or process keeping it alive
+/// (dropped = torn down). `MemoryStorage` carries `None` for both.
 pub struct Fixture<S> {
     pub storage: S,
     pub _container: Option<ContainerAsync<GenericImage>>,
+    pub _process: Option<BackendProcess>,
 }
 
 /// Docker-less runners soft-skip instead of failing the job. Mirrors the helper
@@ -67,6 +69,7 @@ pub fn memory() -> Option<Fixture<MemoryStorage>> {
     Some(Fixture {
         storage: MemoryStorage::new(),
         _container: None,
+        _process: None,
     })
 }
 
@@ -82,10 +85,29 @@ async fn from_container(container: ContainerAsync<GenericImage>) -> Fixture<Etcd
     Fixture {
         storage,
         _container: Some(container),
+        _process: None,
+    }
+}
+
+/// Connect to a server running as a plain process (no Docker), see
+/// [`backend_process`].
+async fn from_process(process: BackendProcess) -> Fixture<EtcdStorage> {
+    let storage = EtcdStorage::new(vec![process.endpoint.clone()])
+        .await
+        .expect("connect to backend");
+    Fixture {
+        storage,
+        _container: None,
+        _process: Some(process),
     }
 }
 
 pub async fn etcd() -> Option<Fixture<EtcdStorage>> {
+    // A binary on `STORAGE_CONTRACT_ETCD_BIN` replaces the container, and
+    // needs no Docker. Set but unusable is a failure, never a skip.
+    if let Some(bin) = backend_process::etcd_bin() {
+        return Some(from_process(backend_process::spawn_etcd(&bin).await).await);
+    }
     let started = GenericImage::new("quay.io/coreos/etcd", "v3.5.17")
         .with_exposed_port(2379.tcp())
         .with_wait_for(WaitFor::message_on_stderr("ready to serve client requests"))
@@ -109,6 +131,10 @@ pub async fn etcd() -> Option<Fixture<EtcdStorage>> {
 }
 
 pub async fn kine() -> Option<Fixture<EtcdStorage>> {
+    // Same as `etcd()`: `STORAGE_CONTRACT_KINE_BIN` replaces the container.
+    if let Some(bin) = backend_process::kine_bin() {
+        return Some(from_process(backend_process::spawn_kine(&bin).await).await);
+    }
     // `/db` (not `/data/db`): the image ships that directory owned by `nobody`,
     // the uid kine runs as.
     let started = GenericImage::new("rancher/kine", "v0.13.11")
@@ -151,5 +177,6 @@ pub async fn rhino_sqlite() -> Option<Fixture<kubernetes_rs_storage::RhinoStorag
             .await
             .expect("rhino sqlite backend"),
         _container: None,
+        _process: None,
     })
 }

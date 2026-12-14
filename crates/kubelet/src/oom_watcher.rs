@@ -95,9 +95,13 @@ impl DevKmsg {
                 std::io::Error::last_os_error()
             )));
         }
+        // `sysinfo.uptime` is `c_long` (i64) on glibc but `c_ulong` (u64) on
+        // musl, so the cast is needed on musl and a no-op on glibc.
+        #[allow(clippy::unnecessary_cast)]
+        let uptime_secs = info.uptime as i64;
         Ok(Self {
             file,
-            boot_time: Utc::now() - Duration::seconds(info.uptime),
+            boot_time: Utc::now() - Duration::seconds(uptime_secs),
         })
     }
 }

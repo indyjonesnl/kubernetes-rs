@@ -6,11 +6,10 @@ use axum::{
 };
 use kubernetes_rs_common::dump::DumpingJson;
 use kubernetes_rs_common::{
-    auth::UserInfo,
     authz::{Decision, RequestAttributes},
     resources::{
         LocalSubjectAccessReview, SelfSubjectAccessReview, SelfSubjectRulesReview,
-        SubjectAccessReview, SubjectAccessReviewStatus, SubjectRulesReviewStatus,
+        SubjectAccessReview, SubjectRulesReviewStatus,
     },
     Result,
 };
@@ -40,75 +39,24 @@ pub async fn create_subject_access_review(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    // The whole spec, validated in one place. Upstream runs
-    // `ValidateSubjectAccessReview` in the registry and answers `NewInvalid`
-    // (`pkg/registry/authorization/subjectaccessreview/rest.go:75-77`); this
-    // handler used to hand-roll only the "both set" clause and raise
-    // `Error::Internal` -- a 500 -- for the "neither set" one (#1938).
-    {
-        let errs =
-            kubernetes_rs_common::validation::authorization::validate_subject_access_review(&sar);
-        if !errs.is_empty() {
-            return Err(kubernetes_rs_common::Error::new_invalid(
-                "authorization.k8s.io",
-                "SubjectAccessReview",
-                "",
-                errs,
-            ));
-        }
-    }
+    // `create.go:165-178`: wipe the system-managed metadata and make the
+    // object's namespace match the request's (cleared: this review is
+    // cluster-scoped) before the registry sees it.
+    crate::registry::rest::wipe_object_meta_system_fields(&mut sar.metadata);
+    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+        None,
+        &mut sar.metadata,
+    )?;
 
-    let check_attrs = if let Some(ref resource_attrs) = sar.spec.resource_attributes {
-        let mut attrs = RequestAttributes::new(
-            UserInfo {
-                username: sar.spec.user.clone().unwrap_or_default(),
-                uid: sar.spec.uid.clone().unwrap_or_default(),
-                groups: sar.spec.groups.clone().unwrap_or_default(),
-                extra: sar.spec.extra.clone().unwrap_or_default(),
-            },
-            resource_attrs.verb.as_deref().unwrap_or(""),
-            resource_attrs.resource.as_deref().unwrap_or(""),
-        );
-
-        if let Some(ref group) = resource_attrs.group {
-            attrs = attrs.with_api_group(group);
-        }
-        if let Some(ref namespace) = resource_attrs.namespace {
-            attrs = attrs.with_namespace(namespace);
-        }
-        if let Some(ref name) = resource_attrs.name {
-            attrs = attrs.with_name(name);
-        }
-
-        attrs
-    } else if let Some(ref non_resource_attrs) = sar.spec.non_resource_attributes {
-        RequestAttributes::new_non_resource(
-            UserInfo {
-                username: sar.spec.user.clone().unwrap_or_default(),
-                uid: sar.spec.uid.clone().unwrap_or_default(),
-                groups: sar.spec.groups.clone().unwrap_or_default(),
-                extra: sar.spec.extra.clone().unwrap_or_default(),
-            },
-            non_resource_attrs.verb.as_deref().unwrap_or(""),
-            non_resource_attrs.path.as_deref().unwrap_or(""),
+    // `subjectaccessreview.REST.Create` (rest.go:63-100): validate, build the
+    // attributes, authorize, map decision/reason/error to the status.
+    sar.status = Some(
+        super::authorization_review::subject_access_review_status(
+            state.unfiltered_authorizer.as_ref(),
+            &sar,
         )
-    } else {
-        // Unreachable: validation above rejected a spec with neither set.
-        unreachable!("validate_subject_access_review_spec accepted an empty spec")
-    };
-
-    // Perform the authorization check
-    let decision = state.unfiltered_authorizer.authorize(&check_attrs).await?;
-
-    sar.status = Some(SubjectAccessReviewStatus {
-        allowed: matches!(decision, Decision::Allow),
-        denied: Some(matches!(decision, Decision::Deny(_))),
-        evaluation_error: None,
-        reason: match decision {
-            Decision::Allow => Some("Allowed by RBAC".to_string()),
-            Decision::Deny(reason) => Some(reason),
-        },
-    });
+        .await?,
+    );
 
     Ok((StatusCode::CREATED, crate::audit::json_response(sar)))
 }
@@ -153,65 +101,23 @@ pub async fn create_self_subject_access_review(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    // `ValidateSelfSubjectAccessReviewSpec` (`validation.go:49-60`): the two
-    // attribute rules, and no user/groups rule -- this review authorizes the
-    // caller, so there is no subject to name (#1938).
-    {
-        let errs =
-            kubernetes_rs_common::validation::authorization::validate_self_subject_access_review(
-                &ssar,
-            );
-        if !errs.is_empty() {
-            return Err(kubernetes_rs_common::Error::new_invalid(
-                "authorization.k8s.io",
-                "SelfSubjectAccessReview",
-                "",
-                errs,
-            ));
-        }
-    }
+    // `create.go:165-178`: see `create_subject_access_review`.
+    crate::registry::rest::wipe_object_meta_system_fields(&mut ssar.metadata);
+    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+        None,
+        &mut ssar.metadata,
+    )?;
 
-    let check_attrs = if let Some(ref resource_attrs) = ssar.spec.resource_attributes {
-        let mut attrs = RequestAttributes::new(
-            auth_ctx.user.clone(),
-            resource_attrs.verb.as_deref().unwrap_or(""),
-            resource_attrs.resource.as_deref().unwrap_or(""),
-        );
-
-        if let Some(ref group) = resource_attrs.group {
-            attrs = attrs.with_api_group(group);
-        }
-        if let Some(ref namespace) = resource_attrs.namespace {
-            attrs = attrs.with_namespace(namespace);
-        }
-        if let Some(ref name) = resource_attrs.name {
-            attrs = attrs.with_name(name);
-        }
-
-        attrs
-    } else if let Some(ref non_resource_attrs) = ssar.spec.non_resource_attributes {
-        RequestAttributes::new_non_resource(
-            auth_ctx.user.clone(),
-            non_resource_attrs.verb.as_deref().unwrap_or(""),
-            non_resource_attrs.path.as_deref().unwrap_or(""),
+    // `selfsubjectaccessreview.REST.Create` (rest.go:62-105): the user to
+    // check is the authenticated caller (#1938: no subject in the spec).
+    ssar.status = Some(
+        super::authorization_review::self_subject_access_review_status(
+            state.unfiltered_authorizer.as_ref(),
+            &auth_ctx.user,
+            &ssar,
         )
-    } else {
-        // Unreachable: validation above rejected a spec with neither set.
-        unreachable!("validate_self_subject_access_review_spec accepted an empty spec")
-    };
-
-    // Perform the authorization check
-    let decision = state.unfiltered_authorizer.authorize(&check_attrs).await?;
-
-    ssar.status = Some(SubjectAccessReviewStatus {
-        allowed: matches!(decision, Decision::Allow),
-        denied: Some(matches!(decision, Decision::Deny(_))),
-        evaluation_error: None,
-        reason: match decision {
-            Decision::Allow => Some("Allowed by RBAC".to_string()),
-            Decision::Deny(reason) => Some(reason),
-        },
-    });
+        .await?,
+    );
 
     Ok((StatusCode::CREATED, crate::audit::json_response(ssar)))
 }
@@ -261,67 +167,23 @@ pub async fn create_local_subject_access_review(
     // object: an absent `metadata.namespace` is defaulted from the path, and
     // one that contradicts the path is a 400. The validator's `must be empty
     // except for namespace` rule reads the result, so this has to run first.
+    crate::registry::rest::wipe_object_meta_system_fields(&mut lsar.metadata);
     crate::registry::rest::ensure_object_namespace_matches_request_namespace(
         Some(&namespace),
         &mut lsar.metadata,
     )?;
 
-    {
-        let errs =
-            kubernetes_rs_common::validation::authorization::validate_local_subject_access_review(
-                &lsar, &namespace,
-            );
-        if !errs.is_empty() {
-            return Err(kubernetes_rs_common::Error::new_invalid(
-                "authorization.k8s.io",
-                "LocalSubjectAccessReview",
-                "",
-                errs,
-            ));
-        }
-    }
-
-    let check_attrs = if let Some(ref resource_attrs) = lsar.spec.resource_attributes {
-        let mut attrs = RequestAttributes::new(
-            UserInfo {
-                username: lsar.spec.user.clone().unwrap_or_default(),
-                uid: lsar.spec.uid.clone().unwrap_or_default(),
-                groups: lsar.spec.groups.clone().unwrap_or_default(),
-                extra: lsar.spec.extra.clone().unwrap_or_default(),
-            },
-            resource_attrs.verb.as_deref().unwrap_or(""),
-            resource_attrs.resource.as_deref().unwrap_or(""),
-        );
-
-        if let Some(ref group) = resource_attrs.group {
-            attrs = attrs.with_api_group(group);
-        }
-        // Force the namespace to be the one specified in the URL
-        attrs = attrs.with_namespace(&namespace);
-        if let Some(ref name) = resource_attrs.name {
-            attrs = attrs.with_name(name);
-        }
-
-        attrs
-    } else {
-        // Unreachable: validation above rejected a spec without
-        // resourceAttributes (nonResourceAttributes is disallowed here, and a
-        // spec with neither is rejected by the shared rule).
-        unreachable!("validate_local_subject_access_review accepted an empty spec")
-    };
-
-    // Perform the authorization check
-    let decision = state.unfiltered_authorizer.authorize(&check_attrs).await?;
-
-    lsar.status = Some(SubjectAccessReviewStatus {
-        allowed: matches!(decision, Decision::Allow),
-        denied: Some(matches!(decision, Decision::Deny(_))),
-        evaluation_error: None,
-        reason: match decision {
-            Decision::Allow => Some("Allowed by RBAC".to_string()),
-            Decision::Deny(reason) => Some(reason),
-        },
-    });
+    // `localsubjectaccessreview.REST.Create` (rest.go:63-105): validation
+    // (`ValidateLocalSubjectAccessReview`, validation.go:88-106), the
+    // request-namespace checks, then the authorizer.
+    lsar.status = Some(
+        super::authorization_review::local_subject_access_review_status(
+            state.unfiltered_authorizer.as_ref(),
+            &namespace,
+            &lsar,
+        )
+        .await?,
+    );
 
     Ok((StatusCode::CREATED, crate::audit::json_response(lsar)))
 }

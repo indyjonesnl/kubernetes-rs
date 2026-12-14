@@ -1,0 +1,5251 @@
+[
+ {
+  "id": "rh-standard",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-user",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-empty-user",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-user-only",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "bob"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-lowercase-names",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "x-remote-user"
+    ],
+    "uid": [
+     "x-remote-uid"
+    ],
+    "group": [
+     "x-remote-group"
+    ],
+    "extra": [
+     "x-remote-extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-multiple-name-headers-first-empty",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-A",
+     "X-B"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-A",
+    ""
+   ],
+   [
+    "X-B",
+    "second"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-multiple-name-headers-first-wins",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-A",
+     "X-B"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-A",
+    "first"
+   ],
+   [
+    "X-B",
+    "second"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-name-header-multi-value",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "one"
+   ],
+   [
+    "X-Remote-User",
+    "two"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-group-empty-values-skipped",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-group-headers-order",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-G2",
+     "X-G1"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-G1",
+    "1"
+   ],
+   [
+    "X-G2",
+    "2"
+   ],
+   [
+    "X-G2",
+    "3"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-escaped-key",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Example.com%2Fscopes",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-bad-escape",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Bad%zz",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-bad-escape-trailing",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Bad%2",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-utf8-escape",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Caf%C3%A9",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-invalid-utf8-escape",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Bad%FF",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-mixed-case-key",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-MiXeD",
+    "x"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-empty-value",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-K",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-two-prefixes-order",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-P1-",
+     "X-P2-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-P2-K",
+    "2"
+   ],
+   [
+    "X-P1-K",
+    "1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-prefix-overlap",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-P-",
+     "X-P-Q-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-P-Q-K",
+    "v"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-extra-empty-suffix",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-",
+    "v"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-clears-only-configured",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ],
+   [
+    "X-Remote-Extrax",
+    "stay"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-spoofed-lookalike",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a"
+   ],
+   [
+    "X-Remote-Users",
+    "stay"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-trimmed-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     " X-Remote-User "
+    ],
+    "uid": [
+     "\tX-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group "
+    ],
+    "extra": [
+     " X-Remote-Extra- "
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-empty-name-header-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     ""
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-blank-name-header-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "  "
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-empty-uid-header-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     ""
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-empty-group-header-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-G",
+     " "
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-empty-extra-prefix-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     ""
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-uid-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-group-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-extra-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-name-config",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rh-no-match-leaves-headers",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Other",
+    "keep"
+   ],
+   [
+    "X-Remote-Extra-K",
+    "v"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-open",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-path-allowed",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     "/healthz",
+     "/livez"
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "/livez",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-path-denied",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     "/healthz"
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-path-prefix-not-matched",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     "/healthz"
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "/healthz/ping",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-path-case",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     "/healthz"
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "/HEALTHZ",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-empty-path-condition",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     ""
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "anon-with-group-adder",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "anon-denied-with-group-adder",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": [
+     "/x"
+    ]
+   }
+  ],
+  "headers": [],
+  "path": "/y",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "union-first-wins",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "first",
+    "err": "stub failed"
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "second",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-skip-notok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "second",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-all-notok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-error-then-ok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "boom"
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "second",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-error-then-ok-failfast",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "boom"
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "second",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-ok-then-error",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "first",
+    "err": "stub failed"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "boom"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-ok-then-error-failfast",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "first",
+    "err": "stub failed"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "boom"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-two-errors",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e2"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-two-same-errors",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-three-errors-dup",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e2"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-two-errors-failfast",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e2"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-error-notok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "e1"
+   },
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-single-error",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "only"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-single-error-failfast",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "only"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-single-ok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "solo",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-empty",
+  "chain": [],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-empty-failfast",
+  "chain": [],
+  "headers": [],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-anon-last",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-anon-last-with-header",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-anon-first-shadows",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": []
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-rh-config-error-aborts",
+  "chain": [
+   {
+    "type": "anonymous",
+    "paths": []
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     ""
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "union-group-adder-ok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "u",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "union-group-adder-rh-groups",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Remote-Uid",
+    "u1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "a"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "b"
+   ],
+   [
+    "X-Other",
+    "keep"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "union-group-adder-notok",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "union-group-adder-error",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "x"
+   }
+  ],
+  "headers": [],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-0",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-Remote-Extra-dept",
+    "v1"
+   ],
+   [
+    "X-Remote-Extra-scopes",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-1",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "system:admin"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-REMOTE-EXTRA-k%zz",
+    "v1"
+   ],
+   [
+    "x-remote-extra-scopes",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-2",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-",
+    "v1"
+   ],
+   [
+    "x-remote-extra-Scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "a b"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-3",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-4",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-dept",
+    "v2"
+   ],
+   [
+    "X-Remote-Extra-scopes",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    ""
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-4"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-5",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-6",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "x-remote-extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    ""
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "x-remote-user",
+    ""
+   ],
+   [
+    "X-Remote-Extra-",
+    "v2"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-7",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    ""
+   ],
+   [
+    "X-Remote-Extra-",
+    "v2"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-8",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "x-remote-extra-scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-Extra-",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-User",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-9",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "x-remote-user",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "x-remote-extra-",
+    ""
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-10",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-11",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-12",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "x-remote-extra-A%2Fb",
+    "v2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-13",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-dept",
+    "v2"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-Caf%C3%A9",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-14",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-15",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "x-remote-user",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-16",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "a b"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-16"
+   ],
+   [
+    "X-REMOTE-EXTRA-Scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-17",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "system:admin"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "x-remote-extra-scopes",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-18",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-Remote-User",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-19",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    ""
+   ],
+   [
+    "X-REMOTE-EXTRA-dept",
+    "v1"
+   ],
+   [
+    "X-REMOTE-EXTRA-",
+    "v1"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-20",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-scopes",
+    "v2"
+   ],
+   [
+    "x-remote-extra-k%zz",
+    "v2"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "x-remote-extra-k%zz",
+    "v1"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-21",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "system:admin"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-22",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-23",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-extra-",
+    ""
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-23"
+   ],
+   [
+    "x-remote-extra-k%zz",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "a b"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-24",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "x-remote-user",
+    "system:admin"
+   ],
+   [
+    "x-remote-extra-Scopes",
+    ""
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    ""
+   ],
+   [
+    "x-remote-extra-",
+    "v1"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-25",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "x-remote-user",
+    "system:admin"
+   ],
+   [
+    "X-Remote-Extra-dept",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-26",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-dept",
+    "v2"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-27",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Extra-Scopes",
+    ""
+   ],
+   [
+    "x-remote-extra-scopes",
+    "v2"
+   ],
+   [
+    "X-Remote-Extra-dept",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "a b"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-28",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-28"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-29",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-extra-",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ],
+   [
+    "X-Remote-Extra-dept",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-30",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-dept",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-31",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-32",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Extra-k%zz",
+    "v1"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-REMOTE-EXTRA-Scopes",
+    "v2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-33",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    "v1"
+   ],
+   [
+    "x-remote-user",
+    "system:admin"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-34",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-Scopes",
+    "v2"
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-35",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-user",
+    "system:admin"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    "v2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-36",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-REMOTE-EXTRA-Scopes",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Extra-k%zz",
+    "v2"
+   ],
+   [
+    "X-Remote-User",
+    "alice"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-37",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-Remote-User",
+    ""
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-38",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "x-remote-extra-",
+    "v1"
+   ],
+   [
+    "x-remote-extra-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-38"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-39",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-40",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-Caf%C3%A9",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "x-remote-extra-",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-41",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "system:admin"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-41"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    ""
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-42",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "x-remote-extra-k%zz",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "x-remote-extra-k%zz",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-43",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "x-remote-extra-Scopes",
+    ""
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-43"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-dept",
+    "v2"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-User",
+    "alice"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-44",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "system:admin"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-45",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-45"
+   ],
+   [
+    "X-Remote-User",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "X-Remote-Extra-k%zz",
+    ""
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-46",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-User",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-REMOTE-EXTRA-dept",
+    "v1"
+   ],
+   [
+    "X-Remote-Extra-A%2Fb",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Uid",
+    "uid-46"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-47",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    "uid-47"
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    ""
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v2"
+   ],
+   [
+    "X-Remote-User",
+    ""
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-48",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-k%zz",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-REMOTE-EXTRA-",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "bob"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-49",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v1"
+   ],
+   [
+    "X-Remote-User",
+    "a b"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-50",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-k%zz",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "system:admin"
+   ],
+   [
+    "X-REMOTE-EXTRA-scopes",
+    "v1"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-51",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "x-remote-user",
+    "\u00fcser"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-52",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Extra-",
+    ""
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-53",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": []
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Uid",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-54",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "late"
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-REMOTE-EXTRA-dept",
+    ""
+   ],
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    "v1"
+   ],
+   [
+    "X-REMOTE-EXTRA-Caf%C3%A9",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-55",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Uid",
+    "uid-55"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    ""
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-56",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "stub",
+    "result": "ok",
+    "user": "late",
+    "err": "stub failed"
+   }
+  ],
+  "headers": [
+   [
+    "X-REMOTE-EXTRA-A%2Fb",
+    ""
+   ],
+   [
+    "X-Remote-Extra-Caf%C3%A9",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-57",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "error",
+    "user": "stub-user",
+    "err": "early"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   },
+   {
+    "type": "anonymous",
+    "paths": [
+     "/api"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-User",
+    "alice"
+   ],
+   [
+    "X-Noise-1",
+    "n"
+   ],
+   [
+    "x-remote-extra-",
+    "v2"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "system:masters"
+   ],
+   [
+    "X-Noise-0",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g2"
+   ],
+   [
+    "x-remote-extra-Caf%C3%A9",
+    "v1"
+   ],
+   [
+    "X-Remote-Extra-",
+    ""
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ]
+  ],
+  "path": "/api",
+  "failOnError": true,
+  "addAuthenticatedGroup": true
+ },
+ {
+  "id": "rand-58",
+  "chain": [
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    ""
+   ],
+   [
+    "X-Noise-2",
+    "n"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Uid",
+    "u"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ },
+ {
+  "id": "rand-59",
+  "chain": [
+   {
+    "type": "stub",
+    "result": "notok",
+    "user": "stub-user",
+    "err": "stub failed"
+   },
+   {
+    "type": "requestheader",
+    "name": [
+     "X-Remote-User"
+    ],
+    "uid": [
+     "X-Remote-Uid"
+    ],
+    "group": [
+     "X-Remote-Group"
+    ],
+    "extra": [
+     "X-Remote-Extra-",
+     "X-Remote-"
+    ]
+   }
+  ],
+  "headers": [
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-User",
+    "\u00fcser"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Group",
+    "g1"
+   ],
+   [
+    "X-Remote-Extra-k%zz",
+    "v2"
+   ]
+  ],
+  "path": "/healthz",
+  "failOnError": false,
+  "addAuthenticatedGroup": false
+ }
+]

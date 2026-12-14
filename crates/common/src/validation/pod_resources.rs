@@ -395,7 +395,7 @@ pub fn validate_resource_claim_names(
 
 /// `validateResourceQuantityHugePageValue` (validation.go:7967) with
 /// `IsHugePageResourceValueDivisible` (`pkg/apis/core/helper/helpers.go:43`).
-fn validate_resource_quantity_huge_page_value(
+pub(crate) fn validate_resource_quantity_huge_page_value(
     name: &str,
     quantity: &Quantity,
     opts: &PodValidationOptions,

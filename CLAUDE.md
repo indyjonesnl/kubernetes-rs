@@ -251,10 +251,11 @@ cargo build                    # Debug build (fast iteration)
 cargo build --release          # Release build
 
 # Test
-cargo test                     # All workspace tests
-cargo test -p kubernetes-rs-api-server  # Single crate
-cargo test test_name           # Single test by name
-cargo test test_name -- --nocapture  # With stdout
+cargo nextest run                    # All workspace tests (mirrors CI)
+cargo nextest run -p kubernetes-rs-api-server  # Single crate
+cargo nextest run test_name           # Single test by name
+cargo nextest run test_name -- --nocapture  # With stdout
+cargo test --doc --workspace       # Doctests (nextest does not run them)
 
 # Lint & Format
 cargo fmt --all                # Format (REQUIRED before every commit — see below)
@@ -321,18 +322,16 @@ not checked in:
   fingerprinting already skips unchanged crates, so local sccache hit-rate is
   ~0% — you pay the no-incremental cost for no cache benefit. Locally, **unset
   `RUSTC_WRAPPER` and set `CARGO_INCREMENTAL=1`**. Measured: a trivial edit →
-  rebuild of one crate drops from ~35s to ~5s. CI runs on ephemeral
-  runner containers on the maintainer's PC (`ci/local-runner/`) with their own
-  sccache volume, independent of local — leave that alone.
-- **mold linker.** Uncomment the `[target.x86_64-unknown-linux-gnu]` block in
-  `~/.cargo/config.toml` (`linker = "clang"`, `-fuse-ld=mold`; needs
-  `apt-get install mold clang`). 3–5× faster links. The checked-in
-  `.cargo/config.toml` keeps this commented so CI links with system `ld` and
-  doesn't paper over mold-specific release issues. **Do not** add a
+  rebuild of one crate drops from ~35s to ~5s. CI runs on the ARC runner
+  scale sets (see `docs/CI.md`) with their own sccache volume, independent of
+  local — leave that alone.
+- **mold linker.** Enabled in the checked-in `.cargo/config.toml`
+  (`linker = "clang"`, `-fuse-ld=mold`; needs `apt-get install mold clang`; the
+  ARC runner image installs both). Measured on api-server's debug binary:
+  system ld 29.8s, mold 11.7s, lld 12.6s per relink. **Do not** add a
   `[build] rustflags = ["-Z", "threads=24"]` line: `-Z` is nightly-only (the
   pinned toolchain is stable) and cargo silently drops `[build].rustflags`
-  whenever a `[target.*].rustflags` exists — it's dead config that breaks
-  stable builds the moment the mold block is removed.
+  whenever a `[target.*].rustflags` exists, so it is dead config.
 
 **Shared target dir across worktrees.** Set
 `CARGO_TARGET_DIR=$HOME/.cache/kubernetes-rs-target` and symlink each checkout's
@@ -395,6 +394,14 @@ cargo fmt --all -- --check    # must exit 0
 If you forget and push a branch with formatting drift, the `Check formatting` job goes red. Recovery: run `cargo fmt --all` locally, `git add -A`, `git commit --amend --no-edit`, `git push --force-with-lease`. Prefer to catch it before pushing — `make pre-commit` runs fmt + clippy + test in one shot.
 
 When working across multiple branches (rebases, cherry-picks, parallel work), re-run `cargo fmt --all` on **every** branch before pushing, not just the one you happen to be on. Multi-line `if let` bindings and method chains are the most common drift cases.
+
+### PR review and merge loop
+Every PR lands through the review loop in `docs/PR_REVIEW.md`: oldest first,
+rebase if it cannot merge cleanly, request the ChatGPT review through the
+`pr-reviewer` MCP, record **every review as a PR comment**
+(`scripts/pr-review-comment.sh`), fix findings, re-review, and merge only on a
+`MERGEABLE` verdict for the current head with CI green. To resume after a reset
+run `bash scripts/pr-review-state.sh <pr>...`; GitHub holds all the state.
 
 ## Cluster Details
 

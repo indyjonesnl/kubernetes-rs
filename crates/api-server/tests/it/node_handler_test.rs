@@ -40,6 +40,7 @@ fn create_test_node(name: &str) -> Node {
             provider_id: None,
             unschedulable: Some(false),
             taints: None,
+            ..Default::default()
         }),
         status: Some(NodeStatus {
             capacity: None,
@@ -71,6 +72,7 @@ fn create_test_node(name: &str) -> Node {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     }
 }

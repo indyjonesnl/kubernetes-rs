@@ -55,7 +55,7 @@ pub fn register_image_volume_metrics() {
             &IMAGE_VOLUME_MOUNTED_SUCCEED_TOTAL,
             &IMAGE_VOLUME_MOUNTED_ERRORS_TOTAL,
         ] {
-            let _ = registry.register(Box::new((**c).clone()));
+            let _ = kubernetes_rs_common::observability::register_tracked(registry, &**c);
         }
     });
 }

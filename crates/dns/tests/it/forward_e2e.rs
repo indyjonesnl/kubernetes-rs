@@ -18,11 +18,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 fn free_port() -> SocketAddr {
-    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let a = s.local_addr().unwrap();
-    // TCP on the same port must be free as well; retry until it is.
-    drop(s);
-    a
+    // `serve` binds UDP and TCP on the same port, so both must be free.
+    // Probe both and retry until they are, instead of trusting that a
+    // port free for UDP is also free for TCP.
+    loop {
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let a = udp.local_addr().unwrap();
+        if std::net::TcpListener::bind(a).is_ok() {
+            return a;
+        }
+    }
 }
 
 fn q(id: u16, name: &str, t: RecordType) -> Vec<u8> {
@@ -226,13 +231,21 @@ async fn dead_upstream_answers_servfail() {
 #[tokio::test]
 async fn upstream_pointing_at_ourselves_is_detected_as_a_loop() {
     // `forward . <our own address>`: the CoreDNS `loop` probe must fire.
-    let bind = free_port();
-    let fwd = Arc::new(Forwarder::new(vec![bind], opts()));
-    let h = tokio::spawn(serve(zone(), bind, bind, Some(fwd), true));
-    let res = tokio::time::timeout(Duration::from_secs(20), h)
-        .await
-        .expect("loop detected before the timeout")
-        .unwrap();
-    let err = res.expect_err("serve must fail on a loop");
-    assert!(err.to_string().contains("loop"), "{err}");
+    // The port is released before `serve` rebinds it, so another test
+    // can steal it in between; retry on that bind race only.
+    for attempt in 0..5 {
+        let bind = free_port();
+        let fwd = Arc::new(Forwarder::new(vec![bind], opts()));
+        let h = tokio::spawn(serve(zone(), bind, bind, Some(fwd), true));
+        let res = tokio::time::timeout(Duration::from_secs(20), h)
+            .await
+            .expect("loop detected before the timeout")
+            .unwrap();
+        let err = res.expect_err("serve must fail on a loop");
+        if err.to_string().contains("in use") && attempt < 4 {
+            continue;
+        }
+        assert!(err.to_string().contains("loop"), "{err}");
+        return;
+    }
 }

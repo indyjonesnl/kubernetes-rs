@@ -152,66 +152,35 @@ mod tests {
         assert!(user_from_client_cert_der(&[vec![0xde, 0xad, 0xbe, 0xef]]).is_none());
     }
 
-    #[test]
-    fn extract_json_skips_embedded_non_resource_json() {
-        // Regression for issue #495: a Pod's container command can contain a
-        // string arg with embedded JSON, e.g.
-        //   "wget --post-data={\"Source\": \"prestop\"}"
-        // The k8s-protobuf raw field is native protobuf (not JSON), so the
-        // brace-scan fallback used to rip the embedded {"Source": "prestop"}
-        // out of the command string and hand it back as the resource body,
-        // which then failed strict validation with `unknown field "Source"`.
-        // The fallback must reject JSON that isn't shaped like a K8s resource.
-        let mut env = Vec::new();
-        env.extend_from_slice(b"k8s\0");
-        // field 1 (TypeMeta): empty submessage (tag 0x0a, len 0)
-        env.push(0x0a);
-        env.push(0x00);
-        // field 2 (raw): native protobuf carrying a string field whose value
-        // contains the embedded JSON fragment.
-        let raw = {
-            let mut r = Vec::new();
-            let s = b"--post-data={\"Source\": \"prestop\"}";
-            r.push(0x0a); // string field, tag 0x0a
-            r.push(s.len() as u8);
-            r.extend_from_slice(s);
-            r
-        };
-        env.push(0x12); // field 2, wire type 2
-        env.push(raw.len() as u8);
-        env.extend_from_slice(&raw);
-
-        let out = extract_json_from_k8s_protobuf(&env);
-        assert!(
-            out.is_none(),
-            "embedded non-resource JSON must not be extracted as the body, got: {:?}",
-            out.map(|b| String::from_utf8_lossy(&b).into_owned())
-        );
+    /// Reads `Unknown.Raw` (field 2) out of an envelope produced by
+    /// `wrap_json_in_protobuf` (response side); not used on the request path.
+    fn test_unknown_raw(data: &[u8]) -> Option<Vec<u8>> {
+        let d = data.strip_prefix(b"k8s\0")?;
+        let mut i = 0;
+        while i < d.len() {
+            let tag = d[i];
+            i += 1;
+            let mut len = 0usize;
+            let mut shift = 0;
+            loop {
+                let b = *d.get(i)?;
+                i += 1;
+                len |= usize::from(b & 0x7f) << shift;
+                if b & 0x80 == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            if tag >> 3 == 2 {
+                return Some(d.get(i..i + len)?.to_vec());
+            }
+            i += len;
+        }
+        None
     }
 
     #[test]
-    fn test_scan_balanced_braces_valid_json() {
-        let data = br#"{"key":"value"}"#;
-        let result = scan_balanced_braces(data);
-        assert_eq!(result, Some(data.to_vec()));
-    }
-
-    #[test]
-    fn test_scan_balanced_braces_nested() {
-        let data = br#"{"a":{"b":"c"}}"#;
-        let result = scan_balanced_braces(data);
-        assert_eq!(result, Some(data.to_vec()));
-    }
-
-    #[test]
-    fn test_scan_balanced_braces_with_trailing() {
-        let data = br#"{"key":"value"}extra"#;
-        let result = scan_balanced_braces(data);
-        assert_eq!(result, Some(br#"{"key":"value"}"#.to_vec()));
-    }
-
-    #[test]
-    fn test_extract_json_from_k8s_protobuf_with_json_payload() {
+    fn test_unknown_raw_with_json_payload() {
         // Construct a K8s protobuf envelope wrapping JSON in field 2
         let json = br#"{"apiVersion":"v1","kind":"Pod"}"#;
         let mut data = Vec::new();
@@ -224,59 +193,10 @@ mod tests {
         data.push(json.len() as u8); // length
         data.extend_from_slice(json);
 
-        let result = extract_json_from_k8s_protobuf(&data);
+        let result = test_unknown_raw(&data);
         assert!(result.is_some());
         let extracted = result.unwrap();
         assert_eq!(extracted, json.to_vec());
-    }
-
-    #[test]
-    fn test_extract_json_from_k8s_protobuf_with_native_protobuf() {
-        // Construct a K8s protobuf envelope where field 2 contains native protobuf (not JSON)
-        let native_pb = &[0x0a, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f]; // field 1, string "hello"
-        let mut data = Vec::new();
-        data.extend_from_slice(b"k8s\0");
-        // Field 1 (TypeMeta) — empty
-        data.push(0x0a); // field 1, wire type 2
-        data.push(0x00); // length 0
-                         // Field 2 (raw) — native protobuf, not JSON
-        data.push(0x12); // field 2, wire type 2
-        data.push(native_pb.len() as u8);
-        data.extend_from_slice(native_pb);
-
-        let result = extract_json_from_k8s_protobuf(&data);
-        // Should return None because field 2 doesn't start with { or [
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_try_brace_scan_validates_json() {
-        // Binary data with a `{` byte that isn't valid JSON
-        let mut data = Vec::new();
-        data.extend_from_slice(b"k8s\0");
-        // Some binary with a { byte followed by non-JSON
-        data.push(0x0a);
-        data.push(b'{');
-        data.push(0x05);
-        data.push(b'}');
-        // The brace scan would find {0x05} which is balanced but not valid JSON
-        let result = try_brace_scan_or_type_meta(&data);
-        // Should fall through to TypeMeta extraction or empty object, not return {0x05}
-        // Since there's no valid TypeMeta, we get empty object
-        assert_eq!(result, b"{}".to_vec());
-    }
-
-    #[test]
-    fn test_try_brace_scan_finds_embedded_json() {
-        // Binary prefix followed by actual JSON — must have apiVersion AND kind
-        // to be recognized as a K8s resource (not a random fragment)
-        let mut data = Vec::new();
-        data.extend_from_slice(b"k8s\0");
-        data.extend_from_slice(&[0x0a, 0x10, 0x12]); // some protobuf prefix
-        data.extend_from_slice(br#"{"apiVersion":"v1","kind":"Pod"}"#);
-
-        let result = try_brace_scan_or_type_meta(&data);
-        assert_eq!(result, br#"{"apiVersion":"v1","kind":"Pod"}"#.to_vec());
     }
 
     #[test]
@@ -430,25 +350,9 @@ mod tests {
         data.push(fake_raw.len() as u8);
         data.extend_from_slice(&fake_raw);
 
-        // extract_json_from_k8s_protobuf should NOT return the {0x05} garbage
-        let extracted = extract_json_from_k8s_protobuf(&data);
-        if let Some(ref e) = extracted {
-            // If it did extract something, it must be valid JSON
-            assert!(
-                serde_json::from_slice::<serde_json::Value>(e).is_ok(),
-                "extract_json_from_k8s_protobuf returned invalid JSON: {:?}",
-                e
-            );
-        }
-
-        // try_brace_scan_or_type_meta should produce valid JSON (TypeMeta fallback)
-        let result = try_brace_scan_or_type_meta(&data);
-        let parsed = serde_json::from_slice::<serde_json::Value>(&result);
-        assert!(
-            parsed.is_ok(),
-            "try_brace_scan_or_type_meta produced invalid JSON: {:?}",
-            String::from_utf8_lossy(&result)
-        );
+        // Native-protobuf Raw containing brace bytes must be rejected, never
+        // brace-scanned or turned into a TypeMeta-only object.
+        assert!(kubernetes_rs_middleware::decode_k8s_protobuf_request_body(&data).is_err());
     }
 
     #[test]
@@ -460,7 +364,7 @@ mod tests {
         assert_eq!(&wrapped[..4], b"k8s\0");
 
         // Should be extractable back to JSON
-        let extracted = extract_json_from_k8s_protobuf(&wrapped);
+        let extracted = test_unknown_raw(&wrapped);
         assert!(
             extracted.is_some(),
             "Should extract JSON from protobuf envelope"
@@ -493,7 +397,7 @@ mod tests {
         let json = format!("{{\"data\":\"{}\"}}", "x".repeat(200));
         let wrapped = wrap_json_in_protobuf(json.as_bytes());
 
-        let extracted = extract_json_from_k8s_protobuf(&wrapped);
+        let extracted = test_unknown_raw(&wrapped);
         assert!(extracted.is_some(), "Should handle large payloads");
         assert_eq!(
             extracted.unwrap(),
@@ -507,7 +411,7 @@ mod tests {
         // The middleware encodes using Go's runtime.Unknown field numbers
         // (field 2 = raw, field 4 = contentType) which differ from our prost
         // Unknown struct (field 3 = raw, field 5 = contentType). The Go client
-        // needs field 2/4. Our own extract_json_from_k8s_protobuf handles both.
+        // needs field 2/4. The test helper reads field 2.
         use kubernetes_rs_common::protobuf::is_protobuf;
 
         let json = b"{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"test\"}}";
@@ -519,10 +423,10 @@ mod tests {
         );
 
         // Verify our own extractor can decode it (handles field 2 and 3)
-        let extracted = extract_json_from_k8s_protobuf(&wrapped);
+        let extracted = test_unknown_raw(&wrapped);
         assert!(
             extracted.is_some(),
-            "extract_json_from_k8s_protobuf must decode the wrapper"
+            "test_unknown_raw must read the wrapper"
         );
 
         // The extracted JSON should match the original
@@ -561,7 +465,7 @@ mod tests {
         let json =
             b"{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"spec\":{\"replicas\":3}}";
         let wrapped = wrap_json_in_protobuf(json);
-        let extracted = extract_json_from_k8s_protobuf(&wrapped);
+        let extracted = test_unknown_raw(&wrapped);
         assert!(
             extracted.is_some(),
             "should extract JSON from wrapped protobuf"

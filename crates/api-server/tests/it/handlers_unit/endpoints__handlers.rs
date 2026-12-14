@@ -432,6 +432,7 @@ mod tests {
                 user: &user,
                 dry_run: false,
                 forbid_create: false,
+                options: Default::default(),
             };
             let pod: Pod = serde_json::from_value(serde_json::json!({
                 "apiVersion": "v1", "kind": "Pod",

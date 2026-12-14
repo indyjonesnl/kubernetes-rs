@@ -257,7 +257,15 @@ async fn list_in(
     // `getAttrs` (storage.go) makes spec.signerName / spec.podName /
     // spec.nodeName selectable next to the metadata fields; the selectors run
     // over the serialized object, where those paths already resolve.
-    crate::handlers::filtering::apply_selectors(&mut items, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut items,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "certificates.k8s.io",
+            "v1beta1",
+            "PodCertificateRequest",
+        ),
+    )?;
 
     let mut list = List::new(
         "PodCertificateRequestList",

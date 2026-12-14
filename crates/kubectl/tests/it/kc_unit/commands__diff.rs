@@ -379,6 +379,7 @@ mod diff_masker_program {
 
     // One test mutates the process environment, so keep all env cases together.
     #[test]
+    #[serial_test::serial]
     fn diff_program_external_diff_and_exit_codes() {
         // TestDiffProgram: "diff", "diff -ruN", "diff --report-identical-files".
         for (i, c) in ["diff", "diff -ruN", "diff --report-identical-files"]
@@ -511,6 +512,7 @@ mod diff_differ {
 
     // Env-mutating, so kept as one test (nextest runs each test in its own process).
     #[test]
+    #[serial_test::serial]
     fn diff_differ_masks_secret_omits_managed_fields_and_reports_status() {
         std::env::remove_var("KUBECTL_EXTERNAL_DIFF");
         let differ = Differ::new("LIVE", "MERGED").unwrap();

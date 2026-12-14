@@ -275,6 +275,7 @@ impl AdmissionReviewResponse {
             uid,
             allowed: false,
             status: Some(AdmissionStatus {
+                details: None,
                 status: "Failure".to_string(),
                 message: Some(message),
                 reason: Some("Denied by webhook".to_string()),
@@ -321,6 +322,9 @@ pub struct AdmissionStatus {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// `metav1.Status.details` (kept as JSON; typed at the HTTP edge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
     /// K8s metav1.Status includes metadata — we ignore it but accept it
     #[serde(default, skip_serializing)]
     pub metadata: Option<serde_json::Value>,

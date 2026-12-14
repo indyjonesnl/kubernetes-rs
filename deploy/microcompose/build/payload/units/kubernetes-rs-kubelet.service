@@ -11,7 +11,7 @@ Environment=KUBELET_VOLUMES_PATH=/var/lib/kubernetes-rs/volumes
 EnvironmentFile=/etc/kubernetes-rs/node.env
 ExecStartPre=/bin/mkdir -p /var/lib/kubernetes-rs/volumes
 # Flags mirror compose.sqlite.yml's kubelet service (+ --node-ip: one netns per node).
-ExecStart=/usr/local/bin/kubelet --hostname-override %H --node-ip ${NODE_IP} \
+ExecStart=/usr/local/bin/kubelet --hostname-override %H --node-ip ${NODE_IP} --fail-swap-on=false \
   --api-server-url https://api-server:6443 --kubeconfig /etc/kubernetes-rs/pki/kubelet.conf \
   --cluster-dns 10.96.0.10 --metrics-port 10250 --sync-interval 3 \
   --volume-dir /var/lib/kubernetes-rs/volumes

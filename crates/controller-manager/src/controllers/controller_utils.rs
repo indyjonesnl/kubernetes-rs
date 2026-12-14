@@ -17,6 +17,46 @@ use kubernetes_rs_common::types::Phase;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+/// `getPodsPrefix` (controller_utils.go:511-518): `<name>-` unless that is not
+/// a valid pod name prefix (a pod name is a DNS-1123 subdomain, at most 253
+/// characters), in which case the bare controller name.
+pub fn get_pods_prefix(controller_name: &str) -> String {
+    let prefix = format!("{controller_name}-");
+    if prefix.len() > 253 {
+        controller_name.to_string()
+    } else {
+        prefix
+    }
+}
+
+/// `GetPodFromTemplate` (controller_utils.go:562-585): the pod a controller
+/// creates from `template` for `parent_name`: the template's labels,
+/// annotations and finalizers, `generateName` of [`get_pods_prefix`], the
+/// controller reference (if any) as owner, and a copy of the spec.
+pub fn get_pod_from_template(
+    template: &kubernetes_rs_common::resources::PodTemplateSpec,
+    parent_name: &str,
+    controller_ref: Option<&kubernetes_rs_common::types::OwnerReference>,
+) -> Pod {
+    let template_meta = template.metadata.as_ref();
+    let mut pod = Pod::new("", template.spec.clone());
+    pod.metadata.name = String::new();
+    pod.metadata.generate_name = Some(get_pods_prefix(parent_name));
+    pod.metadata.labels = Some(
+        template_meta
+            .and_then(|m| m.labels.clone())
+            .unwrap_or_default(),
+    );
+    pod.metadata.annotations = Some(
+        template_meta
+            .and_then(|m| m.annotations.clone())
+            .unwrap_or_default(),
+    );
+    pod.metadata.finalizers = template_meta.and_then(|m| m.finalizers.clone());
+    pod.metadata.owner_references = controller_ref.map(|r| vec![r.clone()]);
+    pod
+}
+
 /// `core.PodDeletionCost` (`pkg/apis/core/annotation_key_constants.go:136`).
 pub const POD_DELETION_COST: &str = "controller.kubernetes.io/pod-deletion-cost";
 

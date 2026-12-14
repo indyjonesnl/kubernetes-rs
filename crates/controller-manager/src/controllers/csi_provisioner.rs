@@ -1085,7 +1085,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         &self,
     ) -> std::result::Result<&DriverCapabilities, ControllerError> {
         self.capabilities
-            .get_or_try_init(|| self.client.get_driver_capabilities())
+            .get_or_try_init(|| async { self.client.get_driver_capabilities().await })
             .await
     }
 
@@ -3226,6 +3226,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         let queue = WorkQueue::with_config(WorkQueueConfig {
             base_delay: self.retry_interval_start,
             max_delay: self.retry_interval_max,
+            ..WorkQueueConfig::default()
         });
         for _ in 0..WORKERS {
             tokio::spawn(Arc::clone(&self).volume_worker(queue.clone()));
@@ -3293,9 +3294,14 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         use futures::StreamExt;
 
         info!("Starting CSI provisioner for driver {}", self.driver_name);
+        // external-provisioner `csi-provisioner.go`: `rpc.ProbeForever` then
+        // `rpc.GetDriverName` against `--provisioner` before the controller
+        // starts; failure is fatal upstream, here `run` returns the error.
+        self.client.verify_driver(&self.driver_name).await?;
         let queue = WorkQueue::with_config(WorkQueueConfig {
             base_delay: self.retry_interval_start,
             max_delay: self.retry_interval_max,
+            ..WorkQueueConfig::default()
         });
         for _ in 0..WORKERS {
             tokio::spawn(Arc::clone(&self).worker(queue.clone()));

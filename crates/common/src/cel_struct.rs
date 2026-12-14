@@ -188,7 +188,8 @@ pub fn new_context_for(expr: &CompiledExpression) -> Context<'static, 'static> {
 
 /// The base evaluation [`Env`]: the standard library plus the `ext.Strings`
 /// and `ext.Lists` libraries (apiserver `pkg/cel/environment/base.go:60-207`,
-/// `baseOpts`: `ext.Strings(2)`, `ext.Lists(3)`). The checker
+/// `baseOpts`: `ext.Strings(2)`, `ext.Lists(3)`), plus the `cel_net` ip/cidr
+/// libraries. The checker
 /// (`cel_versions.rs` `EnvSet`) already rejects a function introduced after the
 /// rule's compatibility version at admission, so the runtime registers the
 /// full set: a stored rule only ever uses what its checker accepted.
@@ -199,6 +200,7 @@ fn base_env() -> Env {
     env.add_extension(cel::extensions::lists)
         .unwrap_or_else(|e| panic!("cannot register CEL ext.Lists: {e}"));
     crate::cel_lists::register(&mut env);
+    crate::cel_net::register(&mut env);
     env
 }
 
@@ -259,6 +261,12 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     );
     add_function(&mut ctx, OPT_SELECT_FN, opt_select);
     crate::cel_authz_library::register(&mut ctx);
+    crate::cel_format::register(&mut ctx);
+    crate::cel_regex::register(&mut ctx);
+    crate::cel_ext_sets::register(&mut ctx);
+    crate::cel_k8s_libs::register(&mut ctx);
+    crate::cel_semver::register(&mut ctx);
+    crate::cel_urls::register(&mut ctx);
     ctx
 }
 

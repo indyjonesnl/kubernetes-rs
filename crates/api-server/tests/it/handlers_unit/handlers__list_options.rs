@@ -23,13 +23,14 @@ mod tests {
     async fn list_rv_never_includes_a_write_absent_from_items() {
         let storage = StorageBackend::Memory(std::sync::Arc::new(MemoryStorage::new()));
         let obj = |n: &str| serde_json::json!({"metadata": {"name": n}});
-        let _: serde_json::Value = storage.create("/r/a", &obj("a")).await.unwrap();
+        let _: serde_json::Value = storage.create("/registry/r/a", &obj("a")).await.unwrap();
         with_list_snapshot(async {
             let params = HashMap::new();
-            let items: Vec<serde_json::Value> = list_items(&storage, "/r/", &params).await.unwrap();
+            let items: Vec<serde_json::Value> =
+                list_items(&storage, "/registry/r/", &params).await.unwrap();
             assert_eq!(items.len(), 1);
             // The racing write, between the two reads.
-            let b: serde_json::Value = storage.create("/r/b", &obj("b")).await.unwrap();
+            let b: serde_json::Value = storage.create("/registry/r/b", &obj("b")).await.unwrap();
             let b_rv: i64 = b["metadata"]["resourceVersion"]
                 .as_str()
                 .unwrap()

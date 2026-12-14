@@ -442,6 +442,11 @@ impl EvictionManager {
             }
         }
 
+        // Upstream classifies the kill grace period by the threshold itself
+        // (`isHardEvictionThreshold(thresholdToReclaim)`, eviction_manager.go:424,
+        // helpers.go), never by an observation window, so a hard threshold
+        // that is currently exceeded is hard even before HARD_MIN_OBSERVATION.
+        hard_active.extend(hard_currently_exceeded.iter().copied());
         self.hard_pressure_signals = hard_active;
 
         // Phase 4: detect transitions and log accordingly.

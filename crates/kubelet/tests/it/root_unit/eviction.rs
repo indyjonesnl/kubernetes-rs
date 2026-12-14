@@ -457,6 +457,32 @@ mod tests {
     }
 
     #[test]
+    fn hard_breach_inside_observation_window_is_not_soft_graced() {
+        // Hard and soft thresholds on the same signal: the soft grace period
+        // has elapsed but the hard observation window (10s) has not. Upstream
+        // classifies via isHardEvictionThreshold(thresholdToReclaim), so the
+        // kill uses immediateEvictionGracePeriodSeconds, not the soft max.
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                grace_period: Some(Duration::from_secs(2)),
+            }],
+            Duration::from_secs(5),
+        )
+        .with_max_pod_grace_period(5);
+        let t0 = Instant::now();
+        mgr.check_eviction_needed_at(&pressure_stats(), t0);
+        let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(3));
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(
+            mgr.grace_period_override(&pod_with_tgps(Some(30)), &EvictionSignal::MemoryAvailable),
+            1
+        );
+    }
+
+    #[test]
     fn eviction_max_pod_grace_period_config_default_and_parse() {
         let c: kubernetes_rs_kubelet::config::KubeletConfiguration =
             serde_json::from_str(r#"{"evictionMaxPodGracePeriod": 7}"#).unwrap();

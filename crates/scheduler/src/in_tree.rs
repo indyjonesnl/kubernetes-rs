@@ -1766,8 +1766,9 @@ impl PreBindPlugin for DynamicResources {
     }
 
     /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244), without
-    /// allocation or device binding conditions: every claim that does not
-    /// list the pod gets the pod appended to `status.reservedFor`.
+    /// device binding conditions: every claim that does not list the pod gets
+    /// the pod appended to `status.reservedFor`, and the allocation Reserve
+    /// recorded for it is written together with the finalizer.
     async fn pre_bind(
         &self,
         state: &CycleState,

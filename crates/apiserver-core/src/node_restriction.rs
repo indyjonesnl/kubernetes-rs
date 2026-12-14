@@ -799,7 +799,7 @@ fn resize_changes_cpu(
 /// `GuaranteedQoSPodCPUResize` produces:
 ///   "spec.containers[*].resources: Forbidden: node \"<n>\" has not declared
 ///    feature \"GuaranteedQoSPodCPUResize\""
-pub(crate) async fn check_node_declared_features_for_resize<S: kubernetes_rs_storage::Storage>(
+pub async fn check_node_declared_features_for_resize<S: kubernetes_rs_storage::Storage>(
     storage: &S,
     current: &kubernetes_rs_common::resources::Pod,
     desired: &kubernetes_rs_common::resources::Pod,

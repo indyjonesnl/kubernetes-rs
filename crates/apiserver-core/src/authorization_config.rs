@@ -147,7 +147,7 @@ const MATCH_CONDITION_KEYS: [&str; 1] = ["expression"];
 
 /// `unknown field "<path>"` for every key not in `known`, in document order;
 /// `descend` is called for each known key's value.
-pub(crate) fn unknown_fields(
+pub fn unknown_fields(
     v: &serde_yaml::Value,
     path: &str,
     known: &[&str],
@@ -170,7 +170,7 @@ pub(crate) fn unknown_fields(
     }
 }
 
-pub(crate) fn each_item(
+pub fn each_item(
     v: &serde_yaml::Value,
     path: &str,
     out: &mut Vec<String>,
@@ -317,7 +317,7 @@ pub fn load_from_data(data: &[u8]) -> Result<AuthorizationConfiguration, String>
 }
 
 /// Go's text for an `os` error (`syscall.Errno.Error()`), lowercased.
-pub(crate) fn go_io_error(e: &std::io::Error) -> String {
+pub fn go_io_error(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "no such file or directory".to_string(),
         std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),

@@ -1145,11 +1145,8 @@ fn spawn_apiservice_availability_loop(storage: Arc<StorageBackend>) -> tokio::ta
             Arc::new(move |apiservice| {
                 let storage = probe_storage.clone();
                 Box::pin(async move {
-                    crate::handlers::aggregator::availability_discovery_attempt(
-                        storage.as_ref(),
-                        &apiservice,
-                    )
-                    .await
+                    crate::aggregator::availability_discovery_attempt(storage.as_ref(), &apiservice)
+                        .await
                 })
             });
         let controller = Arc::new(APIServiceAvailabilityController::with_discovery_probe(

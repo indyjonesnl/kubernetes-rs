@@ -236,7 +236,7 @@ fn convert(ext: ExtConfiguration) -> EgressSelectorConfiguration {
 
 /// First half of the strict universal decoder: YAML to a generic document, a
 /// repeated key being a `strict decoding error` (`yaml.YAMLToJSONStrict`).
-pub(crate) fn parse_yaml_strict(text: &str) -> Result<serde_yaml::Value, String> {
+pub fn parse_yaml_strict(text: &str) -> Result<serde_yaml::Value, String> {
     match serde_yaml::from_str::<serde_yaml::Value>(text) {
         Ok(d) => Ok(d),
         Err(e) => {

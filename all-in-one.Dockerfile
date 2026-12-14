@@ -110,6 +110,7 @@ COPY kubernetes-rs/crates/storage/Cargo.toml            ./kubernetes-rs/crates/s
 COPY kubernetes-rs/crates/streamproxy/Cargo.toml        ./kubernetes-rs/crates/streamproxy/Cargo.toml
 COPY kubernetes-rs/crates/cel-checker/Cargo.toml        ./kubernetes-rs/crates/cel-checker/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-defaults/Cargo.toml ./kubernetes-rs/crates/apiserver-defaults/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-registry/Cargo.toml ./kubernetes-rs/crates/apiserver-registry/Cargo.toml
 COPY kubernetes-rs/crates/csi/Cargo.toml        ./kubernetes-rs/crates/csi/Cargo.toml
 COPY kubernetes-rs/crates/test_support/Cargo.toml       ./kubernetes-rs/crates/test_support/Cargo.toml
 
@@ -138,7 +139,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -182,6 +183,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-common \
         -p kubernetes-rs-cel-checker \
         -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-controller-manager \
         -p kubernetes-rs-cri \
         -p kubernetes-rs-discovery \
@@ -209,6 +211,7 @@ COPY kubernetes-rs/crates/client/src               ./crates/client/src
 COPY kubernetes-rs/crates/common/src               ./crates/common/src
 COPY kubernetes-rs/crates/cel-checker/src               ./crates/cel-checker/src
 COPY kubernetes-rs/crates/apiserver-defaults/src        ./crates/apiserver-defaults/src
+COPY kubernetes-rs/crates/apiserver-registry/src        ./crates/apiserver-registry/src
 COPY kubernetes-rs/crates/common/tests             ./crates/common/tests
 COPY kubernetes-rs/crates/controller-core/src      ./crates/controller-core/src
 COPY kubernetes-rs/crates/controller-manager/src   ./crates/controller-manager/src

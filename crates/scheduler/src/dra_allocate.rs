@@ -284,8 +284,12 @@ impl<'a> Allocator<'a> {
     where
         'a: 'r,
     {
+        // The context with the timeout is created before `Allocate` is called
+        // (dynamicresources.go:693-700), so gathering the pools is part of the
+        // budget too.
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
         let mut run = Run::new(self, node, claims)?;
-        run.deadline = timeout.map(|t| std::time::Instant::now() + t);
+        run.deadline = deadline;
 
         // This is where we sanity check that we can actually handle the claims
         // and their requests. For each claim we determine how many devices

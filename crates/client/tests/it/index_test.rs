@@ -171,3 +171,73 @@ fn add_indexers_conflict_leaves_existing_unchanged() {
     names.sort();
     assert_eq!(names, vec!["label", "namespace"]);
 }
+
+/// thread_safe_store.go `Replace`: the swap and the index rebuild are one
+/// critical section; the diff reports old objects, repeats and removals.
+#[test]
+fn replace_with_diff_swaps_atomically_and_rebuilds_indexes() {
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x"]));
+    s.insert("a/gone", p("a", "gone", &["x"]));
+    let (changes, gone) = s.replace_with_diff(vec![
+        ("a/one".into(), p("a", "one", &["z"])),
+        ("b/new".into(), p("b", "new", &["x"])),
+        ("b/new".into(), p("b", "new", &["y"])),
+    ]);
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].1, Some(p("a", "one", &["x"])));
+    assert_eq!(changes[1].1, None);
+    assert_eq!(changes[2].1, Some(p("b", "new", &["x"])));
+    assert_eq!(gone, vec![("a/gone".to_string(), p("a", "gone", &["x"]))]);
+    assert_eq!(s.len(), 2);
+    assert!(s.index_keys("label", "x").unwrap().is_empty());
+    assert_eq!(s.index_keys("label", "z").unwrap(), vec!["a/one"]);
+    assert_eq!(s.index_keys("label", "y").unwrap(), vec!["b/new"]);
+}
+
+/// The store hands out shared pointers: two reads are the same allocation,
+/// and replacing an object leaves earlier readers' `Arc` untouched
+/// (client-go stores pointers; objects are immutable once stored).
+#[test]
+fn store_values_are_shared_arcs() {
+    use kubernetes_rs_client::index::IndexedStore;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let s: IndexedStore<String> = IndexedStore::new(HashMap::new());
+    s.insert("a", "one".to_string());
+    let x = s.get_arc("a").unwrap();
+    let y = s.get_arc("a").unwrap();
+    assert!(Arc::ptr_eq(&x, &y));
+    assert!(Arc::ptr_eq(&x, &s.items_arc()[0]));
+    s.insert("a", "two".to_string());
+    assert_eq!(*x, "one");
+    assert_eq!(*s.get_arc("a").unwrap(), "two");
+}
+
+/// Neither `T: Clone` nor a value-returning method is needed to share
+/// objects; `index_arc` hands out the stored pointers (thread_safe_store.go
+/// `Index` returns `c.items[storeKey]`).
+#[test]
+fn arc_accessors_need_no_clone_and_index_arc_shares() {
+    use kubernetes_rs_client::index::IndexedStore;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    struct NoClone(&'static str);
+    let mut ix: HashMap<String, kubernetes_rs_client::index::IndexFunc<NoClone>> = HashMap::new();
+    ix.insert(
+        "v".into(),
+        Arc::new(|o: &NoClone| Ok(vec![o.0.to_string()])),
+    );
+    let s = IndexedStore::new(ix);
+    s.insert_arc("a", Arc::new(NoClone("x")));
+    let got = s.index_arc("v", &NoClone("x")).unwrap();
+    assert!(Arc::ptr_eq(&got[0], &s.get_arc("a").unwrap()));
+    assert!(s.remove_arc("a").is_some());
+    let kept = Arc::new(NoClone("y"));
+    let mut m = HashMap::new();
+    m.insert("b".to_string(), kept.clone());
+    s.replace_arc(m);
+    assert!(Arc::ptr_eq(&kept, &s.get_arc("b").unwrap()));
+    assert!(s.get_arc("a").is_none());
+    assert!(Arc::ptr_eq(&kept, &s.by_index_arc("v", "y").unwrap()[0]));
+}

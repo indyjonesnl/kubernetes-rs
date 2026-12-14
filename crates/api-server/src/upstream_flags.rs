@@ -33,10 +33,16 @@ pub struct UpstreamCompatArgs {
     pub secure_port: Option<u16>,
 
     /// `--encryption-provider-config` (etcd.go:186). Loaded by
-    /// `encryption_config` and applied by the SQLite/Redis storage backends;
-    /// the etcd backend refuses it at startup.
+    /// `encryption_config` and applied by the etcd, SQLite and Redis storage
+    /// backends.
     #[arg(long)]
     pub encryption_provider_config: Option<String>,
+
+    /// `--encryption-provider-config-automatic-reload` (etcd.go:189): reload
+    /// `--encryption-provider-config` when its content changes
+    /// (`encryption_reload`). Must be set with `--encryption-provider-config`.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub encryption_provider_config_automatic_reload: Option<bool>,
 
     /// `--anonymous-auth` (authentication.go:359, default true). Enforced via
     /// [`Self::anonymous_enabled`].
@@ -336,6 +342,14 @@ impl UpstreamCompatArgs {
             if !(0.0..=0.02).contains(&c) {
                 bail!("--goaway-chance can not be less than 0 or greater than 0.02");
             }
+        }
+        // EtcdOptions.Validate (etcd.go:115).
+        if self.encryption_provider_config.is_none()
+            && self.encryption_provider_config_automatic_reload == Some(true)
+        {
+            bail!(
+                "--encryption-provider-config-automatic-reload must be set with --encryption-provider-config"
+            );
         }
         Ok(())
     }
@@ -1371,6 +1385,27 @@ mod tests {
         kubernetes_rs_storage::codec::set_storage_media_type(
             kubernetes_rs_storage::codec::StorageMediaType::Json,
         );
+    }
+
+    #[test]
+    fn automatic_reload_requires_encryption_provider_config() {
+        let a = Args::try_parse_from([
+            "kube-apiserver",
+            "--encryption-provider-config-automatic-reload",
+        ])
+        .unwrap();
+        let err = a.upstream.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("must be set with --encryption-provider-config"),
+            "{err}"
+        );
+        let b = Args::try_parse_from([
+            "kube-apiserver",
+            "--encryption-provider-config=/etc/enc.yaml",
+            "--encryption-provider-config-automatic-reload=true",
+        ])
+        .unwrap();
+        b.upstream.validate().unwrap();
     }
 
     #[test]

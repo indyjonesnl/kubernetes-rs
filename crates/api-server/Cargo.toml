@@ -26,6 +26,12 @@ redis = ["kubernetes-rs-storage/redis"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pprof", "integration-tests"))'] }
 
 [dependencies]
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
+kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 x509-parser.workspace = true
 rustls.workspace = true # client-cert verification for front-proxy authn (#3414)
 pem.workspace = true
@@ -99,9 +105,6 @@ prost-types = "0.13"
 # Only the in-process controllers come from the small controller-core crate, so
 # editing an unrelated controller does not rebuild the api-server.
 kubernetes-rs-controller-core = { path = "../controller-core" }
-
-[build-dependencies]
-prost-build = "0.13"
 
 [dev-dependencies]
 tempfile = "3"

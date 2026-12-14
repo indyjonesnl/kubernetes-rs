@@ -368,6 +368,7 @@ pub fn pre_score(
     all_pods: &[Pod],
     namespaces: &[Namespace],
     args: &Args,
+    parallelizer: crate::parallelize::Parallelizer,
 ) -> Result<Option<PreScoreState>, String> {
     let affinity = pod.spec.as_ref().and_then(|s| s.affinity.as_ref());
     let has_preferred_affinity = affinity
@@ -409,39 +410,53 @@ pub fn pre_score(
         .and_then(|n| n.metadata.labels.clone())
         .unwrap_or_default();
 
-    let node_by_name: HashMap<&str, &Node> = nodes
-        .iter()
-        .map(|n| (n.metadata.name.as_str(), n))
-        .collect();
-
-    let mut topo_score = ScoreMap::new();
+    // The existing pods of each node, in pod order.
+    let mut pods_by_node: HashMap<&str, Vec<&Pod>> = HashMap::new();
     for existing in all_pods {
-        let Some(node_name) = existing.spec.as_ref().and_then(|s| s.node_name.as_deref()) else {
-            continue;
-        };
-        let Some(node) = node_by_name.get(node_name) else {
-            continue;
-        };
-        if matches!(
-            existing.status.as_ref().and_then(|s| s.phase.as_ref()),
-            Some(Phase::Succeeded) | Some(Phase::Failed)
-        ) {
-            continue;
+        if let Some(n) = existing.spec.as_ref().and_then(|s| s.node_name.as_deref()) {
+            pods_by_node.entry(n).or_default().push(existing);
         }
-        // Unless the pod being scheduled has preferred affinity terms, only
-        // the pods with affinity need processing (`GetPodsWithAffinity`).
-        if !has_constraints && !has_pod_affinity(existing) {
-            continue;
+    }
+    // `processNode` (scoring.go:187-205) per node on the Parallelizer's
+    // workers (:209); each node fills its own `topoScore`, which is appended
+    // to the state afterwards (`state.topologyScore.append`, :217-219).
+    let topo_scores: Vec<std::sync::Mutex<ScoreMap>> =
+        nodes.iter().map(|_| Default::default()).collect();
+    parallelizer.until(
+        nodes.len(),
+        crate::framework_runtime::names::INTER_POD_AFFINITY,
+        |i| {
+            let node = &nodes[i];
+            let Some(pods) = pods_by_node.get(node.metadata.name.as_str()) else {
+                return;
+            };
+            let mut local = ScoreMap::new();
+            for existing in pods {
+                if matches!(
+                    existing.status.as_ref().and_then(|s| s.phase.as_ref()),
+                    Some(Phase::Succeeded) | Some(Phase::Failed)
+                ) {
+                    continue;
+                }
+                // Unless the pod being scheduled has preferred affinity terms,
+                // only the pods with affinity need processing
+                // (`GetPodsWithAffinity`).
+                if !has_constraints && !has_pod_affinity(existing) {
+                    continue;
+                }
+                process_existing_pod(args, &incoming, pod, &ns_labels, existing, node, &mut local);
+            }
+            *topo_scores[i].lock().unwrap_or_else(|e| e.into_inner()) = local;
+        },
+    );
+    let mut topo_score = ScoreMap::new();
+    for slot in topo_scores {
+        for (key, values) in slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            let merged = topo_score.entry(key).or_default();
+            for (value, score) in values {
+                *merged.entry(value).or_insert(0) += score;
+            }
         }
-        process_existing_pod(
-            args,
-            &incoming,
-            pod,
-            &ns_labels,
-            existing,
-            node,
-            &mut topo_score,
-        );
     }
 
     // `topoScores` keeps only the non-empty per-node maps; `index == -1` is

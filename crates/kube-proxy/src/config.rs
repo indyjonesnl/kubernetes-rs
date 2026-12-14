@@ -944,6 +944,9 @@ mod proxy_mode_tests {
     #[test]
     fn linux_rejects_kernelspace_as_invalid() {
         let e = select_proxy_mode_for("kernelspace", false).unwrap_err();
-        assert!(e.contains("must be iptables, ipvs, nftables or blank"), "{e}");
+        assert!(
+            e.contains("must be iptables, ipvs, nftables or blank"),
+            "{e}"
+        );
     }
 }

@@ -354,6 +354,18 @@ mod replace_options {
     }
 
     #[test]
+    fn replace_query_carries_field_manager_and_server_dry_run() {
+        use kubernetes_rs_kubectl::commands::replace::replace_query;
+        assert_eq!(
+            replace_query(&opts(false, "none", Duration::ZERO)),
+            "?fieldManager=kubectl-replace"
+        );
+        let mut o = opts(false, "server", Duration::ZERO);
+        o.field_manager = "me".into();
+        assert_eq!(replace_query(&o), "?fieldManager=me&dryRun=All");
+    }
+
+    #[test]
     fn timeout_requires_force() {
         assert_eq!(
             validate_options(&opts(false, "none", Duration::from_secs(5))).unwrap_err(),

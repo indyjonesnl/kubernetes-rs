@@ -165,6 +165,24 @@ impl RestMapper {
             .find(|m| m.group.eq_ignore_ascii_case(grp) && names(m, res))
     }
 
+    /// `RESTMapping(gvk.GroupKind(), gvk.Version)` as used by the resource
+    /// builder (cli-runtime resource/mapper.go:66): resolve by the object's
+    /// `apiVersion` + `kind`, not by Kind alone. Discovery here holds one
+    /// (preferred) version per resource, so the requested version is carried
+    /// onto the returned mapping, as upstream builds the path from it.
+    pub fn resolve_gvk(&self, api_version: &str, kind: &str) -> Option<ResourceMapping> {
+        let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
+        let mut m = self
+            .mappings
+            .iter()
+            .find(|m| m.group == group && m.kind == kind)?
+            .clone();
+        if !version.is_empty() {
+            m.version = version.to_string();
+        }
+        Some(m)
+    }
+
     /// Returns all mappings in preference order (core group first).
     // Only the discovery parity test needs the full resolved set.
     pub fn all(&self) -> &[ResourceMapping] {

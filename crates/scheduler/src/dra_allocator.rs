@@ -46,7 +46,7 @@ pub struct Allocator<'a> {
     pub slices: &'a [ResourceSlice],
     pub cel_cache: &'a CelCache,
     /// `availableCounters`, filled lazily per ResourceSlice.
-    pub available_counters: AvailableCounters,
+    pub available_counters: Arc<AvailableCounters>,
 }
 
 impl<'a> Allocator<'a> {
@@ -64,7 +64,7 @@ impl<'a> Allocator<'a> {
             class_lister,
             slices,
             cel_cache,
-            available_counters: AvailableCounters::default(),
+            available_counters: Arc::new(AvailableCounters::default()),
         }
     }
 }
@@ -223,7 +223,7 @@ pub struct Run<'r> {
     pub alloc: &'r Allocator<'r>,
     pub node: Option<&'r Node>,
     pub claims_to_allocate: &'r [ResourceClaim],
-    pub pools: Vec<Pool<'r>>,
+    pub pools: Arc<Vec<Pool<'r>>>,
     pub device_matches_request: DeviceMatchesRequest,
     /// One list of constraints per claim.
     pub constraints: Vec<Vec<Box<dyn Constraint>>>,
@@ -257,7 +257,7 @@ impl<'r> Run<'r> {
             alloc,
             node,
             claims_to_allocate: claims,
-            pools,
+            pools: Arc::new(pools),
             device_matches_request: HashMap::new(),
             constraints: Vec::new(),
             consumed_counters: HashMap::new(),
@@ -278,7 +278,7 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn selectable(
+    pub fn selectable(
         &mut self,
         key: RequestIndices,
         data: &RequestData<'r>,

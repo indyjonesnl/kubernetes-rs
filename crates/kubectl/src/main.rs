@@ -1138,6 +1138,12 @@ async fn main() -> Result<()> {
     let resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
     let default_namespace = resolved.namespace.clone();
+    // `Namespace()`'s second return: true when `--namespace` was passed.
+    let enforce_namespace = cli
+        .config_flags
+        .namespace
+        .as_deref()
+        .is_some_and(|n| !n.is_empty());
     let client = build_api_client(&resolved)
         .map_err(anyhow::Error::msg)?
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.
@@ -1284,6 +1290,7 @@ async fn main() -> Result<()> {
                     &client,
                     sub,
                     namespace.as_deref().unwrap_or(&default_namespace),
+                    enforce_namespace,
                 )
                 .await?;
             } else if !file.is_empty() {

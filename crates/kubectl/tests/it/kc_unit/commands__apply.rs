@@ -953,4 +953,92 @@ mod tests {
             SetLastAppliedPlan::Patch(_)
         ));
     }
+
+    #[test]
+    fn strip_comments_compares_yaml_annotation_with_json() {
+        // StripComments (helpers.go:849): YAML with comments == its JSON.
+        assert_eq!(
+            strip_comments("# c\nb: 2\na: 1 # trailing\n"),
+            strip_comments("{\"a\":1,\"b\":2}")
+        );
+        // ManualStrip fallback drops full-line comments on unparsable input.
+        assert_eq!(strip_comments("# x\n: : [\n"), ": : [\n");
+    }
+
+    #[test]
+    fn plan_no_change_when_annotation_is_commented_yaml() {
+        use serde_json::json;
+        let file = json!({"kind": "ConfigMap", "metadata": {"name": "c"}});
+        let live = json!({"metadata": {"annotations": {LAST_APPLIED_ANNOTATION:
+            "# comment\nkind: ConfigMap\nmetadata:\n  name: c\n"}}});
+        assert_eq!(
+            plan_set_last_applied(&live, &file, false, "c").unwrap(),
+            SetLastAppliedPlan::NoChange
+        );
+    }
+
+    #[test]
+    fn get_apply_patch_is_merge_patch_of_unstripped_json() {
+        use serde_json::json;
+        // GetApplyPatch does not strip an existing annotation from the file.
+        let file = json!({"kind": "Pod", "metadata": {"name": "p", "annotations": {"a": "b"}}});
+        let (patch, diff) = get_apply_patch(&file).unwrap();
+        assert_eq!(diff, serde_json::to_string(&file).unwrap());
+        assert_eq!(
+            patch,
+            json!({"metadata": {"annotations": {LAST_APPLIED_ANNOTATION: diff}}})
+        );
+    }
+
+    #[test]
+    fn namespace_defaulted_and_enforced() {
+        use serde_json::json;
+        let mut o = json!({"kind": "Pod", "metadata": {"name": "p"}});
+        assert_eq!(
+            default_and_require_namespace(&mut o, true, "ns1", true).unwrap(),
+            Some("ns1".to_string())
+        );
+        assert_eq!(o["metadata"]["namespace"], "ns1");
+        let mut o = json!({"kind": "Pod", "metadata": {"name": "p", "namespace": "other"}});
+        let err = default_and_require_namespace(&mut o, true, "ns1", true).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the namespace from the provided object \"other\" does not match the namespace \"ns1\". You must pass '--namespace=other' to perform this operation."
+        );
+        // not enforced: the manifest namespace wins
+        assert_eq!(
+            default_and_require_namespace(&mut o, true, "ns1", false).unwrap(),
+            Some("other".to_string())
+        );
+        // cluster-scoped: untouched
+        let mut o = json!({"kind": "Node", "metadata": {"name": "n"}});
+        assert_eq!(
+            default_and_require_namespace(&mut o, false, "ns1", true).unwrap(),
+            None
+        );
+        assert!(o["metadata"].get("namespace").is_none());
+    }
+
+    #[test]
+    fn flatten_expands_lists() {
+        use serde_json::json;
+        let out = flatten_lists(vec![
+            json!({"kind": "List", "items": [{"kind": "Pod"}, {"kind": "Service"}]}),
+            json!({"kind": "Node"}),
+        ]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1]["kind"], "Service");
+    }
+
+    #[test]
+    fn merge_patch_deletes_and_nests() {
+        use serde_json::json;
+        assert_eq!(
+            create_merge_patch(
+                &json!({"a": 1, "b": {"c": 1}}),
+                &json!({"b": {"c": 2}, "d": 3})
+            ),
+            json!({"a": null, "b": {"c": 2}, "d": 3})
+        );
+    }
 }

@@ -42,7 +42,7 @@ impl SharedSaToken {
 
     /// When the held token should be refreshed.
     pub fn refresh_at(&self) -> Instant {
-        self.current.read().unwrap().expiry
+        self.current.read().unwrap().refresh_at
     }
 }
 

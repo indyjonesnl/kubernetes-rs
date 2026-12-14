@@ -50,6 +50,7 @@ fn set_replaces_the_served_token() {
         access_token: s.into(),
         expiry: std::time::Instant::now(),
         valid_until: std::time::Instant::now() + Duration::from_secs(60),
+        refresh_at: std::time::Instant::now(),
     };
     let shared = SharedSaToken::new(t("a"));
     shared.set(t("b"));
@@ -63,6 +64,7 @@ fn expired_token_is_an_error() {
         access_token: "a".into(),
         expiry: now,
         valid_until: now,
+        refresh_at: now,
     });
     assert!(shared.token().unwrap_err().contains("expired"));
 }
@@ -74,6 +76,7 @@ fn stale_but_valid_token_is_still_served() {
         access_token: "a".into(),
         expiry: now,
         valid_until: now + Duration::from_secs(60),
+        refresh_at: now,
     });
     assert_eq!(shared.token().unwrap().access_token, "a");
 }
@@ -109,4 +112,44 @@ async fn short_lived_token_errors_after_its_real_expiry() {
     assert!(shared.token().is_ok());
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(shared.token().unwrap_err().contains("expired"));
+}
+
+#[tokio::test]
+async fn short_lived_token_is_replaced_before_its_real_expiry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Seq(AtomicUsize);
+    #[async_trait]
+    impl ServiceAccountTokenApi for Seq {
+        async fn get_or_create_service_account(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn create_token(
+            &self,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<TokenRequestResult, String> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(if n == 0 {
+                TokenRequestResult {
+                    token: "tok-1".into(),
+                    lifetime: Duration::from_millis(600),
+                    echoed_expiration: Some(1),
+                }
+            } else {
+                TokenRequestResult {
+                    token: "tok-2".into(),
+                    lifetime: Duration::from_secs(3600),
+                    echoed_expiration: Some(3600),
+                }
+            })
+        }
+    }
+    let src = SaTokenSource::new(Seq(AtomicUsize::new(0)), "kube-system", "x");
+    let shared = start_refresher(src).await.unwrap();
+    assert_eq!(shared.token().unwrap().access_token, "tok-1");
+    // Refresh is due at 80% of the real 600ms lifetime (480ms), not at the
+    // 10 minute pin; the replacement is served before tok-1 expires.
+    tokio::time::sleep(Duration::from_millis(560)).await;
+    assert_eq!(shared.token().unwrap().access_token, "tok-2");
 }

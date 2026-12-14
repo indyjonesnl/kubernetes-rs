@@ -134,68 +134,18 @@ pub fn selector_for_object(obj: &serde_json::Value, plural: &str) -> Result<Stri
     Ok(parts.join(","))
 }
 
-/// `sort.Reverse(podutils.ActivePods)`: the most suitable pod first.
-pub fn active_pod_rank(p: &Pod) -> (bool, u8, bool, i64) {
-    let assigned = p
-        .spec
-        .as_ref()
-        .and_then(|s| s.node_name.as_ref())
-        .is_some_and(|n| !n.is_empty());
-    let phase = match p
-        .status
-        .as_ref()
-        .and_then(|s| s.phase.as_ref())
-        .map(|p| format!("{p:?}"))
-        .as_deref()
-    {
-        Some("Running") => 2,
-        Some("Unknown") => 1,
-        _ => 0,
-    };
-    let ready = p
-        .status
-        .as_ref()
-        .and_then(|s| s.conditions.as_ref())
-        .is_some_and(|cs| {
-            cs.iter()
-                .any(|c| c.condition_type == "Ready" && c.status == "True")
-        });
-    (assigned, phase, ready, 0)
-}
-
-/// `GetFirstPod`: wait (up to `timeout`) until a pod matches the selector and
-/// return the best one.
+/// `GetFirstPod` (polymorphichelpers/helpers.go `GetPodList`/`GetFirstPod`)
+/// sorted by `sort.Reverse(podutils.ActivePods)` (attachablepodforobject.go:51):
+/// one list, then a watch from the list's resourceVersion when empty. Shared
+/// with exec/logs/attach, which port the whole `ActivePods.Less` comparator.
 async fn first_pod(
     client: &ApiClient,
     namespace: &str,
     selector: &str,
     timeout: std::time::Duration,
 ) -> Result<Pod> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        let list: serde_json::Value = client
-            .get(&format!(
-                "/api/v1/namespaces/{namespace}/pods?labelSelector={}",
-                crate::commands::get::urlencoding::encode(selector)
-            ))
-            .await
-            .map_err(crate::ops::map_get_error)?;
-        let mut pods: Vec<Pod> = list
-            .get("items")
-            .and_then(|i| i.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|i| serde_json::from_value(i.clone()).ok())
-            .collect();
-        pods.sort_by_key(|p| std::cmp::Reverse(active_pod_rank(p)));
-        if let Some(p) = pods.into_iter().next() {
-            return Ok(p);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for the condition");
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+    let pod = crate::commands::exec::get_first_pod(client, namespace, selector, timeout).await?;
+    Ok(serde_json::from_value(pod)?)
 }
 
 /// Forward one or more local ports to a pod

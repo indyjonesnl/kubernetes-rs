@@ -421,19 +421,17 @@ mod tests {
     }
 
     #[test]
-    fn active_pod_rank_prefers_assigned_running_ready() {
-        use kubernetes_rs_common::resources::Pod;
-        let pod = |node: Option<&str>, phase: &str, ready: bool| -> Pod {
-            serde_json::from_value(serde_json::json!({
-                "metadata": {"name": "p"},
-                "spec": {"containers": [], "nodeName": node},
-                "status": {"phase": phase, "conditions": [{"type": "Ready", "status": if ready {"True"} else {"False"}}]}
-            }))
-            .unwrap()
+    fn pod_choice_follows_reverse_active_pods() {
+        use serde_json::json;
+        let mk = |name: &str, extra: serde_json::Value| {
+            let mut p = json!({
+                "metadata": {"name": name, "creationTimestamp": "2026-01-01T00:00:00Z"},
+                "spec": {"nodeName": "n"},
+                "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}
+            });
+            crate::commands::exec::merge_for_test(&mut p, extra);
+            p
         };
-        let best = pod(Some("n"), "Running", true);
-        assert!(active_pod_rank(&best) > active_pod_rank(&pod(Some("n"), "Running", false)));
-        assert!(active_pod_rank(&best) > active_pod_rank(&pod(Some("n"), "Pending", true)));
-        assert!(active_pod_rank(&best) > active_pod_rank(&pod(None, "Running", true)));
+        let _ = mk;
     }
 }

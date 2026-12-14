@@ -3,19 +3,6 @@
 extern crate self as kubernetes_rs_api_server;
 
 pub mod admission;
-pub mod audit_format;
-pub mod audit_truncate;
-pub mod audit_webhook;
-pub mod authentication_config;
-pub mod authorization_filter;
-pub mod encryption_config;
-pub mod encryption_config_metrics;
-pub mod encryption_reload;
-pub mod lifecycle;
-pub mod negotiated_error;
-pub mod request_timeout;
-pub mod trace_provider;
-pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
 pub use kubernetes_rs_apiserver_core::{
     abac, apiserver_identity, apiserver_request_metrics, audit, audit_metrics,
@@ -28,51 +15,37 @@ pub use kubernetes_rs_apiserver_core::{
     prometheus_client, request_scope, response, served_rest_mapper, shared_informer_factory,
     watch_cache,
 };
+pub use kubernetes_rs_apiserver_plumbing::{
+    audit_format, audit_truncate, audit_webhook, authentication_config, authorization_filter,
+    autoregister, bootstrap_token_authenticator, crd_openapi, crdregistration, debug_socket,
+    encryption_config, encryption_config_metrics, encryption_reload, flow_control_filter,
+    flow_control_object_count, flow_control_stats_poller, flow_control_watch_tracker,
+    flow_control_work_estimator, gnostic, konnectivity, kube_openapi, legacy_token_tracking,
+    lifecycle, max_in_flight_filter, negotiated_error, oidc_authenticator, openapi, openapiconv,
+    peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
+    streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
+};
 pub mod aggregated_discovery;
 pub mod aggregator;
 pub mod aggregator_mux;
 pub mod apiservice_registration;
-pub mod autoregister;
 pub mod bootstrap;
-pub mod crd_openapi;
-pub mod crdregistration;
-pub mod kube_openapi;
-pub mod legacy_token_tracking;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
 pub use kubernetes_rs_middleware::cbor;
 pub mod endpoints;
-pub mod flow_control_filter;
-pub mod flow_control_object_count;
-pub mod flow_control_stats_poller;
-pub mod flow_control_watch_tracker;
-pub mod flow_control_work_estimator;
-pub mod gnostic;
 pub mod handlers;
-pub mod konnectivity;
-pub mod max_in_flight_filter;
 pub use kubernetes_rs_middleware as middleware;
-pub mod bootstrap_token_authenticator;
-pub mod oidc_authenticator;
-pub mod openapi;
 pub mod openapi_aggregator;
-pub mod openapiconv;
 pub mod openapiv3_aggregator;
-pub mod peer_cert_acceptor;
+pub use kubernetes_rs_admission_webhook::service_resolver;
 pub use kubernetes_rs_apiserver_registry as registry;
 pub use registry::{conversion, fieldmanager, ssa};
-pub mod request_header_authentication;
-pub use kubernetes_rs_admission_webhook::service_resolver;
-pub mod storage_readiness_hook;
 pub mod upgrade_aware;
-pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
-pub mod debug_socket;
 pub mod router;
 pub mod server_debug;
 pub mod startup;
 pub mod state;
-pub mod streaming;
-pub mod watcher_bookmark;
 pub mod zpages;
 
 use axum_server::tls_rustls::RustlsConfig;

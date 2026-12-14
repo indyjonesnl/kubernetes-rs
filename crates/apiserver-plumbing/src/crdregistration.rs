@@ -117,7 +117,7 @@ impl<T: Clone + Eq + std::hash::Hash> WorkQueue<T> {
         }
     }
 
-    pub(crate) fn shut_down(&self) {
+    pub fn shut_down(&self) {
         self.state.lock().unwrap().shutting_down = true;
         self.notify.notify_waiters();
     }

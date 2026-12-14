@@ -28,10 +28,12 @@ use crate::flow_control_filter::is_long_running;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
+use kubernetes_rs_common::types::{Status, StatusDetails};
 use kubernetes_rs_middleware::lifecycle::{
-    http_server_shutdown_timeout, LifecycleSignal, LifecycleSignals, ShutdownHooks,
-    ShutdownSequence,
+    http_server_shutdown_timeout, LifecycleSignal, LifecycleSignals,
+    MuxAndDiscoveryCompleteSignals, ShutdownHooks, ShutdownSequence,
 };
+use kubernetes_rs_middleware::negotiated_error::error_negotiated;
 use kubernetes_rs_middleware::ratelimited_waitgroup::{
     watch_drain_limiter_factory, RateLimitedSafeWaitGroup,
 };
@@ -55,6 +57,11 @@ pub struct ApiServerLifecycle {
     shutdown_send_retry_after: AtomicBool,
     /// `Config.ShutdownWatchTerminationGracePeriod` in ns, as Go's Duration (default 0).
     watch_termination_grace_period_ns: AtomicU64,
+    /// Whether any `MuxAndDiscoveryCompleteSignals` are registered (see
+    /// [`ApiServerLifecycle::track_mux_and_discovery`]).
+    mux_and_discovery_tracked: AtomicBool,
+    /// `muxAndDiscoveryCompleteSignals` (genericapiserver.go:360-373).
+    pub mux_signals: MuxAndDiscoveryCompleteSignals,
 }
 
 /// `apirequest.ServerShutdownSignal` over `lifecycleSignals.ShuttingDown()`.
@@ -97,15 +104,30 @@ fn long_running_fn() -> LongRunningCheck {
     })
 }
 
+impl Default for ApiServerLifecycle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ApiServerLifecycle {
-    fn new() -> Self {
+    /// A fresh lifecycle (what [`lifecycle`] creates once for the process);
+    /// tests build their own, as upstream's tests construct fresh signals.
+    pub fn new() -> Self {
         Self {
             signals: LifecycleSignals::new(),
             non_long_running_requests: Arc::new(SafeWaitGroup::new()),
             watch_requests: Arc::new(RateLimitedSafeWaitGroup::new()),
             shutdown_send_retry_after: AtomicBool::new(false),
             watch_termination_grace_period_ns: AtomicU64::new(0),
+            mux_and_discovery_tracked: AtomicBool::new(false),
+            mux_signals: MuxAndDiscoveryCompleteSignals::new(),
         }
+    }
+
+    /// Start protecting early requests (see [`watch_mux_and_discovery_complete_on`]).
+    pub fn track_mux_and_discovery(&self) {
+        self.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
     }
 
     /// `Config.ShutdownSendRetryAfter`.
@@ -164,6 +186,120 @@ impl ApiServerLifecycle {
 /// Defaults (never called) are upstream's: `false` / `0`.
 pub fn configure(send_retry_after: bool, watch_termination_grace_period: Duration) {
     lifecycle().configure(send_retry_after, watch_termination_grace_period);
+}
+
+/// The request-context value `WithMuxAndDiscoveryComplete` stores under
+/// `muxAndDiscoveryIncompleteKey`: the request arrived before all known HTTP
+/// paths were installed.
+#[derive(Clone, Copy, Debug)]
+pub struct MuxAndDiscoveryIncomplete;
+
+/// `NoMuxAndDiscoveryIncompleteKey`.
+pub fn no_mux_and_discovery_incomplete_key(req: &Request) -> bool {
+    req.extensions()
+        .get::<MuxAndDiscoveryIncomplete>()
+        .is_none()
+}
+
+/// `WithMuxAndDiscoveryComplete` (endpoints/filters/mux_discovery_complete.go:
+/// 47-55): mark a request made before `MuxAndDiscoveryComplete` was signaled,
+/// so the not-found handler answers 503 rather than 404. Upstream skips the
+/// marking when the signal channel is nil; here that is "not tracked" (a
+/// router that is not run by [`watch_mux_and_discovery_complete`], i.e. every
+/// router built by tests).
+pub async fn mux_and_discovery_complete_middleware(req: Request, next: Next) -> Response {
+    mux_and_discovery_complete_with(lifecycle(), req, next).await
+}
+
+pub async fn mux_and_discovery_complete_with(
+    l: &ApiServerLifecycle,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if l.mux_and_discovery_tracked.load(Ordering::SeqCst)
+        && !l.signals.mux_and_discovery_complete.is_signaled()
+    {
+        req.extensions_mut().insert(MuxAndDiscoveryIncomplete);
+    }
+    next.run(req).await
+}
+
+/// `notfoundhandler.Handler.ServeHTTP` (util/notfoundhandler/not_found_handler.go:
+/// 47-69): for a request that no handler served and that was made before the
+/// paths were installed, `apierrors.NewServiceUnavailable(...)` with
+/// `RetryAfterSeconds = 5`, written by `responsewriters.ErrorNegotiated`
+/// (here [`error_negotiated`]: `Accept` negotiation, the `Retry-After` header
+/// derived from the details); `None` means "answer the 404 as usual".
+///
+/// Upstream passes the request's `APIGroup`/`APIVersion` (else
+/// `unknown`/`unknown`) as the encode group version; a `Status` is an
+/// unversioned type, always encoded as `v1` whatever that is (the upstream
+/// test expects `"apiVersion":"v1"` for the `unknown/unknown` case), so it
+/// does not influence the body and [`error_negotiated`] does not take it.
+pub fn not_found_handler_unavailable(req: &Request) -> Option<Response> {
+    not_found_handler_unavailable_for(
+        !no_mux_and_discovery_incomplete_key(req),
+        req.headers(),
+        req.uri().query(),
+    )
+}
+
+/// [`not_found_handler_unavailable`] for callers that consumed the request:
+/// `incomplete` is [`no_mux_and_discovery_incomplete_key`] negated, taken
+/// before the request was handed on.
+pub fn not_found_handler_unavailable_for(
+    incomplete: bool,
+    headers: &axum::http::HeaderMap,
+    raw_query: Option<&str>,
+) -> Option<Response> {
+    if !incomplete {
+        return None;
+    }
+    let status = Status::failure_with_details(
+        "the request has been made before all known HTTP paths have been installed, please try again",
+        "ServiceUnavailable",
+        503,
+        StatusDetails {
+            name: None,
+            group: None,
+            kind: None,
+            uid: None,
+            causes: None,
+            retry_after_seconds: Some(5),
+        },
+    );
+    Some(error_negotiated(&status, headers, raw_query))
+}
+
+/// `RegisterMuxAndDiscoveryCompleteSignal` on the process-wide server
+/// (genericapiserver.go:360-368). Subsystems register the signal that tells
+/// when their HTTP paths are installed; call before
+/// [`watch_mux_and_discovery_complete`] runs (it snapshots the registry, as
+/// upstream's goroutine does).
+pub fn register_mux_and_discovery_complete_signal(
+    name: &str,
+    signal: LifecycleSignal,
+) -> Result<(), String> {
+    lifecycle().mux_signals.register(name, signal)
+}
+
+/// The goroutine of `RunWithContext` (genericapiserver.go:541-556): once every
+/// registered signal has fired, signal `MuxAndDiscoveryComplete`; give up when
+/// `stop` fires. Also starts the protection: requests are marked as
+/// incomplete until then.
+pub fn watch_mux_and_discovery_complete(stop: LifecycleSignal) {
+    watch_mux_and_discovery_complete_on(lifecycle(), stop);
+}
+
+/// [`watch_mux_and_discovery_complete`] on an explicit lifecycle (the one the
+/// router was built with, see `build_router_with_lifecycle`).
+pub fn watch_mux_and_discovery_complete_on(l: &'static ApiServerLifecycle, stop: LifecycleSignal) {
+    l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+    tokio::spawn(async move {
+        l.mux_signals
+            .wait(&l.signals.mux_and_discovery_complete, &stop)
+            .await;
+    });
 }
 
 /// The shutdown-related `Config` fields consumed by `RunWithContext`.
@@ -336,6 +472,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::StatusCode;
     use axum::middleware::from_fn;
+    use axum::response::IntoResponse;
     use axum::routing::get;
     use axum::Router;
     use kubernetes_rs_middleware::ratelimited_waitgroup::watch_drain_limiter_factory;
@@ -575,5 +712,162 @@ mod tests {
             until_server_shutting_down_in(l, std::future::pending::<()>()).await,
             None
         );
+    }
+
+    /// A router with the real `WithMuxAndDiscoveryComplete` filter over `l`
+    /// and the not-found handler at the end of the chain as the fallback.
+    fn mux_app(l: &'static ApiServerLifecycle) -> Router {
+        Router::new()
+            .route("/api/v1/pods", get(|| async { "ok" }))
+            .fallback(|req: Request| async move {
+                not_found_handler_unavailable(&req)
+                    .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+            })
+            .layer(from_fn(move |r, n| {
+                mux_and_discovery_complete_with(l, r, n)
+            }))
+    }
+
+    async fn body_of(resp: Response) -> String {
+        String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    /// `TestWithMuxAndDiscoveryCompleteProtection` (mux_discovery_complete_test.go)
+    /// through the real filter: no key when untracked ("no signals") or
+    /// signaled, the key when tracked and not yet signaled.
+    #[tokio::test]
+    async fn mux_and_discovery_complete_marks_early_requests() {
+        let seen = |l: &'static ApiServerLifecycle| async move {
+            let app = Router::new()
+                .route(
+                    "/x",
+                    get(|req: Request| async move {
+                        if no_mux_and_discovery_incomplete_key(&req) {
+                            "unmarked"
+                        } else {
+                            "marked"
+                        }
+                    }),
+                )
+                .layer(from_fn(move |r, n| {
+                    mux_and_discovery_complete_with(l, r, n)
+                }));
+            body_of(app.oneshot(req("/x")).await.unwrap()).await
+        };
+        let l = leaked(false, Duration::ZERO);
+        assert_eq!(seen(l).await, "unmarked", "no signals, no key");
+        l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+        assert_eq!(seen(l).await, "marked", "signal not ready, the key");
+        l.signals.mux_and_discovery_complete.signal();
+        assert_eq!(seen(l).await, "unmarked", "signal ready, no key");
+    }
+
+    /// `TestNotFoundHandler` scenarios 1 and 2 (not_found_handler_test.go)
+    /// end to end: 404 after completion, 503 + the upstream body before it.
+    #[tokio::test]
+    async fn not_found_is_404_after_completion_and_503_before() {
+        let l = leaked(false, Duration::ZERO);
+        l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+        let resp = mux_app(l)
+            .oneshot(req("/apis/flowcontrol.apiserver.k8s.io/v1beta1"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()["retry-after"], "5");
+        let body = body_of(resp).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["kind"], "Status");
+        assert_eq!(v["apiVersion"], "v1");
+        assert_eq!(v["reason"], "ServiceUnavailable");
+        assert_eq!(v["code"], 503);
+        assert_eq!(v["details"]["retryAfterSeconds"], 5);
+        assert_eq!(
+            v["message"],
+            "the request has been made before all known HTTP paths have been installed, please try again"
+        );
+
+        // A served path is not affected while incomplete.
+        let ok = mux_app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+
+        l.signals.mux_and_discovery_complete.signal();
+        let resp = mux_app(l).oneshot(req("/apis/nothing/v1/x")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The marker is taken at request time: a request that arrived before
+    /// completion still gets the 503 from the fallback even if the signal
+    /// fires before the fallback runs (the race the filter exists for).
+    #[tokio::test]
+    async fn marker_survives_completion_before_the_fallback_runs() {
+        let l = leaked(false, Duration::ZERO);
+        l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+        let app = Router::new()
+            .fallback(move |req: Request| async move {
+                l.signals.mux_and_discovery_complete.signal();
+                not_found_handler_unavailable(&req)
+                    .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+            })
+            .layer(from_fn(move |r, n| {
+                mux_and_discovery_complete_with(l, r, n)
+            }));
+        let resp = app.oneshot(req("/apis/x/v1/y")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(l.signals.mux_and_discovery_complete.is_signaled());
+    }
+
+    /// `ErrorNegotiated`: the 503 follows `Accept` (yaml, and the pretty JSON
+    /// option) for a non-core API group path, and stays `apiVersion: v1`.
+    #[tokio::test]
+    async fn not_found_503_is_negotiated() {
+        let l = leaked(false, Duration::ZERO);
+        l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
+        let get = |accept: &'static str| {
+            axum::http::Request::builder()
+                .uri("/apis/example.com/v1/widgets")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let resp = mux_app(l).oneshot(get("application/yaml")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()["content-type"], "application/yaml");
+        assert_eq!(resp.headers()["retry-after"], "5");
+        let v: serde_json::Value = serde_yaml::from_str(&body_of(resp).await).unwrap();
+        assert_eq!(v["apiVersion"], "v1");
+        assert_eq!(v["reason"], "ServiceUnavailable");
+
+        let resp = mux_app(l)
+            .oneshot(get(
+                "application/json;as=Table;g=meta.k8s.io;v=v1, application/json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()["content-type"], "application/json");
+    }
+
+    /// The embedded entry point (`run()` in lib.rs) starts the completion
+    /// wait through the same function as main.rs, as `RunWithContext` does
+    /// for whichever entry point runs: tracking turns on, and with no
+    /// registered signals `MuxAndDiscoveryComplete` fires.
+    #[tokio::test]
+    async fn watch_turns_tracking_on_and_completes() {
+        let l = leaked(false, Duration::ZERO);
+        assert!(!l.mux_and_discovery_tracked.load(Ordering::SeqCst));
+        watch_mux_and_discovery_complete_on(l, LifecycleSignal::new("Stop"));
+        assert!(l.mux_and_discovery_tracked.load(Ordering::SeqCst));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            l.signals.mux_and_discovery_complete.signaled(),
+        )
+        .await
+        .expect("complete with no registered signals");
     }
 }

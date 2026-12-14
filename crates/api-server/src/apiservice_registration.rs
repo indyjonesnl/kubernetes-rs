@@ -947,9 +947,20 @@ pub fn register_apiservice_hooks_with(
     controller: Arc<APIServiceRegistrationController>,
     discovery: Arc<DiscoveryManager>,
     stop: watch::Receiver<bool>,
+    initiated_signal: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
 ) {
-    // `apiServiceRegistrationControllerInitiated`
+    // `apiServiceRegistrationControllerInitiated`; `initiated_signal` is the
+    // same event as a `MuxAndDiscoveryCompleteSignals` entry
+    // (`APIServiceRegistrationControllerInitiated`, apiserver.go:231).
     let (initiated_tx, initiated_rx) = watch::channel(false);
+    {
+        let mut rx = initiated_rx.clone();
+        tokio::spawn(async move {
+            if rx.wait_for(|i| *i).await.is_ok() {
+                initiated_signal.signal();
+            }
+        });
+    }
 
     let stop_reg = stop.clone();
     let mut initiated = initiated_rx.clone();
@@ -1061,10 +1072,22 @@ pub fn spawn_apiservice_registration_hooks<S: Storage + 'static>(storage: Arc<S>
         openapi_v3,
         stop_rx.clone(),
     );
+    // `RegisterMuxAndDiscoveryCompleteSignal("APIServiceRegistrationControllerInitiated", ...)`
+    // (kube-aggregator apiserver.go:231).
+    let initiated = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new(
+        "APIServiceRegistrationControllerInitiated",
+    );
+    if let Err(e) = crate::lifecycle::register_mux_and_discovery_complete_signal(
+        "APIServiceRegistrationControllerInitiated",
+        initiated.clone(),
+    ) {
+        tracing::error!("{e}");
+    }
     register_apiservice_hooks_with(
         crate::post_start_hooks::global(),
         controller,
         discovery,
         stop_rx,
+        initiated,
     );
 }

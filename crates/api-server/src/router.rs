@@ -243,7 +243,36 @@ async fn apis_handler_group_list(resp: Response) -> Response {
 /// Fallback handler for custom resources defined by CRDs
 /// This handler is called for any route not matched by the static routes
 /// It checks if the request matches a CRD and routes to the appropriate handler
+///
+/// `notfoundhandler.New` at the end of the delegation chain
+/// (util/notfoundhandler/not_found_handler.go:47-69): a request nothing
+/// served (`Err(NOT_FOUND)`) that was made before all known HTTP paths were
+/// installed gets a 503, not a 404.
 async fn custom_resource_fallback(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
+    uri: Uri,
+    method: Method,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    // The request is consumed by the inner handler; keep what the not-found
+    // handler needs (the request-time marker, `Accept`, the query).
+    let incomplete = !crate::lifecycle::no_mux_and_discovery_incomplete_key(&req);
+    let headers = req.headers().clone();
+    let query = req.uri().query().map(str::to_owned);
+    match custom_resource_fallback_inner(State(state), Extension(auth_ctx), uri, method, req).await
+    {
+        Err(StatusCode::NOT_FOUND) => crate::lifecycle::not_found_handler_unavailable_for(
+            incomplete,
+            &headers,
+            query.as_deref(),
+        )
+        .ok_or(StatusCode::NOT_FOUND),
+        other => other,
+    }
+}
+
+async fn custom_resource_fallback_inner(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
     uri: Uri,
@@ -1048,6 +1077,17 @@ macro_rules! filter_latency_started {
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
 pub fn build_router(state: Arc<ApiServerState>) -> Router {
+    build_router_with_lifecycle(state, crate::lifecycle::lifecycle())
+}
+
+/// [`build_router`] with the `WithMuxAndDiscoveryComplete` filter reading `l`
+/// instead of the process-wide singleton (production passes the singleton).
+/// Tests pass a fresh instance, as upstream's tests construct fresh lifecycle
+/// signals per test (mux_discovery_complete_test.go).
+pub fn build_router_with_lifecycle(
+    state: Arc<ApiServerState>,
+    mux_lifecycle: &'static crate::lifecycle::ApiServerLifecycle,
+) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
     crate::endpoints::ipaddress_loopback::install(&state);
@@ -3446,6 +3486,10 @@ pub fn build_router(state: Arc<ApiServerState>) -> Router {
     .layer(axum::middleware::from_fn(
         crate::handlers::list_options::list_snapshot_middleware,
     ))
+    // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
+    .layer(axum::middleware::from_fn(move |r, n| {
+        crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
+    }))
     // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
     // outermost recovery; a panicking handler answers `http.Error(w,
     // "This request caused apiserver to panic. Look in the logs for

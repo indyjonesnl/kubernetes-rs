@@ -242,6 +242,7 @@ mod map_registry_test;
 mod metrics_reset_test;
 mod minimal_body_decodes_test;
 mod mtls_client_cert_authn_test;
+mod mux_discovery_router_test;
 mod namespace_controller_api_finalize_test;
 mod namespace_deleter_deletecollection_coverage_test;
 mod namespace_finalize_removal_test;

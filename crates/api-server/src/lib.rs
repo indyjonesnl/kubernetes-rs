@@ -603,6 +603,12 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     bootstrap::start_service_ip_repair_controllers(&state).await?;
 
     let app = router::build_router(state);
+    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
+    // (genericapiserver.go:541-556), as main.rs starts it. The embedded
+    // server has no stop signal of its own: it runs until the process ends.
+    lifecycle::watch_mux_and_discovery_complete(
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop"),
+    );
 
     if config.tls {
         // Reuse the cert generated/loaded above so the serving cert matches

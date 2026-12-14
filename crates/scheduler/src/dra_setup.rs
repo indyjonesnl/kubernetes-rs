@@ -60,6 +60,8 @@ pub struct AllocatorSetup {
     pub slices: Vec<ResourceSlice>,
     pub cel_cache: CelCache,
     pub available_counters: Arc<AvailableCounters>,
+    /// `pl.filterTimeout`, applied when `DRASchedulerFilterTimeout` is on.
+    pub filter_timeout: Option<std::time::Duration>,
 }
 
 impl AllocatorSetup {
@@ -76,6 +78,7 @@ impl AllocatorSetup {
             slices,
             cel_cache: CelCache::default(),
             available_counters: Arc::default(),
+            filter_timeout: None,
         }
     }
 
@@ -93,7 +96,7 @@ impl AllocatorSetup {
             &self.cel_cache,
         );
         allocator.available_counters = Arc::clone(&self.available_counters);
-        allocator.allocate(Some(node), claims)
+        allocator.allocate_with_timeout(Some(node), claims, self.filter_timeout)
     }
 }
 

@@ -2144,7 +2144,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::Reserve)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_reserve_plugin(name)
+                crate::in_tree::new_reserve_plugin(name, &plugin_args(profile))
                     .or_else(|| ext(name).and_then(|p| p.reserve.clone()))
             })
             .collect(),
@@ -2153,7 +2153,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::PreBind)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_pre_bind_plugin(name)
+                crate::in_tree::new_pre_bind_plugin(name, &plugin_args(profile))
                     .or_else(|| ext(name).and_then(|p| p.pre_bind.clone()))
             })
             .collect(),
@@ -2193,7 +2193,21 @@ fn plugin_args<'a>(profile: &ProfileSpec<'a>) -> crate::in_tree::FilterPluginArg
         pod_topology_spread: profile.pod_topology_spread,
         volume_shape: profile.volume_shape,
         fit_ignored: profile.fit_ignored,
+        dynamic_resources: dynamic_resources_args(profile),
     }
+}
+
+/// `DynamicResourcesArgs` of the profile's pluginConfig, defaulted
+/// (`SetDefaults_DynamicResourcesArgs`, v1/defaults.go:247-257). Args that do
+/// not decode are left to config validation, which already rejected them.
+fn dynamic_resources_args(
+    profile: &ProfileSpec<'_>,
+) -> Option<crate::scheduler_config::DynamicResourcesArgs> {
+    let raw = profile.plugin_args?.get(names::DYNAMIC_RESOURCES)?;
+    let mut a: crate::scheduler_config::DynamicResourcesArgs =
+        serde_json::from_value(raw.clone()).ok()?;
+    a.set_defaults(crate::scheduler_config::DynamicResourcesFeatures::from_gates());
+    Some(a)
 }
 
 /// `getScoreWeights` (framework.go:514-543): between MultiPoint-Score plugin

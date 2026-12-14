@@ -35,6 +35,19 @@ pub const BUILTIN_SIGNER_NAMES: [&str; 4] = [
 /// The csr-cleaner and root-ca-cert-publisher run at 1 (:251,:228) and are not this controller.
 const CONCURRENT_CSR_SYNCS: usize = 5;
 
+/// `certificates.IgnorableError` (certificate_controller.go:204-216): an error
+/// that signals "retry with backoff" but is expected and not worth an error log.
+#[derive(Debug)]
+pub struct IgnorableError(pub String);
+
+impl std::fmt::Display for IgnorableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for IgnorableError {}
+
 /// CertificateSigningRequestController manages certificate signing requests.
 ///
 /// This controller:
@@ -241,7 +254,13 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
                 Ok(resource) => match self.reconcile_csr(&resource).await {
                     Ok(()) => queue.forget(&key).await,
                     Err(e) => {
-                        error!("Failed to reconcile {}: {}", key, e);
+                        // `certificates.IgnorableError` (certificate_controller.go:204-216)
+                        // is requeued like any error but logged quietly.
+                        if e.downcast_ref::<IgnorableError>().is_some() {
+                            debug!("Requeueing {}: {}", key, e);
+                        } else {
+                            error!("Failed to reconcile {}: {}", key, e);
+                        }
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
@@ -312,6 +331,18 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         // `capihelper.ParseCSR`), retried without mutating the object.
 
         // Inspect existing conditions + whether a certificate was already issued.
+        // certificate_controller.go syncFunc :194-197: a CSR that already has a
+        // certificate is never handed to the approver or the signer.
+        if csr
+            .status
+            .as_ref()
+            .and_then(|s| s.certificate.as_ref())
+            .is_some_and(|c| !c.is_empty())
+        {
+            debug!("CSR {} already has an issued certificate", csr_name);
+            return Ok(());
+        }
+
         let mut approved = false;
         if let Some(status) = &csr.status {
             if let Some(conditions) = &status.conditions {
@@ -322,26 +353,17 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
                             debug!("CSR {} is already denied", csr_name);
                             return Ok(());
                         }
-                        "Failed" => {
-                            debug!("CSR {} has failed", csr_name);
-                            return Ok(());
-                        }
+                        // The signer ignores a CSR with a *true* Failed condition
+                        // (`HasTrueCondition`, certificate_controller_utils.go:31-39:
+                        // status True or empty); the check lives in
+                        // `issue_certificate`. The approver does not look at it.
                         _ => {}
                     }
                 }
             }
         }
-        let already_issued = csr
-            .status
-            .as_ref()
-            .and_then(|s| s.certificate.as_ref())
-            .is_some_and(|c| !c.is_empty());
 
         if approved {
-            if already_issued {
-                debug!("CSR {} already has an issued certificate", csr_name);
-                return Ok(());
-            }
             // Sign it ourselves if a cluster CA is configured; otherwise leave
             // issuance to an external signer (unchanged behaviour).
             if self.signing && self.signs(&csr.spec.signer_name) {
@@ -407,13 +429,13 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         {
             SarDecision::Approve { message } => Ok(Some(message.to_string())),
             SarDecision::NotRecognized => Ok(None),
-            SarDecision::Ignored { tried } => {
-                debug!(
-                    "recognized csr {:?} as {tried:?} but subject access review was not approved",
-                    csr.metadata.name
-                );
-                Ok(None)
-            }
+            // sarapprove.go:107-109: `certificates.IgnorableError(...)`, an error
+            // so the key is requeued with backoff.
+            SarDecision::Ignored { tried } => Err(IgnorableError(format!(
+                "recognized csr {:?} as {tried:?} but subject access review was not approved",
+                csr.metadata.name
+            ))
+            .into()),
         }
     }
 
@@ -487,9 +509,24 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
     }
 
     /// Sign an approved CSR with the configured cluster CA and write the issued
-    /// certificate into `status.certificate`. On a signing/parse error the CSR
-    /// is marked `Failed` (terminal) rather than retried forever.
+    /// certificate into `status.certificate`. Port of `signer.handle`
+    /// (signer.go:119-186): only a request-validation error marks the CSR
+    /// `Failed`; a signing error is returned so the key is requeued with backoff.
     async fn issue_certificate(&self, csr: &CertificateSigningRequest) -> Result<()> {
+        // signer.go:121: ignore a CSR with a true Failed condition
+        // (`HasTrueCondition`: status True or empty).
+        let failed = csr
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .is_some_and(|cs| {
+                cs.iter()
+                    .any(|c| c.type_ == "Failed" && (c.status.is_empty() || c.status == "True"))
+            });
+        if failed {
+            debug!("CSR {} has failed", csr.metadata.name);
+            return Ok(());
+        }
         let Some(ca) = self.ca.get(&csr.spec.signer_name) else {
             return Ok(());
         };
@@ -533,10 +570,8 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
 
         let cert_pem = match ca.sign(&request_pem, &csr.spec.usages, csr.spec.expiration_seconds) {
             Ok(pem) => pem,
-            Err(e) => {
-                warn!("Failed to sign CSR {}: {}", csr.metadata.name, e);
-                return self.fail_csr(csr, &format!("signing failed: {e}")).await;
-            }
+            // signer.go:170-174: `error auto signing csr: %v`, no Failed condition.
+            Err(e) => return Err(anyhow::anyhow!("error auto signing csr: {e:#}")),
         };
 
         let mut updated = csr.clone();
@@ -562,12 +597,9 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         Ok(())
     }
 
-    /// Mark a CSR `Failed` (terminal) — used when signing cannot proceed.
-    async fn fail_csr(&self, csr: &CertificateSigningRequest, reason: &str) -> Result<()> {
-        self.fail_csr_with_reason(csr, "SignerFailure", reason)
-            .await
-    }
-
+    /// Add the `Failed` condition for a request-validation error
+    /// (signer.go:133-146: Type Failed, Status True, Reason
+    /// `SignerValidationFailure`, `LastUpdateTime` only: no `LastTransitionTime`).
     async fn fail_csr_with_reason(
         &self,
         csr: &CertificateSigningRequest,
@@ -580,8 +612,8 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             status: "True".to_string(),
             reason: Some(condition_reason.to_string()),
             message: Some(reason.to_string()),
-            last_update_time: Some(now.clone()),
-            last_transition_time: Some(now),
+            last_update_time: Some(now),
+            last_transition_time: None,
         };
 
         let mut conditions = csr

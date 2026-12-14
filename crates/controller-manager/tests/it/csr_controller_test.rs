@@ -520,6 +520,43 @@ mod sar_approval {
         assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
     }
 
+    /// sarapprove.go:107-109: recognized but not authorized is an
+    /// `IgnorableError`, so the key is requeued with backoff.
+    #[tokio::test]
+    async fn unauthorized_recognized_csr_returns_ignorable_error() {
+        use kubernetes_rs_controller_manager::controllers::certificate_signing_request::IgnorableError;
+        let storage = setup_test().await;
+        let csr = node_csr("n1");
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &csr).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(false)));
+        let err = c.reconcile_csr(&csr).await.unwrap_err();
+        assert!(err.downcast_ref::<IgnorableError>().is_some(), "{err}");
+        assert!(err
+            .to_string()
+            .contains("subject access review was not approved"));
+    }
+
+    /// certificate_controller.go syncFunc :194-197 / sarapprove.go:86-88: a CSR
+    /// that already has a certificate is skipped even when unapproved.
+    #[tokio::test]
+    async fn csr_with_certificate_is_not_approved() {
+        let storage = setup_test().await;
+        let mut csr = node_csr("n1");
+        csr.status = Some(CertificateSigningRequestStatus {
+            conditions: None,
+            certificate: Some("PEM".to_string()),
+        });
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &csr).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(true)));
+        c.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert!(after.status.unwrap().conditions.is_none());
+    }
+
     /// Production wiring (sarapprove.go `handle` always authorizes through a
     /// SubjectAccessReview): the reviewer in `ControllerManagerConfig` reaches the
     /// spawned CSR controller, so a node CSR is reviewed instead of auto-approved.

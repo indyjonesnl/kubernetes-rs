@@ -602,4 +602,121 @@ mod tests {
         csr.spec.request = "bm90IGEgY3Ny".to_string();
         assert!(!controller.should_auto_approve(&csr).unwrap());
     }
+
+    fn failed_condition(status: &str) -> CertificateSigningRequestCondition {
+        CertificateSigningRequestCondition {
+            type_: "Failed".to_string(),
+            status: status.to_string(),
+            reason: None,
+            message: None,
+            last_update_time: None,
+            last_transition_time: None,
+        }
+    }
+
+    /// signer.go:170-174: a signing error is returned (requeued with backoff),
+    /// the CSR is NOT marked Failed.
+    #[tokio::test]
+    async fn signing_error_is_returned_and_does_not_fail_the_csr() {
+        let (ca, request_b64) = ca_and_request("legacy");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca);
+        let mut csr = approved_csr("sign-err", request_b64);
+        csr.spec.signer_name = "kubernetes.io/legacy-unknown".to_string();
+        csr.spec.usages = vec![KeyUsage::Unknown("bogus".to_string())];
+        let key = "/registry/certificatesigningrequests/sign-err";
+        storage.create(key, &csr).await.unwrap();
+
+        let err = controller.reconcile_csr(&csr).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("error auto signing csr: "),
+            "{err}"
+        );
+        assert!(err.to_string().contains("unrecognized usage values"));
+
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        let st = after.status.unwrap();
+        assert!(st.certificate.is_none());
+        assert!(!st.conditions.unwrap().iter().any(|c| c.type_ == "Failed"));
+    }
+
+    /// HasTrueCondition: a Failed condition with status False does not stop signing.
+    #[tokio::test]
+    async fn failed_condition_with_status_false_does_not_block_signing() {
+        let (ca, request_b64) = ca_and_request("n1");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca);
+        let mut csr = approved_csr("failed-false", request_b64);
+        csr.status
+            .as_mut()
+            .unwrap()
+            .conditions
+            .as_mut()
+            .unwrap()
+            .push(failed_condition("False"));
+        let key = "/registry/certificatesigningrequests/failed-false";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.unwrap().certificate.is_some());
+    }
+
+    /// HasTrueCondition: status True or empty both count as failed.
+    #[tokio::test]
+    async fn failed_condition_true_or_empty_blocks_signing() {
+        for status in ["True", ""] {
+            let (ca, request_b64) = ca_and_request("n1");
+            let storage = Arc::new(MemoryStorage::new());
+            let controller = CertificateSigningRequestController::new(storage.clone())
+                .with_certificate_authority(ca);
+            let mut csr = approved_csr("failed", request_b64);
+            csr.status
+                .as_mut()
+                .unwrap()
+                .conditions
+                .as_mut()
+                .unwrap()
+                .push(failed_condition(status));
+            let key = "/registry/certificatesigningrequests/failed";
+            storage.create(key, &csr).await.unwrap();
+            controller.reconcile_csr(&csr).await.unwrap();
+            let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+            assert!(
+                after.status.unwrap().certificate.is_none(),
+                "status {status:?}"
+            );
+        }
+    }
+
+    /// signer.go:139-146 sets LastUpdateTime only, no LastTransitionTime.
+    #[tokio::test]
+    async fn validation_failure_condition_has_no_last_transition_time() {
+        let (ca, request_b64) = ca_and_request("not-a-node");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca);
+        let mut csr = approved_csr("bad-serving2", request_b64);
+        csr.spec.signer_name = "kubernetes.io/kubelet-serving".to_string();
+        csr.spec.usages = vec![
+            KeyUsage::DigitalSignature,
+            KeyUsage::KeyEncipherment,
+            KeyUsage::ServerAuth,
+        ];
+        let key = "/registry/certificatesigningrequests/bad-serving2";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        let failed = after
+            .status
+            .unwrap()
+            .conditions
+            .unwrap()
+            .into_iter()
+            .find(|c| c.type_ == "Failed")
+            .unwrap();
+        assert!(failed.last_update_time.is_some());
+        assert!(failed.last_transition_time.is_none());
+    }
 }

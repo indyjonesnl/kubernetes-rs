@@ -248,4 +248,94 @@ mod tests {
         assert_eq!(v.not_after.timestamp(), ca_end);
         assert!(v.not_before.timestamp() <= chrono::Utc::now().timestamp() - 290);
     }
+
+    // Port of upstream TestKeyUsagesFromStrings
+    // (pkg/controller/certificates/authority/policies_test.go:28-93).
+    fn ku(v: &[&str]) -> Vec<KeyUsage> {
+        v.iter()
+            .map(|s| serde_json::from_value(serde_json::json!(s)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn map_usages_signing_is_digital_signature() {
+        let (k, e) = map_usages(&ku(&["signing"])).unwrap();
+        assert_eq!(k, vec![KeyUsagePurpose::DigitalSignature]);
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn map_usages_client_auth_dedups() {
+        let (k, e) = map_usages(&ku(&["client auth", "client auth"])).unwrap();
+        assert!(k.is_empty());
+        assert_eq!(e, vec![ExtendedKeyUsagePurpose::ClientAuth]);
+    }
+
+    #[test]
+    fn map_usages_cert_sign_encipher_only() {
+        let (k, e) = map_usages(&ku(&["cert sign", "encipher only"])).unwrap();
+        assert_eq!(
+            k,
+            vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::EncipherOnly]
+        );
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn map_usages_ocsp_smime_sorted_like_go() {
+        let (k, e) = map_usages(&ku(&[
+            "ocsp signing",
+            "crl sign",
+            "s/mime",
+            "content commitment",
+        ]))
+        .unwrap();
+        assert_eq!(
+            k,
+            vec![KeyUsagePurpose::CrlSign, KeyUsagePurpose::ContentCommitment]
+        );
+        // ExtKeyUsageEmailProtection (4) sorts before ExtKeyUsageOCSPSigning (9).
+        assert_eq!(
+            e,
+            vec![
+                ExtendedKeyUsagePurpose::EmailProtection,
+                ExtendedKeyUsagePurpose::OcspSigning
+            ]
+        );
+    }
+
+    #[test]
+    fn map_usages_ipsec_and_sgc_are_mapped_not_dropped() {
+        let (_, e) = map_usages(&ku(&[
+            "netscape sgc",
+            "microsoft sgc",
+            "ipsec user",
+            "ipsec tunnel",
+            "ipsec end system",
+        ]))
+        .unwrap();
+        assert_eq!(e.len(), 5);
+    }
+
+    #[test]
+    fn map_usages_unsupported_string_errors() {
+        let err = map_usages(&ku(&["unsupported string", "server auth", "other"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"unrecognized usage values: ["unsupported string", "other"]"#
+        );
+    }
+
+    #[test]
+    fn sign_fails_on_unrecognized_usage_and_emits_ocsp_eku() {
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ca = CertificateAuthority::from_pem(&ca_cert_pem, &ca_key_pem).unwrap();
+        let csr = make_csr("x");
+        assert!(ca.sign(&csr, &ku(&["bogus"]), None).is_err());
+        let issued = ca.sign(&csr, &ku(&["ocsp signing"]), None).unwrap();
+        let der = ::pem::parse(&issued).unwrap();
+        let leaf = parse(&der);
+        let eku = leaf.extended_key_usage().unwrap().unwrap().value;
+        assert!(eku.ocsp_signing);
+    }
 }

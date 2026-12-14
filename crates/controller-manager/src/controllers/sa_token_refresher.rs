@@ -86,9 +86,18 @@ where
                     continue;
                 }
             };
+            // A token that is already due on arrival (the API reported an
+            // expiration at or before now) must not make this loop spin:
+            // back off like a failed refresh. Upstream never hits this: it
+            // pins the lifetime to 10 minutes (client_builder_dynamic.go:219-223).
+            let already_due = next.refresh_at <= Instant::now();
             match weak.upgrade() {
                 Some(shared) => shared.set(next),
                 None => return,
+            }
+            if already_due {
+                tracing::warn!("ServiceAccount token was already due for refresh on arrival");
+                tokio::time::sleep(REFRESH_RETRY).await;
             }
         }
     });

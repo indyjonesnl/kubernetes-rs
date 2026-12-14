@@ -153,3 +153,36 @@ async fn short_lived_token_is_replaced_before_its_real_expiry() {
     tokio::time::sleep(Duration::from_millis(560)).await;
     assert_eq!(shared.token().unwrap().access_token, "tok-2");
 }
+
+#[tokio::test(start_paused = true)]
+async fn already_expired_tokens_do_not_hot_loop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    struct Expired(Arc<AtomicUsize>);
+    #[async_trait]
+    impl ServiceAccountTokenApi for Expired {
+        async fn get_or_create_service_account(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn create_token(
+            &self,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<TokenRequestResult, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(TokenRequestResult {
+                token: "old".into(),
+                lifetime: Duration::ZERO,
+                echoed_expiration: Some(1),
+            })
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let src = SaTokenSource::new(Expired(calls.clone()), "kube-system", "x");
+    let _shared = start_refresher(src).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    let n = calls.load(Ordering::SeqCst);
+    // 1 initial + about one per REFRESH_RETRY (10s); a hot loop would be unbounded.
+    assert!((2..=6).contains(&n), "{n} token requests in 35s");
+}

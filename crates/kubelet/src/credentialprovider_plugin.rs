@@ -939,6 +939,12 @@ pub struct CacheKeyParams {
     pub cache_type: String,
 }
 
+/// The error `cryptobyte.Builder.flushChild` records for an oversized child
+/// (vendor/golang.org/x/crypto/cryptobyte/builder.go:283) with a 2-byte prefix.
+fn length_prefix_error(length: usize) -> String {
+    format!("cryptobyte: pending child length {length} exceeds 2-byte length prefix")
+}
+
 /// `cacheKeyBuilder`: a `cryptobyte.Builder` that only ever appends uint16
 /// length-prefixed strings and uint32 counts, so the key is unambiguous. The
 /// result is bytes, not text: Go builds a `string` from arbitrary bytes.
@@ -957,8 +963,8 @@ impl CacheKeyBuilder {
 
     fn add_prefixed(&mut self, value: &str) {
         let Ok(len) = u16::try_from(value.len()) else {
-            self.err
-                .get_or_insert_with(|| "pending child length 65536 exceeds prefix".to_string());
+            let msg = length_prefix_error(value.len());
+            self.err.get_or_insert(msg);
             return;
         };
         self.buf.extend_from_slice(&len.to_be_bytes());
@@ -1015,8 +1021,7 @@ pub fn generate_cache_key(
     // The inputs are already bytes; `addString` only length-prefixes them.
     let mut out = Vec::with_capacity(base_key.len() + service_account_cache_key.len() + 4);
     for part in [base_key, service_account_cache_key] {
-        let len = u16::try_from(part.len())
-            .map_err(|_| format!("pending child length {} exceeds prefix", part.len()))?;
+        let len = u16::try_from(part.len()).map_err(|_| length_prefix_error(part.len()))?;
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(part);
     }

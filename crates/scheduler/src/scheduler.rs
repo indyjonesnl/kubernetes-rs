@@ -223,6 +223,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// Long-lived VolumeBinding assume caches (`volumeBinder.pvCache` /
     /// `pvcCache`), refreshed from the volume listers every cycle.
     pub volume_binder: Arc<std::sync::Mutex<crate::volume_assume::VolumeBinder>>,
+    /// DynamicResources' `inFlightAllocations`.
+    pub claim_tracker: Arc<crate::dra_allocated::ClaimTracker>,
     /// Poll interval of `BindPodVolumes` (1s upstream).
     pub volume_bind_poll: Duration,
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
@@ -302,6 +304,7 @@ impl Scheduler<StorageBackend> {
             interval: Duration::from_secs(interval_secs),
             profiles,
             volume_binder: Arc::default(),
+            claim_tracker: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -354,6 +357,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             interval: Duration::from_secs(interval_secs),
             profiles,
             volume_binder: Arc::default(),
+            claim_tracker: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -2209,6 +2213,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2311,6 +2316,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2415,6 +2421,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let handle = CycleHandle {
                 data: &self.data,
                 binder: &self.volume_binder,
+                claims: &self.claim_tracker,
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2626,6 +2633,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -3285,6 +3293,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile_ref.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -4179,6 +4188,7 @@ pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
 struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     data: &'a DataPlane<S>,
     binder: &'a std::sync::Mutex<crate::volume_assume::VolumeBinder>,
+    claims: &'a crate::dra_allocated::ClaimTracker,
     /// `VolumeBindingArgs.BindTimeoutSeconds` and the poll interval of
     /// `BindPodVolumes`.
     bind_timeout: Duration,
@@ -4208,6 +4218,21 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
 
 #[async_trait::async_trait]
 impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, S> {
+    async fn update_resource_claim(
+        &self,
+        claim: &kubernetes_rs_common::resources::ResourceClaim,
+    ) -> Result<kubernetes_rs_common::resources::ResourceClaim, crate::fwk::ClaimWriteError> {
+        use crate::fwk::ClaimWriteError;
+        let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
+        self.data
+            .update_resource_claim(ns, &claim.metadata.name, claim)
+            .await
+            .map_err(|e| match e {
+                kubernetes_rs_common::Error::Conflict(m) => ClaimWriteError::Conflict(m),
+                e => ClaimWriteError::Other(e.to_string()),
+            })
+    }
+
     async fn update_resource_claim_status(
         &self,
         claim: &kubernetes_rs_common::resources::ResourceClaim,
@@ -4304,6 +4329,27 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::Namespace>, String> {
         self.data.list_namespaces().await.map_err(|e| e.to_string())
+    }
+
+    fn claim_has_pending_allocation(&self, claim_uid: &str) -> bool {
+        self.claims.claim_has_pending_allocation(claim_uid)
+    }
+
+    fn signal_claim_pending_allocation(
+        &self,
+        claim_uid: &str,
+        claim: &kubernetes_rs_common::resources::ResourceClaim,
+    ) {
+        self.claims
+            .signal_claim_pending_allocation(claim_uid, claim.clone());
+    }
+
+    fn remove_claim_pending_allocation(&self, claim_uid: &str) -> bool {
+        self.claims.remove_claim_pending_allocation(claim_uid)
+    }
+
+    fn claims_pending_allocation(&self) -> Vec<kubernetes_rs_common::resources::ResourceClaim> {
+        self.claims.pending_claims()
     }
 
     async fn device_class(

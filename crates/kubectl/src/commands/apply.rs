@@ -560,16 +560,26 @@ async fn run_set_last_applied(
             .and_then(|n| n.as_str())
             .context("Missing 'metadata.name' field")?
             .to_string();
-        let mapping = mapper
-            .resolve(&kind)
-            .ok_or_else(|| anyhow::anyhow!("no matches for kind {kind:?} in the server's API"))?;
+        let api_version = file_obj
+            .get("apiVersion")
+            .and_then(|k| k.as_str())
+            .unwrap_or("")
+            .to_string();
+        // mapper.go:66-73: RESTMapping(gk, version); NoKindMatchError is
+        // wrapped with a CRD hint.
+        let mapping = mapper.resolve_gvk(&api_version, &kind).ok_or_else(|| {
+            anyhow::anyhow!(
+                "resource mapping not found for name: {name:?} namespace: {:?}: no matches for kind {kind:?} in version {api_version:?}\nensure CRDs are installed first",
+                file_obj.pointer("/metadata/namespace").and_then(|n| n.as_str()).unwrap_or("")
+            )
+        })?;
         let obj_ns = default_and_require_namespace(
             &mut file_obj,
             mapping.namespaced,
             namespace,
             enforce_namespace,
         )?;
-        let path = crate::ops::build_path(mapping, obj_ns.as_deref(), Some(&name));
+        let path = crate::ops::build_path(&mapping, obj_ns.as_deref(), Some(&name));
         // "Verify the object exists in the cluster before trying to patch it".
         let mut live: Value = match client.get(&path).await {
             Ok(v) => v,

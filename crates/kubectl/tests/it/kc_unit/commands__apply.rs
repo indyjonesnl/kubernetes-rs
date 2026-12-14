@@ -1112,4 +1112,33 @@ mod apply_validate {
         };
         assert!(validate_options(&ok).is_ok());
     }
+
+    #[test]
+    fn resolve_gvk_distinguishes_groups_sharing_a_kind() {
+        use kubernetes_rs_kubectl::discovery::{ResourceMapping, RestMapper};
+        let m = |group: &str, version: &str, plural: &str| ResourceMapping {
+            group: group.into(),
+            version: version.into(),
+            kind: "Event".into(),
+            plural: plural.into(),
+            singular: "event".into(),
+            namespaced: true,
+            verbs: vec![],
+            short_names: vec![],
+        };
+        let mapper = RestMapper::new(vec![
+            m("", "v1", "events"),
+            m("events.k8s.io", "v1", "events"),
+        ]);
+        // Kind-only lookup picks the core group; GVK lookup must not.
+        assert_eq!(mapper.resolve("Event").unwrap().group, "");
+        let g = mapper.resolve_gvk("events.k8s.io/v1", "Event").unwrap();
+        assert_eq!(
+            (g.group.as_str(), g.version.as_str()),
+            ("events.k8s.io", "v1")
+        );
+        let c = mapper.resolve_gvk("v1", "Event").unwrap();
+        assert_eq!(c.group, "");
+        assert!(mapper.resolve_gvk("other.io/v1", "Event").is_none());
+    }
 }

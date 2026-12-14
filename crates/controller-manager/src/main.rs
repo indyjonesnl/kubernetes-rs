@@ -647,9 +647,8 @@ struct Args {
     cluster_signing_duration: std::time::Duration,
 
     /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`):
-    /// the CA certificate the in-process CSR signer issues with. With
-    /// `--cluster-signing-key-file` it takes precedence over the
-    /// `KUBERNETES_RS_CA_CERT_FILE`/`KUBERNETES_RS_CA_KEY_FILE` environment.
+    /// the CA certificate the in-process CSR signer issues with. Without both
+    /// this and `--cluster-signing-key-file` the signer is skipped.
     #[arg(long)]
     cluster_signing_cert_file: Option<String>,
 
@@ -759,30 +758,37 @@ impl Args {
 ///   upstream skips the signer ("Skipping CSR signer controller because no
 ///   csr cert/key was specified", certificates.go:57-60). It never falls back
 ///   to another CA, so neither do we;
-/// - neither set: the kubernetes-rs-only `KUBERNETES_RS_CA_*` environment
-///   (upstream has no equivalent).
+/// - neither set: the signer is skipped as well. Upstream has no environment
+///   fallback, so the former `KUBERNETES_RS_CA_*` variables are not read here.
+///
+/// An empty flag value counts as unset (`missingSingleSigningFile` tests
+/// `== ""`, certificates.go:54-55).
 ///
 /// `--cluster-signing-duration` applies to whichever CA is chosen.
 fn signing_authority(
     args: &Args,
 ) -> Result<Option<Arc<controllers::cert_authority::CertificateAuthority>>> {
-    let ca = match (
-        args.cluster_signing_cert_file.as_deref(),
-        args.cluster_signing_key_file.as_deref(),
-    ) {
-        (Some(cert), Some(key)) => Some(
-            controllers::cert_authority::CertificateAuthority::from_files(cert, key).map_err(
-                |e| anyhow::anyhow!("failed to init certificate signing controller: {e:#}"),
-            )?,
-        ),
-        (Some(_), None) | (None, Some(_)) => {
-            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
-            None
-        }
-        (None, None) => controllers::cert_authority::load_cluster_ca_from_env()
-            .and_then(|ca| Arc::try_unwrap(ca).ok()),
+    let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+    let (Some(cert), Some(key)) = (
+        set(&args.cluster_signing_cert_file),
+        set(&args.cluster_signing_key_file),
+    ) else {
+        tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
+        return Ok(None);
     };
-    Ok(ca.map(|ca| Arc::new(ca.with_cert_ttl(args.cluster_signing_duration))))
+    // The same four signers share the files; the first failing one names
+    // itself (certificates.go:74-91), kubelet-serving is built first.
+    let ca = controllers::cert_authority::CertificateAuthority::from_files(&cert, &key).map_err(
+        |e| {
+            anyhow::anyhow!(
+                "failed to init {} certificate controller: {e:#}",
+                controllers::csr_signer_verify::KUBELET_SERVING_SIGNER_NAME
+            )
+        },
+    )?;
+    Ok(Some(Arc::new(
+        ca.with_cert_ttl(args.cluster_signing_duration),
+    )))
 }
 
 /// Parse a Go duration (`time.ParseDuration`) for a clap flag.
@@ -2014,7 +2020,7 @@ async fn main() -> Result<()> {
     });
 
     // Start CertificateSigningRequest controller, enabling the in-process signer
-    // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
+    // when --cluster-signing-cert-file/--cluster-signing-key-file are given.
     let csr_controller = {
         let controller = CertificateSigningRequestController::new(storage.clone())
             .with_approving(controller_selector.csr_approving_enabled())
@@ -2537,10 +2543,7 @@ mod cluster_signing_flag_tests {
             args.cluster_signing_duration,
             std::time::Duration::from_secs(365 * 24 * 3600)
         );
-        assert!(
-            signing_authority(&args).unwrap().is_none()
-                || std::env::var("KUBERNETES_RS_CA_CERT_FILE").is_ok()
-        );
+        assert!(signing_authority(&args).unwrap().is_none());
         let args = Args::try_parse_from([
             "controller-manager",
             "--cluster-signing-duration=48h",
@@ -2554,6 +2557,31 @@ mod cluster_signing_flag_tests {
         );
         // Unreadable CA material fails startup (certificates.go:75-78).
         assert!(signing_authority(&args).is_err());
+        // Empty values are unset: the signer is skipped, not an error (certificates.go:54-60).
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-cert-file=",
+            "--cluster-signing-key-file=",
+        ])
+        .unwrap();
+        assert!(signing_authority(&args).unwrap().is_none());
+        // A load failure names the signer (certificates.go:74-77).
+        let err = signing_authority(
+            &Args::try_parse_from([
+                "controller-manager",
+                "--cluster-signing-cert-file=/nonexistent/ca.crt",
+                "--cluster-signing-key-file=/nonexistent/ca.key",
+            ])
+            .unwrap(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            format!("{err:#}").starts_with(
+                "failed to init kubernetes.io/kubelet-serving certificate controller:"
+            ),
+            "{err:#}"
+        );
         // Exactly one file: signer skipped, never another CA (certificates.go:57-60).
         let args = Args::try_parse_from([
             "controller-manager",

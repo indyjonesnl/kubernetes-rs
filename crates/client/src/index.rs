@@ -112,10 +112,29 @@ impl<T: Clone> IndexedStore<T> {
     }
 
     /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
-    pub fn insert(&self, key: &str, obj: T) {
+    /// Returns the object previously held under `key`.
+    pub fn insert(&self, key: &str, obj: T) -> Option<T> {
         let mut g = self.write();
         let old = g.items.insert(key.to_string(), obj.clone());
         g.update_indices(old.as_ref(), Some(&obj), key);
+        old
+    }
+
+    /// `List`: a snapshot of all items.
+    pub fn items(&self) -> Vec<T> {
+        self.read().items.values().cloned().collect()
+    }
+
+    /// `ListKeys`: every key currently held.
+    pub fn keys(&self) -> Vec<String> {
+        self.read().items.keys().cloned().collect()
+    }
+
+    /// Run `f` over a snapshot of all items while the store read lock is
+    /// held, so no write can fall between the snapshot and `f`.
+    pub fn items_locked<R>(&self, f: impl FnOnce(Vec<T>) -> R) -> R {
+        let g = self.read();
+        f(g.items.values().cloned().collect())
     }
 
     /// `Delete`.
@@ -151,6 +170,47 @@ impl<T: Clone> IndexedStore<T> {
         for (key, obj) in entries {
             g.update_indices(None, Some(&obj), &key);
         }
+    }
+
+    /// `Replace` with the diff against the previous contents, computed and
+    /// applied under ONE write lock (thread_safe_store.go `Replace`: lock,
+    /// swap the whole item map, rebuild every index, unlock), so a concurrent
+    /// reader never sees a half-applied list. Returns, in input order, each
+    /// new object with the object it replaced (a repeated key replaces the
+    /// earlier occurrence), then every previously held entry absent from
+    /// `items`, sorted by key.
+    #[allow(clippy::type_complexity)]
+    pub fn replace_with_diff(
+        &self,
+        items: Vec<(String, T)>,
+    ) -> (Vec<(T, Option<T>)>, Vec<(String, T)>) {
+        let mut g = self.write();
+        let mut next: HashMap<String, T> = HashMap::with_capacity(items.len());
+        let mut changes = Vec::with_capacity(items.len());
+        for (key, obj) in items {
+            let old = next
+                .insert(key.clone(), obj.clone())
+                .or_else(|| g.items.get(&key).cloned());
+            changes.push((obj, old));
+        }
+        let mut gone: Vec<(String, T)> = g
+            .items
+            .iter()
+            .filter(|(k, _)| !next.contains_key(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        gone.sort_by(|a, b| a.0.cmp(&b.0));
+        g.items = next;
+        g.indices.clear();
+        let entries: Vec<(String, T)> = g
+            .items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, obj) in entries {
+            g.update_indices(None, Some(&obj), &key);
+        }
+        (changes, gone)
     }
 
     /// `AddIndexers`: a name clash is an error (`indexer conflict`); existing

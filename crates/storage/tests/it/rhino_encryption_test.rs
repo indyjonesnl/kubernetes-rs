@@ -233,3 +233,172 @@ async fn a_watch_ends_when_an_event_cannot_be_decoded() {
         Some(Ok(ev)) => panic!("an undecodable event was delivered: {ev:?}"),
     }
 }
+
+/// aes-gcm provider with `keys` in config order (first = primary, upstream
+/// `GetTransformerOverrides`; non-first matches report `stale`).
+fn secrets_keys(keys: &[(&str, u8)]) -> TransformerHandle {
+    let inner = keys
+        .iter()
+        .map(|(name, byte)| PrefixTransformer {
+            prefix: format!("{name}:").into_bytes(),
+            transformer: aes::new_gcm_transformer(&aes::new_cipher(&[*byte; 32]).unwrap()).unwrap(),
+        })
+        .collect();
+    let keyed = new_prefix_transformers(Some(TransformError::new("no matching key")), inner);
+    let chain: Arc<dyn Transformer> = Arc::from(new_prefix_transformers(
+        Some(TransformError::new("no matching prefix found")),
+        vec![PrefixTransformer {
+            prefix: b"k8s:enc:aesgcm:v1:".to_vec(),
+            transformer: keyed,
+        }],
+    ));
+    let mut overrides = HashMap::new();
+    overrides.insert((String::new(), "secrets".to_string()), chain);
+    TransformerHandle::new(Arc::new(StaticTransformers::new(overrides)))
+}
+
+/// Upstream `GuaranteedUpdate` (`etcd3/store.go`): `if !origState.stale &&
+/// bytes.Equal(data, origState.data) { return }` -- a stale object is rewritten
+/// even by a no-op update, so `kubectl replace` re-encrypts it under the new
+/// primary key after a rotation.
+#[tokio::test]
+async fn noop_update_rewrites_a_stale_object_under_the_primary_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    assert!(raw_value(&db, skey)
+        .await
+        .starts_with(b"k8s:enc:aesgcm:v1:key1:"));
+    drop(st);
+
+    // Rotation: key2 becomes primary, key1 is kept for reading.
+    let handle = secrets_keys(&[("key2", 9), ("key1", 7)]);
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, handle).await.unwrap(),
+    );
+    let got: Value = st.get(skey).await.unwrap();
+    // Identical content: previously short-circuited, leaving key1 ciphertext.
+    st.update::<Value>(skey, &got).await.unwrap();
+    assert!(
+        raw_value(&db, skey)
+            .await
+            .starts_with(b"k8s:enc:aesgcm:v1:key2:"),
+        "stale object was not rewritten"
+    );
+    // Now current: a second identical update is a true no-op.
+    let before = raw_value(&db, skey).await;
+    let got: Value = st.get(skey).await.unwrap();
+    st.update::<Value>(skey, &got).await.unwrap();
+    assert_eq!(raw_value(&db, skey).await, before);
+}
+
+/// Upstream checks the precondition before the no-op/stale handling: a stale
+/// object updated with a stale resourceVersion is a Conflict, not a rewrite.
+#[tokio::test]
+async fn stale_object_with_mismatched_resource_version_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    drop(st);
+
+    let handle = secrets_keys(&[("key2", 9), ("key1", 7)]);
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, handle).await.unwrap(),
+    );
+    let mut got: Value = st.get(skey).await.unwrap();
+    got["metadata"]["resourceVersion"] = Value::String("1".into());
+    let before = raw_value(&db, skey).await;
+    assert!(
+        st.update::<Value>(skey, &got).await.is_err(),
+        "a mismatched resourceVersion must conflict"
+    );
+    assert_eq!(raw_value(&db, skey).await, before, "failed update wrote");
+}
+
+/// A transform failure while checking staleness is an error, never "fresh":
+/// with the wrong key the object cannot be decoded, so the update must fail
+/// instead of taking the no-op path.
+#[tokio::test]
+async fn undecodable_object_fails_the_update_instead_of_skipping_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    drop(st);
+
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(
+        RhinoStorage::with_transformers(&db, secrets_keys(&[("key9", 1)]))
+            .await
+            .unwrap(),
+    );
+    let before = raw_value(&db, skey).await;
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert_eq!(raw_value(&db, skey).await, before);
+}
+
+/// Upstream `getState` (etcd3/store.go) fails when the stored object decrypts
+/// but cannot be decoded; the update must not overwrite it. Reviewer finding on
+/// #5422 (decrypts fine, but the plaintext is not JSON).
+#[tokio::test]
+async fn undecodable_plaintext_fails_the_update_instead_of_overwriting() {
+    use rhino::backend::Backend;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let rs = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    // Encrypted by the transformer, but the plaintext is not JSON.
+    rs.backend.create(skey, b"not json", 0).await.unwrap();
+    let before = raw_value(&db, skey).await;
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(rs);
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert_eq!(
+        raw_value(&db, skey).await,
+        before,
+        "corrupt object was overwritten"
+    );
+}
+
+/// Upstream `getState` (etcd3/store.go:1003-1046) decodes every non-nil kv,
+/// including one with an empty value, and aborts on failure. An empty live value
+/// must fail the update and stay untouched, not look like "no such key".
+#[tokio::test]
+async fn empty_stored_value_fails_the_update_instead_of_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let rs = RhinoStorage::with_transformers(&db, secrets_keys(&[("key1", 7)]))
+        .await
+        .unwrap();
+    rs.create::<Value>(skey, &secret()).await.unwrap();
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE kine SET value = x'' WHERE name = ? AND deleted = 0")
+        .bind(skey)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(raw_value(&db, skey).await.is_empty());
+    let st = kubernetes_rs_storage::StorageBackend::Sqlite(rs);
+    assert!(st.update::<Value>(skey, &secret()).await.is_err());
+    assert!(
+        raw_value(&db, skey).await.is_empty(),
+        "empty object was overwritten"
+    );
+}

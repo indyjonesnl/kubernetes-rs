@@ -124,3 +124,98 @@ fn sort_orders_equal_revisions_by_creation_ascending_then_name() {
     sort_controller_revisions(&mut v);
     assert_eq!(v[0].metadata.name, "b");
 }
+
+// CreateControllerRevision (controller_history.go:221-249); cf.
+// controller_history_test.go TestRealHistory_CreateControllerRevision.
+mod create {
+    use super::*;
+    use async_trait::async_trait;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Fake {
+        store: Mutex<HashMap<String, ControllerRevision>>,
+    }
+
+    #[async_trait]
+    impl ControllerRevisionClient for Fake {
+        async fn create(
+            &self,
+            _ns: &str,
+            r: &ControllerRevision,
+        ) -> Result<ControllerRevision, CreateRevisionError> {
+            let mut s = self.store.lock().unwrap();
+            if s.contains_key(&r.metadata.name) {
+                return Err(CreateRevisionError::AlreadyExists);
+            }
+            s.insert(r.metadata.name.clone(), r.clone());
+            Ok(r.clone())
+        }
+        async fn get(&self, _ns: &str, name: &str) -> anyhow::Result<ControllerRevision> {
+            Ok(self.store.lock().unwrap()[name].clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn nil_collision_count_is_an_error() {
+        let c = Fake::default();
+        let r = rev("x", 1, json!({"a": 1}));
+        let err = create_controller_revision(&c, "p", "ns", &r, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "collisionCount should not be nil");
+    }
+
+    #[tokio::test]
+    async fn creates_under_parent_hash_name() {
+        let c = Fake::default();
+        let r = rev("ignored", 1, json!({"a": 1}));
+        let mut cc = 0;
+        let got = create_controller_revision(&c, "p", "ns", &r, Some(&mut cc))
+            .await
+            .unwrap();
+        assert_eq!(
+            got.metadata.name,
+            controller_revision_name("p", &hash_controller_revision(&r, Some(0)))
+        );
+        assert_eq!(cc, 0);
+    }
+
+    #[tokio::test]
+    async fn identical_existing_revision_is_returned_without_bumping() {
+        let c = Fake::default();
+        let r = rev("ignored", 1, json!({"a": 1}));
+        let mut cc = 0;
+        let first = create_controller_revision(&c, "p", "ns", &r, Some(&mut cc))
+            .await
+            .unwrap();
+        let again = create_controller_revision(&c, "p", "ns", &r, Some(&mut cc))
+            .await
+            .unwrap();
+        assert_eq!(first.metadata.name, again.metadata.name);
+        assert_eq!(cc, 0);
+        assert_eq!(c.store.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn colliding_name_with_other_data_bumps_collision_count() {
+        let c = Fake::default();
+        let r = rev("ignored", 1, json!({"a": 1}));
+        // Squat the name hash(probe 0) with different data.
+        let squat_name = controller_revision_name("p", &hash_controller_revision(&r, Some(0)));
+        c.store.lock().unwrap().insert(
+            squat_name.clone(),
+            rev(&squat_name, 9, json!({"other": true})),
+        );
+        let mut cc = 0;
+        let got = create_controller_revision(&c, "p", "ns", &r, Some(&mut cc))
+            .await
+            .unwrap();
+        assert_eq!(cc, 1);
+        assert_eq!(
+            got.metadata.name,
+            controller_revision_name("p", &hash_controller_revision(&r, Some(1)))
+        );
+    }
+}

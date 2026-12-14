@@ -4,7 +4,7 @@
 //! type (`managedfields.NewTypeConverter`, typeconverter.go:62-81, fed by
 //! `kube-apiserver`'s `openapi.GetOpenAPIDefinitions`). This tree vendors the
 //! release-1.35 OpenAPI v3 `components.schemas` for `apps/v1` and `batch/v1`
-//! (`handlers::openapi::upstream_v3_schemas`), which also carry the `core/v1`
+//! (`registry::upstream_schemas::upstream_v3_schemas`), which also carry the `core/v1`
 //! types their pod templates reference and `ObjectMeta`. A kind with no
 //! vendored definition gets `None`, and the field manager falls back to its
 //! name-driven table.
@@ -40,7 +40,7 @@ pub fn builtin(api_version: &str, kind: &str) -> Option<Arc<Type>> {
 }
 
 fn build(api_version: &str, kind: &str) -> Option<Type> {
-    use crate::handlers::openapi::upstream_v3_schemas;
+    use crate::registry::upstream_schemas::upstream_v3_schemas;
     match api_version {
         "v1" if kind == "Pod" => {
             // The core types are vendored inside the apps/v1 document.

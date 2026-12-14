@@ -22,13 +22,13 @@ use crate::registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded DaemonSet goes through:
 /// `SetDefaults_DaemonSet` (pkg/apis/apps/v1/defaults.go) and the pod
 /// template's defaults.
 pub fn convert_to_internal(ds: &mut DaemonSet) {
-    crate::handlers::defaults::apply_daemonset_defaults(ds);
+    kubernetes_rs_apiserver_defaults::defaults::apply_daemonset_defaults(ds);
 }
 
 /// `daemonSetStrategy` (strategy.go:36-42).

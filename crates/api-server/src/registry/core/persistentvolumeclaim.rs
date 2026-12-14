@@ -31,7 +31,7 @@ pub const BETA_STORAGE_CLASS_ANNOTATION: &str = "volume.beta.kubernetes.io/stora
 /// volume mode `Filesystem`. Status is a struct upstream, so it is always
 /// there to default.
 pub fn convert_to_internal(pvc: &mut PersistentVolumeClaim) {
-    crate::handlers::defaults::apply_pvc_defaults(pvc);
+    kubernetes_rs_apiserver_defaults::defaults::apply_pvc_defaults(pvc);
 }
 
 /// `DropDisabledFields` (util.go:37-58). VolumeAttributesClass and
@@ -196,8 +196,8 @@ impl RestCreateStrategy<PersistentVolumeClaim> for Strategy {
 
 impl RestUpdateStrategy<PersistentVolumeClaim> for Strategy {
     /// `GetResetFields` (pkg/registry/core/persistentvolumeclaim/strategy.go:54): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("v1", &[&["status"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new().with("v1", &[&["status"]])
     }
 
     fn allow_create_on_update(&self) -> bool {
@@ -260,8 +260,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<PersistentVolumeClaim> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/core/persistentvolumeclaim/strategy.go:145): spec.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("v1", &[&["spec"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new().with("v1", &[&["spec"]])
     }
 
     fn allow_create_on_update(&self) -> bool {

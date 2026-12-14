@@ -28,7 +28,7 @@ pub const ENFORCE_MOUNTABLE_SECRETS_ANNOTATION: &str = "kubernetes.io/enforce-mo
 pub const LIMIT_SECRET_REFERENCES: bool = false;
 
 /// `api.MirrorPodAnnotationKey`.
-pub use crate::handlers::node_restriction::MIRROR_POD_ANNOTATION_KEY;
+pub use crate::node_restriction::MIRROR_POD_ANNOTATION_KEY;
 
 /// `shouldIgnore` (admission.go:238-252) minus the object type assertion,
 /// which the chain does by decoding a `Pod`: only core `pods`, on the

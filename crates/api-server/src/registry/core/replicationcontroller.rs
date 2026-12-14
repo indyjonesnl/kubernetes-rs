@@ -33,7 +33,7 @@ pub const NON_CONVERTIBLE_ANNOTATION_PREFIX: &str = "non-convertible.kubernetes.
 /// `SetDefaults_ReplicationController` (pkg/apis/core/v1/defaults.go:50-65)
 /// and the pod template's defaults.
 pub fn convert_to_internal(rc: &mut ReplicationController) {
-    crate::handlers::defaults::apply_replicationcontroller_defaults(rc);
+    kubernetes_rs_apiserver_defaults::defaults::apply_replicationcontroller_defaults(rc);
 }
 
 /// `rcStrategy` (strategy.go:51-58).
@@ -87,8 +87,8 @@ impl RestCreateStrategy<ReplicationController> for Strategy {
 
 impl RestUpdateStrategy<ReplicationController> for Strategy {
     /// `GetResetFields` (pkg/registry/core/replicationcontroller/strategy.go:82): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("v1", &[&["status"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new().with("v1", &[&["status"]])
     }
 
     fn allow_create_on_update(&self) -> bool {
@@ -201,8 +201,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<ReplicationController> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/core/replicationcontroller/strategy.go:236): spec.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("v1", &[&["spec"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new().with("v1", &[&["spec"]])
     }
 
     fn allow_create_on_update(&self) -> bool {

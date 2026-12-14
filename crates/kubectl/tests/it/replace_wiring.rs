@@ -552,8 +552,11 @@ async fn replace_save_config_creates_last_applied() {
 
 #[tokio::test]
 async fn force_replace_annotation_semantics() {
-    for (yaml, save, want_some) in [(POD_ANN, false, true), (POD, false, false), (POD, true, true)]
-    {
+    for (yaml, save, want_some) in [
+        (POD_ANN, false, true),
+        (POD, false, false),
+        (POD, true, true),
+    ] {
         let m = start(stateful(&[], 0)).await;
         let o = ReplaceOptions {
             force: true,

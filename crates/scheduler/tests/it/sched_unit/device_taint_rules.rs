@@ -112,7 +112,7 @@ async fn gate_off_skips_rule_fetch() {
         rules_called: called.clone(),
         ..Default::default()
     };
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod("c"), &[], &[], &h)
         .await;
     assert!(s.is_success(), "{s:?}");
@@ -127,7 +127,7 @@ async fn gate_off_skips_rule_fetch() {
 async fn gate_on_fetches_rules_and_succeeds() {
     let _g = with_feature(Feature::DRADeviceTaintRules, true);
     let (h, called) = allocated_handles();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod("c"), &[], &[], &h)
         .await;
     assert!(s.is_success(), "{s:?}");
@@ -145,7 +145,7 @@ async fn gate_on_propagates_rule_fetch_error() {
         rules_error: Some("rules backend down".to_string()),
         ..Default::default()
     };
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod("c"), &[], &[], &h)
         .await;
     assert!(!s.is_success());
@@ -170,7 +170,7 @@ async fn no_allocated_claim_skips_rule_fetch() {
         rules_called: called.clone(),
         ..Default::default()
     };
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod("c"), &[], &[], &h)
         .await;
     assert!(s.is_success(), "{s:?}");
@@ -180,7 +180,7 @@ async fn no_allocated_claim_skips_rule_fetch() {
 /// Even with no pods and no claims, the gate is a no-op.
 #[tokio::test]
 async fn no_claims_is_skip() {
-    let (r, s) = DynamicResources
+    let (r, s) = DynamicResources::default()
         .pre_filter(
             &mut CycleState::new(),
             &serde_json::from_value::<Pod>(json!({
@@ -251,7 +251,7 @@ async fn gate_on_state_holds_patched_slices() {
         ..Default::default()
     };
     let mut st = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut st, &pod("c"), &[], &[], &h)
         .await;
     assert!(s.is_success(), "{s:?}");
@@ -274,7 +274,7 @@ async fn gate_off_state_holds_original_slices() {
     let _g = with_feature(Feature::DRADeviceTaintRules, false);
     let (h, _) = allocated_handles();
     let mut st = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut st, &pod("c"), &[], &[], &h)
         .await;
     assert!(s.is_success(), "{s:?}");

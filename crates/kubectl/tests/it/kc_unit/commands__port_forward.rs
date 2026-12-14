@@ -423,15 +423,33 @@ mod tests {
     #[test]
     fn pod_choice_follows_reverse_active_pods() {
         use serde_json::json;
-        let mk = |name: &str, extra: serde_json::Value| {
+        let pod = |name: &str, deleted: bool, restarts: i64, created: &str| {
             let mut p = json!({
-                "metadata": {"name": name, "creationTimestamp": "2026-01-01T00:00:00Z"},
+                "metadata": {"name": name, "creationTimestamp": created},
                 "spec": {"nodeName": "n"},
-                "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"}],
+                    "containerStatuses": [{"name": "c", "restartCount": restarts}]
+                }
             });
-            crate::commands::exec::merge_for_test(&mut p, extra);
+            if deleted {
+                p["metadata"]["deletionTimestamp"] = json!("2026-01-02T00:00:00Z");
+            }
             p
         };
-        let _ = mk;
+        let mut pods = vec![
+            pod("deleting", true, 0, "2026-01-01T00:00:00Z"),
+            pod("restarted", false, 5, "2026-01-01T00:00:00Z"),
+            pod("newer", false, 0, "2026-01-03T00:00:00Z"),
+            pod("older", false, 0, "2026-01-01T00:00:00Z"),
+        ];
+        kubernetes_rs_kubectl::commands::exec::sort_active_pods_reverse(&mut pods);
+        let names: Vec<&str> = pods
+            .iter()
+            .map(|p| p["metadata"]["name"].as_str().unwrap())
+            .collect();
+        // Reverse of ActivePods: not deleting first, fewer restarts, older first.
+        assert_eq!(names, ["older", "newer", "restarted", "deleting"]);
     }
 }

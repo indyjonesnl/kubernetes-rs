@@ -8,7 +8,8 @@
 //! `NewExponentialBackoffManager(800ms, 30s, 2m, 2.0, 1.0)`
 //! (`tools/cache/reflector.go:282`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Reflector parameters (`reflector.go:282`).
 pub const REFLECTOR_INITIAL_BACKOFF: Duration = Duration::from_millis(800);

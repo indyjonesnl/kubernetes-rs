@@ -5,7 +5,7 @@ use kubernetes_rs_common::resources::{
     CertificateSigningRequest, CertificateSigningRequestCondition, CertificateSigningRequestStatus,
     KeyUsage,
 };
-use kubernetes_rs_storage::{build_key, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{build_key, extract_key, Storage, WorkQueue, WorkQueueConfig};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
@@ -214,7 +214,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
                 .collect()
         };
 
-        let queue = WorkQueue::named("certificate");
+        let queue = WorkQueue::named_with_config("certificate", Self::queue_config());
 
         // Upstream launches 5 workers per signer/approver over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
@@ -278,6 +278,18 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             }
         }
     }
+    /// Rate limiting of the `certificate` queue:
+    /// `NewTypedItemExponentialFailureRateLimiter(200ms, 1000s)` max-of a
+    /// 10 qps / burst 100 bucket (`certificate_controller.go:65-76`). The bucket
+    /// is the `WorkQueue` default (`BucketRateLimiter::new(10.0, 100)`).
+    pub fn queue_config() -> WorkQueueConfig {
+        WorkQueueConfig {
+            base_delay: std::time::Duration::from_millis(200),
+            max_delay: std::time::Duration::from_secs(1000),
+            ..WorkQueueConfig::default()
+        }
+    }
+
     /// Informer resync period (`controllermanager.go:176-181`).
     pub fn resync_interval() -> std::time::Duration {
         kubernetes_rs_controller_core::resync_period()

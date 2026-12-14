@@ -630,3 +630,21 @@ fn csr_resync_interval_is_informer_resync_period_not_30s() {
         assert!(d < std::time::Duration::from_secs(24 * 3600), "{d:?}");
     }
 }
+
+/// certificate_controller.go:65-76: 200ms base, 1000s max exponential backoff.
+#[tokio::test]
+async fn csr_queue_uses_upstream_backoff_bounds() {
+    use kubernetes_rs_storage::WorkQueue;
+    type C = CertificateSigningRequestController<MemoryStorage>;
+    let cfg = C::queue_config();
+    assert_eq!(cfg.base_delay, std::time::Duration::from_millis(200));
+    assert_eq!(cfg.max_delay, std::time::Duration::from_secs(1000));
+
+    // First rate-limited retry is delayed ~200ms, not the 5ms default.
+    let q = WorkQueue::named_with_config("certificate-test", cfg);
+    q.requeue_rate_limited("k".to_string()).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), q.get()).await;
+    assert!(early.is_err(), "retry must not be available before ~200ms");
+    let late = tokio::time::timeout(std::time::Duration::from_secs(2), q.get()).await;
+    assert_eq!(late.unwrap().as_deref(), Some("k"));
+}

@@ -275,10 +275,14 @@ pub fn register_mux_and_discovery_complete_signal(
 /// `stop` fires. Also starts the protection: requests are marked as
 /// incomplete until then.
 pub fn watch_mux_and_discovery_complete(stop: LifecycleSignal) {
-    let l = lifecycle();
+    watch_mux_and_discovery_complete_on(lifecycle(), stop);
+}
+
+/// [`watch_mux_and_discovery_complete`] on an explicit lifecycle (the one the
+/// router was built with, see `build_router_with_lifecycle`).
+pub fn watch_mux_and_discovery_complete_on(l: &'static ApiServerLifecycle, stop: LifecycleSignal) {
     l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
     tokio::spawn(async move {
-        let l = lifecycle();
         l.mux_signals
             .wait(&l.signals.mux_and_discovery_complete, &stop)
             .await;
@@ -877,5 +881,23 @@ mod tests {
             let resp = router.clone().oneshot(req(path)).await.unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
         }
+    }
+
+    /// The embedded entry point (`run()` in lib.rs) starts the completion
+    /// wait through the same function as main.rs, as `RunWithContext` does
+    /// for whichever entry point runs: tracking turns on, and with no
+    /// registered signals `MuxAndDiscoveryComplete` fires.
+    #[tokio::test]
+    async fn watch_turns_tracking_on_and_completes() {
+        let l = leaked(false, Duration::ZERO);
+        assert!(!l.mux_and_discovery_tracked.load(Ordering::SeqCst));
+        watch_mux_and_discovery_complete_on(l, LifecycleSignal::new("Stop"));
+        assert!(l.mux_and_discovery_tracked.load(Ordering::SeqCst));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            l.signals.mux_and_discovery_complete.signaled(),
+        )
+        .await
+        .expect("complete with no registered signals");
     }
 }

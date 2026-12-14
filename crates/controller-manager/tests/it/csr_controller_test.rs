@@ -580,4 +580,104 @@ mod sar_approval {
         let csr: CertificateSigningRequest = storage.get(&key).await.unwrap();
         assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
     }
+
+    /// `ControllerManagerConfig` as API mode (`api_mode_config`) builds it: the
+    /// CSR signing flags in `csr_signing`, a SAR reviewer in `csr_sar_reviewer`.
+    fn api_mode_like_config(
+        csr_signing: kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig,
+    ) -> kubernetes_rs_controller_manager::ControllerManagerConfig {
+        use kubernetes_rs_controller_manager::controllers;
+        kubernetes_rs_controller_manager::ControllerManagerConfig {
+            sync_interval: 3600,
+            pv_recycler: Default::default(),
+            metrics_config: None,
+            ca_cert_pem: None,
+            node_ipam: None,
+            legacy_sa_token_clean_up_period:
+                controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
+            csi_attachers: Vec::new(),
+            attach_detach_controller: false,
+            bootstrap_signer_controller: false,
+            selinux_warning_controller: false,
+            terminated_pod_gc_threshold: controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
+            token_cleaner_controller: false,
+            service_cluster_ip_range: String::new(),
+            service_account_private_key_file: None,
+            csr_sar_reviewer: Some(Arc::new(Fixed(true))),
+            csr_signing,
+        }
+    }
+
+    /// Upstream `BuildControllers` builds every controller before
+    /// `RunControllers` starts any (controllermanager.go:255-269, :564-648): an
+    /// unreadable signer CA must fail `try_spawn_controllers` before a single
+    /// controller is built or spawned.
+    #[tokio::test]
+    async fn unreadable_signing_ca_aborts_before_any_controller_starts() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        let built = std::sync::Mutex::new(Vec::<&'static str>::new());
+        let storage = setup_test().await;
+        let res = kubernetes_rs_controller_manager::try_spawn_controllers(
+            |name| {
+                built.lock().unwrap().push(name);
+                storage.clone()
+            },
+            api_mode_like_config(CsrSigningConfig {
+                cluster_cert_file: Some("/nonexistent/ca.crt".into()),
+                cluster_key_file: Some("/nonexistent/ca.key".into()),
+                ..Default::default()
+            }),
+        );
+        let err = res.expect_err("unreadable CA must abort startup");
+        assert!(
+            format!("{err:#}").contains("failed to init kubernetes.io/kubelet-serving"),
+            "{err:#}"
+        );
+        // Only the CSR controller was being built; no other controller got a
+        // storage handle, so none was spawned.
+        assert_eq!(*built.lock().unwrap(), vec!["CertificateSigningRequest"]);
+    }
+
+    /// With a valid shared CA in the API-mode config, the spawned controller
+    /// approves (SAR allowed) and signs the CSR.
+    #[tokio::test]
+    async fn api_mode_config_signs_with_the_configured_ca() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = CertificateParams::new(Vec::new()).unwrap();
+        p.distinguished_name
+            .push(DnType::CommonName, "kubernetes-rs-ca");
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let k = KeyPair::generate().unwrap();
+        let c = p.self_signed(&k).unwrap();
+        let (cert, key) = (dir.path().join("ca.crt"), dir.path().join("ca.key"));
+        std::fs::write(&cert, c.pem()).unwrap();
+        std::fs::write(&key, k.serialize_pem()).unwrap();
+
+        let storage = setup_test().await;
+        let ckey = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&ckey, &node_csr("n1")).await.unwrap();
+        let handles = kubernetes_rs_controller_manager::try_spawn_controllers(
+            |_| storage.clone(),
+            api_mode_like_config(CsrSigningConfig {
+                cluster_cert_file: Some(cert.to_str().unwrap().into()),
+                cluster_key_file: Some(key.to_str().unwrap().into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let mut signed = false;
+        for _ in 0..100 {
+            let csr: CertificateSigningRequest = storage.get(&ckey).await.unwrap();
+            if csr.status.and_then(|s| s.certificate).is_some() {
+                signed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        for h in &handles {
+            h.abort();
+        }
+        assert!(signed, "configured CA never signed the approved CSR");
+    }
 }

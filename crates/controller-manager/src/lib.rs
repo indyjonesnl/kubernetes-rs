@@ -329,6 +329,19 @@ where
     S: Storage + Send + Sync + 'static,
     F: Fn(&'static str) -> Arc<S>,
 {
+    // Build (and validate) the CSR controller before ANY controller task is
+    // spawned: upstream `BuildControllers` constructs every controller first and
+    // only then `RunControllers` starts any, so a constructor error (e.g. an
+    // unreadable signer CA, certificates.go:75-78) aborts before anything runs
+    // (cmd/kube-controller-manager/app/controllermanager.go:255-269, :564-648).
+    // `storage_for` is still called exactly once for this controller.
+    let mut csr_controller = config
+        .csr_signing
+        .build_controller(storage_for("CertificateSigningRequest"))?;
+    if let Some(reviewer) = config.csr_sar_reviewer.clone() {
+        csr_controller = csr_controller.with_sar_reviewer(reviewer);
+    }
+
     let interval = config.sync_interval;
     let hpa_metrics_cfg = config.metrics_config.unwrap_or_default();
     let mut handles = Vec::new();
@@ -638,12 +651,6 @@ where
     }));
 
     // Same construction as the storage-direct binary (certificates.go:40-125).
-    let s = storage_for("CertificateSigningRequest");
-    let csr_sar_reviewer = config.csr_sar_reviewer.clone();
-    let mut csr_controller = config.csr_signing.build_controller(s)?;
-    if let Some(reviewer) = csr_sar_reviewer {
-        csr_controller = csr_controller.with_sar_reviewer(reviewer);
-    }
     if config.csr_signing.signing_enabled || config.csr_signing.approving_enabled {
         handles.push(tokio::spawn(async move {
             let c = Arc::new(csr_controller);

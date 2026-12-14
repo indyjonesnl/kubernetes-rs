@@ -16,7 +16,22 @@ pub async fn execute_target(
 ) -> Result<()> {
     let (pod, ports) =
         complete_target(client, target, namespace, ports, pod_running_timeout).await?;
-    // portforward.go RunPortForward: the pod must be running.
+    // RunPortForwardContext (portforward.go:422-430): GET the pod afresh,
+    // then it must be running, before forwarding.
+    let pod: Pod = client
+        .get(&format!(
+            "/api/v1/namespaces/{namespace}/pods/{}",
+            pod_name(&pod)
+        ))
+        .await
+        .map_err(crate::ops::map_get_error)?;
+    check_pod_running_phase(&pod)?;
+    execute(client, pod_name(&pod), namespace, &ports, address).await
+}
+
+/// The `pod.Status.Phase != corev1.PodRunning` check of
+/// `RunPortForwardContext` (portforward.go:428-430).
+pub fn check_pod_running_phase(pod: &Pod) -> Result<()> {
     let phase = pod
         .status
         .as_ref()
@@ -26,7 +41,7 @@ pub async fn execute_target(
     if phase != "Running" {
         anyhow::bail!("unable to forward port because pod is not running. Current status={phase}");
     }
-    execute(client, pod_name(&pod), namespace, &ports, address).await
+    Ok(())
 }
 
 /// `PortForwardOptions.Complete` target handling.

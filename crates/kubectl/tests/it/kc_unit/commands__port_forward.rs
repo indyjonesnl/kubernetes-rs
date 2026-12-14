@@ -452,4 +452,21 @@ mod tests {
         // Reverse of ActivePods: not deleting first, fewer restarts, older first.
         assert_eq!(names, ["older", "newer", "restarted", "deleting"]);
     }
+
+    #[test]
+    fn run_requires_running_pod() {
+        use kubernetes_rs_common::resources::Pod;
+        let pod = |phase: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "p"}, "spec": {"containers": []}, "status": {"phase": phase}
+            }))
+            .unwrap()
+        };
+        assert!(check_pod_running_phase(&pod("Running")).is_ok());
+        let err = check_pod_running_phase(&pod("Pending")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unable to forward port because pod is not running. Current status=Pending"
+        );
+    }
 }

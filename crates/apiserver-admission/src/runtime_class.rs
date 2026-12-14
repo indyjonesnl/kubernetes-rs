@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::{Pod, RuntimeClass};
 
-use crate::admission::pod_plugins::merge_tolerations;
+use crate::pod_plugins::merge_tolerations;
 
 /// `prepareObjects`' not-found message (admission.go:158), for `NewForbidden`.
 pub fn not_found(name: &str) -> String {

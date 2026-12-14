@@ -20,9 +20,9 @@ use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 
 use super::builtin_plugins::new_forbidden;
 use super::plugins::enabled;
-use crate::registry::core::namespace;
-use crate::registry::generic::CreateOptions;
-use crate::registry::rest::{GroupResource, RequestContext, RestStorage};
+use kubernetes_rs_apiserver_registry::core::namespace;
+use kubernetes_rs_apiserver_registry::generic::CreateOptions;
+use kubernetes_rs_apiserver_registry::rest::{GroupResource, RequestContext, RestStorage};
 
 /// `a.GetKind().GroupKind() == api.Kind("Namespace")`.
 fn is_namespace_kind(kind: &GroupVersionKind) -> bool {
@@ -36,7 +36,9 @@ fn is_namespace_kind(kind: &GroupVersionKind) -> bool {
 /// Any read error other than NotFound is returned as is for the caller to
 /// wrap.
 pub async fn namespace_exists(storage: &StorageBackend, name: &str) -> Result<bool> {
-    if let Some(informer) = crate::shared_informer_factory::global().existing("namespaces") {
+    if let Some(informer) =
+        kubernetes_rs_apiserver_core::shared_informer_factory::global().existing("namespaces")
+    {
         if informer.has_synced() && informer.store().get(name).is_some() {
             return Ok(true);
         }

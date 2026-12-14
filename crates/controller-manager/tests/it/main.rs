@@ -49,6 +49,7 @@ mod garbage_collector_test;
 mod gc_attempt_delete_test;
 mod gc_graph_test;
 mod gc_monitors_test;
+mod healthz;
 mod hpa_controller_test;
 mod ingress_controller_extended_test;
 mod integration_endpoints_terminal_pods;

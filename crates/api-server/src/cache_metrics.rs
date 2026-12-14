@@ -1,6 +1,6 @@
 //! Watch-cache metrics (`storage/cacher/metrics/metrics.go`).
 
-use prometheus::{register, IntCounterVec, Opts};
+use prometheus::{IntCounterVec, Opts};
 use std::sync::LazyLock;
 
 /// `TerminatedWatchersCounter`: `apiserver_terminated_watchers_total{group,resource}`.
@@ -14,7 +14,8 @@ static TERMINATED_WATCHERS: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["group", "resource"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 

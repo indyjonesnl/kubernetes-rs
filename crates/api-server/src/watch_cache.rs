@@ -296,6 +296,10 @@ impl WatchCache {
         // Create a new watcher
         // Each watcher gets its own input queue sized from the ring capacity
         // (`suggestedWatchChannelSize`), not one shared fan-out buffer.
+        // Size it off the prefix's CURRENT capacity, not the lower bound: a
+        // prefix whose ring already grew must not get an under-sized queue
+        // (upstream `suggestedWatchChannelSize` reads `w.currentCapacity()`).
+        let cap = self.current_capacity(prefix).await;
         let dispatcher = Arc::new(Dispatcher::new());
         let rx = {
             let mut watchers = self.watchers.write().await;
@@ -307,7 +311,7 @@ impl WatchCache {
                 return existing.add_scoped(cap, scope);
             }
             watchers.insert(prefix.to_string(), dispatcher.clone());
-            dispatcher.add_scoped(LOWER_BOUND_CAPACITY, scope)
+            dispatcher.add_scoped(cap, scope)
         };
 
         // Record the replay floor BEFORE the shared watch starts: the ring is

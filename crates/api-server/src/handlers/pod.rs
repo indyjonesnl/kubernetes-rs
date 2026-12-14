@@ -24,10 +24,10 @@ use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     dump::decode_request_body,
-    resources::{Binding, Node, Pod},
+    resources::{Binding, Pod},
     List, Result,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -391,7 +391,7 @@ pub async fn create_binding(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation};
+    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
     use kubernetes_rs_common::admission::Operation;
 
     info!("Creating binding for pod {}/{}", namespace, name);
@@ -451,6 +451,11 @@ pub async fn create_binding(
         user: &auth_ctx.user,
         dry_run,
         forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
     let binding = admission.admit(Operation::Create, binding, None).await?;
     let validation = CreateValidation {
@@ -476,7 +481,7 @@ pub async fn create_eviction(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation};
+    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
     use kubernetes_rs_common::admission::Operation;
     use kubernetes_rs_common::resources::Eviction;
     use kubernetes_rs_common::Error;
@@ -556,6 +561,11 @@ pub async fn create_eviction(
         user: &auth_ctx.user,
         dry_run,
         forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
     // Mutating admission, then the storage's create with validating
     // admission as its callback (create.go:202-209).
@@ -601,7 +611,11 @@ async fn admit_binding_topology_labels(
     if binding.target.kind.as_deref() != Some("Node") {
         return Ok(());
     }
-    let labels = topology_labels_for_node_name(&*state.storage, &binding.target.name).await?;
+    let labels = crate::endpoints::handlers::admission::topology_labels_for_node_name(
+        &*state.storage,
+        &binding.target.name,
+    )
+    .await?;
     if !labels.is_empty() {
         binding
             .metadata
@@ -610,32 +624,6 @@ async fn admit_binding_topology_labels(
             .extend(labels);
     }
     Ok(())
-}
-
-/// `Plugin.topologyLabelsForNodeName`
-/// (plugin/pkg/admission/podtopologylabels/admission.go:150-169): the node's
-/// labels the plugin is configured to copy. A node that is not there is
-/// ignored, "to avoid risking breaking compatibility/behaviour".
-pub(crate) async fn topology_labels_for_node_name<S: Storage + ?Sized>(
-    storage: &S,
-    node_name: &str,
-) -> Result<HashMap<String, String>> {
-    // The plugin's default `Config.Labels` (admission.go:41-43).
-    const TOPOLOGY_LABELS: [&str; 2] = [
-        "topology.kubernetes.io/zone",
-        "topology.kubernetes.io/region",
-    ];
-    let node_key = build_key("nodes", None::<&str>, node_name);
-    let node: Node = match storage.get(&node_key).await {
-        Ok(node) => node,
-        Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(HashMap::new()),
-        Err(e) => return Err(e),
-    };
-    let node_labels = node.metadata.labels.unwrap_or_default();
-    Ok(TOPOLOGY_LABELS
-        .into_iter()
-        .filter_map(|k| node_labels.get(k).map(|v| (k.to_string(), v.clone())))
-        .collect())
 }
 
 pub async fn list(
@@ -704,7 +692,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pods, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pods,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset
@@ -846,7 +838,11 @@ pub async fn list_all_pods(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut pods, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut pods,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+    )?;
 
     // Deterministic sort by (namespace, name) so `?continue` chains are
     // stable regardless of underlying storage iteration order. The offset

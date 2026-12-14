@@ -616,7 +616,12 @@ async fn test_rc_list_with_label_selector_filtering() {
 
     let mut params = HashMap::new();
     params.insert("labelSelector".to_string(), "app=frontend".to_string());
-    filtering::apply_selectors(&mut rcs, &params).unwrap();
+    filtering::apply_selectors(
+        &mut rcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )
+    .unwrap();
 
     // Should only contain the frontend RC
     assert_eq!(rcs.len(), 1, "Expected exactly 1 RC matching app=frontend");
@@ -626,7 +631,12 @@ async fn test_rc_list_with_label_selector_filtering() {
     let mut rcs2: Vec<ReplicationController> = storage.list(&prefix).await.unwrap();
     let mut params2 = HashMap::new();
     params2.insert("labelSelector".to_string(), "app=backend".to_string());
-    filtering::apply_selectors(&mut rcs2, &params2).unwrap();
+    filtering::apply_selectors(
+        &mut rcs2,
+        &params2,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )
+    .unwrap();
 
     assert_eq!(rcs2.len(), 1, "Expected exactly 1 RC matching app=backend");
     assert_eq!(rcs2[0].metadata.name, "rc-backend");
@@ -635,7 +645,12 @@ async fn test_rc_list_with_label_selector_filtering() {
     let mut rcs3: Vec<ReplicationController> = storage.list(&prefix).await.unwrap();
     let mut params3 = HashMap::new();
     params3.insert("labelSelector".to_string(), "app=nonexistent".to_string());
-    filtering::apply_selectors(&mut rcs3, &params3).unwrap();
+    filtering::apply_selectors(
+        &mut rcs3,
+        &params3,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )
+    .unwrap();
 
     assert_eq!(rcs3.len(), 0, "Expected 0 RCs matching app=nonexistent");
 

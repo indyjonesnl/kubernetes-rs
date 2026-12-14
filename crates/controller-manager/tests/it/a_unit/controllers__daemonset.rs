@@ -71,6 +71,7 @@ mod tests {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             }),
             status: None,
         };
@@ -513,6 +514,7 @@ mod tests {
                 provider_id: None,
                 unschedulable: None,
                 taints: None,
+                ..Default::default()
             }),
             status: None,
         }

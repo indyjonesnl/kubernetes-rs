@@ -87,7 +87,10 @@ async fn a_non_2xx_response_is_a_bad_status() {
         .unwrap_err();
     assert_eq!(
         err,
-        format!("bad status from http://{addr}/apis/g/v1alpha1: 503")
+        format!(
+            "failing or missing response from http://{addr}/apis/g/v1alpha1: \
+             bad status from http://{addr}/apis/g/v1alpha1: 503"
+        )
     );
 }
 
@@ -98,7 +101,11 @@ async fn a_redirect_is_not_followed_and_is_a_bad_status() {
     let err = availability_discovery_request(&target(addr), "v1alpha1.g", "g", "v1alpha1")
         .await
         .unwrap_err();
-    assert!(err.starts_with("bad status from"), "{err}");
+    assert!(
+        err.starts_with("failing or missing response from http://"),
+        "{err}"
+    );
+    assert!(err.contains(": bad status from http://"), "{err}");
     assert!(err.ends_with(": 302"), "{err}");
 }
 

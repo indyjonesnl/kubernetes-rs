@@ -12,7 +12,7 @@ mod update_tests {
 
     fn pc(value: i32, preemption: Option<&str>) -> PriorityClass {
         let mut v = serde_json::json!({
-            "metadata": {"name": "high"},
+            "metadata": {"name": "high", "resourceVersion": "1"},
             "value": value,
         });
         if let Some(p) = preemption {

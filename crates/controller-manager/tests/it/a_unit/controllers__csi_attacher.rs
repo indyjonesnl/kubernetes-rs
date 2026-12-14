@@ -65,6 +65,23 @@ mod tests {
         assert_eq!(a.max_entries, 5);
     }
 
+    /// A failed start-up `verify_driver` (`rpc.ProbeForever` error) makes `run`
+    /// return the error, which the callers turn into a process exit (upstream
+    /// `klog.FlushAndExit(.., 1)`) instead of leaving the attacher dead.
+    #[tokio::test]
+    async fn run_fails_when_driver_probe_fails() {
+        let a = Arc::new(CsiAttacher::new(
+            Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new()),
+            "d.example.com",
+            CsiControllerClient::with_endpoint("/nonexistent.sock"),
+        ));
+        let err = tokio::time::timeout(Duration::from_secs(20), a.run())
+            .await
+            .expect("run returns instead of retrying forever")
+            .unwrap_err();
+        assert!(err.to_string().contains("CSI driver probe failed"), "{err}");
+    }
+
     #[test]
     fn backoff_is_exponential_and_capped() {
         // 1s, 2s, 4s ... capped at 5m (`ItemExponentialFailureRateLimiter`).

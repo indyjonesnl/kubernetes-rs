@@ -49,6 +49,7 @@ async fn test_proxy_node_missing_address() {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
 

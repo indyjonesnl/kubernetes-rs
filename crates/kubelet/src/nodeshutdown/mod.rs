@@ -2,9 +2,8 @@
 //! (`nodeshutdown_manager.go`, `nodeshutdown_manager_linux.go`,
 //! `storage.go`, `systemd/inhibit_linux.go`), release-1.35.
 //!
-//! Not ported (see the individual items): the real `systemd.DBusCon`
-//! (needs a D-Bus client crate), the Windows manager, and wiring into the
-//! kubelet (`kubelet.go:1092-1106`, `:1771`, `kubelet_node_status.go:694`).
+//! The real `systemd.DBusCon` is `systemd::DBusCon` (zbus). Not ported: the
+//! Windows manager.
 
 pub mod linux;
 pub mod storage;
@@ -536,7 +535,7 @@ pub(crate) use kubernetes_rs_common::podutil::update_pod_condition;
 
 /// `podutil.CalculatePodConditionObservedGeneration`
 /// (pkg/api/v1/pod/util.go:533-546).
-fn calculate_pod_condition_observed_generation(
+pub(crate) fn calculate_pod_condition_observed_generation(
     status: &PodStatus,
     generation: i64,
     condition_type: &str,

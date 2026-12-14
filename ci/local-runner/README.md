@@ -5,7 +5,8 @@ container registers with `--ephemeral`, runs exactly one job, and is restarted
 fresh. Every container runs its own dockerd (DinD), so jobs that `docker compose
 up` a cluster cannot collide with each other or with the host daemon.
 
-Workflows target `runs-on: [self-hosted, kubernetes-rs]`.
+Workflows target `runs-on: [self-hosted, kubernetes-rs, ci-ram-<tier>]`
+(see docs/CI.md).
 
 ## Start
 
@@ -33,3 +34,7 @@ runner stays new enough to register.
   compile results.
 - Runners are x86_64 only. The arm64 image build in `publish-images.yml` still
   uses GitHub-hosted `ubuntu-24.04-arm`.
+- Each container is capped at 16 GiB (`--memory 16g`) and registered with the
+  `ci-ram-4gb` + `ci-ram-16gb` tier labels so CI jobs pick them up by need
+  (see docs/CI.md). `--memory` grew alongside `RUNNER_LABELS` — bump both
+  together — and an already-running script keeps its old spec; restart it.

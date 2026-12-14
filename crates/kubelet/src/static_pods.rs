@@ -7,6 +7,7 @@
 
 use anyhow::{bail, Context, Result};
 use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::types::Phase;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -187,6 +188,26 @@ pub fn make_mirror_pod(static_pod: &Pod) -> Pod {
     mirror
 }
 
+/// `IsMirrorPodOf` (pkg/kubelet/pod/pod_manager.go:306-316): same namespace
+/// and name, and the mirror's `config.mirror` hash equals the static pod's
+/// `config.hash`.
+pub fn is_mirror_pod_of(mirror: &Pod, pod: &Pod) -> bool {
+    let ns = |p: &Pod| {
+        p.metadata
+            .namespace
+            .clone()
+            .unwrap_or_else(|| "default".into())
+    };
+    if mirror.metadata.name != pod.metadata.name || ns(mirror) != ns(pod) {
+        return false;
+    }
+    let annotation = |p: &Pod, key: &str| p.metadata.annotations.as_ref()?.get(key).cloned();
+    match annotation(mirror, CONFIG_MIRROR_ANNOTATION) {
+        Some(hash) => Some(hash) == annotation(pod, CONFIG_HASH_ANNOTATION),
+        None => false,
+    }
+}
+
 pub fn is_mirror_pod(pod: &Pod) -> bool {
     pod.metadata
         .annotations
@@ -270,7 +291,17 @@ pub async fn reconcile_mirror_pods<S: Storage>(
                 // `mirrorPod.DeletionTimestamp != nil || !IsMirrorPodOf(..)` ->
                 // delete the mirror (grace 0, mirror_client.go:133-134), then
                 // recreate it. A client-deleted mirror must not stay Terminating.
-                if have != want_hash || existing.metadata.deletion_timestamp.is_some() {
+                //
+                // A mirror with a terminal phase is not right either: upstream
+                // never assigns one to a static pod (`getPhase`,
+                // kubelet_pods.go:1841; status_manager.go:784, TODO(#116484)),
+                // and the storage-side terminal-phase guards would otherwise
+                // keep refusing the static pod's real status (#5403).
+                let terminal = matches!(
+                    existing.status.as_ref().and_then(|s| s.phase.as_ref()),
+                    Some(Phase::Succeeded | Phase::Failed)
+                );
+                if have != want_hash || existing.metadata.deletion_timestamp.is_some() || terminal {
                     // manifest changed or mirror deleted: recreate it
                     let _ = storage.delete(&key).await;
                     storage.create(&key, &make_mirror_pod(pod)).await?;
@@ -326,6 +357,39 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
         .filter(|p| !(is_mirror_pod(p) || static_names.contains(&p.metadata.name)))
         .cloned()
         .collect();
-    merged.extend(static_pods);
+    // The file-sourced pod carries no status of its own, so after a restart
+    // every sync saw a Pending pod and never reported containers that were
+    // already running (#5403). Upstream's status manager takes the stored
+    // mirror's status as the previous status when it has none cached
+    // (`updateStatusInternal`, pkg/kubelet/status/status_manager.go:781-800),
+    // and `generateAPIPodStatus` starts from the previous status
+    // (pkg/kubelet/kubelet_pods.go:1903-1905), falling back to `pod.Status`
+    // only when there is none. The mirror must be one `IsMirrorPodOf` accepts
+    // (pkg/kubelet/pod/pod_manager.go:306); a mirror being deleted is skipped,
+    // as `tryReconcileMirrorPods` replaces it (kubelet.go:3333).
+    //
+    // A terminal phase is not inherited: upstream never assigns one to a
+    // static pod (`getPhase`, kubelet_pods.go:1841, and status_manager.go:784,
+    // TODO(#116484)), so the phase is recomputed from the runtime. The reason
+    // and message belong to that phase and go with it.
+    for mut pod in static_pods {
+        let seeded = storage_pods
+            .iter()
+            .filter(|m| {
+                m.metadata.deletion_timestamp.is_none()
+                    && m.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name)
+                    && is_mirror_pod_of(m, &pod)
+            })
+            .find_map(|m| m.status.clone());
+        if let Some(mut status) = seeded {
+            if matches!(status.phase, Some(Phase::Succeeded | Phase::Failed)) {
+                status.phase = None;
+                status.reason = None;
+                status.message = None;
+            }
+            pod.status = Some(status);
+        }
+        merged.push(pod);
+    }
     merged
 }

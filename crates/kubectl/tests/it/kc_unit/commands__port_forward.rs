@@ -292,4 +292,115 @@ mod tests {
         assert_eq!(split_port("a:b"), ("a".to_string(), "b".to_string()));
         assert_eq!(split_port("a"), ("a".to_string(), "a".to_string()));
     }
+
+    async fn bind(
+        local: u16,
+        remote: u16,
+        addr: String,
+    ) -> anyhow::Result<tokio::net::TcpListener> {
+        websocket::bind_port_forward_listener(local, remote, &addr).await
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_independent_listeners() {
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(0, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 2);
+        assert_ne!(bound[0].0, bound[1].0);
+        assert!(err.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_remote_only_reports_ephemeral_port() {
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(0, 5001)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_ne!(bound[0].0, 0);
+        assert_eq!(bound[0].1, 5001);
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_occupied_port_does_not_stop_others() {
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(busy_port, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].1, 81);
+        let msg = String::from_utf8(err).unwrap();
+        assert!(
+            msg.starts_with(&format!("Unable to listen on port {busy_port}: ")),
+            "{msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_duplicate_local_port_second_fails() {
+        // Upstream binds each spec in turn: the second bind of the same
+        // non-zero local port fails with a warning, the first keeps serving.
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let mut err = Vec::new();
+        let bound = bind_forwards(&[(port, 80), (port, 81)], "127.0.0.1", &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].1, 80);
+        assert!(String::from_utf8(err)
+            .unwrap()
+            .contains(&format!("Unable to listen on port {port}")));
+    }
+
+    #[tokio::test]
+    async fn test_bind_forwards_all_fail_errors() {
+        let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = busy.local_addr().unwrap().port();
+        let mut err = Vec::new();
+        let e = bind_forwards(&[(p, 80)], "127.0.0.1", &mut err, bind)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.to_string(),
+            format!("unable to listen on any of the requested ports: [{{{p} 80}}]")
+        );
+    }
+
+    struct FailingAccept;
+    impl websocket::PortForwardAccept for FailingAccept {
+        async fn accept_conn(&mut self) -> std::io::Result<tokio::net::TcpStream> {
+            Err(std::io::Error::other("boom"))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_accept_failure_ends_only_that_listener() {
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hp = healthy.local_addr().unwrap().port();
+        let url = "ws://127.0.0.1:1/x".to_string();
+        let failing = tokio::spawn(websocket::serve_port_forward_listener(
+            FailingAccept,
+            1,
+            url.clone(),
+            80,
+        ));
+        let ok = tokio::spawn(websocket::serve_port_forward_listener(healthy, hp, url, 81));
+        tokio::time::timeout(std::time::Duration::from_secs(5), failing)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!ok.is_finished(), "healthy listener must keep serving");
+        // and it still accepts connections
+        tokio::net::TcpStream::connect(("127.0.0.1", hp))
+            .await
+            .unwrap();
+        ok.abort();
+    }
 }

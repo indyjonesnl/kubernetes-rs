@@ -818,6 +818,16 @@ pub fn add_audit_annotations(kvs: &[(String, String)]) {
     });
 }
 
+/// `attr.AddAnnotationWithLevel(key, value, auditinternal.LevelRequest)`: kept
+/// only when the request is audited at Request level or above.
+pub fn add_audit_annotations_at_request_level(kvs: &[(String, String)]) {
+    let _ = AUDIT_CONTEXT.try_with(|ac| {
+        if level_ord(&ac.level()) >= level_ord(&AuditLevel::Request) {
+            ac.add_annotations(kvs)
+        }
+    });
+}
+
 /// `audit.LogResponseObject(ctx, obj, gv, s)` (audit/request.go:172-199),
 /// called by the response writers where the object is serialized
 /// (`WriteObjectNegotiated`, responsewriters/writers.go:346). A no-op when the

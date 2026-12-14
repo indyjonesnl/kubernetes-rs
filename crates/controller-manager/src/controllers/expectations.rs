@@ -158,6 +158,18 @@ impl ControllerExpectations {
         }
     }
 
+    /// Upstream `RaiseExpectations` (`controller_utils.go:253-259`): the
+    /// inverse of [`Self::lower_expectations`], used by controllers that add
+    /// work to an in-flight record (statefulset/daemonset). A missing record
+    /// is a no-op (upstream's `exists` guard).
+    pub fn raise_expectations(&self, key: &str, add: i64, del: i64) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(exp) = entries.get_mut(key) {
+            exp.add += add;
+            exp.del += del;
+        }
+    }
+
     /// Upstream `CreationObserved` (`controller_utils.go:262-265`).
     pub fn creation_observed(&self, key: &str) {
         self.lower_expectations(key, 1, 0);

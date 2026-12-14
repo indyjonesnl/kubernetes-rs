@@ -227,7 +227,11 @@ pub async fn list_endpoints(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpoints, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
+    )?;
 
     let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(
@@ -291,7 +295,11 @@ pub async fn list_all_endpoints(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpoints, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
+    )?;
 
     let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(

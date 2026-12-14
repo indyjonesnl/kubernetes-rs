@@ -1395,7 +1395,7 @@ impl<S: Storage> FlowControlEngine<S> {
             final_seats: 0,
             additional_latency: Duration::ZERO,
         };
-        self.execute_with_estimate(c, &we, wait_limit).await
+        self.execute_with_estimate(c, &we, wait_limit, None).await
     }
 
     /// [`Self::execute`] with the work estimator's full `WorkEstimate`
@@ -1405,6 +1405,7 @@ impl<S: Storage> FlowControlEngine<S> {
         c: &Classification,
         we: &WorkEstimate,
         wait_limit: Duration,
+        info: Option<crate::flow_control_queueset::RequestInfoDump>,
     ) -> Result<FlowControlPermit, FlowControlError> {
         // Hold the read lock across the synchronous `start_request`
         // (upstream: startRequest runs under `cfgCtlr.lock.RLock()`), so a
@@ -1425,9 +1426,13 @@ impl<S: Storage> FlowControlEngine<S> {
             } else {
                 (0, "")
             };
-            level
-                .queues
-                .start_request(we, hash_value, flow_distinguisher, &c.flow_schema)
+            level.queues.start_request_with_info(
+                we,
+                hash_value,
+                flow_distinguisher,
+                &c.flow_schema,
+                info,
+            )
         };
         let (pl, fs) = (c.priority_level.as_str(), c.flow_schema.as_str());
         let handle = match started {

@@ -388,7 +388,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut replicasets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut replicasets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ReplicaSet"),
+    )?;
 
     // Get the store revision for the list; never "0"/"" so informers can watch.
     let resource_version =
@@ -398,11 +402,8 @@ pub async fn list(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
-            replicasets,
-            Some(resource_version),
-            "ReplicaSet",
-        );
+        let table =
+            crate::handlers::table::typed_table("ReplicaSet", replicasets, Some(resource_version));
         return Ok(crate::audit::json_response(table).into_response());
     }
 
@@ -475,7 +476,11 @@ pub async fn list_all_replicasets(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut replicasets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut replicasets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ReplicaSet"),
+    )?;
 
     // Get the store revision for the list; never "0"/"" so informers can watch.
     let resource_version =
@@ -485,11 +490,8 @@ pub async fn list_all_replicasets(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
-            replicasets,
-            Some(resource_version),
-            "ReplicaSet",
-        );
+        let table =
+            crate::handlers::table::typed_table("ReplicaSet", replicasets, Some(resource_version));
         return Ok(crate::audit::json_response(table).into_response());
     }
 

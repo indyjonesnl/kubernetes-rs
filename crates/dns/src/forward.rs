@@ -637,9 +637,16 @@ mod tests {
     type Responder = Arc<dyn Fn(&Message) -> Option<Message> + Send + Sync>;
 
     async fn spawn_fake(responder: Responder) -> Fake {
-        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let addr = udp_sock.local_addr().unwrap();
-        let tcp_l = tokio::net::TcpListener::bind(addr).await.unwrap();
+        // The kernel hands out UDP and TCP ephemeral ports independently, so
+        // the TCP port of the UDP socket's number can already be taken by
+        // another test (EADDRINUSE flake): retry with a fresh UDP port.
+        let (udp_sock, addr, tcp_l) = loop {
+            let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = udp_sock.local_addr().unwrap();
+            if let Ok(tcp_l) = tokio::net::TcpListener::bind(addr).await {
+                break (udp_sock, addr, tcp_l);
+            }
+        };
         let udp = Arc::new(AtomicUsize::new(0));
         let tcp = Arc::new(AtomicUsize::new(0));
         let (r1, u) = (responder.clone(), udp.clone());

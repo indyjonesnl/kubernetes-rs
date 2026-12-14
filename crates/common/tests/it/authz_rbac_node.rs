@@ -811,12 +811,12 @@ async fn rbac_non_resource_url_wildcard_allows_any_path() {
     }
 }
 
-// Note: authz.rs uses `path.starts_with(url)` for non-resource URL matching,
-// which means a rule for "/health" also permits "/healthz".  This test
-// documents the current (permissive) behaviour so that future tightening
-// shows up as a deliberate change rather than a surprise breakage.
+// `NonResourceURLMatches` (pkg/apis/rbac/v1/evaluation_helpers.go:101-112):
+// a rule URL matches exactly, as `*`, or as a prefix only with a trailing `*`.
+// A rule for "/health" does NOT permit "/healthz". (This used to be a
+// `starts_with` over-grant; pinned by oracle/rbac and `rbac_rule_allows`.)
 #[tokio::test]
-async fn rbac_non_resource_url_prefix_match_is_permissive() {
+async fn rbac_non_resource_url_without_star_is_not_a_prefix_match() {
     let mut store = MockAuthzStorage::new();
 
     // Rule grants only "/health" — NOT "/healthz".
@@ -835,15 +835,9 @@ async fn rbac_non_resource_url_prefix_match_is_permissive() {
     let attrs = RequestAttributes::new_non_resource(user("alice"), "get", "/health");
     assert_eq!(az.authorize(&attrs).await.unwrap(), Decision::Allow);
 
-    // "/healthz" is currently also allowed because of the starts_with check.
-    // This documents a known permissive deviation from strict K8s semantics.
+    // "/healthz" is not.
     let attrs = RequestAttributes::new_non_resource(user("alice"), "get", "/healthz");
-    assert_eq!(
-        az.authorize(&attrs).await.unwrap(),
-        Decision::Allow,
-        "current impl allows /healthz when rule is /health (starts_with); \
-         tighten authz.rs to require trailing '/*' for prefix semantics"
-    );
+    assert_ne!(az.authorize(&attrs).await.unwrap(), Decision::Allow);
 }
 
 // ---------------------------------------------------------------------------

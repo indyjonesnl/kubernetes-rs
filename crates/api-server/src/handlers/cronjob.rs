@@ -298,7 +298,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut cronjobs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut cronjobs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("batch", "v1", "CronJob"),
+    )?;
 
     let mut list = List::new("CronJobList", "batch/v1", cronjobs);
     list.metadata.resource_version = Some(
@@ -368,7 +372,11 @@ pub async fn list_all_cronjobs(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut cronjobs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut cronjobs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("batch", "v1", "CronJob"),
+    )?;
 
     let mut list = List::new("CronJobList", "batch/v1", cronjobs);
     list.metadata.resource_version = Some(

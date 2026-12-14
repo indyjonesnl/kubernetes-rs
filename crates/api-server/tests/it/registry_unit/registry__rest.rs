@@ -339,9 +339,89 @@ mod tests {
             &mut opts,
         )
         .unwrap_err();
+        // rest/delete.go BeforeDelete names the resource by Kind (gvk.Kind),
+        // not the plural resource.
         assert_eq!(
             err.to_string(),
-            "Conflict: Operation cannot be fulfilled on configmaps \"a\": the UID in the precondition (stale) does not match the UID in record (real). The object might have been deleted and then recreated"
+            "Conflict: Operation cannot be fulfilled on ConfigMap \"a\": the UID in the precondition (stale) does not match the UID in record (real). The object might have been deleted and then recreated"
+        );
+    }
+
+    /// `objectMetaAndKind` resolves the Kind from the concrete type, not from
+    /// `TypeMeta.Kind`, so an object with an empty TypeMeta still conflicts as
+    /// `ConfigMap`, never as the plural `configmaps`.
+    #[test]
+    fn before_delete_conflict_names_kind_without_type_meta() {
+        let mut obj = cm("a");
+        obj.type_meta = Default::default();
+        obj.metadata.uid = "real".to_string();
+        let mut opts = DeleteOptions {
+            preconditions: Some(Preconditions {
+                uid: Some("stale".to_string()),
+                resource_version: None,
+            }),
+            ..zero_delete_options()
+        };
+        let err = before_delete(
+            &PlainDelete,
+            &gr(),
+            &RequestContext::new(Some("ns")),
+            &mut obj,
+            &mut opts,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Operation cannot be fulfilled on ConfigMap \"a\""),
+            "{err}"
+        );
+    }
+
+    /// `typer.ObjectKinds` resolves the registered concrete type, so a typed
+    /// object whose `TypeMeta.Kind` disagrees is still its own Kind.
+    #[test]
+    fn typed_object_kind_ignores_conflicting_type_meta() {
+        let mut obj = cm("a");
+        obj.type_meta.kind = "Pod".to_string();
+        let err = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "",
+            &obj,
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("ConfigMap") && !msg.contains("Pod"), "{msg}");
+    }
+
+    /// A schemaless object has no Rust type to name its Kind, so the `kind`
+    /// it carries is used; without one no Kind is invented.
+    #[test]
+    fn schemaless_object_kind_comes_from_its_own_kind() {
+        use kubernetes_rs_common::resources::CustomResource;
+        let widget: CustomResource = serde_json::from_value(serde_json::json!({
+            "apiVersion": "example.com/v1", "kind": "Widget",
+            "metadata": {"name": "w"},
+        }))
+        .unwrap();
+        let msg = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "example.com",
+            &widget,
+        )
+        .to_string();
+        assert!(msg.contains("Widget"), "{msg}");
+
+        let bare: CustomResource = serde_json::from_value(serde_json::json!({
+            "apiVersion": "example.com/v1", "metadata": {"name": "w"},
+        }))
+        .unwrap();
+        let err = with_group_kind(
+            kubernetes_rs_common::Error::Invalid(Default::default()),
+            "example.com",
+            &bare,
+        );
+        assert!(
+            matches!(err, kubernetes_rs_common::Error::Invalid(_)),
+            "no kind must leave the bare Invalid list, got {err}"
         );
     }
 

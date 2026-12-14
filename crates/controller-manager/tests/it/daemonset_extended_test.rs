@@ -120,6 +120,7 @@ fn make_node(name: &str, labels: Option<HashMap<String, String>>) -> Node {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: None,
     }
@@ -142,6 +143,7 @@ fn make_node_with_taint(name: &str, taints: Vec<Taint>) -> Node {
             provider_id: None,
             unschedulable: None,
             taints: Some(taints),
+            ..Default::default()
         }),
         status: None,
     }

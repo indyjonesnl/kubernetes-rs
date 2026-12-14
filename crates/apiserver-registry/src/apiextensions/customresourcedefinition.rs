@@ -1717,16 +1717,20 @@ where
 /// maps to a list of CRDs succeeding. The hook's `poststarthook` check is the
 /// piece readyz/healthz expose.
 ///
-/// Not ported: the `CRDInformerHasNotSynced` mux-and-discovery signal
-/// (apiserver.go:133-139, closed at :266) which makes requests for custom
-/// resource paths 503 rather than 404 until sync; custom resource routes here
-/// are resolved per request from storage, with no install phase to guard.
-pub fn spawn_crd_informer_synced_hook(storage: Arc<StorageBackend>) -> tokio::task::JoinHandle<()> {
+/// `synced` is the `CRDInformerHasNotSynced` mux-and-discovery signal
+/// (apiserver.go:133-139, closed at :266), registered by the caller with
+/// `MuxAndDiscoveryCompleteSignals`: it makes requests for custom resource
+/// paths 503 rather than 404 until sync.
+pub fn spawn_crd_informer_synced_hook(
+    storage: Arc<StorageBackend>,
+    synced: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
+) -> tokio::task::JoinHandle<()> {
     crate::post_start_hooks::spawn_hook(
         crate::post_start_hooks::CRD_INFORMER_SYNCED_HOOK,
         async move {
             let rest = new_rest(storage);
             wait_for_crd_informer_synced(|| async { rest.all_names().await.is_ok() }).await;
+            synced.signal();
             Ok::<(), std::convert::Infallible>(())
         },
     )

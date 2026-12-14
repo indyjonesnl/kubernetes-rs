@@ -257,12 +257,19 @@ async fn custom_resource_fallback(
     method: Method,
     req: Request,
 ) -> Result<Response, StatusCode> {
+    // The request is consumed by the inner handler; keep what the not-found
+    // handler needs (the request-time marker, `Accept`, the query).
     let incomplete = !crate::lifecycle::no_mux_and_discovery_incomplete_key(&req);
+    let headers = req.headers().clone();
+    let query = req.uri().query().map(str::to_owned);
     match custom_resource_fallback_inner(State(state), Extension(auth_ctx), uri, method, req).await
     {
-        Err(StatusCode::NOT_FOUND) => {
-            crate::lifecycle::not_found_handler_unavailable(incomplete).ok_or(StatusCode::NOT_FOUND)
-        }
+        Err(StatusCode::NOT_FOUND) => crate::lifecycle::not_found_handler_unavailable_for(
+            incomplete,
+            &headers,
+            query.as_deref(),
+        )
+        .ok_or(StatusCode::NOT_FOUND),
         other => other,
     }
 }
